@@ -3,6 +3,7 @@ using Sentinel.Host.Composition;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSentinelPlatform(builder.Configuration);
+builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 builder.AddSentinelMcp();
 
 var app = builder.Build();
@@ -10,6 +11,10 @@ var app = builder.Build();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapSentinelApi();
 app.MapMcp("/mcp");
+
+app.UseStaticFiles();
+app.UseAntiforgery();
+app.MapRazorComponents<Sentinel.Host.Components.App>().AddInteractiveServerRenderMode();
 
 app.Run();
 
