@@ -11,16 +11,45 @@ public class JobWorkerTests
 {
     private static (JobService svc, JobWorker worker, InMemoryJobRunStore store) Build(params Sentinel.Abstractions.ICapability[] caps)
     {
-        var queue = new ChannelJobQueue();
         var store = new InMemoryJobRunStore();
+        var (svc, worker) = Build(store, new JobStatusNotifier(), caps);
+        return (svc, worker, store);
+    }
+
+    private static (JobService svc, JobWorker worker) Build(
+        IJobRunStore store, JobStatusNotifier notifier, params Sentinel.Abstractions.ICapability[] caps)
+    {
+        var queue = new ChannelJobQueue();
         var registry = new CapabilityRegistry(caps);
         var clock = new FixedClock(new DateTimeOffset(2026, 7, 7, 9, 0, 0, TimeSpan.Zero));
-        var notifier = new JobStatusNotifier();
         var services = new ServiceCollection().BuildServiceProvider();
         var svc = new JobService(queue, store, clock);
         var worker = new JobWorker(queue, registry, store, notifier, clock, services,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<JobWorker>.Instance, svc.Signals);
-        return (svc, worker, store);
+        return (svc, worker);
+    }
+
+    /// <summary>Store whose terminal (Succeeded/Failed) UpdateAsync throws a bounded number of times.</summary>
+    private sealed class ThrowingTerminalUpdateStore(int terminalThrows) : IJobRunStore
+    {
+        private readonly InMemoryJobRunStore _inner = new();
+        private int _throwsRemaining = terminalThrows;
+
+        public Task AddAsync(JobRun run, CancellationToken ct) => _inner.AddAsync(run, ct);
+
+        public Task UpdateAsync(JobRun run, CancellationToken ct)
+        {
+            if (run.Status is RunStatus.Succeeded or RunStatus.Failed && _throwsRemaining > 0)
+            {
+                _throwsRemaining--;
+                throw new InvalidOperationException("terminal update failed (simulated store fault)");
+            }
+            return _inner.UpdateAsync(run, ct);
+        }
+
+        public Task<JobRun?> GetAsync(Guid id, CancellationToken ct) => _inner.GetAsync(id, ct);
+        public Task<IReadOnlyList<JobRun>> ListRecentAsync(int take, CancellationToken ct)
+            => _inner.ListRecentAsync(take, ct);
     }
 
     [Fact]
@@ -65,6 +94,49 @@ public class JobWorkerTests
         await worker.StartAsync(cts.Token);
         var run = await svc.RunAndWaitAsync("missing", JsonSerializer.SerializeToElement(new { }), cts.Token);
         Assert.Equal(RunStatus.Failed, run.Status);
+        await worker.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Throwing_notifier_subscriber_does_not_break_run_or_worker()
+    {
+        var notifier = new JobStatusNotifier();
+        // The Blazor dashboard subscribes synchronously; a faulting subscriber must not fault
+        // the worker loop nor leave the awaiting caller hung.
+        notifier.Changed += _ => throw new InvalidOperationException("subscriber boom");
+        var (svc, worker) = Build(new InMemoryJobRunStore(), notifier,
+            new FakeCapability("ok"), new FakeCapability("ok2"));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await worker.StartAsync(cts.Token);
+
+        var run = await svc.RunAndWaitAsync("ok", JsonSerializer.SerializeToElement(new { }), cts.Token);
+        Assert.Equal(RunStatus.Succeeded, run.Status);
+
+        // 워커가 죽지 않고 다음 잡을 계속 처리 (subscriber throw on every transition)
+        var next = await svc.RunAndWaitAsync("ok2", JsonSerializer.SerializeToElement(new { }), cts.Token);
+        Assert.Equal(RunStatus.Succeeded, next.Status);
+
+        await worker.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Throwing_terminal_update_does_not_hang_caller_or_kill_loop()
+    {
+        // Terminal UpdateAsync throws once (transient store fault). The caller must still get a
+        // completed run (no hang), and the worker loop must survive for the next job.
+        var store = new ThrowingTerminalUpdateStore(terminalThrows: 1);
+        var (svc, worker) = Build(store, new JobStatusNotifier(),
+            new FakeCapability("ok"), new FakeCapability("ok2"));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await worker.StartAsync(cts.Token);
+
+        var run = await svc.RunAndWaitAsync("ok", JsonSerializer.SerializeToElement(new { }), cts.Token);
+        Assert.Equal(RunStatus.Succeeded, run.Status);
+
+        // 워커가 죽지 않고 다음 잡을 계속 처리 (store now persists normally)
+        var next = await svc.RunAndWaitAsync("ok2", JsonSerializer.SerializeToElement(new { }), cts.Token);
+        Assert.Equal(RunStatus.Succeeded, next.Status);
+
         await worker.StopAsync(CancellationToken.None);
     }
 }
