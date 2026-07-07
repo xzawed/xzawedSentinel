@@ -6,4 +6,8 @@
     <ProjectReference Include="..\Sentinel.Modules.Mail\Sentinel.Modules.Mail.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+  </ItemGroup>
+
 </Project>
