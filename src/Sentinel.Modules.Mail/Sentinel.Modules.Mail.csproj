@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Sentinel.Abstractions\Sentinel.Abstractions.csproj" />
-    <ProjectReference Include="..\Sentinel.Core\Sentinel.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
