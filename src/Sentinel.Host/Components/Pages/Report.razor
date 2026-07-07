@@ -1,0 +1,47 @@
+@* src/Sentinel.Host/Components/Pages/Report.razor *@
+@page "/report/{Id}"
+@inject Sentinel.Abstractions.IReportStore Store
+@using Sentinel.Host.Components.Shared
+
+<h1>리포트 @Id</h1>
+@if (_notFound)
+{
+    <p data-testid="report-missing">리포트를 찾을 수 없습니다.</p>
+}
+else
+{
+    <p>총 메일 수: <span data-testid="report-total">@_total</span></p>
+    <BarChart Title="TopSenders" Items="_senders" />
+    <BarChart Title="TopDomains" Items="_domains" />
+    <BarChart Title="Categories" Items="_categories" />
+}
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+    private bool _notFound;
+    private int _total;
+    private IReadOnlyList<(string, int)> _senders = Array.Empty<(string, int)>();
+    private IReadOnlyList<(string, int)> _domains = Array.Empty<(string, int)>();
+    private IReadOnlyList<(string, int)> _categories = Array.Empty<(string, int)>();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var rep = await Store.GetAsync(Id, default);
+        if (rep is null) { _notFound = true; return; }
+        using var doc = JsonDocument.Parse(rep.Value.PayloadJson);
+        var root = doc.RootElement;
+        _total = root.GetProperty("total").GetInt32();
+        _senders = Read(root, "topSenders", "Address", "Count");
+        _domains = Read(root, "topDomains", "Domain", "Count");
+        _categories = Read(root, "categories", "Category", "Count");
+    }
+
+    private static IReadOnlyList<(string, int)> Read(JsonElement root, string arr, string labelProp, string valProp)
+    {
+        if (!root.TryGetProperty(arr, out var a) || a.ValueKind != JsonValueKind.Array) return Array.Empty<(string, int)>();
+        var list = new List<(string, int)>();
+        foreach (var e in a.EnumerateArray())
+            list.Add((e.GetProperty(labelProp).GetString() ?? "", e.GetProperty(valProp).GetInt32()));
+        return list;
+    }
+}
