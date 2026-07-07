@@ -15,7 +15,7 @@ for the full design rationale and `docs/superpowers/PROGRESS.md` for the task-by
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (46 tests)
+# Run all unit + integration tests (47 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -56,7 +56,9 @@ dashboard (`Jobs.razor`) updates live without a page refresh.
 **First capability: `mail.analyze`** (`Sentinel.Modules.Mail`). `ImapMailSource` (MailKit) opens
 an IMAP folder read-only and fetches only envelope headers (From/Subject/Date) — no message
 bodies are ever read. `MailAnalyzer` (pure function, no I/O) computes top senders/domains, new
-(first-seen) senders, subject keyword frequency, and rule-based categories
+senders (in slice 1 = distinct sender addresses in the analyzed window; `MailAnalyzeCapability`
+passes `knownSenders: null`, so there is no cross-run first-seen history yet — that lands in
+slice 2), subject keyword frequency, and rule-based categories
 (`KeywordAnalysis.Compute`, rules configurable under `MailModule:Rules` in `appsettings.json`).
 `MailAnalyzeCapability` wires source → analyzer → `IReportStore`, returning the report JSON plus
 a `reportId` artifact.
@@ -82,7 +84,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
   `McpExtensions`), REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and
   the Blazor dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (46 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (47 tests): pure-logic unit tests per
   project plus a `WebApplicationFactory<Program>`-based REST integration test
   (`Integration/RestFlowTests.cs`) with a fake `IMailSource`.
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
@@ -119,6 +121,9 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
 - **NuGet audit suppression**: `Directory.Build.props` scopes a suppression for
   `GHSA-2m69-gcr7-jv3q` (`SQLitePCLRaw.lib.e_sqlite3`, transitive via EF Core Sqlite) — there is
   no patched version anywhere in the current `Microsoft.Data.Sqlite` dependency chain yet.
+- **Unauthenticated surface (localhost only)**: the REST API (`/api/*`) and MCP endpoint (`/mcp`)
+  have no authentication/authorization in slice 1 — they are intended for localhost / single-user
+  use only. Add authN/authZ before exposing the host on any non-localhost interface.
 - **MCP wiring**: the MCP endpoint is `/mcp` (`app.MapMcp("/mcp")`). Each capability becomes a
   dynamic `CapabilityTool : McpServerTool`; SDK 1.4.0 makes `McpServerTool.Metadata` abstract, so
   `CapabilityTool` overrides it with an empty list. Client-side (tests, and any future agent),

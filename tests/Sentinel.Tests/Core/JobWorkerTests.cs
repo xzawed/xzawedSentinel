@@ -52,6 +52,29 @@ public class JobWorkerTests
             => _inner.ListRecentAsync(take, ct);
     }
 
+    /// <summary>Store whose GetAsync throws a bounded number of times (transient load fault).</summary>
+    private sealed class ThrowingGetStore(int getThrows) : IJobRunStore
+    {
+        private readonly InMemoryJobRunStore _inner = new();
+        private int _throwsRemaining = getThrows;
+
+        public Task AddAsync(JobRun run, CancellationToken ct) => _inner.AddAsync(run, ct);
+        public Task UpdateAsync(JobRun run, CancellationToken ct) => _inner.UpdateAsync(run, ct);
+
+        public Task<JobRun?> GetAsync(Guid id, CancellationToken ct)
+        {
+            if (_throwsRemaining > 0)
+            {
+                _throwsRemaining--;
+                throw new InvalidOperationException("GetAsync failed (simulated transient store fault)");
+            }
+            return _inner.GetAsync(id, ct);
+        }
+
+        public Task<IReadOnlyList<JobRun>> ListRecentAsync(int take, CancellationToken ct)
+            => _inner.ListRecentAsync(take, ct);
+    }
+
     [Fact]
     public async Task RunAndWait_executes_capability_and_reaches_succeeded()
     {
@@ -134,6 +157,29 @@ public class JobWorkerTests
         Assert.Equal(RunStatus.Succeeded, run.Status);
 
         // 워커가 죽지 않고 다음 잡을 계속 처리 (store now persists normally)
+        var next = await svc.RunAndWaitAsync("ok2", JsonSerializer.SerializeToElement(new { }), cts.Token);
+        Assert.Equal(RunStatus.Succeeded, next.Status);
+
+        await worker.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Throwing_get_does_not_hang_caller_or_kill_loop()
+    {
+        // GetAsync throws once (transient store fault) on the FIRST item, BEFORE the run is loaded.
+        // The caller must not hang (it faults fast), and the worker loop must survive so a
+        // subsequent good job still reaches Succeeded. A bounded CTS makes a regression fail fast.
+        var store = new ThrowingGetStore(getThrows: 1);
+        var (svc, worker) = Build(store, new JobStatusNotifier(),
+            new FakeCapability("ok"), new FakeCapability("ok2"));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await worker.StartAsync(cts.Token);
+
+        // (a) The failing item's caller completes instead of hanging — a faulted TCS is fine.
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => svc.RunAndWaitAsync("ok", JsonSerializer.SerializeToElement(new { }), cts.Token));
+
+        // (b) The worker survived and still processes a subsequent good job to Succeeded.
         var next = await svc.RunAndWaitAsync("ok2", JsonSerializer.SerializeToElement(new { }), cts.Token);
         Assert.Equal(RunStatus.Succeeded, next.Status);
 

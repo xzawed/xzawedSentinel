@@ -36,7 +36,26 @@ public sealed class JobWorker(
 
     private async Task ProcessItemAsync(JobItem item, CancellationToken stoppingToken)
     {
-        var run = await store.GetAsync(item.RunId, stoppingToken);
+        JobRun? run;
+        try
+        {
+            run = await store.GetAsync(item.RunId, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Clean shutdown: rethrow so the loop exits and the finally-drain releases awaiters.
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Transient store fault while loading the run must not fault the loop (which would
+            // stop the whole host). Log, release any pending awaiter so it fails fast rather than
+            // hanging, and move on to the next queued item.
+            logger.LogError(ex, "Failed to load job run {RunId} ({Cap})", item.RunId, item.CapabilityId);
+            CompleteSignal(item.RunId, null);
+            return;
+        }
+
         if (run is null)
         {
             // Store inconsistency: the queued item has no persisted run. Release the pending

@@ -5,9 +5,10 @@ scripts, each piece of automation ("capability") plugs into a single seam and is
 available from a web dashboard, a REST API, and an MCP server that AI agents can call.
 
 The first capability is **IMAP mailbox analysis**: it fetches message headers (never bodies)
-from a mailbox over a date range and produces a report of top senders, top domains, newly-seen
-senders, subject keyword frequency, and rule-based categories (newsletter / receipt / alert /
-etc.).
+from a mailbox over a date range and produces a report of top senders, top domains, new senders
+(in slice 1 = distinct sender addresses seen in the analyzed window; true first-seen detection
+across runs via persisted sender history is deferred to slice 2), subject keyword frequency, and
+rule-based categories (newsletter / receipt / alert / etc.).
 
 ## Requirements
 
@@ -77,6 +78,10 @@ An MCP server is mounted at `/mcp` (Streamable HTTP). Every capability is expose
 tool named after its id (e.g. `mail.analyze`), with the same input schema as REST. Point any
 MCP-compatible client/agent at `http://localhost:5034/mcp`.
 
+> **Security note:** The REST API (`/api/*`) and the MCP endpoint (`/mcp`) are currently
+> **unauthenticated** and intended for localhost / single-user use only. Add authentication and
+> authorization before binding the host to any non-localhost interface.
+
 ## Adding a new capability
 
 1. Implement `ICapability` in a project that references `Sentinel.Abstractions` (a new module
@@ -94,7 +99,7 @@ MCP-compatible client/agent at `http://localhost:5034/mcp`.
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (46 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (47 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
