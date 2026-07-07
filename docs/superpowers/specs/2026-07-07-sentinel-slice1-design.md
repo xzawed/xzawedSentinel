@@ -167,12 +167,26 @@ public sealed class CapabilityContext { /* ILogger, IReportStore, IConfigProvide
 
 ---
 
-## 8. 테스트 전략 (`Sentinel.Tests`, xUnit)
+## 8. 테스트 전략 — TDD + 테스트 피라미드 (`Sentinel.Tests`, xUnit)
 
-- `MailAnalyzer`: 정해진 `MailMessageMeta` 목록 입력 → 발신자/도메인/키워드/분류 결과 검증.
+**방법론**: 모든 작업은 **TDD(Red → Green → Refactor)** 로 진행한다. 구현 계획(WBS)의 각 Task는
+"실패 테스트 작성 → 실패 확인 → 최소 구현 → 통과 확인 → 커밋"의 단계로 분해한다.
+
+**① 단위 테스트 (unit)**
+- `MailAnalyzer`(순수 함수): 정해진 `MailMessageMeta` 목록 입력 → 발신자/도메인/키워드/분류 결과 검증.
 - 오케스트레이션: 잡 enqueue → 페이크 capability 실행 → `JobRun` 상태 전이(Queued→Running→Succeeded/Failed) 검증.
+- 레지스트리: 등록된 capability가 descriptor 목록/파라미터 스키마로 노출되는지 검증.
 - `IMailSource` 페이크로 실 IMAP 미접속.
-- 레지스트리: 등록된 capability가 descriptor 목록에 노출되는지 검증.
+
+**② 통합 테스트 (integration)**
+- `WebApplicationFactory<Program>`로 Host를 인메모리 기동, 실제 서비스는 유지하되 `IMailSource`만 페이크로 오버라이드.
+- REST: `POST /api/capabilities/mail.analyze/run` → 잡 생성 → 완료까지 폴링 → `GET /api/reports/{id}`가 기대 통계를 반환하는지 검증.
+- 저장: EF Core SQLite(임시 파일 DB)로 마이그레이션·영속 검증.
+
+**③ E2E 테스트 (end-to-end)**
+- **웹 대시보드**: `Microsoft.Playwright`(.NET)로 실 브라우저 기동 → 기능 실행 → 잡 상태가 Succeeded로 전이되고 리포트 차트가 렌더되는지 검증.
+- **MCP**: 동일 SDK의 MCP 클라이언트로 기동된 Host의 MCP 엔드포인트에 접속 → `mail.analyze` 툴 호출 → 결과 페이로드 검증.
+- E2E 목표: 전체 흐름(트리거 → 워커 → 분석 → 영속 → 노출)을 페이크 IMAP 위에서 한 번에 통과.
 
 ---
 
@@ -183,9 +197,15 @@ public sealed class CapabilityContext { /* ILogger, IReportStore, IConfigProvide
 
 ---
 
-## 10. 열린 질문 / 구현 계획에서 확정할 사항
+## 10. 방법론 & 열린 질문
 
-- .NET 10 SDK 설치/타깃 확정 (미설치 시 설치 단계 포함).
-- MCP C# SDK의 현재 API 형태 확인(문서 최신화 후 반영).
+**방법론**: 구현 계획은 **WBS(Work Breakdown Structure)** 기반으로 Phase → Work Package → Task 계층으로
+작성하며, 각 Task는 TDD 단계로 분해한다(§8). 문서는 작업 진행에 따라 최신화한다.
+
+**확정된 사항**
+- .NET 10 SDK **설치 확인됨(10.0.102)**, ASP.NET Core 10 · WindowsDesktop 10 런타임 존재(슬라이스 2 대비).
+
+**구현 계획에서 확정할 열린 질문**
+- MCP C# SDK의 현재 API 형태 및 동적 툴 등록 방식(기술 조사 반영).
 - 키워드 분류 규칙의 기본 세트(뉴스레터/알림/영수증/개인 등) 초안.
-- 대시보드 차트 렌더 방식(경량 JS 차트 vs Blazor 컴포넌트) 최종 택일.
+- 대시보드 차트 렌더 방식(자체 포함 Blazor 차트 컴포넌트 vs SVG) 최종 택일.
