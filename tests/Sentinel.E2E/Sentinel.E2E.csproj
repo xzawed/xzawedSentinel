@@ -18,6 +18,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Playwright.Xunit" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <!-- MCP 클라이언트 타입(HttpClientTransport/McpClient). 서버가 transitively 가져오나 직접 참조 필요. -->
+    <PackageReference Include="ModelContextProtocol" />
   </ItemGroup>
 
   <ItemGroup>
