@@ -27,6 +27,7 @@ public sealed class SchedulerWorker(
             try { await Task.Delay(delay, ct); }
             catch (OperationCanceledException) { return; }
             try { await jobs.EnqueueAsync(job.CapabilityId, job.Input, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) { logger.LogError(ex, "Failed to enqueue scheduled {Cap}", job.CapabilityId); }
         }
     }
