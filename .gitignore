@@ -1,0 +1,38 @@
+# .NET build outputs
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+*.user
+*.suo
+.vs/
+
+# Rider / VS Code
+.idea/
+.vscode/
+
+# NuGet
+*.nupkg
+packages/
+project.lock.json
+
+# Test results / coverage
+[Tt]est[Rr]esult*/
+*.coverage
+*.trx
+
+# Secrets & local data (NEVER commit)
+appsettings.*.Local.json
+secrets.json
+*.db
+*.db-shm
+*.db-wal
+sentinel.sqlite*
+
+# OS
+Thumbs.db
+.DS_Store
