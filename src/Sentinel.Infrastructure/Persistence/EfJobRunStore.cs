@@ -25,6 +25,9 @@ public sealed class EfJobRunStore(IDbContextFactory<SentinelDbContext> factory) 
     public async Task<IReadOnlyList<JobRun>> ListRecentAsync(int take, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        return await db.JobRuns.AsNoTracking().OrderByDescending(r => r.CreatedAt).Take(take).ToListAsync(ct);
+        // SQLite EF Core 공급자는 DateTimeOffset 식을 ORDER BY에서 지원하지 않으므로
+        // 메모리에서 정렬한다 (개인용 도구 규모에서는 무시할 수 있는 비용).
+        var all = await db.JobRuns.AsNoTracking().ToListAsync(ct);
+        return all.OrderByDescending(r => r.CreatedAt).Take(take).ToList();
     }
 }
