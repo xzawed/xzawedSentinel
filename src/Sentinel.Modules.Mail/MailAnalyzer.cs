@@ -31,7 +31,7 @@ public static class MailAnalyzer
             .Select(h => h.SenderAddress!).Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
 
-        // 키워드/분류는 T4.4에서 채움 (여기선 빈 리스트)
+        // 제목 키워드 빈도 + 규칙 기반 분류 (순수 함수, 네트워크·IO 없음)
         var (keywords, categories) = KeywordAnalysis.Compute(headers, topN, rules);
 
         return new MailReport(headers.Count, topSenders, topDomains, newSenders, keywords, categories);
