@@ -31,4 +31,8 @@
     <ProjectReference Include="..\..\src\Sentinel.Host\Sentinel.Host.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+  </ItemGroup>
+
 </Project>
