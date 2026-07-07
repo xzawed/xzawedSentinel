@@ -8,5 +8,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Sentinel.Tests/Sentinel.Tests.csproj" />
+    <Project Path="tests/Sentinel.E2E/Sentinel.E2E.csproj" />
   </Folder>
 </Solution>
