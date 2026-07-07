@@ -29,4 +29,18 @@ public class MailHeaderTests
         var h = MailHeader.FromAddress("not-an-email", "s", null);
         Assert.Null(h.SenderDomain);
     }
+
+    [Fact]
+    public void FromAddress_trailing_at_yields_null_domain()
+    {
+        var h = MailHeader.FromAddress("a@", "s", null);
+        Assert.Null(h.SenderDomain);
+    }
+
+    [Fact]
+    public void FromAddress_leading_at_yields_domain()
+    {
+        var h = MailHeader.FromAddress("@example.com", "s", null);
+        Assert.Equal("example.com", h.SenderDomain);
+    }
 }
