@@ -1,0 +1,42 @@
+@* src/Sentinel.Host/Components/Pages/Home.razor *@
+@page "/"
+@rendermode InteractiveServer
+@inject ICapabilityRegistry Registry
+@inject IJobService Jobs
+@inject NavigationManager Nav
+
+<h1>기능 (Capabilities)</h1>
+<ul>
+@foreach (var cap in Registry.List())
+{
+    <li>
+        <strong>@cap.Name</strong> <code>@cap.Id</code> — @cap.Description
+        <button data-cap="@cap.Id" disabled="@_running" @onclick="() => RunAsync(cap.Id)">실행</button>
+    </li>
+}
+</ul>
+
+@if (_lastReportId is not null)
+{
+    <p data-testid="last-report">
+        완료: <a href="@($"/report/{_lastReportId}")">리포트 보기</a> (@_lastStatus)
+    </p>
+}
+
+@code {
+    private bool _running;
+    private string? _lastReportId;
+    private string? _lastStatus;
+
+    private async Task RunAsync(string id)
+    {
+        _running = true;
+        try
+        {
+            var run = await Jobs.RunAndWaitAsync(id, JsonSerializer.SerializeToElement(new { }));
+            _lastStatus = run.Status.ToString();
+            _lastReportId = run.ReportId;
+        }
+        finally { _running = false; }
+    }
+}

@@ -1,0 +1,26 @@
+using Microsoft.EntityFrameworkCore;
+using Sentinel.Core.Jobs;
+namespace Sentinel.Infrastructure.Persistence;
+
+public sealed class SentinelDbContext(DbContextOptions<SentinelDbContext> options) : DbContext(options)
+{
+    public DbSet<JobRun> JobRuns => Set<JobRun>();
+    public DbSet<ReportRecord> Reports => Set<ReportRecord>();
+
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<JobRun>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.CapabilityId).IsRequired();
+            e.Property(x => x.Status).HasConversion<string>(); // enum→text 가독성
+            e.HasIndex(x => x.CreatedAt);
+        });
+        b.Entity<ReportRecord>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.PayloadJson).IsRequired();
+            e.HasIndex(x => x.CreatedAt);
+        });
+    }
+}

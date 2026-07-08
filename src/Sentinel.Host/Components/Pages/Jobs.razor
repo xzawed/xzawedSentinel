@@ -1,0 +1,32 @@
+@* src/Sentinel.Host/Components/Pages/Jobs.razor *@
+@page "/jobs"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject IJobRunStore Store
+@inject IJobStatusNotifier Notifier
+
+<h1>작업 (Jobs)</h1>
+<table data-testid="jobs-table">
+    <thead><tr><th>capability</th><th>status</th><th>report</th></tr></thead>
+    <tbody>
+    @foreach (var r in _runs)
+    {
+        <tr><td>@r.CapabilityId</td><td data-status="@r.Status">@r.Status</td><td>@r.ReportId</td></tr>
+    }
+    </tbody>
+</table>
+
+@code {
+    private IReadOnlyList<JobRun> _runs = Array.Empty<JobRun>();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _runs = await Store.ListRecentAsync(50, default);
+        Notifier.Changed += OnChanged;
+    }
+
+    private async void OnChanged(JobRun _)
+        => await InvokeAsync(async () => { _runs = await Store.ListRecentAsync(50, default); StateHasChanged(); });
+
+    public void Dispose() => Notifier.Changed -= OnChanged;
+}
