@@ -184,6 +184,12 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `.gitignore` excludes `*.db`/`*.db-*` and secret files — never commit real credentials or a
   populated `sentinel.db`. A missing/blank Telegram config makes `TelegramNotifier` a silent
   no-op (logs a warning, doesn't throw) — the app runs fine without it configured.
+- **Telegram HttpClient has logging suppressed on purpose**: the Bot API requires the bot token
+  in the request URL path (`https://api.telegram.org/bot{token}/sendMessage`), and the default
+  `IHttpClientFactory` logging handlers log the full request URI at `Information` level — which
+  is also the app's default log level. `NotificationsServiceCollectionExtensions.AddNotifications`
+  therefore calls `.RemoveAllLoggers()` on the `AddHttpClient<INotifier, TelegramNotifier>()`
+  builder so the bot token is never written to logs. Do not remove it.
 - **Notifications and sender-history recording are best-effort, but the history *read* is not**:
   in `MailAnalyzeCapability.ExecuteAsync`, `ISenderHistoryStore.RecordAsync` (after saving the
   report) and `INotifier.SendAsync` (the digest send) are both wrapped in try/catch — a failure
