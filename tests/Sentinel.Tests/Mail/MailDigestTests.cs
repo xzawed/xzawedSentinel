@@ -1,0 +1,37 @@
+using Sentinel.Modules.Mail;
+using Xunit;
+
+namespace Sentinel.Tests.Mail;
+
+public class MailDigestTests
+{
+    private static MailReport Report() => new(
+        Total: 5,
+        TopSenders: new[] { new SenderCount("a@x.com", 3), new SenderCount("b@y.com", 2) },
+        TopDomains: new[] { new DomainCount("x.com", 3), new DomainCount("y.com", 2) },
+        NewSenders: new[] { "new@z.com" },
+        TopKeywords: Array.Empty<KeywordCount>(),
+        Categories: new[] { new CategoryCount("뉴스레터", 2), new CategoryCount("기타", 3) });
+
+    [Fact]
+    public void Format_includes_total_new_senders_and_top()
+    {
+        var since = new DateTimeOffset(2026, 7, 7, 0, 0, 0, TimeSpan.Zero);
+        var until = new DateTimeOffset(2026, 7, 8, 0, 0, 0, TimeSpan.Zero);
+        var text = MailDigest.Format(Report(), since, until);
+
+        Assert.Contains("5", text);              // 총량
+        Assert.Contains("new@z.com", text);      // 신규 발신자 강조
+        Assert.Contains("a@x.com", text);        // 상위 발신자
+        Assert.Contains("x.com", text);          // 상위 도메인
+        Assert.Contains("뉴스레터", text);        // 분류
+    }
+
+    [Fact]
+    public void Format_omits_new_sender_line_when_none()
+    {
+        var r = Report() with { NewSenders = Array.Empty<string>() };
+        var text = MailDigest.Format(r, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        Assert.DoesNotContain("신규 발신자", text);
+    }
+}
