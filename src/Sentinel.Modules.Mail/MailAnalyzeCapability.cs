@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Sentinel.Abstractions;
 namespace Sentinel.Modules.Mail;
@@ -14,7 +15,8 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
         InputSchema: SchemaBuilder.Object(
             ("since", "string", false, "시작일 ISO-8601 (미지정 시 기본 조회기간)"),
             ("until", "string", false, "종료일 ISO-8601 (미지정 시 현재)"),
-            ("topN", "integer", false, "상위 N 개수")));
+            ("topN", "integer", false, "상위 N 개수"),
+            ("notify", "boolean", false, "true면 다이제스트를 알림 채널로 전송(스케줄용)")));
 
     public async Task<CapabilityResult> ExecuteAsync(CapabilityContext ctx, JsonElement input, CancellationToken ct)
     {
@@ -26,7 +28,11 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
         var headers = await mailSource.FetchHeadersAsync(since, until, ct);
         var rules = _o.Rules.Count == 0 ? null
             : _o.Rules.Select(r => new KeywordRule(r.Category, r.Keywords)).ToList();
-        var report = MailAnalyzer.Analyze(headers, topN, knownSenders: null, rules: rules);
+
+        var historyStore = ctx.Services.GetService(typeof(ISenderHistoryStore)) as ISenderHistoryStore;
+        IReadOnlyCollection<string>? known = historyStore is null ? null : await historyStore.GetKnownAsync(ct);
+
+        var report = MailAnalyzer.Analyze(headers, topN, knownSenders: known, rules: rules);
 
         var payload = JsonSerializer.SerializeToElement(new
         {
@@ -44,6 +50,34 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
         var reportId = $"mail-{now:yyyyMMddTHHmmssfff}-{Guid.NewGuid():N}";
         await store.SaveAsync(reportId, Descriptor.Id, payload.GetRawText(), now, ct);
 
+        // 이력 기록 (best-effort)
+        if (historyStore is not null)
+        {
+            try
+            {
+                var senders = headers.Where(h => h.SenderAddress is not null).Select(h => h.SenderAddress!);
+                await historyStore.RecordAsync(senders, now, ct);
+            }
+            catch (Exception ex) { ctx.Logger.LogWarning(ex, "Failed to record sender history"); }
+        }
+
+        // 알림 (best-effort) — 수동 실행은 notify 미지정 → 전송 안 함
+        var notify = TryBool(input, "notify") ?? false;
+        if (notify)
+        {
+            var shouldSend = _o.NotificationTrigger == NotificationTrigger.Always
+                || (_o.NotificationTrigger == NotificationTrigger.OnNewSenders && report.NewSenders.Count > 0);
+            if (shouldSend && ctx.Services.GetService(typeof(INotifier)) is INotifier notifier)
+            {
+                try
+                {
+                    var text = MailDigest.Format(report, since, until);
+                    await notifier.SendAsync(new NotificationMessage(text), ct);
+                }
+                catch (Exception ex) { ctx.Logger.LogWarning(ex, "Failed to send notification"); }
+            }
+        }
+
         return CapabilityResult.Ok(payload, reportId);
     }
 
@@ -56,4 +90,10 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
         => input.ValueKind == JsonValueKind.Object
            && input.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
            && v.TryGetInt32(out var i) ? i : null;
+
+    private static bool? TryBool(JsonElement input, string name)
+        => input.ValueKind == JsonValueKind.Object
+           && input.TryGetProperty(name, out var v)
+           && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.False)
+           ? v.GetBoolean() : null;
 }

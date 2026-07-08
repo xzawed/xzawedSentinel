@@ -5,6 +5,7 @@ public sealed class MailModuleOptions
     public const string SectionName = "MailModule";
     public int DefaultTopN { get; set; } = 20;
     public int DefaultLookbackDays { get; set; } = 30;
+    public NotificationTrigger NotificationTrigger { get; set; } = NotificationTrigger.Always;
     public List<KeywordRuleConfig> Rules { get; set; } = new();
 }
 
