@@ -79,6 +79,19 @@ namespace Sentinel.Infrastructure.Migrations
 
                     b.ToTable("Reports");
                 });
+
+            modelBuilder.Entity("Sentinel.Infrastructure.Persistence.SeenSender", b =>
+                {
+                    b.Property<string>("Address")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("FirstSeenAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Address");
+
+                    b.ToTable("SeenSenders");
+                });
 #pragma warning restore 612, 618
         }
     }

@@ -6,6 +6,7 @@ public sealed class SentinelDbContext(DbContextOptions<SentinelDbContext> option
 {
     public DbSet<JobRun> JobRuns => Set<JobRun>();
     public DbSet<ReportRecord> Reports => Set<ReportRecord>();
+    public DbSet<SeenSender> SeenSenders => Set<SeenSender>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -21,6 +22,11 @@ public sealed class SentinelDbContext(DbContextOptions<SentinelDbContext> option
             e.HasKey(x => x.Id);
             e.Property(x => x.PayloadJson).IsRequired();
             e.HasIndex(x => x.CreatedAt);
+        });
+        b.Entity<SeenSender>(e =>
+        {
+            e.HasKey(x => x.Address);
+            e.Property(x => x.Address).IsRequired();
         });
     }
 }
