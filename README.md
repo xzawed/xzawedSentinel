@@ -6,14 +6,18 @@ available from a web dashboard, a REST API, and an MCP server that AI agents can
 
 The first capability is **IMAP mailbox analysis**: it fetches message headers (never bodies)
 from a mailbox over a date range and produces a report of top senders, top domains, new senders
-(in slice 1 = distinct sender addresses seen in the analyzed window; true first-seen detection
-across runs via persisted sender history is deferred to slice 2), subject keyword frequency, and
-rule-based categories (newsletter / receipt / alert / etc.).
+(genuinely first-seen — a persisted cross-run sender history, not just distinct addresses in the
+current window), subject keyword frequency, and rule-based categories (newsletter / receipt /
+alert / etc.). It can also run on a cron schedule and push a plain-text digest of the report to
+Telegram — see [Scheduling and notifications](#scheduling-and-notifications) below. Notification
+channels are pluggable via an `INotifier` seam; Telegram is the first implementation (Discord,
+email, etc. can be added later without touching the mail module).
 
 ## Requirements
 
 - .NET 10 SDK
 - (optional, for `mail.analyze`) an IMAP account/app password
+- (optional, for Telegram digest notifications) a Telegram bot token + chat id
 - (optional, for the E2E test suite) a Chromium install via Playwright — see below
 
 ## Setup
@@ -38,8 +42,22 @@ dotnet user-secrets set "Imap:Password" "your-app-password" --project src/Sentin
 (Folder defaults to `INBOX`; override with `Imap:Folder` if needed.) For real (non-dev) use,
 store the password with DPAPI or the Windows Credential Manager instead of user-secrets.
 
-Non-secret mail settings (default top-N, lookback window, keyword→category rules) live in
-`src/Sentinel.Host/appsettings.json` under `MailModule`.
+To get Telegram digest notifications (optional), create a bot and set its credentials the same
+way — **also never in `appsettings.json`**:
+
+```bash
+dotnet user-secrets set "Telegram:BotToken" "123456:ABC-your-bot-token" --project src/Sentinel.Host
+dotnet user-secrets set "Telegram:ChatId" "your-chat-id" --project src/Sentinel.Host
+```
+
+To get a bot token, message [@BotFather](https://t.me/BotFather) on Telegram, send `/newbot`,
+and follow the prompts — it replies with the token. To find your chat id, message your new bot
+once, then open `https://api.telegram.org/bot<token>/getUpdates` in a browser and read
+`message.chat.id` from the JSON response. Without these two secrets set, `TelegramNotifier` is a
+no-op (it logs a warning and skips sending) — everything else still works normally.
+
+Non-secret mail settings (default top-N, lookback window, keyword→category rules, notification
+trigger) live in `src/Sentinel.Host/appsettings.json` under `MailModule`.
 
 ## Running
 
@@ -82,6 +100,37 @@ MCP-compatible client/agent at `http://localhost:5034/mcp`.
 > **unauthenticated** and intended for localhost / single-user use only. Add authentication and
 > authorization before binding the host to any non-localhost interface.
 
+### Scheduling and notifications
+
+`mail.analyze` can run automatically on a cron schedule and push a report digest to Telegram.
+Both are opt-in via `src/Sentinel.Host/appsettings.json`:
+
+```jsonc
+{
+  "MailModule": {
+    "NotificationTrigger": "Always"
+  },
+  "Schedules": [
+    { "CapabilityId": "mail.analyze", "Cron": "0 8 * * *", "Input": "{\"topN\":20,\"notify\":true}" }
+  ]
+}
+```
+
+- **`Schedules`** is a list of `{ CapabilityId, Cron, Input }` entries; `Input` is a **JSON
+  string** of the capability's input parameters (note the escaped quotes). The example above
+  runs `mail.analyze` every day at 08:00 (server-local time) with `notify:true`, so it also sends
+  a digest. The default `Schedules` list is empty — nothing runs automatically until you add an
+  entry. Manual runs from the dashboard, REST, or MCP never pass `notify:true` on their own, so
+  they never trigger a notification regardless of this setting.
+- **`MailModule:NotificationTrigger`** controls *when* a `notify:true` run actually sends a
+  message: `"Always"` (default) sends a digest every time, `"OnNewSenders"` sends one only when
+  the run found at least one genuinely new sender.
+- Notifications and sender-history recording are best-effort: if Telegram is unreachable or
+  misconfigured, or the history write fails, the job run still succeeds — the digest send and
+  history recording just get skipped with a warning logged.
+- Notification channels are pluggable via `INotifier` (Telegram now; Discord, email, etc. can be
+  added later as new `Sentinel.Modules.*` implementations without changing the mail module).
+
 ## Adding a new capability
 
 1. Implement `ICapability` in a project that references `Sentinel.Abstractions` (a new module
@@ -99,7 +148,7 @@ MCP-compatible client/agent at `http://localhost:5034/mcp`.
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (47 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (63 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
@@ -109,13 +158,15 @@ dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client 
 
 | Project | Role |
 |---|---|
-| `src/Sentinel.Abstractions` | Extension-seam contracts (`ICapability`, `IReportStore`, `SchemaBuilder`, DTOs) — no dependencies |
+| `src/Sentinel.Abstractions` | Extension-seam contracts (`ICapability`, `IReportStore`, `INotifier`, `ISenderHistoryStore`, `SchemaBuilder`, DTOs) — no dependencies |
 | `src/Sentinel.Core` | Job domain/orchestration: queue, worker, scheduler, capability registry |
-| `src/Sentinel.Infrastructure` | EF Core + SQLite persistence and migrations |
-| `src/Sentinel.Modules.Mail` | The `mail.analyze` capability (IMAP → analysis → report) |
+| `src/Sentinel.Infrastructure` | EF Core + SQLite persistence and migrations (job runs, reports, sender history) |
+| `src/Sentinel.Modules.Mail` | The `mail.analyze` capability (IMAP → analysis → report → optional digest) |
+| `src/Sentinel.Modules.Notifications` | The Telegram `INotifier` implementation |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard |
 | `tests/Sentinel.Tests` | xUnit unit + integration tests |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E |
 
 See `CLAUDE.md` for architectural details and development gotchas, and
-`docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md` for the original design document.
+`docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md` /
+`docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md` for the original design documents.
