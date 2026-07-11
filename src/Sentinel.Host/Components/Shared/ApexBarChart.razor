@@ -1,0 +1,32 @@
+@* src/Sentinel.Host/Components/Shared/ApexBarChart.razor *@
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+@if (Items.Count > 0)
+{
+    <div data-testid="chart-@Title">
+        <h3>@Title</h3>
+        <div id="@_canvasId"></div>
+    </div>
+}
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<(string Label, int Value)> Items { get; set; } = Array.Empty<(string, int)>();
+    private readonly string _canvasId = "apex-" + Guid.NewGuid().ToString("N");
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Items.Count == 0) return;
+        var labels = Items.Select(i => i.Label).ToArray();
+        var values = Items.Select(i => i.Value).ToArray();
+        // OnAfterRender never runs during prerender, so interop is safe here (circuit is connected).
+        await JS.InvokeVoidAsync("sentinelCharts.renderBar", _canvasId, labels, values, Title);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await JS.InvokeVoidAsync("sentinelCharts.dispose", _canvasId); }
+        catch (JSDisconnectedException) { }        // circuit already torn down
+        catch (InvalidOperationException) { }       // prerender / not connected
+    }
+}
