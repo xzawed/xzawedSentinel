@@ -1,6 +1,7 @@
 @* src/Sentinel.Host/Components/Pages/Report.razor *@
 @page "/report/{Id}"
 @attribute [Authorize]
+@rendermode InteractiveServer
 @inject Sentinel.Abstractions.IReportStore Store
 @using Sentinel.Host.Components.Shared
 
@@ -12,12 +13,12 @@
 else if (_kind == ReportKind.Mail)
 {
     <p>총 메일 수: <span data-testid="report-total">@_total</span></p>
-    <BarChart Title="TopSenders" Items="_senders" />
-    <BarChart Title="TopDomains" Items="_domains" />
-    <BarChart Title="Categories" Items="_categories" />
+    <ApexBarChart Title="TopSenders" Items="_senders" />
+    <ApexBarChart Title="TopDomains" Items="_domains" />
+    <ApexBarChart Title="Categories" Items="_categories" />
     @if (_aiCategories.Count > 0)
     {
-        <BarChart Title="AI 분류" Items="_aiCategories" />
+        <ApexBarChart Title="AI 분류" Items="_aiCategories" />
     }
 }
 else if (_kind == ReportKind.Files)
@@ -59,7 +60,7 @@ else if (_kind == ReportKind.Files)
         <li>최오래: @(_oldest is { } o ? $"{o.Name} ({o.LastModified.UtcDateTime:u})" : "-")</li>
     </ul>
 
-    <BarChart Title="ByExtension" Items="_extChart" />
+    <ApexBarChart Title="ByExtension" Items="_extChart" />
 }
 else
 {
