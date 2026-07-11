@@ -50,7 +50,17 @@ adversarial security verify caught a **Critical XSS** in this slice — ApexChar
 written via `innerHTML` with a passthrough formatter, a sink for the attacker-controlled sender
 labels — fixed by disabling the tooltip entirely (`tooltip.enabled=false`); axis labels remain
 safe SVG text and values still show via on-bar data labels. `BarChart.razor` (the original
-dependency-free SSR chart) is retained. See
+dependency-free SSR chart) is retained. Slice 15 (complete) is the **architectural culmination of
+the extension seam**: **dynamic plugin loading** — external DLLs dropped in a `plugins/` folder are
+loaded via `AssemblyLoadContext`, their `ICapability` implementations discovered by reflection and
+auto-exposed through the existing REST/MCP/dashboard seam **without recompiling the host**. The
+`PluginLoadContext` delegates the shared contract (`Sentinel.Abstractions`) to the default ALC so a
+plugin's `ICapability` shares type identity with the host's copy. Opt-in (no `plugins/` → no-op) and
+fail-soft (a bad DLL, reflection failure, non-parameterless capability, or duplicate id is
+logged + skipped, never crashes the host); `CapabilityRegistry` duplicate-id handling changed from
+throw → skip+warn (first-wins). **Trust model: plugins run at FULL TRUST, no sandbox — only install
+plugins you trust; a plugin can do anything the host can** (the standard VS Code-extension model).
+See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
@@ -64,7 +74,8 @@ dependency-free SSR chart) is retained. See
 `docs/superpowers/specs/2026-07-12-sentinel-slice11-files-report-design.md`, and
 `docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice13-llm-classification-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice14-apexcharts-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice14-apexcharts-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -73,7 +84,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (184 tests)
+# Run all unit + integration tests (194 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -240,7 +251,13 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   — and `wwwroot/js/apexcharts.min.js` (vendored v3.54.1) + `wwwroot/js/sentinel-charts.js` (the
   interop wrapper; both loaded from `App.razor` after `blazor.web.js`). `BarChart.razor` +
   `ChartScale` (the original dependency-free SSR chart) are retained alongside `ApexBarChart`.
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (184 tests): pure-logic unit tests per
+  Slice 15 adds `Composition/PluginOptions` (`Plugins:Directory`, default `plugins`),
+  `Composition/PluginLoadContext` (the shared-contract `AssemblyLoadContext`),
+  `Composition/PluginLoader` (`LoadFromDirectory` + `DiscoverCapabilities`, both fail-soft), and
+  `Composition/PluginServiceCollectionExtensions` (`AddPlugins` + the `PluginCapabilities` wrapper);
+  the plugin capabilities are combined with the built-in `ICapability`s in the `ICapabilityRegistry`
+  factory (built-ins first → first-wins).
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (194 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -259,7 +276,14 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   matrix — a privilege-free Windows junction (`mklink /J`) planted under Root and pointed outside it
   regression-tests the reparse-point defense), and `Files/FilesReportFlowTests.cs`
   (`WebApplicationFactory` integration: `POST /api/capabilities/files.report/run` → 200 +
-  `GET /report/{id}` renders the files view, mail report view unaffected) — 24 tests total.
+  `GET /report/{id}` renders the files view, mail report view unaffected) — 24 tests total. Slice 15
+  adds `Host/PluginLoaderDiscoverTests.cs` (in-memory reflection discovery: sample kept,
+  abstract/interface + throwing-ctor skipped fail-soft, empty→empty),
+  `Host/PluginLoaderDirectoryTests.cs` (missing/empty dir→empty, garbage non-PE `.dll` skipped),
+  `Host/PluginLoaderRoslynTests.cs` (`PluginCompiler` Roslyn-compiles a real external DLL →
+  shared-contract type-identity proof), the replaced `Core/CapabilityRegistryTests`
+  `Duplicate_ids_skip_first_wins`, and `Integration/PluginFlowTests.cs` (`PluginFlowFactory` injects
+  `Plugins:Directory` → `plugin.hello` exposed via `GET /api/capabilities`).
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 
@@ -497,3 +521,31 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   dashboard code needs to change — it appears in all three automatically via
   `ICapabilityRegistry`. `AddFilesModule` (`src/Sentinel.Modules.Files`) is a second worked example
   of this pattern in a completely different domain (filesystem vs. IMAP) — see slice 11.
+- **Dynamic plugins run at FULL TRUST — no sandbox (slice 15)**: DLLs in `plugins/` are loaded and
+  their `ICapability`s run in-process with the same privileges as the host (the standard VS Code /
+  MSBuild-task model; .NET has no practical in-process sandbox). This is BY DESIGN. Only install
+  plugins you trust — a plugin can do anything the host can. A plugin capability needs a **public
+  parameterless constructor** (the loader uses `Activator.CreateInstance`) and resolves its services
+  from `CapabilityContext.Services` at execution (like `MailAnalyzeCapability` resolves
+  `IReportStore`), since it isn't in the host's DI graph. Everything is opt-in + fail-soft: no
+  `plugins/` dir → no-op; a bad/non-PE DLL, reflection failure, non-parameterless type, or duplicate
+  id is logged + skipped, never crashing the host.
+- **Plugin ALC must delegate the shared contract to the default ALC (slice 15)**:
+  `PluginLoadContext.Load` **returns null for `Sentinel.Abstractions`** so the runtime supplies the
+  *host's* already-loaded copy — that is what makes a plugin's `ICapability` the **same `Type`** as
+  the host's, so DI/registry recognize it. If the ALC loaded a plugin-bundled `Sentinel.Abstractions.dll`
+  instead, its `ICapability` would be a *different* type and silently never register. The
+  `PluginLoaderRoslynTests` shared-contract test (compiles a real DLL via Roslyn, loads it through
+  the ALC, asserts the instance `IsAssignableFrom<ICapability>`) is the regression guard. The ALC is
+  non-collectible (slice-startup scan only, no hot-reload) — a side effect is that the loaded DLL
+  file stays **locked**, so temp-dir cleanup in tests must be best-effort (swallow the delete error).
+- **Plugin loading is deferred to registry-resolution time, not registration time (slice 15)**:
+  `AddPlugins` does **not** read `Plugins:Directory` or load DLLs eagerly during
+  `AddSentinelPlatform` — it registers a `PluginCapabilities` factory that reads config and loads at
+  *resolution* time (when the `ICapabilityRegistry` singleton is built, after the host is built).
+  This is the same reason the `Schedules` binding is deferred: config injected by a test's
+  `WebApplicationFactory.ConfigureAppConfiguration` (e.g. an in-memory `Plugins:Directory`) is **not
+  yet applied** when `Program.cs` calls `AddSentinelPlatform(builder.Configuration)` synchronously —
+  an eager read there sees only the default `plugins` dir and the `PluginFlowTests` integration test
+  fails. The `ICapabilityRegistry` DI factory concatenates built-in `ICapability`s **first**, then
+  `PluginCapabilities.Items`, preserving first-wins so a plugin can't hijack a built-in id.
