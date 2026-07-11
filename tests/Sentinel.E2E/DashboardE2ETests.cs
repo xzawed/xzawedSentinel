@@ -64,6 +64,8 @@ public class DashboardE2ETests : PageTest
         await link.ClickAsync();
         await Expect(Page.Locator("[data-testid='report-total']")).ToHaveTextAsync("2");
         await Expect(Page.Locator("[data-testid='chart-TopSenders'] svg")).ToBeVisibleAsync();
+        // ApexCharts 특정성: interop + 벤더 JS가 실제로 렌더했음을 증명(.apexcharts-canvas).
+        await Expect(Page.Locator("[data-testid='chart-TopSenders'] .apexcharts-canvas")).ToBeVisibleAsync();
 
         // 작업 페이지에서 Succeeded 확인
         await Page.GotoAsync(_factory.BaseUrl + "/jobs");
