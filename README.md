@@ -56,6 +56,17 @@ once, then open `https://api.telegram.org/bot<token>/getUpdates` in a browser an
 `message.chat.id` from the JSON response. Without these two secrets set, `TelegramNotifier` is a
 no-op (it logs a warning and skips sending) — everything else still works normally.
 
+To also (or instead) get the digest on **Discord**, create a channel webhook (Discord → Server
+Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL) and set it — **never in
+`appsettings.json`**:
+
+```bash
+dotnet user-secrets set "Discord:WebhookUrl" "https://discord.com/api/webhooks/…" --project src/Sentinel.Host
+```
+
+Notifications **fan out to every configured channel**: set Telegram, Discord, or both — each channel
+is a no-op when its own secret is missing, and one channel failing never blocks the others or the job.
+
 To require an API key on the REST API and MCP endpoint (optional, recommended before exposing the
 host beyond localhost), set a key — **also never in `appsettings.json`**:
 
@@ -163,8 +174,9 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 - Notifications and sender-history recording are best-effort: if Telegram is unreachable or
   misconfigured, or the history write fails, the job run still succeeds — the digest send and
   history recording just get skipped with a warning logged.
-- Notification channels are pluggable via `INotifier` (Telegram now; Discord, email, etc. can be
-  added later as new `Sentinel.Modules.*` implementations without changing the mail module).
+- Notification channels are pluggable via `INotifier` (Telegram and Discord now; email, Slack, etc.
+  can be added later as new `INotifier` implementations without changing the mail module — the mail
+  capability fans out to every registered channel).
 
 ## Adding a new capability
 
@@ -183,7 +195,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (123 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (129 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)

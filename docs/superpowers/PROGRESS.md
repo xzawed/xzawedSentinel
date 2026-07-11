@@ -4,22 +4,24 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~6 병합 완료 — PR #1~#6)
-- **현재 작업 브랜치**: `feat/sentinel-slice7` (슬라이스 7 완료, main 병합 대기 — PR #7)
+- **기본 브랜치**: `main` (슬라이스 1~7 병합 완료 — PR #1~#7)
+- **현재 작업 브랜치**: `feat/sentinel-slice8` (슬라이스 8 완료, main 병합 대기 — PR #8)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
   [plans/2026-07-11-sentinel-slice4-auth.md](plans/2026-07-11-sentinel-slice4-auth.md) (3 Task) ·
   [plans/2026-07-11-sentinel-slice5-store-hardening.md](plans/2026-07-11-sentinel-slice5-store-hardening.md) (3 Task) ·
   [plans/2026-07-11-sentinel-slice6-polish.md](plans/2026-07-11-sentinel-slice6-polish.md) (6 Task) ·
-  [plans/2026-07-11-sentinel-slice7-dashboard-auth.md](plans/2026-07-11-sentinel-slice7-dashboard-auth.md) (3 Task)
+  [plans/2026-07-11-sentinel-slice7-dashboard-auth.md](plans/2026-07-11-sentinel-slice7-dashboard-auth.md) (3 Task) ·
+  [plans/2026-07-12-sentinel-slice8-discord-channel.md](plans/2026-07-12-sentinel-slice8-discord-channel.md) (3 Task)
 - **설계서**: [specs/2026-07-07-sentinel-slice1-design.md](specs/2026-07-07-sentinel-slice1-design.md) ·
   [specs/2026-07-08-sentinel-slice2-design.md](specs/2026-07-08-sentinel-slice2-design.md) ·
   [specs/2026-07-08-sentinel-slice3-design.md](specs/2026-07-08-sentinel-slice3-design.md) ·
   [specs/2026-07-11-sentinel-slice4-auth-design.md](specs/2026-07-11-sentinel-slice4-auth-design.md) ·
   [specs/2026-07-11-sentinel-slice5-store-hardening-design.md](specs/2026-07-11-sentinel-slice5-store-hardening-design.md) ·
   [specs/2026-07-11-sentinel-slice6-polish-design.md](specs/2026-07-11-sentinel-slice6-polish-design.md) ·
-  [specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md](specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md)
+  [specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md](specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md) ·
+  [specs/2026-07-12-sentinel-slice8-discord-channel-design.md](specs/2026-07-12-sentinel-slice8-discord-channel-design.md)
 - **실행 방식**: `superpowers:subagent-driven-development` (Task마다 구현 서브에이전트 → 리뷰어 → 픽스)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
@@ -215,7 +217,7 @@ E2E 2/2, 워킹 트리 클린.
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
-## ✅ 슬라이스 7 완료 (`feat/sentinel-slice7`, main 병합 대기 — PR #7)
+## ✅ 슬라이스 7 완료 (main 병합됨 — PR #7, 병합 커밋 `b2962ac`)
 
 **목표**: 대시보드 인증(P1-1b) — 슬라이스 4의 인증 스토리를 인간/브라우저 표면까지 완성. Blazor 대시보드에
 **옵트인 쿠키 로그인**. `Auth:DashboardPassword` 설정 시 `/login` 필요, 미설정 시 개방(기존/E2E 무영향).
@@ -244,26 +246,54 @@ WBS 3개 Task 전부 구현+리뷰 통과(T1·T2 opus 보안 리뷰). 최종 상
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
+## ✅ 슬라이스 8 완료 (`feat/sentinel-slice8`, main 병합 대기 — PR #8)
+
+**목표**: 알림 채널 추가(P2-2) — 기존 `INotifier` 심 재사용해 **Discord 웹훅 채널** 추가 + 다이제스트를 설정된
+**모든 채널로 팬아웃**. 설계/계획 커밋: `0ebf2a3`(설계서), `4e5cab6`(WBS+TDD 계획서, 3 Task).
+
+> ⚠️ 이 슬라이스부터는 사용자 **8시간 위임 창**(2026-07-12, 취침) 하에 자율 진행 — 승인 필요 결정은 권장방안으로,
+> main 병합 포함 작업 승인 위임. 품질 게이트(서브에이전트/보안/최종 리뷰)는 유지.
+
+WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 129/129 통과, E2E 2/2,
+워킹 트리 클린.
+
+| Task | 커밋 | 내용 |
+|---|---|---|
+| T1 | `970d374` (+`5e80d9a`) | `DiscordNotifier`(웹훅, 코드블록+`allowed_mentions:{parse:[]}`, 2000 truncate) + 단위 테스트 (+서로게이트-세이프 truncate) |
+| T2 | `2692dbd` | Discord DI 등록(`RemoveAllLoggers` — 웹훅 토큰이 URL 경로에) + `MailAnalyzeCapability` `GetServices` 팬아웃(채널별 best-effort) |
+| T3 | (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **팬아웃**: `MailAnalyzeCapability`가 `GetService`(단일) → `GetServices`(전부)로 모든 `INotifier`에 전송,
+  채널별 try/catch(한 채널 실패가 잡·다른 채널 무영향). 각 notifier는 미설정 시 no-op. DI 등록+팬아웃을
+  같은 커밋에 묶어 전환 중 Telegram 유실 방지.
+- **보안**: Discord 웹훅 URL은 경로에 토큰을 담아 `RemoveAllLoggers()` 필수(Telegram bot token gotcha와 동일).
+  신뢰 불가 메일 제목 → 코드블록 + `allowed_mentions:{parse:[]}`로 마크다운/핑 무력화(fence-breakout은 핑이
+  이미 억제돼 코스메틱으로 수용).
+- **인코더**: `content`에 백틱을 원문 전달하려 `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`(HTML sink 아님 → 안전, 리뷰 확인).
+
+세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 7의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice7` →
-`main` 병합(최종 리뷰/PR #7)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
+슬라이스 8의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice8` →
+`main` 병합(최종 리뷰/PR #8)뿐이다.
 
-**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). 남은 것은 **P2 새 기능 슬라이스**(데스크톱 클라이언트,
-Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩, ApexCharts 대시보드) — 각 P2는
-별도 브레인스토밍이 필요하다.
+**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). 남은 P2: 이메일(SMTP) 등 추가 알림 채널(동일 심),
+새 capability 모듈, LLM 분류, 데스크톱 클라이언트, 동적 플러그인 로딩, ApexCharts 대시보드. 위임 창 동안
+저위험·페이크-테스트 가능 슬라이스(추가 채널·읽기전용 capability) 우선.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice7
+git checkout feat/sentinel-slice8
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 123/123 확인
+dotnet test tests/Sentinel.Tests          # 129/129 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice7` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice8` → `main` 병합 절차부터 진행한다.
