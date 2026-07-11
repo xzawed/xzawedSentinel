@@ -13,18 +13,17 @@ public sealed class SchedulerWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (schedules.Count == 0) return;
-        var tz = TimeZoneInfo.Local;
-        var loops = schedules.Select(s => RunScheduleAsync(s, tz, stoppingToken));
+        var loops = schedules.Select(s => RunScheduleAsync(s, stoppingToken));
         await Task.WhenAll(loops);
     }
 
-    private async Task RunScheduleAsync(ScheduledJob job, TimeZoneInfo tz, CancellationToken ct)
+    private async Task RunScheduleAsync(ScheduledJob job, CancellationToken ct)
     {
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var delay = CronPlan.NextDelay(job.Cron, clock.Now, tz);
+                var delay = CronPlan.NextDelay(job.Cron, clock.Now, job.TimeZone);
                 if (delay == Timeout.InfiniteTimeSpan) return;
                 try { await Task.Delay(delay, ct); }
                 catch (OperationCanceledException) { return; }

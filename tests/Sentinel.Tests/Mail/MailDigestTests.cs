@@ -34,4 +34,22 @@ public class MailDigestTests
         var text = MailDigest.Format(r, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
         Assert.DoesNotContain("신규 발신자", text);
     }
+
+    [Fact]
+    public void Format_caps_new_senders_at_10_and_top_at_5()
+    {
+        var newSenders = Enumerable.Range(0, 12).Select(i => $"new{i}@x.com").ToList();
+        var topSenders = Enumerable.Range(0, 7).Select(i => new SenderCount($"s{i}@x.com", 7 - i)).ToList();
+        var topDomains = Enumerable.Range(0, 7).Select(i => new DomainCount($"d{i}.com", 7 - i)).ToList();
+        var report = new MailReport(50, topSenders, topDomains, newSenders,
+            new List<KeywordCount>(), new List<CategoryCount>());
+
+        var text = MailDigest.Format(report, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow);
+
+        Assert.Contains("new0@x.com", text);
+        Assert.Contains("new9@x.com", text);
+        Assert.DoesNotContain("new10@x.com", text);   // 신규는 10명 캡
+        Assert.Contains("s4@x.com", text);
+        Assert.DoesNotContain("s5@x.com", text);       // 상위 발신자는 5명 캡
+    }
 }

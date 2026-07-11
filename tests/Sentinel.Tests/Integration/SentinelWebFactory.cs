@@ -44,6 +44,6 @@ public sealed class SentinelWebFactory : WebApplicationFactory<Program>
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (File.Exists(_dbFile)) File.Delete(_dbFile);
+        if (disposing && File.Exists(_dbFile)) File.Delete(_dbFile);
     }
 }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
+using Sentinel.Abstractions;
 using Sentinel.Core.Capabilities;
 using Sentinel.Core.Scheduling;
 using Sentinel.Host.Composition;
@@ -60,4 +61,28 @@ public class ScheduleBuilderTests
     [Fact]
     public void Empty_configs_returns_empty()
         => Assert.Empty(Build());
+
+    [Fact]
+    public void Build_resolves_valid_timezone()
+    {
+        var reg = new CapabilityRegistry(new[] { (ICapability)new FakeCapability("cap.a") });
+        var cfgs = new[] { new ScheduleConfig { CapabilityId = "cap.a", Cron = "0 8 * * *", Input = "{}", TimeZone = "UTC" } };
+        var jobs = ScheduleBuilder.Build(cfgs, reg, NullLogger.Instance);
+        Assert.Single(jobs);
+        Assert.Equal(TimeZoneInfo.Utc, jobs[0].TimeZone);
+    }
+
+    [Fact]
+    public void Build_falls_back_to_local_on_missing_or_invalid_timezone()
+    {
+        var reg = new CapabilityRegistry(new[] { (ICapability)new FakeCapability("cap.a") });
+        var cfgs = new[]
+        {
+            new ScheduleConfig { CapabilityId = "cap.a", Cron = "0 8 * * *", Input = "{}", TimeZone = null },
+            new ScheduleConfig { CapabilityId = "cap.a", Cron = "0 9 * * *", Input = "{}", TimeZone = "Not/AZone" },
+        };
+        var jobs = ScheduleBuilder.Build(cfgs, reg, NullLogger.Instance);
+        Assert.Equal(2, jobs.Count);
+        Assert.All(jobs, j => Assert.Equal(TimeZoneInfo.Local, j.TimeZone));
+    }
 }

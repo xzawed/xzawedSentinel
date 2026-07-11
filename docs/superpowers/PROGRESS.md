@@ -4,18 +4,20 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1·2·3·4 병합 완료 — PR #1~#4)
-- **현재 작업 브랜치**: `feat/sentinel-slice5` (슬라이스 5 완료, main 병합 대기 — PR #5)
+- **기본 브랜치**: `main` (슬라이스 1·2·3·4·5 병합 완료 — PR #1~#5)
+- **현재 작업 브랜치**: `feat/sentinel-slice6` (슬라이스 6 완료, main 병합 대기 — PR #6)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
   [plans/2026-07-11-sentinel-slice4-auth.md](plans/2026-07-11-sentinel-slice4-auth.md) (3 Task) ·
-  [plans/2026-07-11-sentinel-slice5-store-hardening.md](plans/2026-07-11-sentinel-slice5-store-hardening.md) (3 Task)
+  [plans/2026-07-11-sentinel-slice5-store-hardening.md](plans/2026-07-11-sentinel-slice5-store-hardening.md) (3 Task) ·
+  [plans/2026-07-11-sentinel-slice6-polish.md](plans/2026-07-11-sentinel-slice6-polish.md) (6 Task)
 - **설계서**: [specs/2026-07-07-sentinel-slice1-design.md](specs/2026-07-07-sentinel-slice1-design.md) ·
   [specs/2026-07-08-sentinel-slice2-design.md](specs/2026-07-08-sentinel-slice2-design.md) ·
   [specs/2026-07-08-sentinel-slice3-design.md](specs/2026-07-08-sentinel-slice3-design.md) ·
   [specs/2026-07-11-sentinel-slice4-auth-design.md](specs/2026-07-11-sentinel-slice4-auth-design.md) ·
-  [specs/2026-07-11-sentinel-slice5-store-hardening-design.md](specs/2026-07-11-sentinel-slice5-store-hardening-design.md)
+  [specs/2026-07-11-sentinel-slice5-store-hardening-design.md](specs/2026-07-11-sentinel-slice5-store-hardening-design.md) ·
+  [specs/2026-07-11-sentinel-slice6-polish-design.md](specs/2026-07-11-sentinel-slice6-polish-design.md)
 - **실행 방식**: `superpowers:subagent-driven-development` (Task마다 구현 서브에이전트 → 리뷰어 → 픽스)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
@@ -162,7 +164,7 @@ WBS 3개 Task 전부 구현+리뷰 통과(T1은 opus 보안 리뷰). 최종 상�
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
-## ✅ 슬라이스 5 완료 (`feat/sentinel-slice5`, main 병합 대기 — PR #5)
+## ✅ 슬라이스 5 완료 (main 병합됨 — PR #5, 병합 커밋 `d69460b`)
 
 **목표**: 저장소 하드닝 — 두 저장소 접근을 테이블 크기가 아니라 작업 규모로 제한. **P1-3** 발신자 이력
 전체-로드 → 서브셋-프로브, **P1-4** JobRun 메모리 정렬 → SQL pushdown. 설계/계획 커밋: `821910a`(설계서),
@@ -188,27 +190,50 @@ E2E 2/2(무영향), 워킹 트리 클린.
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
+## ✅ 슬라이스 6 완료 (`feat/sentinel-slice6`, main 병합 대기 — PR #6)
+
+**목표**: 품질 정리 — 백로그 P3(이연 하드닝)·P4(테스트 커버리지)·P5(코스메틱) 일괄. ApexCharts 리치
+대시보드는 새 기능이라 제외(P2). 설계/계획 커밋: `b9d39e2`(설계서), `be92524`(WBS+TDD 계획서, 6 Task).
+
+WBS 6개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 116/116 통과,
+E2E 2/2, 워킹 트리 클린.
+
+| Task | 커밋 | 내용 |
+|---|---|---|
+| T1 | `6cab2b8` | P3-1: per-schedule 타임존(`ScheduleConfig.TimeZone` + `ScheduledJob.TimeZone`, fail-soft Local) |
+| T2 | `7f4694f` | P3-2 마이그레이터 시작/완료 로깅(+테스트) + P3-4 IMAP `DisconnectAsync(CancellationToken.None)` |
+| T3 | `1fdc43d` | P3-3 `Home.razor` 요청 스코프 CTS + 2분 타임아웃, 미사용 `NavigationManager` 제거 |
+| T4 | `d27a8a1` | P4 테스트 7건(10 신규 + 1 assertion, 프로덕션 결함 0) |
+| T5 | `8455e5e` | P5 코스메틱(오타·doc·dispose 가드·ChartScale·BarChart 툴팁·XML-doc·props 주석) |
+| T6 | (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+주의: P5의 **E2E `TimeoutException`→`PlaywrightException`** 항목은 전제 오류로 반려(won't-do) — Playwright
+`WaitForFunctionAsync`가 이 경로에서 `System.TimeoutException`을 던져, 바꾸면 재시도 catch가 유실돼 E2E가
+깨진다(실측 확인). 현행 catch가 정확. BACKLOG P5에 기록.
+
+세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 5의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice5` →
-`main` 병합(최종 리뷰/PR #5)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
+슬라이스 6의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice6` →
+`main` 병합(최종 리뷰/PR #6)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
 
-향후 잔여작업은 [BACKLOG.md](BACKLOG.md)에 우선순위별로 정리되어 있다. P1 하드닝 대부분 소진(P1-1·1-2·1-3·1-4).
-다음 슬라이스 후보는 **이연 하드닝·테스트·코스메틱(P3·P4·P5) 일괄**. 대시보드 인증(P1-1b)은 실제 외부 노출
-전 필수. 다음 큰 방향은 P2(데스크톱 클라이언트, Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류,
-동적 플러그인 로딩).
+향후 잔여작업은 [BACKLOG.md](BACKLOG.md) 참고. **하드닝·테스트·코스메틱(P1·P3·P4·P5)은 사실상 소진.**
+남은 것은 대시보드 인증(P1-1b, 외부 노출 전 필수)과 **P2 새 기능 슬라이스**(데스크톱 클라이언트,
+Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩, ApexCharts 대시보드) — 각 P2는
+별도 브레인스토밍이 필요하다.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice5
+git checkout feat/sentinel-slice6
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 103/103 확인
+dotnet test tests/Sentinel.Tests          # 116/116 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice5` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice6` → `main` 병합 절차부터 진행한다.

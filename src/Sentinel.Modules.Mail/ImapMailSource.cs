@@ -37,7 +37,7 @@ public sealed class ImapMailSource(IOptions<ImapOptions> options) : IMailSource
         }
         finally
         {
-            if (client.IsConnected) await client.DisconnectAsync(true, ct);
+            if (client.IsConnected) await client.DisconnectAsync(true, CancellationToken.None);
         }
     }
 }

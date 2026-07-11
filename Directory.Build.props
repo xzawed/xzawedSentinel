@@ -8,7 +8,10 @@
 
   <ItemGroup>
     <!-- SQLitePCLRaw.lib.e_sqlite3 (transitive via EFCore Sqlite) has a known high-severity advisory
-         with no patched version available yet. Suppress this specific advisory only. -->
+         (GHSA-2m69-gcr7-jv3q). As of this writing there is no patched SQLitePCLRaw version anywhere
+         in the current Microsoft.Data.Sqlite dependency chain, so upgrading cannot resolve it — the
+         advisory would otherwise fail `dotnet build -warnaserror` for a vulnerability we cannot fix.
+         Suppress this specific advisory only; re-check for a patched release periodically. -->
     <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
   </ItemGroup>
 </Project>

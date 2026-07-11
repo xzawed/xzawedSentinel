@@ -77,5 +77,16 @@ public class EfSenderHistoryStoreTests : IDisposable
         Assert.Contains("ok@x.com", known);
     }
 
+    [Fact]
+    public async Task Record_empty_collection_is_noop()
+    {
+        // P4-7: 빈 컬렉션 기록은 예외 없이 아무 것도 남기지 않는다.
+        var store = new EfSenderHistoryStore(_factory);
+        await store.RecordAsync(Array.Empty<string>(), DateTimeOffset.UtcNow);
+
+        var known = await store.GetKnownSubsetAsync(new[] { "a@x.com" });
+        Assert.Empty(known);
+    }
+
     public void Dispose() { if (File.Exists(_dbFile)) File.Delete(_dbFile); }
 }

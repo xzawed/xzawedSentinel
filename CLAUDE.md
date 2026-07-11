@@ -17,12 +17,16 @@ programmatic surfaces: when `Auth:ApiKey` is set, `/api/*` and `/mcp` require
 `Authorization: Bearer <key>`; when it is unset they stay open (localhost trust, as before).
 Slice 5 (complete) is store hardening: sender-history lookup is now a bounded **subset probe**
 (query cost scales with the run, not the table) and `JobRun` listing uses a sortable
-`CreatedAtTicks` column for a real SQL `ORDER BY … LIMIT` (no more whole-table memory sort). See
+`CreatedAtTicks` column for a real SQL `ORDER BY … LIMIT` (no more whole-table memory sort).
+Slice 6 (complete) is a polish pass: **per-schedule time zone** (`ScheduleConfig.TimeZone`,
+fail-soft to `Local`), migrator start/complete logging, dashboard request-scoped cancellation +
+timeout, expanded test coverage, and cosmetic cleanups. See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
-`docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md`, and
-`docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md`,
+`docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md`, and
+`docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -31,7 +35,7 @@ Slice 5 (complete) is store hardening: sender-history lookup is now a bounded **
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (103 tests)
+# Run all unit + integration tests (116 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -59,7 +63,9 @@ with a run button). One `CapabilityDescriptor.InputSchema` (a JSON Schema 2020-1
 
 **Data flow.** A trigger — dashboard button click, `POST /api/capabilities/{id}/run`, an MCP
 `tools/call`, or a cron schedule (`SchedulerWorker` + `Cronos`; schedules are bound from
-appsettings `Schedules`, a list of `{CapabilityId, Cron, Input}` where `Input` is a JSON string,
+appsettings `Schedules`, a list of `{CapabilityId, Cron, Input, TimeZone}` where `Input` is a JSON
+string and `TimeZone` is an optional IANA/Windows id (slice 6 — resolved per-schedule, fail-soft to
+`TimeZoneInfo.Local` when missing/invalid),
 into `IReadOnlyList<ScheduledJob>` via `ScheduleBuilder.Build` — which validates each entry
 (CapabilityId registered / Cron parseable via `CronPlan.IsValid` / Input JSON) and **fail-soft
 skips** invalid entries with a warning rather than throwing; default is empty, see `ScheduleConfig`,
@@ -142,7 +148,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Composition/AuthOptions` + `Middleware/ApiKeyAuthMiddleware` — the opt-in API-key auth),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (103 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (116 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -244,7 +250,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   plain text sidesteps that entirely (same reasoning as the `Report.razor` SVG `HtmlEncode` gotcha
   above).
 - **`Schedules` config: `Input` is a JSON string, not a nested object**: each entry in appsettings
-  `Schedules` is `{ CapabilityId, Cron, Input }` where `Input` is a **string** containing JSON
+  `Schedules` is `{ CapabilityId, Cron, Input, TimeZone? }` where `Input` is a **string** containing JSON
   (e.g. `"{\"topN\":20,\"notify\":true}"`), parsed via `JsonDocument.Parse` inside
   `ScheduleBuilder.Build` (called from `SentinelPlatformExtensions.AddSentinelPlatform`). This was
   a deliberate choice — binding a `JsonElement` directly from `IConfiguration` is awkward. As of

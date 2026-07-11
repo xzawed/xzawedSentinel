@@ -26,6 +26,8 @@
     private static MarkupString LabelText(int y, string label, int value)
     {
         var text = System.Net.WebUtility.HtmlEncode(label) + " (" + value + ")";
-        return new MarkupString($"<text x=\"0\" y=\"{y}\" font-size=\"12\">{text}</text>");
+        // <title> gives a native SVG hover tooltip with the full label+value, mitigating
+        // overlap/truncation for long labels without touching layout (width/height/x/y unchanged).
+        return new MarkupString($"<text x=\"0\" y=\"{y}\" font-size=\"12\"><title>{text}</title>{text}</text>");
     }
 }

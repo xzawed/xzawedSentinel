@@ -29,9 +29,21 @@ public static class ScheduleBuilder
             catch (JsonException ex)
             { logger.LogWarning(ex, "Skipping schedule for '{Cap}': invalid Input JSON.", c.CapabilityId); skipped++; continue; }
 
-            jobs.Add(new ScheduledJob(c.CapabilityId, c.Cron, input));
+            var tz = ResolveTimeZone(c.TimeZone, c.CapabilityId, logger);
+            jobs.Add(new ScheduledJob(c.CapabilityId, c.Cron, input, tz));
         }
         logger.LogInformation("Loaded {Count} schedule(s); skipped {Skipped} invalid.", jobs.Count, skipped);
         return jobs;
+    }
+
+    private static TimeZoneInfo ResolveTimeZone(string? id, string cap, ILogger logger)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return TimeZoneInfo.Local;
+        try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            logger.LogWarning("Schedule for '{Cap}': unknown time zone '{Tz}', using Local.", cap, id);
+            return TimeZoneInfo.Local;
+        }
     }
 }

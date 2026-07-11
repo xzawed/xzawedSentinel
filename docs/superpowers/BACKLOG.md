@@ -3,7 +3,7 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 5 완료) · 현재 상태: 빌드 0/0, 단위/통합 103/103, E2E 2/2.
+작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 6 완료) · 현재 상태: 빌드 0/0, 단위/통합 116/116, E2E 2/2.
 
 ---
 
@@ -24,34 +24,23 @@
 - **[P2-5] 동적 플러그인 로딩 (`AssemblyLoadContext`)** — 슬라이스 1 설계 B안. `plugins/*.dll` 스캔(계약 불변으로 전환 가능하게 설계됨).
 - **[P2-6] 알림에 리포트 링크(대시보드 URL) 포함** — Telegram 다이제스트 → 상세 리포트로 이동.
 
-## 🟢 P3 — 이연 하드닝 (소규모)
+## 🟢 P3 — 이연 하드닝 — ✅ 슬라이스 6 완료
 
-- **[P3-1]** per-schedule `TimeZoneInfo` (현재 `SchedulerWorker`가 `TimeZoneInfo.Local` 하드코딩). (슬라이스 1)
-- **[P3-2]** `DbMigratorHostedService` 시작/완료 로깅 + `StartAsync` 테스트. (슬라이스 1)
-- **[P3-3]** `RunAndWaitAsync` 타임아웃 경계 + `Home.razor`에서 요청 스코프 `ct` 전달. (슬라이스 1)
-- **[P3-4]** `ImapMailSource` finally의 `DisconnectAsync`를 `CancellationToken.None`로. (슬라이스 1)
+- ~~**[P3-1]** per-schedule `TimeZoneInfo`~~ — ✅ `ScheduleConfig.TimeZone`(IANA/Windows id) + `ScheduledJob.TimeZone`, `ScheduleBuilder`가 fail-soft 해석(무효/미지정 → Local + 경고). (PR #6)
+- ~~**[P3-2]** `DbMigratorHostedService` 로깅 + 테스트~~ — ✅ 시작/완료 `LogInformation` + `StartAsync` 테스트. (PR #6)
+- ~~**[P3-3]** `RunAndWaitAsync` 타임아웃 + `Home.razor` ct~~ — ✅ 컴포넌트 수명 CTS + 2분 링크드 타임아웃, 취소/시간초과 상태 표시. (PR #6)
+- ~~**[P3-4]** `ImapMailSource` DisconnectAsync ct~~ — ✅ finally를 `CancellationToken.None`로. (PR #6)
 
-## 🔵 P4 — 테스트 커버리지 (이연 마이너)
+## 🔵 P4 — 테스트 커버리지 — ✅ 슬라이스 6 완료 (7건 전부, 프로덕션 결함 0)
 
-- **[P4-1]** throwing `RecordAsync` best-effort 경로 테스트(코드는 정확, 미커버). (슬라이스 2 T4.2)
-- **[P4-2]** `MailDigest` Take(10)/Take(5) 절단 캡 테스트. (슬라이스 2 T4.1)
-- **[P4-3]** `CrossRunNotifyTests`에 알림 본문 검증 추가(현재 횟수만). (슬라이스 2 T6.1)
-- **[P4-4]** `TelegramNotifier` Content-Type 헤더 검증. (슬라이스 2 T3.1)
-- **[P4-5]** `MailAnalyzer` 테스트 보강(도메인 topN·ordinal tie-break·대소문자 무시). (슬라이스 1 T4.3)
-- **[P4-6]** `MailAnalyzeCapability` malformed-input 방어 경로 테스트. (슬라이스 1 T4.5)
-- **[P4-7]** `EfSenderHistoryStore`/`SchedulerWorker` zero-count 분기 테스트. (슬라이스 2 T2.1)
+- ~~P4-1~~ throwing `RecordAsync` best-effort · ~~P4-2~~ `MailDigest` Take(10)/(5) 캡 · ~~P4-3~~ 알림 본문 검증 · ~~P4-4~~ `TelegramNotifier` Content-Type · ~~P4-5~~ `MailAnalyzer` 도메인 topN·tie-break·대소문자 · ~~P4-6~~ malformed-input(무결함 확인) · ~~P4-7~~ zero-count 분기 — **전부 완료** (PR #6). (기존 테스트 파일에 10 신규 + 1 assertion 추가, 116/116.)
 
-## ⚪ P5 — 코스메틱 · 폴리시
+## ⚪ P5 — 코스메틱 · 폴리시 — 대부분 슬라이스 6 완료
 
-- `TelegramOptions.cs`의 `ChatId` 접근자 앞 이중 공백 오타.
-- `MailDigest` 문서 주석이 포맷터를 "Telegram"에 이름으로 결합(채널 독립인데).
-- `Sentinel.Core`/registry XML-doc 요약 주석 부재.
-- `BarChart` 긴 라벨-막대 겹침, `ChartScale` banker's rounding.
-- ApexCharts 등 리치 대시보드(현재 자체 SVG).
-- E2E `TimeoutException` catch를 `PlaywrightException`로(업그레이드 견고성).
-- `SentinelWebFactory.Dispose(false)` 파일 삭제 가드, csproj 정렬/개행, `Home.razor` 미사용 `NavigationManager`, `UseStaticFiles` 배치.
-- `Directory.Build.props` NuGetAuditSuppress 주석 문구.
-- `ScheduleBuilder` unknown-capability 스킵 로그가 빈 `CapabilityId`와 오타를 같은 템플릿(`unknown capability '{Cap}'`)으로 남김 — 빈 값은 `''`로 구분은 되나 "누락 vs 오타" 뉘앙스는 미노출(코스메틱). (슬라이스 3 최종 리뷰)
+- ~~`TelegramOptions.ChatId` 이중 공백 오타~~ ✅ / ~~`MailDigest` doc 채널 결합~~ ✅(채널 독립) / ~~`Sentinel.Core`/registry XML-doc~~ ✅ / ~~`BarChart` 라벨 겹침(→ `<title>` 툴팁)·`ChartScale` rounding(→ AwayFromZero)~~ ✅ / ~~`SentinelWebFactory.Dispose` 가드·`Home.razor` 미사용 `NavigationManager`~~ ✅ / ~~`Directory.Build.props` 주석~~ ✅. (PR #6)
+- **[남음] ApexCharts 등 리치 대시보드** — 코스메틱이 아니라 **새 기능** → P2로 이월(현재 자체 SVG 유지).
+- **[won't-do] E2E `TimeoutException`→`PlaywrightException`** — 전제 오류로 반려: Playwright `WaitForFunctionAsync`는 이 경로에서 `System.TimeoutException`을 던지므로 `PlaywrightException`으로 바꾸면 재시도 catch가 유실돼 E2E가 깨진다. 현행 `catch (TimeoutException)`이 정확. (슬라이스 6에서 실측 확인)
+- **[남음]** `ScheduleBuilder` unknown-capability 스킵 로그가 빈 `CapabilityId`와 오타를 같은 템플릿으로 남김(코스메틱). (슬라이스 3 최종 리뷰) · csproj 정렬/개행·`UseStaticFiles` 배치(초경미).
 
 ## ⚙️ 운영 — "실제로 매일 돌리기" (코드 아님, 설정)
 
@@ -61,4 +50,4 @@
 
 ---
 
-**요약**: 막힌·진행 중 작업 0건. P1-2(스케줄 실패 격리)=슬라이스 3, P1-1(REST/MCP 인증)=슬라이스 4, P1-3·P1-4(이력/정렬 하드닝)=슬라이스 5 완료 — P1 하드닝 대부분 소진. 남은 P1은 대시보드 인증(P1-1b, 실제 외부 노출 전 필수)뿐. 다음 슬라이스 후보는 **이연 하드닝·테스트·코스메틱(P3·P4·P5) 일괄**, 이후 큰 방향은 P2(데스크톱/채널/새 기능).
+**요약**: 막힌·진행 중 작업 0건. P1-1·1-2·1-3·1-4(슬라이스 4·3·5)와 P3·P4·P5(슬라이스 6) 완료 — 잔여 하드닝·테스트·코스메틱 소진. **남은 것**: 대시보드 인증(P1-1b, 외부 노출 전 필수)과 **P2 새 기능 슬라이스**(데스크톱 클라이언트, Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩, ApexCharts 리치 대시보드) — 각 P2는 별도 브레인스토밍 필요. 초경미 코스메틱 몇 건은 P5에 잔류.

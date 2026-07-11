@@ -16,7 +16,7 @@ public class SchedulerWorkerTests
         // ExecuteTask가 Faulted면 Generic Host의 기본 StopHost 동작으로 전체 호스트가 종료된다.
         var jobs = new FakeJobService();
         var worker = new SchedulerWorker(
-            new[] { new ScheduledJob("test.cap", "not-a-valid-cron", default) },
+            new[] { new ScheduledJob("test.cap", "not-a-valid-cron", default, TimeZoneInfo.Utc) },
             jobs,
             new FixedClock(new DateTimeOffset(2026, 7, 8, 9, 0, 0, TimeSpan.Zero)),
             NullLogger<SchedulerWorker>.Instance);
@@ -36,5 +36,26 @@ public class SchedulerWorkerTests
         Assert.False(worker.ExecuteTask!.IsFaulted,
             "per-schedule failure must be isolated, not fault the host's ExecuteTask");
         Assert.Equal(0, jobs.EnqueueCount);   // 무효 cron → enqueue 도달 안 함
+    }
+
+    [Fact]
+    public async Task Worker_with_zero_schedules_completes_immediately_without_enqueuing()
+    {
+        // P4-7: 스케줄 0건이면 ExecuteAsync가 즉시 반환(Task.WhenAll(빈 시퀀스))되어야 한다.
+        var jobs = new FakeJobService();
+        var worker = new SchedulerWorker(
+            Array.Empty<ScheduledJob>(),
+            jobs,
+            new FixedClock(new DateTimeOffset(2026, 7, 8, 9, 0, 0, TimeSpan.Zero)),
+            NullLogger<SchedulerWorker>.Instance);
+
+        await worker.StartAsync(CancellationToken.None);
+
+        var settled = await Task.WhenAny(worker.ExecuteTask!, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.Same(worker.ExecuteTask, settled);
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.Equal(0, jobs.EnqueueCount);
     }
 }

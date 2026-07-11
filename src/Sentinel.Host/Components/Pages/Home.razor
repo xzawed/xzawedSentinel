@@ -3,7 +3,7 @@
 @rendermode InteractiveServer
 @inject ICapabilityRegistry Registry
 @inject IJobService Jobs
-@inject NavigationManager Nav
+@implements IDisposable
 
 <h1>기능 (Capabilities)</h1>
 <ul>
@@ -27,16 +27,26 @@
     private bool _running;
     private string? _lastReportId;
     private string? _lastStatus;
+    private readonly CancellationTokenSource _cts = new();
 
     private async Task RunAsync(string id)
     {
         _running = true;
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        runCts.CancelAfter(TimeSpan.FromMinutes(2));   // 타임아웃 경계
         try
         {
-            var run = await Jobs.RunAndWaitAsync(id, JsonSerializer.SerializeToElement(new { }));
+            var run = await Jobs.RunAndWaitAsync(id, JsonSerializer.SerializeToElement(new { }), runCts.Token);
             _lastStatus = run.Status.ToString();
             _lastReportId = run.ReportId;
         }
+        catch (OperationCanceledException)
+        {
+            _lastStatus = "취소 또는 시간 초과";
+            _lastReportId = null;
+        }
         finally { _running = false; }
     }
+
+    public void Dispose() { _cts.Cancel(); _cts.Dispose(); }
 }
