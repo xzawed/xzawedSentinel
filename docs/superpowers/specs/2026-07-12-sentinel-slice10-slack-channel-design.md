@@ -1,7 +1,7 @@
 # Sentinel — 슬라이스 10 설계 문서 (Slack 알림 채널, P2-2 후속)
 
 - **작성일**: 2026-07-12
-- **상태**: 승인됨 (8시간 위임 창 — 권장방안 자율 승인; 권장 순서 진행)
+- **상태**: 구현 완료 (2026-07-12, PR #10 — 빌드 0/0, 단위/통합 139/139, E2E 2/2). Workflow 오케스트레이션(구현→적대적 검증 3렌즈→문서)으로 실행; 보안 검증이 코드펜스-탈출 주입을 잡아 컨트롤문자 이스케이프 픽스(`8f26fe0`) 반영.
 - **브랜치**: `feat/sentinel-slice10-slack`
 - **대상 범위**: 네 번째 `INotifier`인 **Slack 인커밍 웹훅 채널**을 추가. 팬아웃(슬라이스 8)이 이미 모든
   `INotifier`로 전송하므로 **capability 변경 0** — 등록만 하면 Telegram·Discord·Email·Slack.
@@ -24,9 +24,15 @@
   `{ "text": <코드블록>, "unfurl_links": false, "unfurl_media": false }` POST.
 - **보안**: Slack 웹훅 URL은 경로에 토큰을 담음(`https://hooks.slack.com/services/T…/B…/xxx`) →
   `AddHttpClient<INotifier, SlackNotifier>().RemoveAllLoggers()` **필수**(Telegram/Discord와 동일).
-- **신뢰 불가 텍스트**: Slack `text`는 mrkdwn을 렌더 → 다이제스트를 **펜스 코드블록(```)**으로 감싸 마크다운
-  무력화. `unfurl_links:false`/`unfurl_media:false`로 링크 언펄 억제. (Slack 특수 멘션은 `<!channel>` 구문이
-  필요하며 일반 텍스트 `@channel`은 핑되지 않아 Discord보다 위험이 낮음 — 코드블록으로 추가 방어.)
+- **신뢰 불가 텍스트**: Slack `text`는 mrkdwn을 렌더 → 다이제스트를 **펜스 코드블록(```)**으로 감싸고,
+  **추가로 신뢰불가 텍스트의 Slack 컨트롤문자(`&`·`<`·`>`)를 이스케이프**(`&` 먼저)한 뒤 감싼다.
+  `unfurl_links:false`/`unfurl_media:false`로 링크 언펄 억제.
+  > ⚠️ **보안 픽스(`8f26fe0`, 적대적 검증에서 발견)**: 코드블록 단독은 불충분하다 — 공격자 제어 메일 제목에
+  > ```가 들어오면 펜스를 **탈출**해 mrkdwn 컨텍스트로 복귀, `<!channel>` 브로드캐스트 핑·`<url|text>` 피싱
+  > 링크가 렌더된다(`unfurl_links:false`는 프리뷰 카드만 억제, 명시적 링크는 못 막음). Discord는
+  > `allowed_mentions:{parse:[]}`(서버측·내용 무관)로 면역이나 Slack엔 등가물이 없다. 위험 구문은 모두 `<`로
+  > 시작하므로 `&`·`<`·`>` 이스케이프가 내용 무관하게 무력화한다(Slack 공식 규칙). 잔여(백로그): `<>` 없는
+  > 맨 URL 자동링크(더 약한 프리미티브 — 표시 텍스트=실제 목적지라 스푸핑 불가).
 - **인코더**: 기본 `JsonSerializer`(별도 옵션 없음). 백틱은 ```로 이스케이프되지만 Slack이 역이스케이프해
   코드블록으로 렌더 → 기능상 정상. 테스트는 **JSON을 파싱해 디코드된 `text`를 검사**(슬라이스 8 Discord의
   raw-substring 이슈 회피).
@@ -71,8 +77,10 @@ public sealed class SlackNotifier(HttpClient http, IOptions<SlackOptions> option
             logger.LogWarning("Slack is not configured (WebhookUrl missing); skipping notification.");
             return;
         }
-        // 신뢰 불가 텍스트 → 코드블록으로 mrkdwn 무력화. 코드펜스 포함 truncate + 서로게이트-세이프.
-        var fenced = "```\n" + message.Text + "\n```";
+        // 신뢰 불가 텍스트(메일 제목 등, 공격자 제어) → Slack 컨트롤문자(&,<,>)를 먼저 이스케이프(& 먼저).
+        // 코드펜스는 탈출 가능하므로 단독 방어 불충분: 이스케이프하면 위험 구문(모두 '<'로 시작)이 무력화된다.
+        var safe = message.Text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+        var fenced = "```\n" + safe + "\n```";
         var text = fenced.Length > MaxText ? fenced[..MaxText] : fenced;
         if (text.Length > 0 && char.IsHighSurrogate(text[^1])) text = text[..^1];
         var body = JsonSerializer.Serialize(new { text, unfurl_links = false, unfurl_media = false });
@@ -108,6 +116,7 @@ mail.analyze(notify:true, 트리거) → MailDigest.Format → NotificationMessa
   - `WebhookUrl` 미설정 → HTTP 호출 0.
   - 비-성공(400) → `HttpRequestException`.
   - 3900자 초과 → `text` ≤ 3900, 서로게이트 미분리(U+FFFD 없음).
+  - **(보안 픽스)** ```로 펜스 탈출 후 `<!channel>`·`<url|text>` 주입 → 원형 부재 + 이스케이프형(`&lt;!channel&gt;` 등) 존재.
 - 회귀: 기존 팬아웃/알림 테스트 무영향(Slack 미설정 skip).
 
 ## 7. 범위 (YAGNI)
