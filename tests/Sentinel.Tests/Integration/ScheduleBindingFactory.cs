@@ -11,6 +11,9 @@ using Sentinel.Tests.Fakes;
 
 namespace Sentinel.Tests.Integration;
 
+/// <summary>인메모리 Host: 유효 스케줄(mail.analyze) + 무효 cron 스케줄을 인메모리 config로 주입하고,
+/// 실 IMAP → 페이크, 실 DB → 임시 파일 DB로 치환. Development 환경(ValidateOnBuild)으로 부팅해
+/// 잘못된 스케줄이 섞여도 호스트가 크래시 없이 부트되고 유효 스케줄만 로드됨을 검증한다(fail-soft 회귀 방지).</summary>
 public sealed class ScheduleBindingFactory : WebApplicationFactory<Program>
 {
     private readonly string _dbFile = Path.Combine(Path.GetTempPath(), $"sentinel-sched-{Guid.NewGuid():N}.db");
