@@ -63,6 +63,23 @@ public class SlackNotifierTests
     }
 
     [Fact]
+    public async Task Escapes_slack_control_chars_so_fence_breakout_cannot_ping_or_link()
+    {
+        var h = new CapturingHandler();
+        // 공격자 제어 제목: ```로 코드펜스를 탈출한 뒤 브로드캐스트 핑 + 피싱 링크를 주입 시도.
+        await New(h).SendAsync(new NotificationMessage(
+            "digest\n```\n<!channel> <https://evil.example|Login here>"));
+
+        using var doc = JsonDocument.Parse(h.Body!);
+        var text = doc.RootElement.GetProperty("text").GetString()!;
+        // 위험 구문은 모두 '<'로 시작 → 이스케이프되어 원형이 남지 않아야 한다(핑/링크 무력화).
+        Assert.DoesNotContain("<!channel>", text);
+        Assert.DoesNotContain("<https://evil.example|Login here>", text);
+        Assert.Contains("&lt;!channel&gt;", text);          // 리터럴로 렌더(핑 안 됨)
+        Assert.Contains("&lt;https://evil.example|Login here&gt;", text);
+    }
+
+    [Fact]
     public async Task Truncation_caps_at_3900_and_does_not_split_a_surrogate_pair()
     {
         var h = new CapturingHandler();
