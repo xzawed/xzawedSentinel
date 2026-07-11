@@ -4,5 +4,6 @@ namespace Sentinel.Host.Composition;
 public sealed class AuthOptions
 {
     public const string SectionName = "Auth";
-    public string? ApiKey { get; set; }
+    public string? ApiKey { get; set; }             // /api·/mcp Bearer (슬라이스 4)
+    public string? DashboardPassword { get; set; }  // 대시보드 쿠키 로그인 (슬라이스 7), user-secrets 전용
 }

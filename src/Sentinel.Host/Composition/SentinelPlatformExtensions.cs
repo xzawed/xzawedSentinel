@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Sentinel.Abstractions;
@@ -17,6 +19,20 @@ public static class SentinelPlatformExtensions
     {
         // --- 인증 (Auth:ApiKey, 옵트인 — 미설정 시 개방) ---
         services.Configure<AuthOptions>(config.GetSection(AuthOptions.SectionName));
+
+        // --- 대시보드 쿠키 인증 (슬라이스 7, 옵트인 — DashboardPassword 미설정 시 Routes가 개방) ---
+        services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+            .AddCookie(o =>
+            {
+                o.Cookie.Name = "sentinel.auth";
+                o.Cookie.HttpOnly = true;
+                o.Cookie.SameSite = SameSiteMode.Lax;
+                o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                o.LoginPath = "/login";
+                o.LogoutPath = "/logout";
+            });
+        services.AddAuthorization();
+        services.AddCascadingAuthenticationState();
 
         // --- 영속 (팩토리 → 싱글턴 저장소, captive-dependency 회피) ---
         services.AddDbContextFactory<SentinelDbContext>(o => o.UseSqlite($"Data Source={SentinelDbPath.Default()}"));
