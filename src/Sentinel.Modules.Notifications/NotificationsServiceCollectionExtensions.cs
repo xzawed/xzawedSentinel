@@ -11,6 +11,9 @@ public static class NotificationsServiceCollectionExtensions
         services.AddHttpClient<INotifier, TelegramNotifier>().RemoveAllLoggers();
         services.Configure<DiscordOptions>(config.GetSection(DiscordOptions.SectionName));
         services.AddHttpClient<INotifier, DiscordNotifier>().RemoveAllLoggers();
+        services.Configure<EmailOptions>(config.GetSection(EmailOptions.SectionName));
+        services.AddSingleton<IEmailSender, MailKitEmailSender>();
+        services.AddSingleton<INotifier, EmailNotifier>();
         return services;
     }
 }
