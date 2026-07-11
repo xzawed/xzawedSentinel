@@ -55,7 +55,11 @@ public static class SentinelPlatformExtensions
         // --- 코어 ---
         services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton<IJobQueue, ChannelJobQueue>();
-        services.AddSingleton<ICapabilityRegistry, CapabilityRegistry>();
+        // 레지스트리 = built-in ICapability(먼저) + 플러그인 capability(뒤). first-wins라 built-in이
+        // 플러그인과 id 충돌 시 우선한다. 플러그인은 지연 로드(PluginCapabilities)로 config 확정 후 읽힌다.
+        services.AddSingleton<ICapabilityRegistry>(sp => new CapabilityRegistry(
+            sp.GetServices<ICapability>().Concat(sp.GetRequiredService<PluginCapabilities>().Items),
+            sp.GetService<ILogger<CapabilityRegistry>>()));
         services.AddSingleton<IJobStatusNotifier, JobStatusNotifier>();
         services.AddSingleton<JobService>();
         services.AddSingleton<IJobService>(sp => sp.GetRequiredService<JobService>());
