@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -31,7 +32,16 @@ public static class SentinelPlatformExtensions
                 o.LoginPath = "/login";
                 o.LogoutPath = "/logout";
             });
-        services.AddAuthorization();
+        // 기본 정책(정책명 미지정 [Authorize])을 DashboardAuthRequirement로 교체 — Razor Components
+        // 라우팅이 페이지의 [Authorize] C# 속성을 endpoint authorization 메타데이터로 노출하므로
+        // (Routes.razor의 AuthorizeRouteView/RouteView 분기와 무관하게) app.UseAuthorization()이
+        // Blazor 렌더 전에 항상 개입한다 — DashboardPassword 미설정 시에도 진짜 개방이 되려면
+        // 정책 판정 자체가 그 값을 참조해야 한다(DashboardAuthHandler).
+        services.AddSingleton<IAuthorizationHandler, DashboardAuthHandler>();
+        services.AddAuthorization(o =>
+            o.DefaultPolicy = new AuthorizationPolicyBuilder()
+                .AddRequirements(new DashboardAuthRequirement())
+                .Build());
         services.AddCascadingAuthenticationState();
 
         // --- 영속 (팩토리 → 싱글턴 저장소, captive-dependency 회피) ---

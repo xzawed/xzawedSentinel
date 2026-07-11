@@ -1,5 +1,6 @@
 @* src/Sentinel.Host/Components/Pages/Report.razor *@
 @page "/report/{Id}"
+@attribute [Authorize]
 @inject Sentinel.Abstractions.IReportStore Store
 @using Sentinel.Host.Components.Shared
 
