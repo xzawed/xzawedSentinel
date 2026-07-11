@@ -8,6 +8,8 @@ builder.AddSentinelMcp();
 
 var app = builder.Build();
 
+app.UseMiddleware<Sentinel.Host.Middleware.ApiKeyAuthMiddleware>();
+
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapSentinelApi();
 app.MapMcp("/mcp");
