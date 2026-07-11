@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Sentinel.Abstractions;
@@ -74,14 +75,14 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
         {
             var shouldSend = _o.NotificationTrigger == NotificationTrigger.Always
                 || (_o.NotificationTrigger == NotificationTrigger.OnNewSenders && report.NewSenders.Count > 0);
-            if (shouldSend && ctx.Services.GetService(typeof(INotifier)) is INotifier notifier)
+            if (shouldSend)
             {
-                try
+                var msg = new NotificationMessage(MailDigest.Format(report, since, until));
+                foreach (var notifier in ctx.Services.GetServices(typeof(INotifier)).OfType<INotifier>())
                 {
-                    var text = MailDigest.Format(report, since, until);
-                    await notifier.SendAsync(new NotificationMessage(text), ct);
+                    try { await notifier.SendAsync(msg, ct); }
+                    catch (Exception ex) { ctx.Logger.LogWarning(ex, "Failed to send notification via {Notifier}.", notifier.GetType().Name); }
                 }
-                catch (Exception ex) { ctx.Logger.LogWarning(ex, "Failed to send notification"); }
             }
         }
 
