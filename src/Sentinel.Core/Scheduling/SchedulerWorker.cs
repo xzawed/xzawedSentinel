@@ -20,15 +20,23 @@ public sealed class SchedulerWorker(
 
     private async Task RunScheduleAsync(ScheduledJob job, TimeZoneInfo tz, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        try
         {
-            var delay = CronPlan.NextDelay(job.Cron, clock.Now, tz);
-            if (delay == Timeout.InfiniteTimeSpan) return;
-            try { await Task.Delay(delay, ct); }
-            catch (OperationCanceledException) { return; }
-            try { await jobs.EnqueueAsync(job.CapabilityId, job.Input, ct); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch (Exception ex) { logger.LogError(ex, "Failed to enqueue scheduled {Cap}", job.CapabilityId); }
+            while (!ct.IsCancellationRequested)
+            {
+                var delay = CronPlan.NextDelay(job.Cron, clock.Now, tz);
+                if (delay == Timeout.InfiniteTimeSpan) return;
+                try { await Task.Delay(delay, ct); }
+                catch (OperationCanceledException) { return; }
+                try { await jobs.EnqueueAsync(job.CapabilityId, job.Input, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception ex) { logger.LogError(ex, "Failed to enqueue scheduled {Cap}", job.CapabilityId); }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* 종료 */ }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Schedule loop for {Cap} terminated unexpectedly.", job.CapabilityId);
         }
     }
 }
