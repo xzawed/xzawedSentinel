@@ -10,8 +10,8 @@ from a mailbox over a date range and produces a report of top senders, top domai
 current window), subject keyword frequency, and rule-based categories (newsletter / receipt /
 alert / etc.). It can also run on a cron schedule and push a plain-text digest of the report to
 Telegram — see [Scheduling and notifications](#scheduling-and-notifications) below. Notification
-channels are pluggable via an `INotifier` seam; Telegram is the first implementation (Discord,
-email, etc. can be added later without touching the mail module).
+channels are pluggable via an `INotifier` seam; Telegram, Discord, email, and Slack all ship, and
+more can be added without touching the mail module.
 
 ## Requirements
 
@@ -76,7 +76,15 @@ dotnet user-secrets set "Email:From" "you@example.com" --project src/Sentinel.Ho
 dotnet user-secrets set "Email:To" "you@example.com" --project src/Sentinel.Host
 ```
 
-Notifications **fan out to every configured channel**: set Telegram, Discord, email, or any
+To also (or instead) get the digest on **Slack**, create an incoming webhook (Slack → your app →
+Incoming Webhooks → Add New Webhook to Workspace → Copy the URL) and set it — **again never in
+`appsettings.json`**:
+
+```bash
+dotnet user-secrets set "Slack:WebhookUrl" "https://hooks.slack.com/services/T…/B…/…" --project src/Sentinel.Host
+```
+
+Notifications **fan out to every configured channel**: set Telegram, Discord, email, Slack, or any
 combination — each channel is a no-op when its own secret is missing, and one channel failing
 never blocks the others or the job.
 
@@ -187,9 +195,9 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 - Notifications and sender-history recording are best-effort: if Telegram is unreachable or
   misconfigured, or the history write fails, the job run still succeeds — the digest send and
   history recording just get skipped with a warning logged.
-- Notification channels are pluggable via `INotifier` (Telegram, Discord, and email now; Slack, etc.
-  can be added later as new `INotifier` implementations without changing the mail module — the mail
-  capability fans out to every registered channel).
+- Notification channels are pluggable via `INotifier` (Telegram, Discord, email, and Slack ship
+  today; more can be added as new `INotifier` implementations without changing the mail module — the
+  mail capability fans out to every registered channel).
 
 ## Adding a new capability
 
@@ -208,7 +216,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (134 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (139 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
@@ -222,7 +230,7 @@ dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client 
 | `src/Sentinel.Core` | Job domain/orchestration: queue, worker, scheduler, capability registry |
 | `src/Sentinel.Infrastructure` | EF Core + SQLite persistence and migrations (job runs, reports, sender history) |
 | `src/Sentinel.Modules.Mail` | The `mail.analyze` capability (IMAP → analysis → report → optional digest) |
-| `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, and email (SMTP via MailKit) |
+| `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, email (SMTP via MailKit), and Slack |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard |
 | `tests/Sentinel.Tests` | xUnit unit + integration tests |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E |

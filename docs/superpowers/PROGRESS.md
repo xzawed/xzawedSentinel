@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~8 병합 완료 — PR #1~#8)
-- **현재 작업 브랜치**: `feat/sentinel-slice9` (슬라이스 9 완료, main 병합 대기 — PR #9)
+- **기본 브랜치**: `main` (슬라이스 1~9 병합 완료 — PR #1~#9)
+- **현재 작업 브랜치**: `feat/sentinel-slice10-slack` (슬라이스 10 완료, main 병합 대기 — PR #10)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -23,8 +23,9 @@
   [specs/2026-07-11-sentinel-slice6-polish-design.md](specs/2026-07-11-sentinel-slice6-polish-design.md) ·
   [specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md](specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md) ·
   [specs/2026-07-12-sentinel-slice8-discord-channel-design.md](specs/2026-07-12-sentinel-slice8-discord-channel-design.md) ·
-  [specs/2026-07-12-sentinel-slice9-email-channel-design.md](specs/2026-07-12-sentinel-slice9-email-channel-design.md)
-- **실행 방식**: `superpowers:subagent-driven-development` (Task마다 구현 서브에이전트 → 리뷰어 → 픽스)
+  [specs/2026-07-12-sentinel-slice9-email-channel-design.md](specs/2026-07-12-sentinel-slice9-email-channel-design.md) ·
+  [specs/2026-07-12-sentinel-slice10-slack-channel-design.md](specs/2026-07-12-sentinel-slice10-slack-channel-design.md) (스펙이 완전한 코드를 담아 계획 겸용)
+- **실행 방식**: 슬라이스 1~9는 `superpowers:subagent-driven-development`(Task마다 구현 서브에이전트 → 리뷰어 → 픽스). 슬라이스 10은 **Workflow 오케스트레이션**(구현 1 에이전트 TDD → 적대적 검증 3 병렬[스펙·보안·정확성] → 문서, ultracode)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
 
@@ -276,7 +277,7 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
-## ✅ 슬라이스 9 완료 (`feat/sentinel-slice9`, main 병합 대기 — PR #9)
+## ✅ 슬라이스 9 완료 (main 병합됨 — PR #9, 병합 커밋 `f40859e`)
 
 **목표**: 알림 채널 추가(P2-2 후속) — **이메일(SMTP) 채널** 추가. `IEmailSender` 심으로 SMTP 전송을 분리해
 `EmailNotifier`의 로직(미설정 skip, 제목/본문 구성)을 fake sender로 단위 테스트하고, 슬라이스 8이 확립한
@@ -301,31 +302,64 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
   `ImapMailSource`와 동일 정책으로 통합 전용·단위 미테스트, MailKit/MimeKit 타입을 클래스 밖으로 노출하지 않음.
 - **로깅**: `EmailNotifier`는 typed `HttpClient`가 아니라 `AddSingleton<INotifier, EmailNotifier>()`로 등록 —
   SMTP는 URL에 토큰이 없어 Telegram/Discord와 달리 `RemoveAllLoggers()`가 불필요.
-- 이 슬라이스도 슬라이스 8과 같은 사용자 **위임 창** 하에 자율 진행(품질 게이트는 유지: 서브에이전트 구현 →
-  리뷰 → 픽스, 최종 문서 동기화 후 main 병합 대기).
+- 이 슬라이스도 슬라이스 8과 같은 사용자 **위임 창** 하에 자율 진행(품질 게이트는 유지).
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
+## ✅ 슬라이스 10 완료 (`feat/sentinel-slice10-slack`, main 병합 대기 — PR #10)
+
+**목표**: 알림 채널 추가(P2-2 후속) — **Slack 인커밍 웹훅 채널** 추가. `DiscordNotifier`와 거의 동형인
+검증된 패턴으로, 슬라이스 8이 확립한 팬아웃(`GetServices(typeof(INotifier))`)에 자동 합류시켜
+`MailAnalyzeCapability`는 **무변경**. 스펙(`cd65763`)이 완전한 코드를 담아 계획 겸용.
+
+**실행 방식이 이전 슬라이스와 다름 — Workflow 오케스트레이션(ultracode)**: 구현 1 에이전트(TDD RED→GREEN,
+커밋) → **적대적 검증 3 병렬**(스펙 준수 / 보안 / 정확성) → 문서(검증 클린 시에만 게이트). 검증이 보안
+지적을 잡아 문서 단계가 정확히 게이트-오프됐고, 픽스 후 재검증까지 통과시켜 반영했다.
+
+최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 **139/139** 통과(134 + Slack 5), E2E 2/2, 워킹 트리 클린.
+
+| 단계 | 커밋 | 내용 |
+|---|---|---|
+| 구현 | `19472a8` | `SlackOptions` + `SlackNotifier`(인커밍 웹훅, 코드블록 text, `unfurl_links`/`unfurl_media` 억제, 3900 서로게이트-세이프 truncate) + DI 등록(`RemoveAllLoggers` — 웹훅 토큰이 URL 경로에) + 단위 테스트 4건(TDD) |
+| 보안 픽스 | `8f26fe0` | 적대적 보안 검증 지적 반영: 신뢰불가 텍스트의 Slack 컨트롤문자(`&`·`<`·`>`) 이스케이프(`&` 먼저) — 코드펜스 탈출 시 `<!channel>` 브로드캐스트 핑·`<url|text>` 피싱 링크 차단. 회귀 테스트 1건 추가(총 5건) |
+| 문서 | (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **팬아웃 자동 합류**: `SlackNotifier`를 `INotifier`로 등록하는 것만으로 Telegram·Discord·Email·Slack **4채널**
+  완성 — capability 코드 변경 0. 각 notifier는 자기 설정(`Slack:WebhookUrl`)이 없으면 no-op.
+- **보안(적대적 검증이 잡은 실제 결함)**: Slack `text`는 mrkdwn을 렌더하고 **코드펜스는 탈출 가능**(제목에 ```가
+  들어오면 mrkdwn 컨텍스트로 복귀). Discord는 `allowed_mentions:{parse:[]}`(서버측·내용 무관)로 면역이지만
+  Slack엔 등가물이 없어, 이스케이프 없이는 공격자 제어 제목이 채널 브로드캐스트 핑·피싱 링크를 주입할 수 있었다.
+  위험 구문은 모두 `<`로 시작 → `&`·`<`·`>` 이스케이프로 내용 무관하게 무력화(Slack 공식 규칙). 잔여(백로그):
+  `<>` 없는 맨 URL 자동링크(더 약한 프리미티브, 스푸핑 불가).
+- **인코더**: Discord와 달리 기본 `JsonSerializer`(별도 옵션 없음) — 테스트가 raw substring이 아니라 **JSON을
+  파싱**해 디코드된 `text`를 검사하므로 백틱 이스케이프가 문제되지 않는다(슬라이스 8 Discord 이슈 회피).
+- 이 슬라이스도 사용자 **위임 창** 하에 자율 진행(품질 게이트 유지: Workflow 구현 → 적대적 검증 → 보안 픽스
+  → 재검증 → 문서 동기화 후 main 병합).
+
+세부 리뷰 이력은 Workflow 저널(`subagents/workflows/wf_2b10219f-f8b/journal.jsonl`)과
+`.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 9의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice9` →
-`main` 병합(최종 리뷰/PR #9)뿐이다.
+슬라이스 10의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice10-slack` →
+`main` 병합(PR #10)뿐이다.
 
-**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2-2 알림 채널도 Discord(슬라이스 8)·이메일(슬라이스 9)로
-완료.** 남은 P2: 새 capability 모듈, LLM 분류, 데스크톱 클라이언트, 동적 플러그인 로딩, ApexCharts 대시보드,
-Slack 등 후속 알림 채널(동일 `INotifier`/`IEmailSender` 스타일 심).
+**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2-2 알림 채널 완료** — Discord(슬라이스 8)·이메일
+(슬라이스 9)·Slack(슬라이스 10)로 Telegram 포함 4채널 완비. 남은 P2: 새 capability 모듈, 알림 리포트 링크(P2-6),
+LLM 분류, 데스크톱 클라이언트, 동적 플러그인 로딩, ApexCharts 대시보드.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice9
+git checkout feat/sentinel-slice10-slack
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 134/134 확인
+dotnet test tests/Sentinel.Tests          # 139/139 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice9` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice10-slack` → `main` 병합 절차부터 진행한다.

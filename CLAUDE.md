@@ -26,7 +26,10 @@ requires login (redirect to `/login`), when unset it stays open (localhost trust
 adds a **Discord notification channel** (`DiscordNotifier`, a second `INotifier`) and makes
 `mail.analyze` **fan out** the digest to all configured channels (Telegram + Discord). Slice 9
 (complete) adds an **email (SMTP) notification channel** (`EmailNotifier` via an `IEmailSender`
-seam + `MailKitEmailSender`), so the digest now fans out to Telegram, Discord, **and** email. See
+seam + `MailKitEmailSender`), so the digest now fans out to Telegram, Discord, **and** email.
+Slice 10 (complete) adds a **Slack notification channel** (`SlackNotifier`, a fourth `INotifier`
+posting to a Slack incoming webhook), so the digest now fans out to Telegram, Discord, email,
+**and** Slack. See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
@@ -34,8 +37,9 @@ seam + `MailKitEmailSender`), so the digest now fans out to Telegram, Discord, *
 `docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md`,
-`docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md`,
+`docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -44,7 +48,7 @@ seam + `MailKitEmailSender`), so the digest now fans out to Telegram, Discord, *
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (134 tests)
+# Run all unit + integration tests (139 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -103,8 +107,9 @@ records this run's sender addresses via `RecordAsync` afterward (best-effort —
 logged and does not fail the run; the initial probe read is *not* best-effort, see Gotchas). The capability also accepts an input `notify`
 (bool, default false); when `notify:true` and the configured `MailModule:NotificationTrigger`
 (`Always` | `OnNewSenders`, default `Always`) is satisfied, it formats a `MailDigest` (pure,
-plain-text) from the report and sends it (best-effort) to **all registered `INotifier`s** — Telegram
-and (slice 8) Discord — resolved via `ctx.Services.GetServices(typeof(INotifier))` and fanned out with
+plain-text) from the report and sends it (best-effort) to **all registered `INotifier`s** — Telegram,
+(slice 8) Discord, (slice 9) email, and (slice 10) Slack — resolved via
+`ctx.Services.GetServices(typeof(INotifier))` and fanned out with
 per-channel try/catch (one channel failing doesn't stop the others or fail the run). Manual
 dashboard/REST/MCP runs omit `notify` (default false) so they never trigger a notification —
 only scheduled runs configured with `notify:true` do.
@@ -158,10 +163,14 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (subject = digest's first line, body = full plain text, self-skips when `SmtpHost`/`From`/`To` is
   blank) — with `MailKitEmailSender` as the MailKit SMTP adapter (MailKit/MimeKit types never leave
   that class, same isolation rule as `ImapMailSource`) + `EmailOptions`
-  (`SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`). `AddNotifications` DI extension now
-  registers **three** `INotifier`s (each self-skips when its own config is missing); `EmailNotifier`
-  is registered as a plain `AddSingleton<INotifier, EmailNotifier>()` (not a typed `HttpClient`) since
-  SMTP carries no token in a URL, so it needs no `RemoveAllLoggers()` call. As of slice 8,
+  (`SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`), and (slice 10) `SlackNotifier` (typed
+  `HttpClient`, posts to a Slack incoming webhook with the message wrapped in a code block, its
+  untrusted text HTML-entity-escaped `&`/`<`/`>` so a mail subject can't inject Slack broadcast pings
+  or phishing links even on a code-fence breakout, `unfurl_links`/`unfurl_media` suppressed, content
+  truncated to 3900 chars surrogate-safe) + `SlackOptions` (`WebhookUrl`). `AddNotifications` DI
+  extension now registers **four** `INotifier`s (each self-skips when its own config is missing);
+  `EmailNotifier` is registered as a plain `AddSingleton<INotifier, EmailNotifier>()` (not a typed
+  `HttpClient`) since SMTP carries no token in a URL, so it needs no `RemoveAllLoggers()` call. As of slice 8,
   `MailAnalyzeCapability` resolves **all** registered `INotifier`s (`GetServices`) and **fans out**
   the digest to each with per-channel best-effort (one channel's failure is logged and doesn't stop
   the others or fail the run) — slice 9's `EmailNotifier` joins this fan-out with **zero**
@@ -175,7 +184,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (134 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (139 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -269,7 +278,8 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   machine-global, not per-repo, so CI must run the install step.
 - **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`), Telegram credentials
   (`Telegram:BotToken`/`Telegram:ChatId`), the Discord webhook (`Discord:WebhookUrl`), email/SMTP
-  credentials (`Email:SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`), the API key
+  credentials (`Email:SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`), the Slack webhook
+  (`Slack:WebhookUrl`), the API key
   (`Auth:ApiKey`), and the dashboard password (`Auth:DashboardPassword`) must never go in
   `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
   Manager for real use.
@@ -284,6 +294,9 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   builder so the bot token is never written to logs. Do not remove it. **The same applies to
   `DiscordNotifier` (slice 8)**: the Discord webhook URL carries a secret token in its path
   (`https://discord.com/api/webhooks/{id}/{token}`), so its `AddHttpClient<INotifier, DiscordNotifier>()`
+  also calls `.RemoveAllLoggers()` — do not remove it either. **And to `SlackNotifier` (slice 10)**:
+  the Slack incoming-webhook URL carries a secret token in its path
+  (`https://hooks.slack.com/services/T…/B…/xxx`), so its `AddHttpClient<INotifier, SlackNotifier>()`
   also calls `.RemoveAllLoggers()` — do not remove it either.
 - **Notifications and sender-history recording are best-effort, but the history *read* is not**:
   in `MailAnalyzeCapability.ExecuteAsync`, `ISenderHistoryStore.RecordAsync` (after saving the
@@ -297,6 +310,22 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   input; sending them through a markup parser risks broken/garbled messages or parsing errors —
   plain text sidesteps that entirely (same reasoning as the `Report.razor` SVG `HtmlEncode` gotcha
   above).
+- **Each channel neutralizes untrusted mail-subject markup differently — don't "simplify" these
+  away**: mail subjects are attacker-controlled (any sender sets the `Subject`), and each notifier
+  renders in a different markup context, so each has its own defense: **Telegram** sends plain text
+  with no `parse_mode`; **email** sends a `text/plain` body; **Discord** wraps in a code block *and*
+  sets `allowed_mentions:{parse:[]}` (server-side, content-independent — pings nothing regardless of
+  content); **Slack** wraps in a code block *and* HTML-entity-escapes `&`/`<`/`>` in the untrusted
+  text (escaping `&` first) before fencing. The Slack escaping is load-bearing, not cosmetic: a
+  Slack code fence can be *broken out of* (a subject containing ``` closes the block early, returning
+  following text to mrkdwn context), and unlike Discord, Slack has no `allowed_mentions` equivalent —
+  so without escaping, `<!channel>`/`<!here>` would broadcast-ping the channel and
+  `<https://evil|text>` would render a clickable phishing link (`unfurl_links:false` only suppresses
+  preview cards, not explicit links). Every dangerous Slack construct starts with `<`, so escaping
+  `<`/`>`/`&` neutralizes them all content-independently. See
+  `SlackNotifierTests.Escapes_slack_control_chars_so_fence_breakout_cannot_ping_or_link`. (Known
+  residual, backlog: a *bare* URL with no `<>` can still autolink after a fence breakout — a lesser
+  primitive, no anchor-text spoofing since the true destination shows.)
 - **`Schedules` config: `Input` is a JSON string, not a nested object**: each entry in appsettings
   `Schedules` is `{ CapabilityId, Cron, Input, TimeZone? }` where `Input` is a **string** containing JSON
   (e.g. `"{\"topN\":20,\"notify\":true}"`), parsed via `JsonDocument.Parse` inside
