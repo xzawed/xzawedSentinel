@@ -7,6 +7,6 @@ public static class ChartScale
     {
         int max = values.Count == 0 ? 0 : values.Max();
         if (max <= 0) return new int[values.Count];
-        return values.Select(v => (int)Math.Round((double)v / max * maxPixels)).ToArray();
+        return values.Select(v => (int)Math.Round((double)v / max * maxPixels, MidpointRounding.AwayFromZero)).ToArray();
     }
 }

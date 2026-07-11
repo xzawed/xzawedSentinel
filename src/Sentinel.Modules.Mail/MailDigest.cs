@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Sentinel.Modules.Mail;
 
-/// <summary>MailReport → Telegram 평문 다이제스트(순수 함수). parse_mode 미사용.</summary>
+/// <summary>MailReport → 채널 독립 평문 다이제스트(순수 함수). parse_mode 미사용.</summary>
 public static class MailDigest
 {
     public static string Format(MailReport report, DateTimeOffset since, DateTimeOffset until)
