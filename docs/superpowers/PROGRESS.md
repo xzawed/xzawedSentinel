@@ -425,7 +425,7 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 검증(스펙 준수·보안·정확성) → 문서(검증 클린 시에만 게이트). 사용자 **위임 창** 하에 자율 진행(품질
 게이트 유지). 실 Anthropic API 키 설정은 사용자 몫(페이크 테스트 + 문서화로 대체).
 
-최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 **179/179** 통과(167 + LLM 12), E2E 2/2(무영향),
+최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 **184/184** 통과(167 + LLM 17: 신규 12 + 하드닝 5), E2E 2/2(무영향),
 워킹 트리 클린.
 
 | 커밋 | 내용 |
@@ -434,7 +434,8 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 | `7713f0c` | `Sentinel.Modules.Llm` — `LlmOptions` + `AnthropicClassifier`(Anthropic Messages API, typed `HttpClient`, 키 미설정 no-op, 출력 후보셋 검증) + `AddLlmModule` |
 | `390937e` | `MailAnalyzeCapability` best-effort `aiCategories`(`ctx.Services`에서 `ILlmClassifier` 해석, 실패 시 생략·잡 성공) + 호스트 배선(`AddLlmModule`) + `Report.razor` AI 분류 뷰 |
 | `1cada28` | `AnthropicClassifier` + `MailAnalyzeCapability` aiCategories 테스트 |
-| (본 커밋) | `CLAUDE.md`+`README`+`BACKLOG`+`appsettings`+스펙/PROGRESS 문서 동기화 |
+| `b20ee01` | 하드닝(적대적 검증 Minor 반영): 제목 줄바꿈류 전부 정규화(구조 위조 방지)·제목당 200자 상한(토큰 비용)·응답 봉투 방어 파싱(구조 불일치 시 빈 리스트) + 테스트 5건 |
+| (문서 커밋) | `CLAUDE.md`+`README`+`BACKLOG`+`appsettings`+스펙/PROGRESS 문서 동기화 |
 
 핵심/주의:
 - **옵트인 심**: `Sentinel.Modules.Llm`은 `Sentinel.Abstractions`에만 의존(모듈 격리). mail 모듈은 후보
@@ -465,7 +466,7 @@ git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
 git checkout feat/sentinel-slice13-llm-classification
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 179/179 확인
+dotnet test tests/Sentinel.Tests          # 184/184 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
