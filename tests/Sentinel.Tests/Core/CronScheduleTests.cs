@@ -22,4 +22,18 @@ public class CronScheduleTests
         var delay = CronPlan.NextDelay("0 9 * * *", from, TimeZoneInfo.Utc);
         Assert.Equal(TimeSpan.FromHours(23) + TimeSpan.FromMinutes(30), delay);
     }
+
+    [Theory]
+    [InlineData("0 8 * * *", true)]
+    [InlineData("*/5 * * * *", true)]
+    [InlineData("not-a-cron", false)]
+    [InlineData("0 8 * *", false)]   // 필드 부족
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    public void IsValid_distinguishes_valid_and_invalid(string cron, bool expected)
+        => Assert.Equal(expected, CronPlan.IsValid(cron));
+
+    [Fact]
+    public void IsValid_null_is_false()
+        => Assert.False(CronPlan.IsValid(null!));
 }

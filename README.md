@@ -122,6 +122,10 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
   a digest. The default `Schedules` list is empty — nothing runs automatically until you add an
   entry. Manual runs from the dashboard, REST, or MCP never pass `notify:true` on their own, so
   they never trigger a notification regardless of this setting.
+- **Schedule config is fail-soft.** Each entry is validated at startup — the CapabilityId must be
+  registered, the Cron must be a valid expression, and the Input must be parseable JSON. An invalid
+  entry is skipped with a warning in the log while the valid schedules and the rest of the host run
+  normally, so a single typo in your schedule config never prevents the app from starting.
 - **`MailModule:NotificationTrigger`** controls *when* a `notify:true` run actually sends a
   message: `"Always"` (default) sends a digest every time, `"OnNewSenders"` sends one only when
   the run found at least one genuinely new sender.
@@ -148,7 +152,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (63 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (79 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
