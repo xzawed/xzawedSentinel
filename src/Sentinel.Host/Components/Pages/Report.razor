@@ -15,6 +15,10 @@ else if (_kind == ReportKind.Mail)
     <BarChart Title="TopSenders" Items="_senders" />
     <BarChart Title="TopDomains" Items="_domains" />
     <BarChart Title="Categories" Items="_categories" />
+    @if (_aiCategories.Count > 0)
+    {
+        <BarChart Title="AI 분류" Items="_aiCategories" />
+    }
 }
 else if (_kind == ReportKind.Files)
 {
@@ -74,6 +78,7 @@ else
     private IReadOnlyList<(string, int)> _senders = Array.Empty<(string, int)>();
     private IReadOnlyList<(string, int)> _domains = Array.Empty<(string, int)>();
     private IReadOnlyList<(string, int)> _categories = Array.Empty<(string, int)>();
+    private IReadOnlyList<(string, int)> _aiCategories = Array.Empty<(string, int)>();
 
     // --- 파일 ---
     private int _totalFiles;
@@ -102,6 +107,7 @@ else
             _senders = Read(root, "topSenders", "Address", "Count");
             _domains = Read(root, "topDomains", "Domain", "Count");
             _categories = Read(root, "categories", "Category", "Count");
+            _aiCategories = Read(root, "aiCategories", "Category", "Count");
         }
         else if (root.TryGetProperty("totalFiles", out var tf) && tf.ValueKind == JsonValueKind.Number)
         {
