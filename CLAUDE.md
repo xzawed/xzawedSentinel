@@ -41,7 +41,16 @@ LLM mail classification**: when `Llm:ApiKey` is set, `mail.analyze` classifies t
 into candidate categories via the Anthropic Messages API (`AnthropicClassifier`, a new
 `Sentinel.Modules.Llm`) and adds an `aiCategories` breakdown to the report **alongside** the
 rule-based `categories` (not a replacement); it is best-effort (LLM failure omits `aiCategories`,
-the job still succeeds) and unset → no `aiCategories` (behavior unchanged). See
+the job still succeeds) and unset → no `aiCategories` (behavior unchanged). Slice 14 (complete)
+replaces the report-detail page's self-made SVG bar chart with **ApexCharts** (interactive JS
+charts): ApexCharts v3.54.1 (MIT) is vendored locally under `wwwroot/js/` (no runtime CDN) behind
+a thin JS interop wrapper, rendered by a new `ApexBarChart.razor` component; `Report.razor` now
+runs `@rendermode InteractiveServer` so the JS interop can execute (static SSR cannot). An
+adversarial security verify caught a **Critical XSS** in this slice — ApexCharts' tooltip title is
+written via `innerHTML` with a passthrough formatter, a sink for the attacker-controlled sender
+labels — fixed by disabling the tooltip entirely (`tooltip.enabled=false`); axis labels remain
+safe SVG text and values still show via on-bar data labels. `BarChart.razor` (the original
+dependency-free SSR chart) is retained. See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
@@ -53,8 +62,9 @@ the job still succeeds) and unset → no `aiCategories` (behavior unchanged). Se
 `docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice11-files-report-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice13-llm-classification-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md`,
+`docs/superpowers/specs/2026-07-12-sentinel-slice13-llm-classification-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice14-apexcharts-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -225,7 +235,11 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   slice 7's `Composition/DashboardAuthEndpoints` + `DashboardAuthRequirement`/`DashboardAuthHandler`
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
-  dashboard (`Components/`).
+  dashboard (`Components/`), including (slice 14) `Components/Shared/ApexBarChart.razor` — the
+  ApexCharts-backed report chart (JS interop, `Report.razor` runs `@rendermode InteractiveServer`)
+  — and `wwwroot/js/apexcharts.min.js` (vendored v3.54.1) + `wwwroot/js/sentinel-charts.js` (the
+  interop wrapper; both loaded from `App.razor` after `blazor.web.js`). `BarChart.razor` +
+  `ChartScale` (the original dependency-free SSR chart) are retained alongside `ApexBarChart`.
 - `tests/Sentinel.Tests` — xUnit unit + integration tests (184 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
@@ -322,6 +336,27 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   so `BarChart.razor`'s SVG `<text>` label is emitted via a `MarkupString` with the label
   HTML-encoded manually (`WebUtility.HtmlEncode`) — the label comes from untrusted mail subject
   data.
+- **ApexCharts report charts — vendored, `InteractiveServer`-only, and the tooltip is disabled on
+  purpose (slice 14)**: the report-detail page's bar charts render via **ApexCharts v3.54.1 (MIT)**,
+  vendored locally at `wwwroot/js/apexcharts.min.js` with a thin interop wrapper
+  (`wwwroot/js/sentinel-charts.js`) — **no runtime CDN**, so the dashboard works fully offline and
+  carries zero runtime supply-chain risk. Four things to keep straight: (a) `Report.razor` runs
+  `@rendermode InteractiveServer` (added in this slice) because JS interop cannot execute under
+  static SSR — `ApexBarChart.razor`'s `OnAfterRenderAsync` calls `sentinelCharts.renderBar` via
+  `IJSRuntime`. (b) **The ApexCharts tooltip is disabled** (`tooltip: { enabled: false }` in
+  `sentinel-charts.js`) — **do not re-enable it without HTML-escaping the label sink first**. An
+  adversarial security verify empirically confirmed (real Chromium) that ApexCharts writes its
+  tooltip *title* via `innerHTML` with a passthrough formatter: since chart labels are
+  attacker-controlled (mail sender `Address`/`Domain` from the `From` header, or subjects), an
+  `<img src=x onerror=...>` sender label executed on hover at `/report/{id}` — a Critical
+  stored/DOM XSS, fixed in `e13f8c0`. Axis labels are unaffected (ApexCharts renders them as safe
+  SVG text nodes / `textContent`) and values remain visible via on-bar `dataLabels`; a re-verify
+  after the fix confirmed no attacker-controlled label reaches any `innerHTML` sink (no tooltip DOM
+  is ever created). (c) `sentinel-charts.js` is a safe no-op if the vendored script fails to load
+  (`typeof ApexCharts === 'undefined'` guard) — the page still renders, just without the chart.
+  (d) `BarChart.razor` + `ChartScale` (the original dependency-free SSR SVG chart, see the gotcha
+  above) are **retained**, not deleted — they're still exercised by their own unit tests; only
+  `Report.razor` was switched to `ApexBarChart`.
 - **Playwright E2E**: needs a Chromium browser installed once per machine
   (`npx --yes playwright@1.61.0 install chromium`; no `pwsh` required) — the browser cache is
   machine-global, not per-repo, so CI must run the install step.

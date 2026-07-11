@@ -159,8 +159,10 @@ On startup it applies any pending EF Core migrations to a SQLite database at
 ### Dashboard
 
 Open `/` to see every registered capability with a "실행" (Run) button. After a run completes,
-follow the report link to `/report/{id}` for sender/domain/category bar charts. `/jobs` shows
-recent job runs and their status live (updates without a page refresh).
+follow the report link to `/report/{id}` for sender/domain/category bar charts — these are
+rendered with **ApexCharts** (interactive: hover, responsive) vendored locally under
+`src/Sentinel.Host/wwwroot/js/`, so no runtime CDN, no config, and no secret is needed. `/jobs`
+shows recent job runs and their status live (updates without a page refresh).
 
 ### REST API
 

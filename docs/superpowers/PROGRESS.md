@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12·13 병합 대기)
-- **현재 작업 브랜치**: `feat/sentinel-slice13-llm-classification` (슬라이스 13 완료, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~14 병합 대기)
+- **현재 작업 브랜치**: `feat/sentinel-slice14-apexcharts` (슬라이스 14 완료, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -27,8 +27,9 @@
   [specs/2026-07-12-sentinel-slice10-slack-channel-design.md](specs/2026-07-12-sentinel-slice10-slack-channel-design.md) (스펙이 완전한 코드를 담아 계획 겸용) ·
   [specs/2026-07-12-sentinel-slice11-files-report-design.md](specs/2026-07-12-sentinel-slice11-files-report-design.md) ·
   [specs/2026-07-12-sentinel-slice12-report-link-design.md](specs/2026-07-12-sentinel-slice12-report-link-design.md) ·
-  [specs/2026-07-12-sentinel-slice13-llm-classification-design.md](specs/2026-07-12-sentinel-slice13-llm-classification-design.md)
-- **실행 방식**: 슬라이스 1~9는 `superpowers:subagent-driven-development`(Task마다 구현 서브에이전트 → 리뷰어 → 픽스). 슬라이스 10~11은 **Workflow 오케스트레이션**(구현 1 에이전트 TDD → 적대적 검증 병렬[스펙·보안·정확성] → 문서, ultracode)
+  [specs/2026-07-12-sentinel-slice13-llm-classification-design.md](specs/2026-07-12-sentinel-slice13-llm-classification-design.md) ·
+  [specs/2026-07-12-sentinel-slice14-apexcharts-design.md](specs/2026-07-12-sentinel-slice14-apexcharts-design.md)
+- **실행 방식**: 슬라이스 1~9는 `superpowers:subagent-driven-development`(Task마다 구현 서브에이전트 → 리뷰어 → 픽스). 슬라이스 10~14는 **Workflow 오케스트레이션**(구현 1 에이전트 TDD → 적대적 검증 병렬[스펙·보안·정확성] → 문서, ultracode)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
 
@@ -449,22 +450,72 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 - **best-effort**: LLM 실패(HTTP 오류·파싱 실패·길이 불일치)는 경고 로그 + `aiCategories` 생략, 잡은 성공
   (리포트 이미 저장). `MailAnalyzer`(순수)와 규칙 기반 `categories`는 무변경.
 
+## ✅ 슬라이스 14 완료 (`feat/sentinel-slice14-apexcharts`, main 병합 대기 — PR 예정)
+
+**목표**: 리치 대시보드(백로그 P5 잔류 항목, 실제로는 새 기능이라 P2 성격) — 리포트 상세 페이지
+(`/report/{id}`)의 자체 SVG 바 차트(`BarChart.razor`)를 **ApexCharts**(인터랙티브 JS 차트)로 렌더링하는
+`ApexBarChart` 컴포넌트로 교체. ApexCharts v3.54.1(MIT)은 **로컬 벤더**(런타임 CDN 없음, 오프라인 동작).
+`BarChart.razor`/`ChartScale`은 의존성 없는 SSR 컴포넌트로 **보존**(삭제 아님). 설계 커밋: `23bd3e6`(설계서
++ ApexCharts 벤더 JS).
+
+**실행 방식은 슬라이스 10~13과 동일 — Workflow 오케스트레이션 + 적대적 검증**: 구현(TDD) → 적대적
+검증(스펙 준수·보안·정확성) → 문서(검증 클린 시에만 게이트). 이번에도 검증이 실제 **Critical 보안 결함**
+(아래)을 잡았고, 픽스 후 재검증까지 통과시켜 반영했다. 사용자 위임 창 하에 자율 진행(품질 게이트 유지).
+
+최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 **184/184**(이 슬라이스는 E2E로 커버 — 신규 단위 테스트
+없음, `BarChart`/`ChartScale` 기존 테스트는 무변경 유지), E2E **2/2**(Chromium, `.apexcharts-canvas` 가시성
+단언 추가로 강화), 워킹 트리 클린.
+
+| 커밋 | 내용 |
+|---|---|
+| `23bd3e6` | 설계서 + ApexCharts v3.54.1 벤더(MIT, 로컬 오프라인) |
+| `982cf15` | `wwwroot/js/sentinel-charts.js` — ApexCharts interop 래퍼(`renderBar`/`dispose`) |
+| `bd66b21` | `Components/Shared/ApexBarChart.razor` — Blazor interop 컴포넌트(`IJSRuntime`, `OnAfterRenderAsync`/`DisposeAsync` 가드) |
+| `28883d5` | `App.razor` 스크립트 로드(`blazor.web.js` 뒤) + `Report.razor` `@rendermode InteractiveServer` + `<BarChart>` → `<ApexBarChart>` 교체 |
+| `8a9ebf5` | E2E 강화 — `[data-testid='chart-TopSenders'] svg` **및** `.apexcharts-canvas` 가시성 단언(실제 ApexCharts 렌더 엔드투엔드 가드) |
+| `e13f8c0` | **보안 픽스**: 적대적 검증이 실측 확인한 Critical XSS(아래) 반영 — ApexCharts 툴팁 비활성화(`tooltip.enabled=false`) |
+| (문서 커밋) | `CLAUDE.md`+`README`+`BACKLOG`+스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **로컬 벤더 + interop**: `wwwroot/js/apexcharts.min.js`(v3.54.1, MIT) + `wwwroot/js/sentinel-charts.js`
+  (얇은 래퍼)를 `App.razor`가 `blazor.web.js` 뒤에 로드 — 런타임 외부 의존/공급망 리스크 0, 오프라인 동작.
+  새 NuGet 래퍼(Blazor-ApexCharts 등)는 쓰지 않음(.NET 10 호환 리스크 회피).
+- **`InteractiveServer` 필수**: JS interop은 정적 SSR에서 실행되지 않으므로 `Report.razor`에
+  `@rendermode InteractiveServer`를 추가(`Jobs.razor`와 동일 패턴). `ApexBarChart.OnAfterRenderAsync`가
+  회로 연결 후에만 `sentinelCharts.renderBar`를 호출.
+- **보안(적대적 검증이 잡은 실제 Critical 결함)**: 원 설계는 "라벨을 데이터로만 전달하면 ApexCharts가 SVG
+  텍스트로 렌더해 HTML sink가 없다"고 가정했다 — **축 라벨에는 맞았지만 툴팁 경로를 놓쳤다**. 적대적
+  보안 검증이 Chromium에서 실측 확인: ApexCharts는 **툴팁 타이틀을 passthrough formatter로 `innerHTML`에
+  쓴다** — 메일 발신자 `Address`/`Domain`(`From` 헤더, 공격자 제어) 라벨이 `/report/{id}`에서 호버 시
+  `<img src=x onerror=...>`를 실행하는 **Critical 저장형/DOM XSS**였다. **수정**(`e13f8c0`):
+  `tooltip.enabled=false`로 툴팁을 통째로 비활성화해 유일한 `innerHTML` sink를 제거 — 축 라벨은 여전히
+  안전한 SVG 텍스트(`textContent`), 값은 on-bar `dataLabels`로 계속 표시. 재검증이 수정 후 어떤
+  `innerHTML` sink에도 라벨이 도달하지 않음을 확인. **툴팁을 라벨 sink 이스케이프 없이 재활성화하지
+  말 것** — `CLAUDE.md` Gotchas + 스펙 §2.2에 정정 기록.
+- **`BarChart` 보존**: 의존성 없는 SSR SVG 차트(`BarChart.razor` + `ChartScale`)와 그 기존 단위 테스트는
+  삭제하지 않고 그대로 유지 — `Report.razor`만 `ApexBarChart`로 교체.
+- **E2E가 실제 통합 가드**: `ApexBarChart`는 JS interop이라 bUnit 없이 단위 테스트가 부적합해 E2E로만
+  커버(프로젝트 관례). 강화된 `.apexcharts-canvas` 가시성 단언이 interop·벤더 JS 로드·실제 렌더 전 구간을
+  검증(Chromium에서 2/2 그린 확인).
+
+세부 검증 이력(툴팁 XSS 발견 경위 포함)은 Workflow 저널과 `.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 13의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice13-llm-classification` →
-`main` 병합(PR)뿐이다(슬라이스 12 병합도 대기 중).
+슬라이스 14의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice14-apexcharts` →
+`main` 병합(PR)뿐이다(슬라이스 12·13 병합도 대기 중).
 
 **P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 소형 항목 소진** — P2-2 알림 채널 4종(슬라이스
-8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12), P2-4 LLM 분류(슬라이스 13) 완료.
-**남은 P2는 대형·방향 결정이 필요**: P2-1 데스크톱 클라이언트, P2-5 동적 플러그인 로딩, ApexCharts 대시보드
-— 각각 별도 브레인스토밍(사용자 방향 입력)이 바람직한 지점.
+8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12), P2-4 LLM 분류(슬라이스 13), 리치
+대시보드(슬라이스 14, ApexCharts) 완료. **남은 P2는 대형·방향 결정이 필요**: P2-1 데스크톱 클라이언트,
+P2-5 동적 플러그인 로딩 — 각각 별도 브레인스토밍(사용자 방향 입력)이 바람직한 지점.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice13-llm-classification
+git checkout feat/sentinel-slice14-apexcharts
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
 dotnet test tests/Sentinel.Tests          # 184/184 확인
 
@@ -472,4 +523,4 @@ npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice13-llm-classification` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice14-apexcharts` → `main` 병합 절차부터 진행한다.
