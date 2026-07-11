@@ -14,11 +14,15 @@ each entry (CapabilityId / Cron / Input JSON) at bind time and skips invalid one
 instead of crashing the host, and `SchedulerWorker` isolates each schedule's loop so one schedule's
 failure can't fault the host. Slice 4 (complete) adds **opt-in API-key authentication** to the
 programmatic surfaces: when `Auth:ApiKey` is set, `/api/*` and `/mcp` require
-`Authorization: Bearer <key>`; when it is unset they stay open (localhost trust, as before). See
+`Authorization: Bearer <key>`; when it is unset they stay open (localhost trust, as before).
+Slice 5 (complete) is store hardening: sender-history lookup is now a bounded **subset probe**
+(query cost scales with the run, not the table) and `JobRun` listing uses a sortable
+`CreatedAtTicks` column for a real SQL `ORDER BY … LIMIT` (no more whole-table memory sort). See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
-`docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`, and
-`docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
+`docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md`, and
+`docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -27,7 +31,7 @@ programmatic surfaces: when `Auth:ApiKey` is set, `/api/*` and `/mcp` require
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (98 tests)
+# Run all unit + integration tests (103 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -75,11 +79,13 @@ bodies are ever read. `MailAnalyzer` (pure function, no I/O) computes top sender
 senders, subject keyword frequency, and rule-based categories (`KeywordAnalysis.Compute`, rules
 configurable under `MailModule:Rules` in `appsettings.json`). `MailAnalyzeCapability` wires
 source → analyzer → `IReportStore`, returning the report JSON plus a `reportId` artifact. As of
-slice 2, `newSenders` is genuinely first-seen across runs: `MailAnalyzeCapability` loads known
-senders via `ISenderHistoryStore.GetKnownAsync` before analyzing and passes them as
-`knownSenders` to `MailAnalyzer.Analyze`, then records this run's sender addresses via
-`RecordAsync` afterward (best-effort — a record failure is logged and does not fail the run; the
-initial read is *not* best-effort, see Gotchas). The capability also accepts an input `notify`
+slice 2, `newSenders` is genuinely first-seen across runs: `MailAnalyzeCapability` extracts this
+run's sender addresses and probes which are already known via
+`ISenderHistoryStore.GetKnownSubsetAsync(candidates)` (slice 5 — was `GetKnownAsync` loading the
+whole table; the subset is exactly equivalent for `newSenders` since the analyzer only tests
+this-run senders), passes the known subset as `knownSenders` to `MailAnalyzer.Analyze`, then
+records this run's sender addresses via `RecordAsync` afterward (best-effort — a record failure is
+logged and does not fail the run; the initial probe read is *not* best-effort, see Gotchas). The capability also accepts an input `notify`
 (bool, default false); when `notify:true` and the configured `MailModule:NotificationTrigger`
 (`Always` | `OnNewSenders`, default `Always`) is satisfied, it formats a `MailDigest` (pure,
 plain-text) from the report and sends it via `INotifier.SendAsync` (best-effort). Manual
@@ -91,7 +97,7 @@ only scheduled runs configured with `notify:true` do.
 `NotificationMessage(string Text)` is plain text) is implemented by `TelegramNotifier` in the new
 `Sentinel.Modules.Notifications` module (a typed `HttpClient` posting to the Telegram Bot API
 `sendMessage` endpoint; no `parse_mode` is set). `ISenderHistoryStore` (`Sentinel.Abstractions`;
-`GetKnownAsync` / `RecordAsync(addresses, now)`) is implemented by `EfSenderHistoryStore` in
+`GetKnownSubsetAsync(candidates)` / `RecordAsync(addresses, now)`) is implemented by `EfSenderHistoryStore` in
 `Sentinel.Infrastructure`, backed by a `SeenSenders` table (`SeenSender { Address, FirstSeenAt }`,
 addresses lower-cased, keyed by `Address`, first-seen timestamp preserved on re-record). Both are
 registered as singletons in `AddSentinelPlatform` (`ISenderHistoryStore` factory-backed per the
@@ -119,7 +125,8 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   Depends only on `Sentinel.Abstractions`.
 - `src/Sentinel.Infrastructure` — EF Core + SQLite persistence: `SentinelDbContext`
   (`JobRuns`, `Reports`, `SeenSenders`), `EfJobRunStore`/`EfReportStore`/`EfSenderHistoryStore`
-  (all factory-backed), migrations (`InitialCreate`, `AddSeenSenders`), `DbMigratorHostedService`,
+  (all factory-backed), migrations (`InitialCreate`, `AddSeenSenders`, `AddJobRunCreatedAtTicks`),
+  `DbMigratorHostedService`,
   the design-time `SentinelDbContextFactory`.
 - `src/Sentinel.Modules.Mail` — the `mail.analyze` capability: `ImapMailSource`, `MailAnalyzer`,
   `KeywordAnalysis`, `MailReport`, and (slice 2) `MailDigest` (pure plain-text formatter),
@@ -135,7 +142,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Composition/AuthOptions` + `Middleware/ApiKeyAuthMiddleware` — the opt-in API-key auth),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (98 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (103 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -175,8 +182,11 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   wrapper object in `MailAnalyzeCapability`. Consumers (`Report.razor`, tests) read the nested
   keys as PascalCase — don't "fix" this casing without updating every reader.
 - **SQLite + EF quirks**: the SQLite EF Core provider cannot translate `ORDER BY` on a
-  `DateTimeOffset` column, so `EfJobRunStore.ListRecentAsync` loads all rows and sorts/takes in
-  memory (fine at personal-tool scale; would need a sortable column at scale). EF Core 10's
+  `DateTimeOffset` column. As of slice 5, `JobRun` carries a sortable `long CreatedAtTicks`
+  (= `CreatedAt.UtcTicks`, indexed `IX_JobRuns_CreatedAtTicks`) so `EfJobRunStore.ListRecentAsync`
+  pushes `ORDER BY CreatedAtTicks DESC LIMIT take` down to SQL instead of loading the whole table
+  and sorting in memory (display still uses `CreatedAt`; rows created before the migration have
+  `CreatedAtTicks=0` and sort oldest — no backfill). EF Core 10's
   native JSON column support is SQL Server–only — SQLite still stores the report JSON as plain
   TEXT. On Windows, test fixtures that use a temp-file SQLite DB add `;Pooling=False` to the
   connection string to avoid a file-lock on cleanup (`KestrelWebFactory`, integration tests).
@@ -225,7 +235,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   in `MailAnalyzeCapability.ExecuteAsync`, `ISenderHistoryStore.RecordAsync` (after saving the
   report) and `INotifier.SendAsync` (the digest send) are both wrapped in try/catch — a failure
   there is logged as a warning and does **not** fail the job run, since the report is already
-  persisted. The initial `ISenderHistoryStore.GetKnownAsync` call (before analysis) is **not**
+  persisted. The initial `ISenderHistoryStore.GetKnownSubsetAsync` probe (before analysis) is **not**
   wrapped — a read failure there propagates and fails the run, because without it `newSenders`
   can't be computed correctly.
 - **Digest is plain text, no `parse_mode`**: `MailDigest.Format` and `TelegramNotifier.SendAsync`
