@@ -177,7 +177,8 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ```jsonc
 {
   "MailModule": {
-    "NotificationTrigger": "Always"
+    "NotificationTrigger": "Always",
+    "DashboardBaseUrl": "http://localhost:5034"   // optional: adds a 🔗 report link to the digest
   },
   "Schedules": [
     { "CapabilityId": "mail.analyze", "Cron": "0 8 * * *", "Input": "{\"topN\":20,\"notify\":true}" }
@@ -201,6 +202,9 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 - **`MailModule:NotificationTrigger`** controls *when* a `notify:true` run actually sends a
   message: `"Always"` (default) sends a digest every time, `"OnNewSenders"` sends one only when
   the run found at least one genuinely new sender.
+- **`MailModule:DashboardBaseUrl`** (optional, not a secret) — when set, the digest ends with a
+  `🔗 리포트: {DashboardBaseUrl}/report/{reportId}` link so recipients can open the full report on the
+  dashboard. Unset → no link.
 - Notifications and sender-history recording are best-effort: if Telegram is unreachable or
   misconfigured, or the history write fails, the job run still succeeds — the digest send and
   history recording just get skipped with a warning logged.
@@ -226,7 +230,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (163 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (167 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
