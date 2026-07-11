@@ -3,14 +3,14 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 6 완료) · 현재 상태: 빌드 0/0, 단위/통합 116/116, E2E 2/2.
+작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 7 완료) · 현재 상태: 빌드 0/0, 단위/통합 123/123, E2E 2/2.
 
 ---
 
 ## 🔴 P1 — 하드닝 · 보안 (실사용/노출 전 권장)
 
 - ~~**[P1-1] REST(`/api/*`)·MCP(`/mcp`) 인증**~~ — ✅ **슬라이스 4 완료**. 옵트인 API-키(`Auth:ApiKey`) → 설정 시 `/api`·`/mcp`가 `Authorization: Bearer <key>` 요구(`ApiKeyAuthMiddleware`, `FixedTimeEquals` 상수시간), 미설정 시 개방 + 기동 경고. (PR #4)
-- **[P1-1b] 대시보드(`/`) 인증** — 슬라이스 4는 프로그램적 표면(`/api`·`/mcp`)만 보호. Blazor Server 대시보드는 여전히 미인증(쿠키/로그인 필요) → 실제 비-localhost 노출 전 필수. (슬라이스 4 비목표)
+- ~~**[P1-1b] 대시보드(`/`) 인증**~~ — ✅ **슬라이스 7 완료**. 옵트인 쿠키 로그인 — `Auth:DashboardPassword` 설정 시 `/login` 필요(config-aware DefaultPolicy + `DashboardAuthHandler`), 미설정 시 개방. antiforgery 강제(`[FromForm]`), open-redirect 방지(`IsLocalUrl`), 상수시간 비교. (PR #7)
 - ~~**[P1-2] 스케줄별 실패 격리**~~ — ✅ **슬라이스 3 완료**. `ScheduleBuilder`가 bind 시점에 항목별 검증(CapabilityId/Cron/Input JSON)해 무효 항목만 경고 로그 + 스킵(fail-soft), `SchedulerWorker`가 스케줄별 루프를 예외 격리(한 스케줄 실패가 호스트를 죽이지 않음), `CronPlan.IsValid` cron 사전 검증. (PR #3)
 - ~~**[P1-3] 발신자 이력 성장 제한**~~ — ✅ **슬라이스 5 완료**. `GetKnownAsync`(전체 로드) → `GetKnownSubsetAsync(candidates)`(이번 실행 후보만 `IN` 쿼리) — 쿼리 비용이 실행 규모로 제한, `newSenders` 의미 불변. (PR #5)
 - ~~**[P1-4] JobRun 정렬용 컬럼**~~ — ✅ **슬라이스 5 완료**. `JobRun.CreatedAtTicks`(long = UtcTicks) + `IX_JobRuns_CreatedAtTicks` + 마이그레이션 → `ListRecentAsync`가 `ORDER BY … LIMIT` SQL pushdown(전체 로드 제거). (PR #5)
@@ -50,4 +50,4 @@
 
 ---
 
-**요약**: 막힌·진행 중 작업 0건. P1-1·1-2·1-3·1-4(슬라이스 4·3·5)와 P3·P4·P5(슬라이스 6) 완료 — 잔여 하드닝·테스트·코스메틱 소진. **남은 것**: 대시보드 인증(P1-1b, 외부 노출 전 필수)과 **P2 새 기능 슬라이스**(데스크톱 클라이언트, Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩, ApexCharts 리치 대시보드) — 각 P2는 별도 브레인스토밍 필요. 초경미 코스메틱 몇 건은 P5에 잔류.
+**요약**: 막힌·진행 중 작업 0건. **P1 하드닝 전부 완료**(P1-1 인증=슬라이스 4, P1-2 스케줄 격리=슬라이스 3, P1-3·1-4 저장소=슬라이스 5, P1-1b 대시보드 인증=슬라이스 7), P3·P4·P5=슬라이스 6. **남은 것은 P2 새 기능 슬라이스뿐**(데스크톱 클라이언트, Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩, ApexCharts 리치 대시보드) — 각 P2는 별도 브레인스토밍 필요. 초경미 코스메틱 몇 건은 P5에 잔류.

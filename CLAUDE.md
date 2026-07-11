@@ -20,13 +20,16 @@ Slice 5 (complete) is store hardening: sender-history lookup is now a bounded **
 `CreatedAtTicks` column for a real SQL `ORDER BY … LIMIT` (no more whole-table memory sort).
 Slice 6 (complete) is a polish pass: **per-schedule time zone** (`ScheduleConfig.TimeZone`,
 fail-soft to `Local`), migrator start/complete logging, dashboard request-scoped cancellation +
-timeout, expanded test coverage, and cosmetic cleanups. See
+timeout, expanded test coverage, and cosmetic cleanups. Slice 7 (complete) finishes the auth story:
+**opt-in cookie login on the Blazor dashboard** — when `Auth:DashboardPassword` is set the dashboard
+requires login (redirect to `/login`), when unset it stays open (localhost trust). See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md`, and
-`docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md`, and
+`docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -35,7 +38,7 @@ timeout, expanded test coverage, and cosmetic cleanups. See
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (116 tests)
+# Run all unit + integration tests (123 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -144,11 +147,13 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Sentinel.Abstractions` (module isolation rule — same pattern as `Sentinel.Modules.Mail`).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
   `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, slice 3's
-  `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, and slice 4's
-  `Composition/AuthOptions` + `Middleware/ApiKeyAuthMiddleware` — the opt-in API-key auth),
+  `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, slice 4's
+  `Composition/AuthOptions` + `Middleware/ApiKeyAuthMiddleware` — the opt-in API-key auth, and
+  slice 7's `Composition/DashboardAuthEndpoints` + `DashboardAuthRequirement`/`DashboardAuthHandler`
+  + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (116 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (123 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -206,9 +211,25 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `WWW-Authenticate: Bearer` + `{"error":"unauthorized"}`. When it is **unset** the middleware is
   a no-op (open, localhost trust) and logs a one-time startup warning; this keeps existing tests +
   E2E green without a key (opt-in). The middleware only guards the `/api` and `/mcp` path prefixes
-  (`PathString.StartsWithSegments`, case-insensitive) — the **Blazor dashboard (`/`) and `/health`
-  are NOT protected** (localhost human/liveness surfaces; dashboard login is a future slice). Add
-  dashboard auth before exposing the host on any non-localhost interface.
+  (`PathString.StartsWithSegments`, case-insensitive) — `/health` is never protected (liveness).
+- **Opt-in cookie login on the Blazor dashboard (slice 7)**: the dashboard (`/`, `/jobs`,
+  `/report/{id}`) is protected by **cookie authentication** when `Auth:DashboardPassword`
+  (user-secrets) is **set** — an unauthenticated request is challenged and redirected to `/login`
+  (a static-SSR `[AllowAnonymous]` page); `POST /login` validates the password
+  (`CryptographicOperations.FixedTimeEquals`, constant-time) and issues the `sentinel.auth` cookie
+  (`HttpOnly`, `SameSite=Lax`); `POST /logout` clears it. When **unset**, the dashboard is open
+  (opt-in) — implemented by a **config-aware default authorization policy** (`DashboardAuthHandler`
+  for `DashboardAuthRequirement`, in `Composition/`) that auto-succeeds when no password is set and
+  requires an authenticated user when it is. **Gotcha:** `@attribute [Authorize]` on a Razor page
+  surfaces *unconditional* endpoint-authorization metadata, so a plain `AddAuthorization()` would
+  redirect the dashboard to `/login` even with no password (breaking opt-in + E2E) — the
+  config-aware `DefaultPolicy` is what makes it opt-in. The `/login`·`/logout` endpoints bind
+  `[FromForm]` params so `UseAntiforgery()` actually validates the antiforgery token (a manual
+  `ReadFormAsync()` would attach no metadata and silently skip validation). `returnUrl` is passed
+  through `IsLocalUrl` (rejects `//host`/`/\host`/absolute) to prevent open redirects. Two
+  independent auth surfaces: `/api`·`/mcp` = Bearer API-key (machine), dashboard = cookie login
+  (human); different secrets, both opt-in. Add dashboard auth (set `Auth:DashboardPassword`) before
+  exposing the host on any non-localhost interface.
 - **MCP wiring**: the MCP endpoint is `/mcp` (`app.MapMcp("/mcp")`). Each capability becomes a
   dynamic `CapabilityTool : McpServerTool`; SDK 1.4.0 makes `McpServerTool.Metadata` abstract, so
   `CapabilityTool` overrides it with an empty list. Client-side (tests, and any future agent),
@@ -225,8 +246,8 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (`npx --yes playwright@1.61.0 install chromium`; no `pwsh` required) — the browser cache is
   machine-global, not per-repo, so CI must run the install step.
 - **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`), Telegram credentials
-  (`Telegram:BotToken`/`Telegram:ChatId`), and the API key (`Auth:ApiKey`) must never go in
-  `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
+  (`Telegram:BotToken`/`Telegram:ChatId`), the API key (`Auth:ApiKey`), and the dashboard password
+  (`Auth:DashboardPassword`) must never go in `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
   Manager for real use.
   `.gitignore` excludes `*.db`/`*.db-*` and secret files — never commit real credentials or a
   populated `sentinel.db`. A missing/blank Telegram config makes `TelegramNotifier` a silent

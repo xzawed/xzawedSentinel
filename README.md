@@ -65,8 +65,21 @@ dotnet user-secrets set "Auth:ApiKey" "$(openssl rand -hex 32)" --project src/Se
 
 When `Auth:ApiKey` is set, every request to `/api/*` and `/mcp` must send
 `Authorization: Bearer <key>` (otherwise `401`). When it is **not** set, those endpoints are open
-(localhost trust) and the host logs a startup warning. The dashboard (`/`) and `/health` are never
-key-protected.
+(localhost trust) and the host logs a startup warning. The `Auth:ApiKey` value protects the
+programmatic surfaces only; `/health` is never protected.
+
+To require a login on the **web dashboard** (`/`, `/jobs`, `/report/{id}`), set a password — again
+**never in `appsettings.json`**:
+
+```bash
+dotnet user-secrets set "Auth:DashboardPassword" "your-dashboard-password" --project src/Sentinel.Host
+```
+
+When `Auth:DashboardPassword` is set, the dashboard requires a cookie login — an unauthenticated
+visit redirects to `/login`, where the password is checked and a session cookie is issued (with a
+logout button in the nav). When it is **not** set, the dashboard is open (localhost trust). The two
+secrets are independent: `Auth:ApiKey` protects `/api`·`/mcp` for machine clients, and
+`Auth:DashboardPassword` protects the dashboard for humans.
 
 Non-secret mail settings (default top-N, lookback window, keyword→category rules, notification
 trigger) live in `src/Sentinel.Host/appsettings.json` under `MailModule`.
@@ -110,10 +123,10 @@ tool named after its id (e.g. `mail.analyze`), with the same input schema as RES
 MCP-compatible client/agent at `http://localhost:5034/mcp`. If `Auth:ApiKey` is configured, the
 client must send an `Authorization: Bearer <key>` header on its MCP requests.
 
-> **Security note:** `/api/*` and `/mcp` support opt-in API-key auth (set `Auth:ApiKey`; see
-> [Setup](#setup)). The **dashboard (`/`) is still unauthenticated** and, along with the whole host,
-> is intended for localhost / single-user use. Add dashboard authentication before binding the host
-> to any non-localhost interface.
+> **Security note:** both surfaces support **opt-in** auth (see [Setup](#setup)): `/api/*` and
+> `/mcp` via `Auth:ApiKey` (Bearer), and the dashboard via `Auth:DashboardPassword` (cookie login).
+> When a secret is unset, that surface is open (localhost trust). Set **both** before binding the
+> host to any non-localhost interface; `/health` is always open (liveness).
 
 ### Scheduling and notifications
 
@@ -170,7 +183,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (116 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (123 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
