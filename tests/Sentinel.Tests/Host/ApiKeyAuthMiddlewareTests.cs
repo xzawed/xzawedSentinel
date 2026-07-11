@@ -43,6 +43,8 @@ public class ApiKeyAuthMiddlewareTests
     [Theory]
     [InlineData("/api/capabilities")]
     [InlineData("/mcp")]
+    [InlineData("/API/capabilities")]   // 경로 검사는 OrdinalIgnoreCase (ASP.NET 라우팅과 동일) — 대문자도 보호
+    [InlineData("/mcp/sse")]            // /mcp 하위 경로도 세그먼트 경계로 보호
     public async Task Auth_on_missing_key_returns_401(string path)
     {
         var (mw, nextCalled) = Build(apiKey: "secret");
@@ -51,6 +53,19 @@ public class ApiKeyAuthMiddlewareTests
         Assert.Equal(401, ctx.Response.StatusCode);
         Assert.False(nextCalled());
         Assert.Equal("Bearer", ctx.Response.Headers.WWWAuthenticate.ToString());
+    }
+
+    [Theory]
+    [InlineData("Bearer")]          // 스킴만 있고 토큰 없음
+    [InlineData("Basic c2VjcmV0")]  // 잘못된 스킴
+    [InlineData("secret")]          // Bearer 프리픽스 없음
+    public async Task Auth_on_malformed_authorization_returns_401(string authHeader)
+    {
+        var (mw, nextCalled) = Build(apiKey: "secret");
+        var ctx = Ctx("/api/capabilities", authHeader);
+        await mw.InvokeAsync(ctx);
+        Assert.Equal(401, ctx.Response.StatusCode);
+        Assert.False(nextCalled());
     }
 
     [Fact]

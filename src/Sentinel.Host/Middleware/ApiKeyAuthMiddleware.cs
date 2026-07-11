@@ -25,7 +25,8 @@ public sealed class ApiKeyAuthMiddleware
         }
         else
         {
-            _keyBytes = Encoding.UTF8.GetBytes(key);
+            // 제시 토큰도 Trim하므로 저장 키도 Trim해 대칭 유지(설정에 실수로 들어간 앞뒤 공백 footgun 회피).
+            _keyBytes = Encoding.UTF8.GetBytes(key.Trim());
         }
     }
 
