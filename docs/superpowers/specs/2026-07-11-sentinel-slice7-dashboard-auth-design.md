@@ -36,6 +36,15 @@
   세션·로그아웃·로그인 페이지를 제공해 대시보드 UX에 적합.
 
 ### 2.2 옵트인 구현 (핵심)
+
+> **구현 노트(T2 실측 반영)**: 아래의 `Routes.razor` 조건부(`AuthorizeRouteView`/`RouteView`)만으로는 옵트인이
+> **불충분**했다. `@attribute [Authorize]`가 Razor 페이지 엔드포인트에 **무조건** authorization 메타데이터를
+> 노출해, 단순 `AddAuthorization()`이면 비밀번호 미설정에도 `UseAuthorization()`이 `/login`으로 리다이렉트했다
+> (E2E도 실패). 실제 옵트인 enforcement는 **config-aware `DefaultPolicy`**(`DashboardAuthRequirement` +
+> `DashboardAuthHandler`: 비밀번호 없으면 auto-succeed, 있으면 require-authenticated)로 구현했다. `Routes.razor`
+> 조건부는 심층 방어로 유지(대화형 서킷 내 클라이언트 네비게이션). 자세한 근거는 `.superpowers/sdd/task-2-*.md`
+> 및 CLAUDE.md의 대시보드 인증 gotcha 참고.
+
 - `Routes.razor`가 `AuthOptions.DashboardPassword` 설정 여부에 따라 **`AuthorizeRouteView`(보호) vs
   `RouteView`(개방)** 를 조건부로 렌더한다. 대시보드 페이지는 `@attribute [Authorize]`를 갖는다:
   - 비밀번호 **설정** → `AuthorizeRouteView`가 `[Authorize]`를 강제 → 미인증은 `/login`으로 리다이렉트.
