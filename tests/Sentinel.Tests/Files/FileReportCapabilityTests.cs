@@ -157,6 +157,26 @@ public class FileReportCapabilityTests
             () => cap.ExecuteAsync(Ctx(new InMemoryReportStore()), input, default));
     }
 
+    /// <summary>Windows 정션 생성(mklink /J, 무권한). 성공 시 true. 비-Windows/실패 시 false → 호출부가 심링크로 폴백.</summary>
+    private static bool TryCreateJunction(string link, string target)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p is null) return false;
+            p.WaitForExit(10_000);
+            return p.HasExited && p.ExitCode == 0 && Directory.Exists(link);
+        }
+        catch { return false; }   // cmd.exe 없음(비-Windows) 등
+    }
+
     [Fact]
     public async Task Execute_with_Root_set_rejects_symlink_escaping_root()
     {
@@ -170,10 +190,15 @@ public class FileReportCapabilityTests
         var link = Path.Combine(root, "escape");   // Root 하위 경로지만 실제로는 outside를 가리킴
         try
         {
-            try { Directory.CreateSymbolicLink(link, outside); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            // 정션(mklink /J)은 Windows에서 권한이 필요 없어 먼저 시도 → 표준 사용자·CI에서도 어서션이 실제로 실행된다.
+            // 실패하면(비-Windows 등) 심링크로 폴백(리눅스는 무권한), 둘 다 안 되면 스킵.
+            if (!TryCreateJunction(link, outside))
             {
-                return;   // 링크 생성 권한 없음(예: Dev Mode 꺼진 Windows 표준 사용자) → 이 환경에선 스킵
+                try { Directory.CreateSymbolicLink(link, outside); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                {
+                    return;   // 이 환경에선 리파스포인트 생성 불가 → 스킵
+                }
             }
 
             var source = new FakeFileSystemSource(Sample());
