@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Sentinel.Core\Sentinel.Core.csproj" />
     <ProjectReference Include="..\Sentinel.Infrastructure\Sentinel.Infrastructure.csproj" />
+    <ProjectReference Include="..\Sentinel.Modules.Files\Sentinel.Modules.Files.csproj" />
     <ProjectReference Include="..\Sentinel.Modules.Mail\Sentinel.Modules.Mail.csproj" />
     <ProjectReference Include="..\Sentinel.Modules.Notifications\Sentinel.Modules.Notifications.csproj" />
   </ItemGroup>
