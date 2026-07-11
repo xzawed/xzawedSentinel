@@ -8,6 +8,7 @@ public sealed class JobRun
     public string InputJson { get; private set; } = "";
     public RunStatus Status { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
+    public long CreatedAtTicks { get; private set; }   // 정렬 전용(= CreatedAt.UtcTicks), SQLite ORDER BY 가능
     public DateTimeOffset? StartedAt { get; private set; }
     public DateTimeOffset? FinishedAt { get; private set; }
     public string? Error { get; private set; }
@@ -22,6 +23,7 @@ public sealed class JobRun
         InputJson = inputJson,
         Status = RunStatus.Queued,
         CreatedAt = now,
+        CreatedAtTicks = now.UtcTicks,
     };
 
     public void MarkRunning(DateTimeOffset now) { Status = RunStatus.Running; StartedAt = now; }

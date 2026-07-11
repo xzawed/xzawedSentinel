@@ -30,7 +30,14 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
             : _o.Rules.Select(r => new KeywordRule(r.Category, r.Keywords)).ToList();
 
         var historyStore = ctx.Services.GetService(typeof(ISenderHistoryStore)) as ISenderHistoryStore;
-        IReadOnlyCollection<string>? known = historyStore is null ? null : await historyStore.GetKnownAsync(ct);
+        IReadOnlyCollection<string>? known = null;
+        if (historyStore is not null)
+        {
+            var candidates = headers.Where(h => h.SenderAddress is not null)
+                                    .Select(h => h.SenderAddress!)
+                                    .ToList();
+            known = await historyStore.GetKnownSubsetAsync(candidates, ct);
+        }
 
         var report = MailAnalyzer.Analyze(headers, topN, knownSenders: known, rules: rules);
 

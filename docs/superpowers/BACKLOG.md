@@ -3,7 +3,7 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 4 완료) · 현재 상태: 빌드 0/0, 단위/통합 98/98, E2E 2/2.
+작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 5 완료) · 현재 상태: 빌드 0/0, 단위/통합 103/103, E2E 2/2.
 
 ---
 
@@ -12,8 +12,8 @@
 - ~~**[P1-1] REST(`/api/*`)·MCP(`/mcp`) 인증**~~ — ✅ **슬라이스 4 완료**. 옵트인 API-키(`Auth:ApiKey`) → 설정 시 `/api`·`/mcp`가 `Authorization: Bearer <key>` 요구(`ApiKeyAuthMiddleware`, `FixedTimeEquals` 상수시간), 미설정 시 개방 + 기동 경고. (PR #4)
 - **[P1-1b] 대시보드(`/`) 인증** — 슬라이스 4는 프로그램적 표면(`/api`·`/mcp`)만 보호. Blazor Server 대시보드는 여전히 미인증(쿠키/로그인 필요) → 실제 비-localhost 노출 전 필수. (슬라이스 4 비목표)
 - ~~**[P1-2] 스케줄별 실패 격리**~~ — ✅ **슬라이스 3 완료**. `ScheduleBuilder`가 bind 시점에 항목별 검증(CapabilityId/Cron/Input JSON)해 무효 항목만 경고 로그 + 스킵(fail-soft), `SchedulerWorker`가 스케줄별 루프를 예외 격리(한 스케줄 실패가 호스트를 죽이지 않음), `CronPlan.IsValid` cron 사전 검증. (PR #3)
-- **[P1-3] 발신자 이력 성장 제한** — `EfSenderHistoryStore.GetKnownAsync`가 매 실행 전체 주소 로드, `RecordAsync` IN 절 무제한. 보존 기간(retention) 또는 `EXISTS` 프로브. (슬라이스 2)
-- **[P1-4] JobRun 정렬용 컬럼** — SQLite가 `DateTimeOffset` ORDER BY 미지원 → `EfJobRunStore.ListRecentAsync`가 전체 테이블 메모리 로드 후 정렬. 정렬 가능한 컬럼(ticks/UTC) + 마이그레이션으로 `ORDER BY … LIMIT` SQL pushdown, `IX_JobRuns_CreatedAt` 부활. (슬라이스 1)
+- ~~**[P1-3] 발신자 이력 성장 제한**~~ — ✅ **슬라이스 5 완료**. `GetKnownAsync`(전체 로드) → `GetKnownSubsetAsync(candidates)`(이번 실행 후보만 `IN` 쿼리) — 쿼리 비용이 실행 규모로 제한, `newSenders` 의미 불변. (PR #5)
+- ~~**[P1-4] JobRun 정렬용 컬럼**~~ — ✅ **슬라이스 5 완료**. `JobRun.CreatedAtTicks`(long = UtcTicks) + `IX_JobRuns_CreatedAtTicks` + 마이그레이션 → `ListRecentAsync`가 `ORDER BY … LIMIT` SQL pushdown(전체 로드 제거). (PR #5)
 
 ## 🟡 P2 — 새 기능 슬라이스 (원래 비전 / 설계서 §13)
 
@@ -61,4 +61,4 @@
 
 ---
 
-**요약**: 막힌·진행 중 작업 0건. P1-2(스케줄 실패 격리)는 슬라이스 3, P1-1(REST/MCP 인증)은 슬라이스 4에서 완료 — 남은 P1은 발신자 이력 성장 제한(P1-3)·JobRun 정렬 컬럼(P1-4). 그중 **이력/정렬 하드닝(P1-3·P1-4)**이 다음 슬라이스 후보이며, 대시보드 인증(P1-1b)이 실제 외부 노출 전 필수. P2(데스크톱/채널/새 기능)가 다음 큰 방향.
+**요약**: 막힌·진행 중 작업 0건. P1-2(스케줄 실패 격리)=슬라이스 3, P1-1(REST/MCP 인증)=슬라이스 4, P1-3·P1-4(이력/정렬 하드닝)=슬라이스 5 완료 — P1 하드닝 대부분 소진. 남은 P1은 대시보드 인증(P1-1b, 실제 외부 노출 전 필수)뿐. 다음 슬라이스 후보는 **이연 하드닝·테스트·코스메틱(P3·P4·P5) 일괄**, 이후 큰 방향은 P2(데스크톱/채널/새 기능).
