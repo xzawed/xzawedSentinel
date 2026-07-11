@@ -64,8 +64,21 @@ Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL) and
 dotnet user-secrets set "Discord:WebhookUrl" "https://discord.com/api/webhooks/…" --project src/Sentinel.Host
 ```
 
-Notifications **fan out to every configured channel**: set Telegram, Discord, or both — each channel
-is a no-op when its own secret is missing, and one channel failing never blocks the others or the job.
+To also (or instead) get the digest by **email**, set SMTP credentials — **again never in
+`appsettings.json`**:
+
+```bash
+dotnet user-secrets set "Email:SmtpHost" "smtp.example.com" --project src/Sentinel.Host
+dotnet user-secrets set "Email:SmtpPort" "587" --project src/Sentinel.Host
+dotnet user-secrets set "Email:SmtpUser" "you@example.com" --project src/Sentinel.Host
+dotnet user-secrets set "Email:SmtpPassword" "your-app-password" --project src/Sentinel.Host
+dotnet user-secrets set "Email:From" "you@example.com" --project src/Sentinel.Host
+dotnet user-secrets set "Email:To" "you@example.com" --project src/Sentinel.Host
+```
+
+Notifications **fan out to every configured channel**: set Telegram, Discord, email, or any
+combination — each channel is a no-op when its own secret is missing, and one channel failing
+never blocks the others or the job.
 
 To require an API key on the REST API and MCP endpoint (optional, recommended before exposing the
 host beyond localhost), set a key — **also never in `appsettings.json`**:
@@ -174,7 +187,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 - Notifications and sender-history recording are best-effort: if Telegram is unreachable or
   misconfigured, or the history write fails, the job run still succeeds — the digest send and
   history recording just get skipped with a warning logged.
-- Notification channels are pluggable via `INotifier` (Telegram and Discord now; email, Slack, etc.
+- Notification channels are pluggable via `INotifier` (Telegram, Discord, and email now; Slack, etc.
   can be added later as new `INotifier` implementations without changing the mail module — the mail
   capability fans out to every registered channel).
 
@@ -195,7 +208,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (129 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (134 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
@@ -209,7 +222,7 @@ dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client 
 | `src/Sentinel.Core` | Job domain/orchestration: queue, worker, scheduler, capability registry |
 | `src/Sentinel.Infrastructure` | EF Core + SQLite persistence and migrations (job runs, reports, sender history) |
 | `src/Sentinel.Modules.Mail` | The `mail.analyze` capability (IMAP → analysis → report → optional digest) |
-| `src/Sentinel.Modules.Notifications` | The Telegram `INotifier` implementation |
+| `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, and email (SMTP via MailKit) |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard |
 | `tests/Sentinel.Tests` | xUnit unit + integration tests |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E |

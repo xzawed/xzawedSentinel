@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~7 병합 완료 — PR #1~#7)
-- **현재 작업 브랜치**: `feat/sentinel-slice8` (슬라이스 8 완료, main 병합 대기 — PR #8)
+- **기본 브랜치**: `main` (슬라이스 1~8 병합 완료 — PR #1~#8)
+- **현재 작업 브랜치**: `feat/sentinel-slice9` (슬라이스 9 완료, main 병합 대기 — PR #9)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -13,7 +13,8 @@
   [plans/2026-07-11-sentinel-slice5-store-hardening.md](plans/2026-07-11-sentinel-slice5-store-hardening.md) (3 Task) ·
   [plans/2026-07-11-sentinel-slice6-polish.md](plans/2026-07-11-sentinel-slice6-polish.md) (6 Task) ·
   [plans/2026-07-11-sentinel-slice7-dashboard-auth.md](plans/2026-07-11-sentinel-slice7-dashboard-auth.md) (3 Task) ·
-  [plans/2026-07-12-sentinel-slice8-discord-channel.md](plans/2026-07-12-sentinel-slice8-discord-channel.md) (3 Task)
+  [plans/2026-07-12-sentinel-slice8-discord-channel.md](plans/2026-07-12-sentinel-slice8-discord-channel.md) (3 Task) ·
+  [plans/2026-07-12-sentinel-slice9-email-channel.md](plans/2026-07-12-sentinel-slice9-email-channel.md) (3 Task)
 - **설계서**: [specs/2026-07-07-sentinel-slice1-design.md](specs/2026-07-07-sentinel-slice1-design.md) ·
   [specs/2026-07-08-sentinel-slice2-design.md](specs/2026-07-08-sentinel-slice2-design.md) ·
   [specs/2026-07-08-sentinel-slice3-design.md](specs/2026-07-08-sentinel-slice3-design.md) ·
@@ -21,7 +22,8 @@
   [specs/2026-07-11-sentinel-slice5-store-hardening-design.md](specs/2026-07-11-sentinel-slice5-store-hardening-design.md) ·
   [specs/2026-07-11-sentinel-slice6-polish-design.md](specs/2026-07-11-sentinel-slice6-polish-design.md) ·
   [specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md](specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md) ·
-  [specs/2026-07-12-sentinel-slice8-discord-channel-design.md](specs/2026-07-12-sentinel-slice8-discord-channel-design.md)
+  [specs/2026-07-12-sentinel-slice8-discord-channel-design.md](specs/2026-07-12-sentinel-slice8-discord-channel-design.md) ·
+  [specs/2026-07-12-sentinel-slice9-email-channel-design.md](specs/2026-07-12-sentinel-slice9-email-channel-design.md)
 - **실행 방식**: `superpowers:subagent-driven-development` (Task마다 구현 서브에이전트 → 리뷰어 → 픽스)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
@@ -246,7 +248,7 @@ WBS 3개 Task 전부 구현+리뷰 통과(T1·T2 opus 보안 리뷰). 최종 상
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
-## ✅ 슬라이스 8 완료 (`feat/sentinel-slice8`, main 병합 대기 — PR #8)
+## ✅ 슬라이스 8 완료 (main 병합됨 — PR #8, 병합 커밋 `a3a0e43`)
 
 **목표**: 알림 채널 추가(P2-2) — 기존 `INotifier` 심 재사용해 **Discord 웹훅 채널** 추가 + 다이제스트를 설정된
 **모든 채널로 팬아웃**. 설계/계획 커밋: `0ebf2a3`(설계서), `4e5cab6`(WBS+TDD 계획서, 3 Task).
@@ -274,26 +276,56 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
 
+## ✅ 슬라이스 9 완료 (`feat/sentinel-slice9`, main 병합 대기 — PR #9)
+
+**목표**: 알림 채널 추가(P2-2 후속) — **이메일(SMTP) 채널** 추가. `IEmailSender` 심으로 SMTP 전송을 분리해
+`EmailNotifier`의 로직(미설정 skip, 제목/본문 구성)을 fake sender로 단위 테스트하고, 슬라이스 8이 확립한
+팬아웃(`GetServices(typeof(INotifier))`)에 자동 합류시켜 `MailAnalyzeCapability`는 **무변경**으로 유지.
+설계/계획 커밋: `bc73017`(설계서), `5a0e623`(WBS+TDD 계획서, 3 Task).
+
+WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 134/134 통과, E2E 2/2,
+워킹 트리 클린.
+
+| Task | 커밋 | 내용 |
+|---|---|---|
+| T1 | `9744472` | `EmailOptions` + `IEmailSender` 심 + `EmailNotifier`(미설정 skip, 제목=본문 첫 줄) + 단위 테스트 |
+| T2 | `7d49acd` | `MailKitEmailSender`(MailKit SMTP) + MailKit 패키지 참조 + DI 등록(`INotifier` 팬아웃 합류) |
+| T3 | (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **팬아웃 자동 합류**: 슬라이스 8의 `MailAnalyzeCapability`가 이미 `GetServices(typeof(INotifier))`로 등록된
+  모든 채널에 전송하므로, `EmailNotifier`를 `INotifier`로 등록하는 것만으로 Telegram·Discord·Email 트리오가
+  완성됐다 — **capability 코드 변경 0**. 각 notifier는 여전히 자기 설정이 없으면 no-op.
+- **`IEmailSender` 심**: `EmailNotifier`는 `IEmailSender` + `IOptions<EmailOptions>`에만 의존해 fake sender로
+  단위 테스트(설정됨/미설정 skip/첫 줄 공백 시 기본 제목 3가지 케이스). 실제 SMTP 전송(`MailKitEmailSender`)은
+  `ImapMailSource`와 동일 정책으로 통합 전용·단위 미테스트, MailKit/MimeKit 타입을 클래스 밖으로 노출하지 않음.
+- **로깅**: `EmailNotifier`는 typed `HttpClient`가 아니라 `AddSingleton<INotifier, EmailNotifier>()`로 등록 —
+  SMTP는 URL에 토큰이 없어 Telegram/Discord와 달리 `RemoveAllLoggers()`가 불필요.
+- 이 슬라이스도 슬라이스 8과 같은 사용자 **위임 창** 하에 자율 진행(품질 게이트는 유지: 서브에이전트 구현 →
+  리뷰 → 픽스, 최종 문서 동기화 후 main 병합 대기).
+
+세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 8의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice8` →
-`main` 병합(최종 리뷰/PR #8)뿐이다.
+슬라이스 9의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice9` →
+`main` 병합(최종 리뷰/PR #9)뿐이다.
 
-**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). 남은 P2: 이메일(SMTP) 등 추가 알림 채널(동일 심),
-새 capability 모듈, LLM 분류, 데스크톱 클라이언트, 동적 플러그인 로딩, ApexCharts 대시보드. 위임 창 동안
-저위험·페이크-테스트 가능 슬라이스(추가 채널·읽기전용 capability) 우선.
+**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2-2 알림 채널도 Discord(슬라이스 8)·이메일(슬라이스 9)로
+완료.** 남은 P2: 새 capability 모듈, LLM 분류, 데스크톱 클라이언트, 동적 플러그인 로딩, ApexCharts 대시보드,
+Slack 등 후속 알림 채널(동일 `INotifier`/`IEmailSender` 스타일 심).
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice8
+git checkout feat/sentinel-slice9
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 129/129 확인
+dotnet test tests/Sentinel.Tests          # 134/134 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice8` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice9` → `main` 병합 절차부터 진행한다.

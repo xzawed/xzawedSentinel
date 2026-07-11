@@ -24,15 +24,18 @@ timeout, expanded test coverage, and cosmetic cleanups. Slice 7 (complete) finis
 **opt-in cookie login on the Blazor dashboard** — when `Auth:DashboardPassword` is set the dashboard
 requires login (redirect to `/login`), when unset it stays open (localhost trust). Slice 8 (complete)
 adds a **Discord notification channel** (`DiscordNotifier`, a second `INotifier`) and makes
-`mail.analyze` **fan out** the digest to all configured channels (Telegram + Discord). See
+`mail.analyze` **fan out** the digest to all configured channels (Telegram + Discord). Slice 9
+(complete) adds an **email (SMTP) notification channel** (`EmailNotifier` via an `IEmailSender`
+seam + `MailKitEmailSender`), so the digest now fans out to Telegram, Discord, **and** email. See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md`,
-`docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md`,
+`docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -41,7 +44,7 @@ adds a **Discord notification channel** (`DiscordNotifier`, a second `INotifier`
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (129 tests)
+# Run all unit + integration tests (134 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -148,14 +151,22 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Sentinel.Abstractions` (module isolation rule).
 - `src/Sentinel.Modules.Notifications` (slice 2) — `INotifier` implementations:
   `TelegramNotifier` (typed `HttpClient`, posts plain text to the Telegram Bot API) + `TelegramOptions`
-  (`BotToken`/`ChatId`), and (slice 8) `DiscordNotifier` (typed `HttpClient`, posts to a Discord
+  (`BotToken`/`ChatId`), (slice 8) `DiscordNotifier` (typed `HttpClient`, posts to a Discord
   webhook with the message wrapped in a code block + `allowed_mentions:{parse:[]}` so untrusted mail
   subjects can't trigger markdown/pings; content truncated to Discord's 2000-char limit) +
-  `DiscordOptions` (`WebhookUrl`). `AddNotifications` DI extension registers **both** as `INotifier`
-  (each self-skips when its config is missing). As of slice 8, `MailAnalyzeCapability` resolves
-  **all** registered `INotifier`s (`GetServices`) and **fans out** the digest to each with per-channel
-  best-effort (one channel's failure is logged and doesn't stop the others or fail the run). All
-  user-secrets only. Depends only on `Sentinel.Abstractions` (module isolation rule).
+  `DiscordOptions` (`WebhookUrl`), and (slice 9) `EmailNotifier` — SMTP via a thin `IEmailSender` seam
+  (subject = digest's first line, body = full plain text, self-skips when `SmtpHost`/`From`/`To` is
+  blank) — with `MailKitEmailSender` as the MailKit SMTP adapter (MailKit/MimeKit types never leave
+  that class, same isolation rule as `ImapMailSource`) + `EmailOptions`
+  (`SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`). `AddNotifications` DI extension now
+  registers **three** `INotifier`s (each self-skips when its own config is missing); `EmailNotifier`
+  is registered as a plain `AddSingleton<INotifier, EmailNotifier>()` (not a typed `HttpClient`) since
+  SMTP carries no token in a URL, so it needs no `RemoveAllLoggers()` call. As of slice 8,
+  `MailAnalyzeCapability` resolves **all** registered `INotifier`s (`GetServices`) and **fans out**
+  the digest to each with per-channel best-effort (one channel's failure is logged and doesn't stop
+  the others or fail the run) — slice 9's `EmailNotifier` joins this fan-out with **zero**
+  `MailAnalyzeCapability` changes. All user-secrets only. Depends only on `Sentinel.Abstractions`
+  (module isolation rule).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
   `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, slice 3's
   `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, slice 4's
@@ -164,7 +175,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (129 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (134 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -257,7 +268,8 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (`npx --yes playwright@1.61.0 install chromium`; no `pwsh` required) — the browser cache is
   machine-global, not per-repo, so CI must run the install step.
 - **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`), Telegram credentials
-  (`Telegram:BotToken`/`Telegram:ChatId`), the Discord webhook (`Discord:WebhookUrl`), the API key
+  (`Telegram:BotToken`/`Telegram:ChatId`), the Discord webhook (`Discord:WebhookUrl`), email/SMTP
+  credentials (`Email:SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`), the API key
   (`Auth:ApiKey`), and the dashboard password (`Auth:DashboardPassword`) must never go in
   `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
   Manager for real use.
