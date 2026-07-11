@@ -15,4 +15,12 @@ public static class CronPlan
         var delay = next.Value - from;
         return delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
     }
+
+    /// <summary>NextDelay와 동일한 파싱(5-field)으로 cron 유효성만 검사.</summary>
+    public static bool IsValid(string cron)
+    {
+        if (string.IsNullOrWhiteSpace(cron)) return false;
+        try { CronExpression.Parse(cron); return true; }
+        catch (CronFormatException) { return false; }
+    }
 }
