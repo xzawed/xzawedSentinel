@@ -158,6 +158,40 @@ public class FileReportCapabilityTests
     }
 
     [Fact]
+    public async Task Execute_with_Root_set_rejects_symlink_escaping_root()
+    {
+        // Root 하위에 심어진 심링크/정션이 Root 밖을 가리키면 어휘 접두 검사는 통과하지만
+        // 실경로가 샌드박스를 벗어나므로 거부돼야 한다(리파스포인트 방어).
+        var baseDir = Path.Combine(Path.GetTempPath(), "sentinel-fx-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(baseDir, "root");
+        var outside = Path.Combine(baseDir, "outside");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(outside);
+        var link = Path.Combine(root, "escape");   // Root 하위 경로지만 실제로는 outside를 가리킴
+        try
+        {
+            try { Directory.CreateSymbolicLink(link, outside); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                return;   // 링크 생성 권한 없음(예: Dev Mode 꺼진 Windows 표준 사용자) → 이 환경에선 스킵
+            }
+
+            var source = new FakeFileSystemSource(Sample());
+            var input = JsonSerializer.SerializeToElement(new { path = link });
+            var cap = Cap(source, new FilesModuleOptions { Root = root });
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => cap.ExecuteAsync(Ctx(new InMemoryReportStore()), input, default));
+            Assert.Null(source.LastPath);   // 스캔에 도달하기 전에 거부돼야 함
+        }
+        finally
+        {
+            try { if (Directory.Exists(link)) Directory.Delete(link); } catch { /* best-effort */ }
+            try { Directory.Delete(baseDir, recursive: true); } catch { /* best-effort */ }
+        }
+    }
+
+    [Fact]
     public async Task Execute_with_Root_set_and_inside_path_succeeds()
     {
         var root = Path.Combine(Path.GetTempPath(), "sentinel-root-" + Guid.NewGuid().ToString("N"));

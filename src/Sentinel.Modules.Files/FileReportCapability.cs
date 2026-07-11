@@ -55,9 +55,28 @@ public sealed class FileReportCapability(IFileSystemSource source, IOptions<File
         if (string.IsNullOrWhiteSpace(_o.Root)) return full;
         var root = Path.GetFullPath(_o.Root);
         var rootWithSep = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+
+        // 1) 어휘 검사: 정규화 경로가 Root(자신) 또는 Root 하위인지. Path.GetFullPath가 `..`를 접어주므로
+        //    `root/../escape` 류는 여기서 걸린다.
         if (!full.Equals(root, StringComparison.OrdinalIgnoreCase)
             && !full.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException($"Path is outside the configured FilesModule:Root.");
+            throw new UnauthorizedAccessException("Path is outside the configured FilesModule:Root.");
+
+        // 2) 리파스포인트(정션/심링크) 이스케이프 차단(fail-closed): Path.GetFullPath는 어휘적 정규화라
+        //    링크를 실경로로 풀지 않으므로, Root 하위에 심어진 정션/심링크가 Root 밖(예: C:\Windows)을 가리켜도
+        //    1)의 접두 검사를 통과한다. Root(제외)부터 대상(포함)까지 경로 컴포넌트 중 하나라도 reparse point면
+        //    실경로가 Root를 벗어날 수 있으므로 거부한다. (최상위·중간 정션 이스케이프 모두 차단.)
+        for (var dir = full;
+             dir is not null && !dir.Equals(root, StringComparison.OrdinalIgnoreCase);
+             dir = Path.GetDirectoryName(dir))
+        {
+            bool isReparse;
+            try { isReparse = Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0; }
+            catch (IOException) { isReparse = false; }
+            catch (UnauthorizedAccessException) { isReparse = false; }
+            if (isReparse)
+                throw new UnauthorizedAccessException("Path traverses a symlink/junction under FilesModule:Root, which is not allowed.");
+        }
         return full;
     }
 
