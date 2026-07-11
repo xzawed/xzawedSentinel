@@ -49,7 +49,8 @@ public sealed class ApiKeyAuthMiddleware
     {
         var header = req.Headers.Authorization.ToString();
         const string prefix = "Bearer ";
-        if (!header.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        // RFC 7235/6750: 인증 스킴 토큰은 대소문자 무시. 스킴 키워드만 무시하고 키 자체는 아래 상수시간 비교로 정확 검증.
+        if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
         var presented = Encoding.UTF8.GetBytes(header[prefix.Length..].Trim());
         return CryptographicOperations.FixedTimeEquals(presented, _keyBytes!);
     }

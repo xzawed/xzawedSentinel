@@ -139,7 +139,7 @@ E2E 2/2(슬라이스 3은 `Sentinel.E2E`를 변경하지 않음 — 기본 `Sche
 설계/계획 커밋: `b49eeb1`(설계서), `1e4e202`(WBS+TDD 계획서, 3 Task).
 
 WBS 3개 Task 전부 구현+리뷰 통과(T1은 opus 보안 리뷰). 최종 상태: 빌드 0 경고/0 에러,
-단위/통합 테스트 96/96 통과, E2E 2/2(인증 미설정으로 무영향), 워킹 트리 클린.
+단위/통합 테스트 98/98 통과, E2E 2/2(인증 미설정으로 무영향), 워킹 트리 클린.
 
 | Task | 커밋 | 내용 |
 |---|---|---|
@@ -155,7 +155,7 @@ WBS 3개 Task 전부 구현+리뷰 통과(T1은 opus 보안 리뷰). 최종 상�
 - **보안 검토**: T1을 opus로 적대적 리뷰 — 상수시간 비교, 경로 프리픽스 우회 불가(`StartsWithSegments`
   대소문자 무시·세그먼트 경계), fail-closed 파싱, 비밀 무유출 4축 모두 통과. 대칭 `.Trim()` + 경로/헤더
   엣지 테스트 하드닝 반영.
-- **옵트인 보장**: `AuthOffTests`(`SentinelWebFactory`, 키 미설정)가 `/api` 개방을 검증 — 기존 90 테스트/E2E가
+- **옵트인 보장**: `AuthOffTests`(`SentinelWebFactory`, 키 미설정)가 `/api` 개방을 검증 — 기존 테스트/E2E가
   키 없이 그대로 통과하는 회귀 가드.
 
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
@@ -177,7 +177,7 @@ git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
 git checkout feat/sentinel-slice4
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 96/96 확인
+dotnet test tests/Sentinel.Tests          # 98/98 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인

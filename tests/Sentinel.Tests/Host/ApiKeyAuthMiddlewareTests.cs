@@ -78,11 +78,14 @@ public class ApiKeyAuthMiddlewareTests
         Assert.False(nextCalled());
     }
 
-    [Fact]
-    public async Task Auth_on_correct_key_passes()
+    [Theory]
+    [InlineData("Bearer secret")]
+    [InlineData("bearer secret")]   // RFC 7235: 스킴 키워드는 대소문자 무시
+    [InlineData("BEARER secret")]
+    public async Task Auth_on_correct_key_passes(string authHeader)
     {
         var (mw, nextCalled) = Build(apiKey: "secret");
-        var ctx = Ctx("/api/capabilities", "Bearer secret");
+        var ctx = Ctx("/api/capabilities", authHeader);
         await mw.InvokeAsync(ctx);
         Assert.True(nextCalled());
         Assert.NotEqual(401, ctx.Response.StatusCode);
