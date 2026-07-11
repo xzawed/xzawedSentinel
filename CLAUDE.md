@@ -22,14 +22,17 @@ Slice 6 (complete) is a polish pass: **per-schedule time zone** (`ScheduleConfig
 fail-soft to `Local`), migrator start/complete logging, dashboard request-scoped cancellation +
 timeout, expanded test coverage, and cosmetic cleanups. Slice 7 (complete) finishes the auth story:
 **opt-in cookie login on the Blazor dashboard** — when `Auth:DashboardPassword` is set the dashboard
-requires login (redirect to `/login`), when unset it stays open (localhost trust). See
+requires login (redirect to `/login`), when unset it stays open (localhost trust). Slice 8 (complete)
+adds a **Discord notification channel** (`DiscordNotifier`, a second `INotifier`) and makes
+`mail.analyze` **fan out** the digest to all configured channels (Telegram + Discord). See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md`,
-`docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md`, and
-`docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md`, and
-`docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-11-sentinel-slice5-store-hardening-design.md`,
+`docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md`,
+`docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -38,7 +41,7 @@ requires login (redirect to `/login`), when unset it stays open (localhost trust
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (123 tests)
+# Run all unit + integration tests (129 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -97,7 +100,9 @@ records this run's sender addresses via `RecordAsync` afterward (best-effort —
 logged and does not fail the run; the initial probe read is *not* best-effort, see Gotchas). The capability also accepts an input `notify`
 (bool, default false); when `notify:true` and the configured `MailModule:NotificationTrigger`
 (`Always` | `OnNewSenders`, default `Always`) is satisfied, it formats a `MailDigest` (pure,
-plain-text) from the report and sends it via `INotifier.SendAsync` (best-effort). Manual
+plain-text) from the report and sends it (best-effort) to **all registered `INotifier`s** — Telegram
+and (slice 8) Discord — resolved via `ctx.Services.GetServices(typeof(INotifier))` and fanned out with
+per-channel try/catch (one channel failing doesn't stop the others or fail the run). Manual
 dashboard/REST/MCP runs omit `notify` (default false) so they never trigger a notification —
 only scheduled runs configured with `notify:true` do.
 
@@ -141,10 +146,16 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `KeywordAnalysis`, `MailReport`, and (slice 2) `MailDigest` (pure plain-text formatter),
   `NotificationTrigger` enum, `MailModuleOptions.NotificationTrigger`. Depends only on
   `Sentinel.Abstractions` (module isolation rule).
-- `src/Sentinel.Modules.Notifications` (slice 2) — the Telegram `INotifier` implementation:
-  `TelegramNotifier` (typed `HttpClient`, posts plain text to the Telegram Bot API), `TelegramOptions`
-  (`BotToken`/`ChatId`, user-secrets only), `AddNotifications` DI extension. Depends only on
-  `Sentinel.Abstractions` (module isolation rule — same pattern as `Sentinel.Modules.Mail`).
+- `src/Sentinel.Modules.Notifications` (slice 2) — `INotifier` implementations:
+  `TelegramNotifier` (typed `HttpClient`, posts plain text to the Telegram Bot API) + `TelegramOptions`
+  (`BotToken`/`ChatId`), and (slice 8) `DiscordNotifier` (typed `HttpClient`, posts to a Discord
+  webhook with the message wrapped in a code block + `allowed_mentions:{parse:[]}` so untrusted mail
+  subjects can't trigger markdown/pings; content truncated to Discord's 2000-char limit) +
+  `DiscordOptions` (`WebhookUrl`). `AddNotifications` DI extension registers **both** as `INotifier`
+  (each self-skips when its config is missing). As of slice 8, `MailAnalyzeCapability` resolves
+  **all** registered `INotifier`s (`GetServices`) and **fans out** the digest to each with per-channel
+  best-effort (one channel's failure is logged and doesn't stop the others or fail the run). All
+  user-secrets only. Depends only on `Sentinel.Abstractions` (module isolation rule).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
   `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, slice 3's
   `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, slice 4's
@@ -153,7 +164,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (123 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (129 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -246,8 +257,9 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (`npx --yes playwright@1.61.0 install chromium`; no `pwsh` required) — the browser cache is
   machine-global, not per-repo, so CI must run the install step.
 - **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`), Telegram credentials
-  (`Telegram:BotToken`/`Telegram:ChatId`), the API key (`Auth:ApiKey`), and the dashboard password
-  (`Auth:DashboardPassword`) must never go in `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
+  (`Telegram:BotToken`/`Telegram:ChatId`), the Discord webhook (`Discord:WebhookUrl`), the API key
+  (`Auth:ApiKey`), and the dashboard password (`Auth:DashboardPassword`) must never go in
+  `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
   Manager for real use.
   `.gitignore` excludes `*.db`/`*.db-*` and secret files — never commit real credentials or a
   populated `sentinel.db`. A missing/blank Telegram config makes `TelegramNotifier` a silent
@@ -257,7 +269,10 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `IHttpClientFactory` logging handlers log the full request URI at `Information` level — which
   is also the app's default log level. `NotificationsServiceCollectionExtensions.AddNotifications`
   therefore calls `.RemoveAllLoggers()` on the `AddHttpClient<INotifier, TelegramNotifier>()`
-  builder so the bot token is never written to logs. Do not remove it.
+  builder so the bot token is never written to logs. Do not remove it. **The same applies to
+  `DiscordNotifier` (slice 8)**: the Discord webhook URL carries a secret token in its path
+  (`https://discord.com/api/webhooks/{id}/{token}`), so its `AddHttpClient<INotifier, DiscordNotifier>()`
+  also calls `.RemoveAllLoggers()` — do not remove it either.
 - **Notifications and sender-history recording are best-effort, but the history *read* is not**:
   in `MailAnalyzeCapability.ExecuteAsync`, `ISenderHistoryStore.RecordAsync` (after saving the
   report) and `INotifier.SendAsync` (the digest send) are both wrapped in try/catch — a failure

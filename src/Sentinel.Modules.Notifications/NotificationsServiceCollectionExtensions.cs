@@ -9,6 +9,8 @@ public static class NotificationsServiceCollectionExtensions
     {
         services.Configure<TelegramOptions>(config.GetSection(TelegramOptions.SectionName));
         services.AddHttpClient<INotifier, TelegramNotifier>().RemoveAllLoggers();
+        services.Configure<DiscordOptions>(config.GetSection(DiscordOptions.SectionName));
+        services.AddHttpClient<INotifier, DiscordNotifier>().RemoveAllLoggers();
         return services;
     }
 }
