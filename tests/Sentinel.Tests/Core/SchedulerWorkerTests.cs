@@ -16,7 +16,7 @@ public class SchedulerWorkerTests
         // ExecuteTask가 Faulted면 Generic Host의 기본 StopHost 동작으로 전체 호스트가 종료된다.
         var jobs = new FakeJobService();
         var worker = new SchedulerWorker(
-            new[] { new ScheduledJob("test.cap", "not-a-valid-cron", default) },
+            new[] { new ScheduledJob("test.cap", "not-a-valid-cron", default, TimeZoneInfo.Utc) },
             jobs,
             new FixedClock(new DateTimeOffset(2026, 7, 8, 9, 0, 0, TimeSpan.Zero)),
             NullLogger<SchedulerWorker>.Instance);

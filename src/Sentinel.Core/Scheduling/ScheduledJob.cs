@@ -2,7 +2,7 @@ using System.Text.Json;
 using Cronos;
 namespace Sentinel.Core.Scheduling;
 
-public sealed record ScheduledJob(string CapabilityId, string Cron, JsonElement Input);
+public sealed record ScheduledJob(string CapabilityId, string Cron, JsonElement Input, TimeZoneInfo TimeZone);
 
 /// <summary>순수 cron 계산(테스트 용이). Cronos는 UTC/offset 입력을 요구한다.</summary>
 public static class CronPlan
