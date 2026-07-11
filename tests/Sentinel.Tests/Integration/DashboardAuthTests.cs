@@ -70,6 +70,30 @@ public class DashboardAuthTests : IClassFixture<DashboardAuthFactory>
         home.EnsureSuccessStatusCode();   // 200 — 인증됨
     }
 
+    [Fact]
+    public async Task Login_without_antiforgery_token_is_rejected()
+    {
+        // antiforgery 강제 검증 회귀 가드: 유효 쿠키가 있어도 폼 토큰이 없으면 UseAntiforgery가 400으로 거부한다.
+        // (T1 리뷰 — 수동 ReadFormAsync로 되돌리면 메타데이터가 사라져 CSRF 방어가 무력화되는데, 이 테스트가 그걸 잡는다.)
+        var client = NoRedirectClient();
+        var page = await client.GetAsync("/login");
+        var afCookie = ExtractSetCookie(page, ".AspNetCore.Antiforgery");
+
+        var form = new FormUrlEncodedContent(new[]
+        {
+            new KeyValuePair<string, string>("password", DashboardAuthFactory.Password),
+            new KeyValuePair<string, string>("returnUrl", "/"),
+            // __RequestVerificationToken 의도적으로 누락
+        });
+        var req = new HttpRequestMessage(HttpMethod.Post, "/login") { Content = form };
+        if (afCookie is not null) req.Headers.Add("Cookie", afCookie);
+        var resp = await client.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);   // 400 — antiforgery 검증 실패
+        Assert.DoesNotContain(resp.Headers.TryGetValues("Set-Cookie", out var c) ? c : Array.Empty<string>(),
+                              s => s.Contains("sentinel.auth"));     // 인증 쿠키 미발급
+    }
+
     // GET /login으로 antiforgery 토큰(쿠키 + 폼 필드) 획득 후 재전송
     private static async Task<HttpResponseMessage> PostLoginAsync(HttpClient client, string password)
     {
