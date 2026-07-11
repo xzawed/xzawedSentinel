@@ -525,12 +525,17 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
   즉시 읽으면 놓치기 때문(스케줄 바인딩과 동일 패턴). 레지스트리 DI 팩토리가 built-in `ICapability`(먼저) +
   `PluginCapabilities.Items`(뒤)를 합쳐 first-wins 유지.
 - **신뢰 모델**: 전체 신뢰·샌드박스 없음(VS Code 확장 모델). "신뢰하는 플러그인만 설치"를 README·CLAUDE.md에 명시.
-- **테스트(+9, 총 193)**: `PluginLoaderDiscoverTests`(인메모리 발견/스킵/fail-soft),
+- **테스트(+10, 총 194)**: `PluginLoaderDiscoverTests`(인메모리 발견/스킵/fail-soft),
   `PluginLoaderDirectoryTests`(미존재·빈·가비지 DLL), `PluginLoaderRoslynTests`(Roslyn으로 실 DLL 컴파일 →
   ALC 공유 계약 타입 동일성 실증; 비-collectible ALC가 DLL을 잠그므로 임시 폴더 정리는 best-effort),
   `CapabilityRegistryTests.Duplicate_ids_skip_first_wins`(교체), 통합 `PluginFlowTests`(인메모리
   `Plugins:Directory` 주입 → `GET /api/capabilities`에 `plugin.hello` 노출). `Microsoft.CodeAnalysis.CSharp`
   5.0.0을 CPM에 추가.
+- **적대적 검증 후속(2건)**: (1) 정확성 리뷰가 공유-계약 테스트가 가드를 실제로 구동하지 않음을 실측 발견
+  (Roslyn 플러그인엔 deps.json이 없어 resolver가 항상 null) → 플러그인 폴더에 자기 `Sentinel.Abstractions.dll`
+  사본 + deps.json을 심는 테스트 추가(`Shared_guard_wins_...`), 가드 제거 시 RED / 있으면 GREEN 실증(`fab09c1`).
+  (2) 보안 리뷰(APPROVED)가 `LoadFromDirectory`의 `EnumerateFiles`가 try 밖이라 열거 실패(ACL/TOCTOU)가
+  호스트를 죽일 수 있음(Minor) → try 안에서 materialize하는 fail-soft 수정(`56e302d`).
 
 ## 다음에 할 일
 
@@ -549,7 +554,7 @@ git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
 git checkout feat/sentinel-slice15-dynamic-plugins
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 193/193 확인
+dotnet test tests/Sentinel.Tests          # 194/194 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인

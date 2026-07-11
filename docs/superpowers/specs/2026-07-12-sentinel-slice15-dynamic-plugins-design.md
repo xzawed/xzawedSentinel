@@ -1,7 +1,7 @@
 # Sentinel — 슬라이스 15 설계 문서 (동적 플러그인 로딩, P2-5)
 
 - **작성일**: 2026-07-12
-- **상태**: 승인됨 (사용자가 P2-5 선택 + 신뢰 모델 "운영자 신뢰 플러그인" 확정)
+- **상태**: 구현 완료 (PR 병합 대기) — 빌드 0/0, 단위/통합 194/194, E2E 2/2. 적대적 검증 통과(spec/correctness Approved, security Approved). 사용자가 P2-5 선택 + 신뢰 모델 "운영자 신뢰 플러그인" 확정.
 - **브랜치**: `feat/sentinel-slice15-dynamic-plugins`
 - **대상 범위**: 확장 심의 **아키텍처적 완성** — `plugins/` 폴더의 `*.dll`을 `AssemblyLoadContext`로 로드해
   플러그인이 제공하는 `ICapability`를 발견·등록한다. 그러면 슬라이스 1의 자동 노출(REST/MCP/대시보드)이

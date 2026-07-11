@@ -84,7 +84,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (193 tests)
+# Run all unit + integration tests (194 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -257,7 +257,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Composition/PluginServiceCollectionExtensions` (`AddPlugins` + the `PluginCapabilities` wrapper);
   the plugin capabilities are combined with the built-in `ICapability`s in the `ICapabilityRegistry`
   factory (built-ins first → first-wins).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (193 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (194 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
