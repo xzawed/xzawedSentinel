@@ -27,9 +27,11 @@ public sealed class DiscordNotifier(HttpClient http, IOptions<DiscordOptions> op
             logger.LogWarning("Discord is not configured (WebhookUrl missing); skipping notification.");
             return;
         }
-        // 신뢰 불가 텍스트 → 코드블록으로 마크다운 무력화 + 멘션 억제. 코드펜스 포함 2000자 truncate.
+        // 신뢰 불가 텍스트 → 코드블록으로 마크다운 무력화 + 멘션 억제(allowed_mentions). 코드펜스 포함 2000자 truncate.
         var fenced = "```\n" + message.Text + "\n```";
         var content = fenced.Length > MaxContent ? fenced[..MaxContent] : fenced;
+        // 서로게이트 쌍 중간에서 잘리면 외톨이 서로게이트가 남으므로 마지막 high surrogate는 버린다.
+        if (content.Length > 0 && char.IsHighSurrogate(content[^1])) content = content[..^1];
         var body = JsonSerializer.Serialize(new
         {
             content,

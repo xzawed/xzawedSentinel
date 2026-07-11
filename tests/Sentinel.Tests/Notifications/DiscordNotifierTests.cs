@@ -66,4 +66,16 @@ public class DiscordNotifierTests
         var content = doc.RootElement.GetProperty("content").GetString()!;
         Assert.True(content.Length <= 2000, $"content length {content.Length} > 2000");
     }
+
+    [Fact]
+    public async Task Truncation_does_not_split_a_surrogate_pair()
+    {
+        var h = new CapturingHandler();
+        // "x"(홀수 오프셋) + 이모지(서로게이트 쌍)로 2000 경계가 쌍 중간에 걸리게 유도.
+        await New(h).SendAsync(new NotificationMessage("x" + string.Concat(Enumerable.Repeat("😀", 1500))));
+        using var doc = System.Text.Json.JsonDocument.Parse(h.Body!);
+        var content = doc.RootElement.GetProperty("content").GetString()!;
+        Assert.True(content.Length <= 2000);
+        Assert.DoesNotContain('�', content);   // 외톨이 서로게이트면 직렬화 중 U+FFFD로 대체됨 → 없어야 함
+    }
 }
