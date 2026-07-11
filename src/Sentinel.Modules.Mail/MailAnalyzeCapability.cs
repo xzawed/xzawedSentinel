@@ -42,6 +42,25 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
 
         var report = MailAnalyzer.Analyze(headers, topN, knownSenders: known, rules: rules);
 
+        // LLM 분류 (옵트인 + best-effort) — 규칙 기반 categories와 나란히 aiCategories를 추가한다.
+        // 후보 카테고리는 분류기가 소유하므로 mail 모듈은 카테고리셋을 모른다(격리). 실패는 경고 로그 후 빈 배열로
+        // 폴백 → 잡은 성공. payload에는 항상 배열로 포함(없으면 빈 배열; 뷰어는 비어있으면 차트 미표시).
+        IReadOnlyList<CategoryCount>? aiCategories = null;
+        var classifier = ctx.Services.GetService(typeof(ILlmClassifier)) as ILlmClassifier;
+        if (classifier is not null)
+        {
+            try
+            {
+                var subjects = headers.Select(h => h.Subject ?? "")
+                                      .Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+                var cats = await classifier.ClassifyAsync(subjects, ct);   // 분류기가 MaxSubjects 캡·후보셋 적용
+                if (cats.Count > 0)
+                    aiCategories = cats.GroupBy(c => c).Select(g => new CategoryCount(g.Key, g.Count()))
+                                       .OrderByDescending(c => c.Count).ThenBy(c => c.Category, StringComparer.Ordinal).ToList();
+            }
+            catch (Exception ex) { ctx.Logger.LogWarning(ex, "LLM classification failed; omitting aiCategories."); }
+        }
+
         var payload = JsonSerializer.SerializeToElement(new
         {
             total = report.Total,
@@ -50,6 +69,7 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
             newSenders = report.NewSenders,
             topKeywords = report.TopKeywords,
             categories = report.Categories,
+            aiCategories = aiCategories ?? (IReadOnlyList<CategoryCount>)Array.Empty<CategoryCount>(),
             range = new { since, until },
         });
 

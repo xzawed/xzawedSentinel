@@ -36,7 +36,12 @@ with the mail module and is auto-exposed via REST/MCP/dashboard purely by DI reg
 same proof slice 1 gave for `mail.analyze`, now independently confirmed. Slice 12 (complete) adds a
 **dashboard report link to the digest**: when `MailModule:DashboardBaseUrl` is set, `mail.analyze`
 appends `🔗 리포트: {baseUrl}/report/{reportId}` so notification recipients click through to the
-full report (unset → no link; base URL is config, not a secret). See
+full report (unset → no link; base URL is config, not a secret). Slice 13 (complete) adds **opt-in
+LLM mail classification**: when `Llm:ApiKey` is set, `mail.analyze` classifies this run's subjects
+into candidate categories via the Anthropic Messages API (`AnthropicClassifier`, a new
+`Sentinel.Modules.Llm`) and adds an `aiCategories` breakdown to the report **alongside** the
+rule-based `categories` (not a replacement); it is best-effort (LLM failure omits `aiCategories`,
+the job still succeeds) and unset → no `aiCategories` (behavior unchanged). See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
@@ -48,7 +53,8 @@ full report (unset → no link; base URL is config, not a secret). See
 `docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice11-files-report-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice13-llm-classification-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -57,7 +63,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (167 tests)
+# Run all unit + integration tests (184 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -149,8 +155,8 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
 
 - `src/Sentinel.Abstractions` — the extension-seam contracts: `ICapability`, `CapabilityDescriptor`,
   `CapabilityContext`, `CapabilityResult`, `IReportStore`, `SchemaBuilder`, and (slice 2) `INotifier`
-  + `NotificationMessage`, `ISenderHistoryStore`. No dependencies on any other Sentinel project
-  (this is what makes the seams swappable for dynamic plugin loading later).
+  + `NotificationMessage`, `ISenderHistoryStore`, and (slice 13) `ILlmClassifier`. No dependencies
+  on any other Sentinel project (this is what makes the seams swappable for dynamic plugin loading later).
 - `src/Sentinel.Core` — job domain and orchestration: `JobRun`/`RunStatus` state machine,
   `ChannelJobQueue`, `JobService`, `JobWorker`, `SchedulerWorker` + `Cronos`-based schedule calc
   (`ScheduledJob`, `CronPlan` — including slice 3's `CronPlan.IsValid` cron pre-check),
@@ -202,6 +208,16 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (`path`, `recursive`, `totalFiles`, `totalSizeBytes`, `byExtension`, `largestFiles`, `newest`,
   `oldest`, `truncated`), PascalCase nested record properties. Depends only on
   `Sentinel.Abstractions` (module isolation rule).
+- `src/Sentinel.Modules.Llm` (slice 13) — the opt-in LLM classification seam: `ILlmClassifier`
+  lives in `Sentinel.Abstractions`; this module implements it with `AnthropicClassifier` (typed
+  `HttpClient` posting to the Anthropic Messages API `/v1/messages`) + `LlmOptions`
+  (`ApiKey` [secret]/`Model`/`BaseUrl`/`MaxSubjects`/`MaxTokens`/`Categories` — the candidate
+  category set is owned by the classifier, so the mail module never learns it) + `AddLlmModule`.
+  Opt-in (blank `ApiKey` → no-op empty list) and best-effort. `MailAnalyzeCapability` resolves
+  `ILlmClassifier` from `ctx.Services` (may be absent), classifies this run's subjects, and adds an
+  `aiCategories` breakdown to the report alongside the rule-based `categories` — the pure
+  `MailAnalyzer` and rule-based path are unchanged. Depends only on `Sentinel.Abstractions`
+  (module isolation rule).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
   `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, slice 3's
   `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, slice 4's
@@ -210,7 +226,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (167 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (184 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -312,7 +328,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
 - **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`), Telegram credentials
   (`Telegram:BotToken`/`Telegram:ChatId`), the Discord webhook (`Discord:WebhookUrl`), email/SMTP
   credentials (`Email:SmtpHost`/`SmtpPort`/`SmtpUser`/`SmtpPassword`/`From`/`To`), the Slack webhook
-  (`Slack:WebhookUrl`), the API key
+  (`Slack:WebhookUrl`), the LLM API key (`Llm:ApiKey`), the API key
   (`Auth:ApiKey`), and the dashboard password (`Auth:DashboardPassword`) must never go in
   `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
   Manager for real use.
@@ -331,6 +347,23 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   the Slack incoming-webhook URL carries a secret token in its path
   (`https://hooks.slack.com/services/T…/B…/xxx`), so its `AddHttpClient<INotifier, SlackNotifier>()`
   also calls `.RemoveAllLoggers()` — do not remove it either.
+- **Opt-in LLM mail classification (slice 13)**: `AnthropicClassifier` (`Sentinel.Modules.Llm`)
+  classifies this run's mail subjects into candidate categories via the Anthropic Messages API and
+  `MailAnalyzeCapability` adds an `aiCategories` breakdown to the report **alongside** the
+  rule-based `categories` (not a replacement). Four things to keep straight:
+  (a) **Prompt-injection defense = output validation.** Mail subjects are attacker-controlled data,
+  so the LLM output is validated against the classifier's own candidate set — any returned category
+  **out of set → `기타`**, and a **length mismatch** (returned count ≠ subject count) → safe fallback
+  to an empty list (⇒ `aiCategories` omitted). A successful injection can at worst cause a
+  misclassification (a report value), never code execution or data exfiltration.
+  (b) **The API key goes in the `x-api-key` HEADER, not the URL** — so, unlike the URL-token channels
+  (Telegram/Discord/Slack), `AddLlmModule` needs **no** `.RemoveAllLoggers()` call: the default
+  `IHttpClientFactory` URL logging never sees the key (headers aren't logged by the default handler).
+  (c) **Best-effort.** An LLM failure (blank key no-op, HTTP/non-2xx, parse failure, length mismatch)
+  is logged as a warning and **omits `aiCategories`; the job still succeeds** (the report is already
+  saved). The pure `MailAnalyzer` and rule-based `categories` are untouched.
+  (d) **`Llm:ApiKey` is a secret** (user-secrets only — see the Secrets gotcha); `Llm:Model`/`BaseUrl`/
+  `MaxSubjects`/`MaxTokens`/`Categories` are non-secret `appsettings.json` defaults.
 - **Notifications and sender-history recording are best-effort, but the history *read* is not**:
   in `MailAnalyzeCapability.ExecuteAsync`, `ISenderHistoryStore.RecordAsync` (after saving the
   report) and `INotifier.SendAsync` (the digest send) are both wrapped in try/catch — a failure

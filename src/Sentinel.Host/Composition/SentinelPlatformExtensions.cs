@@ -10,6 +10,7 @@ using Sentinel.Core.Jobs;
 using Sentinel.Core.Scheduling;
 using Sentinel.Infrastructure.Persistence;
 using Sentinel.Modules.Files;
+using Sentinel.Modules.Llm;
 using Sentinel.Modules.Mail;
 using Sentinel.Modules.Notifications;
 
@@ -72,6 +73,7 @@ public static class SentinelPlatformExtensions
         services.AddMailModule(config);
         services.AddFilesModule(config);
         services.AddNotifications(config);
+        services.AddLlmModule(config);
 
         // --- 호스티드 서비스: 마이그레이터가 워커보다 먼저 ---
         services.AddHostedService<DbMigratorHostedService>();

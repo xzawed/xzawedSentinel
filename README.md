@@ -97,6 +97,27 @@ Notifications **fan out to every configured channel**: set Telegram, Discord, em
 combination — each channel is a no-op when its own secret is missing, and one channel failing
 never blocks the others or the job.
 
+### LLM mail classification (optional)
+
+`mail.analyze` can optionally add an **LLM-based classification** (`aiCategories`) to the report,
+alongside the rule-based `categories`. It classifies this run's subjects into candidate categories
+via the Anthropic Messages API. This is **opt-in** — with no key set, no `aiCategories` is produced
+and the existing behavior is unchanged. Set a real Anthropic API key — **never in
+`appsettings.json`** (it is a secret):
+
+```bash
+dotnet user-secrets set "Llm:ApiKey" "sk-ant-..." --project src/Sentinel.Host
+```
+
+The key is sent in the `x-api-key` request header (never in the URL), so it is not written to logs.
+The model, base URL, subject cap, token cap, and the candidate category set have non-secret defaults
+in `src/Sentinel.Host/appsettings.json` under `Llm` (`Model` / `BaseUrl` / `MaxSubjects` /
+`MaxTokens` / `Categories`) — override them there if needed. Classification is **best-effort**: if
+the LLM call fails, `aiCategories` is omitted and the job still succeeds. Mail subjects are treated
+as untrusted input — the LLM output is validated against the candidate set (out-of-set → `기타`,
+length mismatch → omitted), so a prompt-injection attempt can at worst cause a misclassification, never
+code execution or data exfiltration.
+
 To require an API key on the REST API and MCP endpoint (optional, recommended before exposing the
 host beyond localhost), set a key — **also never in `appsettings.json`**:
 
@@ -230,7 +251,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (167 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (184 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
@@ -246,6 +267,7 @@ dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client 
 | `src/Sentinel.Modules.Mail` | The `mail.analyze` capability (IMAP → analysis → report → optional digest) |
 | `src/Sentinel.Modules.Files` | The `files.report` capability (read-only directory scan → analysis → report) |
 | `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, email (SMTP via MailKit), and Slack |
+| `src/Sentinel.Modules.Llm` | `ILlmClassifier` implementation: `AnthropicClassifier` (opt-in, best-effort LLM subject classification → `aiCategories`) |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard |
 | `tests/Sentinel.Tests` | xUnit unit + integration tests |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E |

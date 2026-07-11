@@ -3,7 +3,7 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 최종 갱신: 2026-07-12 (슬라이스 12 완료) · 현재 상태: 빌드 0/0, 단위/통합 167/167, E2E 2/2.
+작성: 2026-07-08 · 최종 갱신: 2026-07-12 (슬라이스 13 완료) · 현재 상태: 빌드 0/0, 단위/통합 184/184, E2E 2/2.
 
 ---
 
@@ -20,7 +20,7 @@
 - **[P2-1] `Sentinel.Desktop` (WPF/WinUI)** — 로컬 파일 제어 데스크톱 클라이언트, Host를 REST/MCP로 호출. (원래 슬라이스-2 비전)
 - ~~**[P2-2] 알림 채널 추가**~~ — ✅ Discord **슬라이스 8**(`DiscordNotifier` + 모든 채널 팬아웃, PR #8), 이메일(SMTP) **슬라이스 9**(`EmailNotifier` + `IEmailSender` 심 + `MailKitEmailSender`, PR #9), Slack **슬라이스 10 완료**(`SlackNotifier` 인커밍 웹훅 + `RemoveAllLoggers` + 신뢰불가 텍스트 컨트롤문자 이스케이프로 펜스 탈출 핑/피싱 차단, 팬아웃 자동 합류·capability 무변경, PR #10). 네 채널(Telegram·Discord·Email·Slack) 완비. 추가 채널은 동일 `INotifier` 심으로 새 클래스만 추가.
 - ~~**[P2-3] 새 capability 모듈**~~ — ✅ **슬라이스 11 완료**. `files.report`(`Sentinel.Modules.Files`) — 메일과 코드 공유 0인 파일시스템 도메인에서 확장 심 재증명. 읽기 전용(메타데이터만, 내용/쓰기/삭제 없음), 옵트인 `FilesModule:Root` 샌드박스(어휘 검사 + 리파스포인트/정션 이스케이프 방어 2계층 — 적대적 리뷰가 잡은 실제 우회를 수정), `FilesModule:MaxFiles` DoS 상한, `Report.razor` 페이로드 형태 분기. REST/MCP/대시보드 자동 노출, capability 등록 코드 외 변경 없음. (PR #11)
-- **[P2-4] LLM 기반 메일 분류** — 규칙 기반 → LLM 보강/대체. **(대형·방향 결정 필요)**
+- ~~**[P2-4] LLM 기반 메일 분류**~~ — ✅ **슬라이스 13 완료**. 옵트인 `ILlmClassifier` 심(`Sentinel.Abstractions`) + `Sentinel.Modules.Llm`(`AnthropicClassifier`, Anthropic Messages API) → `mail.analyze`가 이번 실행 제목을 후보 카테고리로 분류해 리포트에 `aiCategories`를 규칙 기반 `categories`와 **나란히** 추가(대체 아님). best-effort(실패 시 aiCategories 생략, 잡 성공), 프롬프트 인젝션 방어는 출력 검증(후보 밖→기타, 길이 불일치→생략), 키는 `x-api-key` 헤더라 URL 로깅 없음(`RemoveAllLoggers` 불필요), `Llm:ApiKey`는 secret(user-secrets). 실 API 키 설정은 사용자 몫(위임 창). (PR 대기)
 - **[P2-5] 동적 플러그인 로딩 (`AssemblyLoadContext`)** — 슬라이스 1 설계 B안. `plugins/*.dll` 스캔(계약 불변으로 전환 가능하게 설계됨). **(대형·방향 결정 필요)**
 - ~~**[P2-6] 알림에 리포트 링크(대시보드 URL) 포함**~~ — ✅ **슬라이스 12 완료**. `MailModule:DashboardBaseUrl` 설정 시 다이제스트 끝에 `🔗 리포트: {baseUrl}/report/{reportId}`(TrimEnd로 이중슬래시 방지) — 네 채널 모두 적용, 미설정 시 링크 생략. reportId는 시스템 생성·base는 admin 설정이라 신뢰 불가 데이터 없음. (PR 대기)
 
@@ -52,4 +52,4 @@
 
 ---
 
-**요약**: 막힌·진행 중 작업 0건. **P1 하드닝 전부 완료**(P1-1 인증=슬라이스 4, P1-2 스케줄 격리=슬라이스 3, P1-3·1-4 저장소=슬라이스 5, P1-1b 대시보드 인증=슬라이스 7), P3·P4·P5=슬라이스 6, **P2-2 알림 채널 완료**(Discord=슬라이스 8, 이메일=슬라이스 9, Slack=슬라이스 10 → Telegram·Discord·Email·Slack 4채널 완비), **P2-3 새 capability 모듈 완료**(`files.report`=슬라이스 11 → 확장 심을 파일시스템 도메인에서 재증명, 읽기 전용 + Root 샌드박스 2계층 방어), **P2-6 알림 리포트 링크 완료**(슬라이스 12 → `DashboardBaseUrl` 설정 시 다이제스트에 상세 링크). **남은 것은 대형·방향 결정이 필요한 P2뿐**(P2-1 데스크톱 클라이언트, P2-4 LLM 분류, P2-5 동적 플러그인 로딩, ApexCharts 리치 대시보드) — 각각 별도 브레인스토밍 필요. 초경미 코스메틱 몇 건은 P5에 잔류.
+**요약**: 막힌·진행 중 작업 0건. **P1 하드닝 전부 완료**(P1-1 인증=슬라이스 4, P1-2 스케줄 격리=슬라이스 3, P1-3·1-4 저장소=슬라이스 5, P1-1b 대시보드 인증=슬라이스 7), P3·P4·P5=슬라이스 6, **P2-2 알림 채널 완료**(Discord=슬라이스 8, 이메일=슬라이스 9, Slack=슬라이스 10 → Telegram·Discord·Email·Slack 4채널 완비), **P2-3 새 capability 모듈 완료**(`files.report`=슬라이스 11 → 확장 심을 파일시스템 도메인에서 재증명, 읽기 전용 + Root 샌드박스 2계층 방어), **P2-6 알림 리포트 링크 완료**(슬라이스 12 → `DashboardBaseUrl` 설정 시 다이제스트에 상세 링크), **P2-4 LLM 분류 완료**(슬라이스 13 → 옵트인 `ILlmClassifier` + Anthropic, `aiCategories`를 규칙 기반과 나란히, best-effort). **남은 것은 대형·방향 결정이 필요한 P2뿐**(P2-1 데스크톱 클라이언트, P2-5 동적 플러그인 로딩, ApexCharts 리치 대시보드) — 각각 별도 브레인스토밍 필요. 초경미 코스메틱 몇 건은 P5에 잔류.

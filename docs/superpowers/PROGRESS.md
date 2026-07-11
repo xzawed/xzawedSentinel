@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11)
-- **현재 작업 브랜치**: `feat/sentinel-slice12-report-link` (슬라이스 12 완료, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12·13 병합 대기)
+- **현재 작업 브랜치**: `feat/sentinel-slice13-llm-classification` (슬라이스 13 완료, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -25,7 +25,9 @@
   [specs/2026-07-12-sentinel-slice8-discord-channel-design.md](specs/2026-07-12-sentinel-slice8-discord-channel-design.md) ·
   [specs/2026-07-12-sentinel-slice9-email-channel-design.md](specs/2026-07-12-sentinel-slice9-email-channel-design.md) ·
   [specs/2026-07-12-sentinel-slice10-slack-channel-design.md](specs/2026-07-12-sentinel-slice10-slack-channel-design.md) (스펙이 완전한 코드를 담아 계획 겸용) ·
-  [specs/2026-07-12-sentinel-slice11-files-report-design.md](specs/2026-07-12-sentinel-slice11-files-report-design.md)
+  [specs/2026-07-12-sentinel-slice11-files-report-design.md](specs/2026-07-12-sentinel-slice11-files-report-design.md) ·
+  [specs/2026-07-12-sentinel-slice12-report-link-design.md](specs/2026-07-12-sentinel-slice12-report-link-design.md) ·
+  [specs/2026-07-12-sentinel-slice13-llm-classification-design.md](specs/2026-07-12-sentinel-slice13-llm-classification-design.md)
 - **실행 방식**: 슬라이스 1~9는 `superpowers:subagent-driven-development`(Task마다 구현 서브에이전트 → 리뷰어 → 픽스). 슬라이스 10~11은 **Workflow 오케스트레이션**(구현 1 에이전트 TDD → 적대적 검증 병렬[스펙·보안·정확성] → 문서, ultracode)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
@@ -412,27 +414,62 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
   Slack 3900자 상한에서 가장 먼저 잘릴 수 있음(기존 truncation, 이 슬라이스가 도입한 것 아님).
 - 위임 창 하에 자율 진행(품질 게이트: 구현 → 적대적 리뷰 → 문서 → 병합).
 
+## ✅ 슬라이스 13 완료 (`feat/sentinel-slice13-llm-classification`, main 병합 대기 — PR 예정)
+
+**목표**: LLM 기반 메일 분류(P2-4) — 규칙 기반 분류(`KeywordAnalysis`)를 **LLM으로 보강**(대체 아님).
+옵트인 `ILlmClassifier` 심으로 `mail.analyze`가 이번 실행 제목을 후보 카테고리로 분류해 리포트에
+`aiCategories`를 규칙 기반 `categories`와 **나란히** 추가한다. 미설정 시 기존 동작 불변. 알림/발신자
+이력과 같은 **옵트인 심 + best-effort** 패턴. 설계 커밋: `327610c`(설계서).
+
+**실행 방식은 슬라이스 10~12와 동일 — Workflow 오케스트레이션 + 적대적 검증**: 구현(TDD) → 적대적
+검증(스펙 준수·보안·정확성) → 문서(검증 클린 시에만 게이트). 사용자 **위임 창** 하에 자율 진행(품질
+게이트 유지). 실 Anthropic API 키 설정은 사용자 몫(페이크 테스트 + 문서화로 대체).
+
+최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 **184/184** 통과(167 + LLM 17: 신규 12 + 하드닝 5), E2E 2/2(무영향),
+워킹 트리 클린.
+
+| 커밋 | 내용 |
+|---|---|
+| `ad42a15` | `ILlmClassifier` 옵트인 LLM 분류 심(`Sentinel.Abstractions`, `INotifier`/`ISenderHistoryStore`와 나란히) |
+| `7713f0c` | `Sentinel.Modules.Llm` — `LlmOptions` + `AnthropicClassifier`(Anthropic Messages API, typed `HttpClient`, 키 미설정 no-op, 출력 후보셋 검증) + `AddLlmModule` |
+| `390937e` | `MailAnalyzeCapability` best-effort `aiCategories`(`ctx.Services`에서 `ILlmClassifier` 해석, 실패 시 생략·잡 성공) + 호스트 배선(`AddLlmModule`) + `Report.razor` AI 분류 뷰 |
+| `1cada28` | `AnthropicClassifier` + `MailAnalyzeCapability` aiCategories 테스트 |
+| `b20ee01` | 하드닝(적대적 검증 Minor 반영): 제목 줄바꿈류 전부 정규화(구조 위조 방지)·제목당 200자 상한(토큰 비용)·응답 봉투 방어 파싱(구조 불일치 시 빈 리스트) + 테스트 5건 |
+| (문서 커밋) | `CLAUDE.md`+`README`+`BACKLOG`+`appsettings`+스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **옵트인 심**: `Sentinel.Modules.Llm`은 `Sentinel.Abstractions`에만 의존(모듈 격리). mail 모듈은 후보
+  카테고리셋을 모른다 — 분류기가 소유. `MailAnalyzeCapability`는 `ctx.Services`에서 해석(미등록/미설정 시 스킵).
+- **프롬프트 인젝션 방어 = 출력 검증**: 메일 제목은 공격자 제어 데이터. 시스템 프롬프트로 역할 고정 + 응답
+  파싱 후 각 카테고리가 후보 집합 밖이면 `기타`로 매핑, 길이가 제목 수와 다르면 전체 안전 폴백(빈 리스트 →
+  `aiCategories` 생략). 인젝션이 성공해도 최악은 오분류(리포트 값)뿐 — 코드 실행/유출 경로 없음.
+- **키는 헤더 → `RemoveAllLoggers` 불필요**: Anthropic은 키를 `x-api-key` **헤더**에 싣고 URL엔 없다 →
+  기본 `IHttpClientFactory` URL 로깅에 키가 남지 않음(Telegram/Discord/Slack의 URL-토큰 채널과 대조 —
+  그쪽은 `RemoveAllLoggers` 필수). `Llm:ApiKey`는 secret(user-secrets), appsettings/repo 금지.
+- **best-effort**: LLM 실패(HTTP 오류·파싱 실패·길이 불일치)는 경고 로그 + `aiCategories` 생략, 잡은 성공
+  (리포트 이미 저장). `MailAnalyzer`(순수)와 규칙 기반 `categories`는 무변경.
+
 ## 다음에 할 일
 
-슬라이스 12의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice12-report-link` →
-`main` 병합(PR)뿐이다.
+슬라이스 13의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice13-llm-classification` →
+`main` 병합(PR)뿐이다(슬라이스 12 병합도 대기 중).
 
 **P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 소형 항목 소진** — P2-2 알림 채널 4종(슬라이스
-8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12) 완료. **남은 P2는 대형·방향 결정이
-필요**: P2-4 LLM 분류, P2-1 데스크톱 클라이언트, P2-5 동적 플러그인 로딩, ApexCharts 대시보드 — 각각 별도
-브레인스토밍(사용자 방향 입력)이 바람직한 지점.
+8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12), P2-4 LLM 분류(슬라이스 13) 완료.
+**남은 P2는 대형·방향 결정이 필요**: P2-1 데스크톱 클라이언트, P2-5 동적 플러그인 로딩, ApexCharts 대시보드
+— 각각 별도 브레인스토밍(사용자 방향 입력)이 바람직한 지점.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice12-report-link
+git checkout feat/sentinel-slice13-llm-classification
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 167/167 확인
+dotnet test tests/Sentinel.Tests          # 184/184 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice12-report-link` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice13-llm-classification` → `main` 병합 절차부터 진행한다.
