@@ -14,7 +14,16 @@ public static class PluginLoader
     {
         if (!Directory.Exists(directory)) return Array.Empty<Assembly>();   // 옵트인 no-op
         var loaded = new List<Assembly>();
-        foreach (var dll in Directory.EnumerateFiles(directory, "*.dll"))
+        List<string> dlls;
+        // 디렉터리 열거 자체도 fail-soft: ACL 오류나 Exists 검사~열거 사이 TOCTOU(폴더 삭제)로 던질 수 있으므로
+        // try 안에서 즉시 materialize(ToList)해 잡는다. 실패 시 경고 + 빈 리스트(호스트를 죽이지 않음).
+        try { dlls = Directory.EnumerateFiles(directory, "*.dll").ToList(); }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to enumerate plugin directory {Dir}; skipping.", directory);
+            return Array.Empty<Assembly>();
+        }
+        foreach (var dll in dlls)
         {
             try
             {
