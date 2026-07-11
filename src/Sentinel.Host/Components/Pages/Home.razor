@@ -1,5 +1,6 @@
 @* src/Sentinel.Host/Components/Pages/Home.razor *@
 @page "/"
+@attribute [Authorize]
 @rendermode InteractiveServer
 @inject ICapabilityRegistry Registry
 @inject IJobService Jobs

@@ -14,8 +14,12 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapSentinelApi();
 app.MapMcp("/mcp");
 
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.UseStaticFiles();
 app.UseAntiforgery();
+app.MapDashboardAuthEndpoints();
 app.MapRazorComponents<Sentinel.Host.Components.App>().AddInteractiveServerRenderMode();
 
 app.Run();

@@ -1,0 +1,21 @@
+@* src/Sentinel.Host/Components/Pages/Login.razor *@
+@page "/login"
+@attribute [AllowAnonymous]
+
+<h1>로그인</h1>
+<form method="post" action="/login">
+    <AntiforgeryToken />
+    <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+    <p><label>비밀번호 <input type="password" name="password" autofocus /></label></p>
+    <button type="submit">로그인</button>
+    @if (Error)
+    {
+        <p role="alert" style="color:#b00">잘못된 비밀번호</p>
+    }
+</form>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")] public string? ErrorFlag { get; set; }
+    [SupplyParameterFromQuery(Name = "returnUrl")] public string? ReturnUrl { get; set; }
+    private bool Error => ErrorFlag == "1";
+}

@@ -1,5 +1,6 @@
 @* src/Sentinel.Host/Components/Pages/Jobs.razor *@
 @page "/jobs"
+@attribute [Authorize]
 @rendermode InteractiveServer
 @implements IDisposable
 @inject IJobRunStore Store

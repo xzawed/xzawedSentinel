@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
 namespace Sentinel.Tests.Integration;
@@ -65,5 +66,17 @@ public class AuthOffTests : IClassFixture<SentinelWebFactory>
         var client = _factory.CreateClient();
         var resp = await client.GetAsync("/api/capabilities");
         resp.EnsureSuccessStatusCode();   // 200 — 인증 OFF
+    }
+
+    // 회귀 방지: Razor Components 라우팅은 페이지의 [Authorize] 속성을 endpoint 메타데이터로 노출하므로
+    // (Routes.razor의 RouteView/AuthorizeRouteView 분기와 무관하게) app.UseAuthorization()이 항상 개입한다 —
+    // DashboardAuthHandler가 DashboardPassword 미설정 시 정책을 무조건 충족시키지 않으면 대시보드가
+    // "개방"이 아니라 /login으로 302 되어 옵트인이 깨진다(슬라이스 7 T2에서 실측으로 발견).
+    [Fact]
+    public async Task Dashboard_home_open_when_password_not_configured()
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var resp = await client.GetAsync("/");
+        resp.EnsureSuccessStatusCode();   // 200 — 대시보드 개방 (옵트인 off)
     }
 }
