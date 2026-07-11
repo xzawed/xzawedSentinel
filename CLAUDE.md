@@ -12,10 +12,13 @@ genuinely first-seen, and can push a plain-text digest via Telegram (best-effort
 hardens scheduling reliability: schedule config is now **fail-soft** — `ScheduleBuilder` validates
 each entry (CapabilityId / Cron / Input JSON) at bind time and skips invalid ones with a warning
 instead of crashing the host, and `SchedulerWorker` isolates each schedule's loop so one schedule's
-failure can't fault the host. See
+failure can't fault the host. Slice 4 (complete) adds **opt-in API-key authentication** to the
+programmatic surfaces: when `Auth:ApiKey` is set, `/api/*` and `/mcp` require
+`Authorization: Bearer <key>`; when it is unset they stay open (localhost trust, as before). See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
-`docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`, and
-`docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md` for the full design rationale and
+`docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
+`docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`, and
+`docs/superpowers/specs/2026-07-11-sentinel-slice4-auth-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -24,7 +27,7 @@ failure can't fault the host. See
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (79 tests)
+# Run all unit + integration tests (98 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -127,11 +130,12 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (`BotToken`/`ChatId`, user-secrets only), `AddNotifications` DI extension. Depends only on
   `Sentinel.Abstractions` (module isolation rule — same pattern as `Sentinel.Modules.Mail`).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
-  `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, and slice 3's
-  `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder),
+  `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, slice 3's
+  `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, and slice 4's
+  `Composition/AuthOptions` + `Middleware/ApiKeyAuthMiddleware` — the opt-in API-key auth),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (79 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (98 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -140,7 +144,10 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Integration/ScheduleBindingTests.cs` (`ScheduleBindingFactory` injects a good + a bad-cron
   schedule via in-memory config and proves the host boots with only the valid schedule loaded —
   fail-soft regression guard). Slice 3 also adds unit tests for `CronPlan.IsValid`,
-  `ScheduleBuilder.Build`, and `SchedulerWorker` per-schedule isolation.
+  `ScheduleBuilder.Build`, and `SchedulerWorker` per-schedule isolation. Slice 4 adds
+  `Host/ApiKeyAuthMiddlewareTests.cs` (unit: path/header/key matrix) and
+  `Integration/AuthTests.cs` (`AuthFactory` injects `Auth:ApiKey` → `/api`·`/mcp` require Bearer,
+  `/health` open; `AuthOffTests` via `SentinelWebFactory` proves opt-in — open when no key).
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 
@@ -176,9 +183,16 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
 - **NuGet audit suppression**: `Directory.Build.props` scopes a suppression for
   `GHSA-2m69-gcr7-jv3q` (`SQLitePCLRaw.lib.e_sqlite3`, transitive via EF Core Sqlite) — there is
   no patched version anywhere in the current `Microsoft.Data.Sqlite` dependency chain yet.
-- **Unauthenticated surface (localhost only)**: the REST API (`/api/*`) and MCP endpoint (`/mcp`)
-  still have no authentication/authorization as of slice 2 — they are intended for localhost /
-  single-user use only. Add authN/authZ before exposing the host on any non-localhost interface.
+- **Opt-in API-key auth on `/api` and `/mcp` (slice 4)**: `ApiKeyAuthMiddleware`
+  (`src/Sentinel.Host/Middleware/`) protects the programmatic surfaces. When `Auth:ApiKey`
+  (user-secrets) is **set**, requests to `/api/*` or `/mcp` require `Authorization: Bearer <key>`
+  (validated with `CryptographicOperations.FixedTimeEquals`, constant-time) — missing/wrong → `401`
+  + `WWW-Authenticate: Bearer` + `{"error":"unauthorized"}`. When it is **unset** the middleware is
+  a no-op (open, localhost trust) and logs a one-time startup warning; this keeps existing tests +
+  E2E green without a key (opt-in). The middleware only guards the `/api` and `/mcp` path prefixes
+  (`PathString.StartsWithSegments`, case-insensitive) — the **Blazor dashboard (`/`) and `/health`
+  are NOT protected** (localhost human/liveness surfaces; dashboard login is a future slice). Add
+  dashboard auth before exposing the host on any non-localhost interface.
 - **MCP wiring**: the MCP endpoint is `/mcp` (`app.MapMcp("/mcp")`). Each capability becomes a
   dynamic `CapabilityTool : McpServerTool`; SDK 1.4.0 makes `McpServerTool.Metadata` abstract, so
   `CapabilityTool` overrides it with an empty list. Client-side (tests, and any future agent),
@@ -194,9 +208,10 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
 - **Playwright E2E**: needs a Chromium browser installed once per machine
   (`npx --yes playwright@1.61.0 install chromium`; no `pwsh` required) — the browser cache is
   machine-global, not per-repo, so CI must run the install step.
-- **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`) and Telegram credentials
-  (`Telegram:BotToken`/`Telegram:ChatId`) must never go in `appsettings*.json`. Use
-  `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential Manager for real use.
+- **Secrets**: IMAP credentials (`Imap:Host`/`Port`/`User`/`Password`), Telegram credentials
+  (`Telegram:BotToken`/`Telegram:ChatId`), and the API key (`Auth:ApiKey`) must never go in
+  `appsettings*.json`. Use `dotnet user-secrets` in dev (see README) and DPAPI / Windows Credential
+  Manager for real use.
   `.gitignore` excludes `*.db`/`*.db-*` and secret files — never commit real credentials or a
   populated `sentinel.db`. A missing/blank Telegram config makes `TelegramNotifier` a silent
   no-op (logs a warning, doesn't throw) — the app runs fine without it configured.

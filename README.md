@@ -56,6 +56,18 @@ once, then open `https://api.telegram.org/bot<token>/getUpdates` in a browser an
 `message.chat.id` from the JSON response. Without these two secrets set, `TelegramNotifier` is a
 no-op (it logs a warning and skips sending) — everything else still works normally.
 
+To require an API key on the REST API and MCP endpoint (optional, recommended before exposing the
+host beyond localhost), set a key — **also never in `appsettings.json`**:
+
+```bash
+dotnet user-secrets set "Auth:ApiKey" "$(openssl rand -hex 32)" --project src/Sentinel.Host
+```
+
+When `Auth:ApiKey` is set, every request to `/api/*` and `/mcp` must send
+`Authorization: Bearer <key>` (otherwise `401`). When it is **not** set, those endpoints are open
+(localhost trust) and the host logs a startup warning. The dashboard (`/`) and `/health` are never
+key-protected.
+
 Non-secret mail settings (default top-N, lookback window, keyword→category rules, notification
 trigger) live in `src/Sentinel.Host/appsettings.json` under `MailModule`.
 
@@ -88,17 +100,20 @@ Example:
 ```bash
 curl -X POST http://localhost:5034/api/capabilities/mail.analyze/run \
   -H "Content-Type: application/json" -d "{\"topN\": 10}"
+# If Auth:ApiKey is configured, add: -H "Authorization: Bearer <your-key>"
 ```
 
 ### MCP
 
 An MCP server is mounted at `/mcp` (Streamable HTTP). Every capability is exposed as one MCP
 tool named after its id (e.g. `mail.analyze`), with the same input schema as REST. Point any
-MCP-compatible client/agent at `http://localhost:5034/mcp`.
+MCP-compatible client/agent at `http://localhost:5034/mcp`. If `Auth:ApiKey` is configured, the
+client must send an `Authorization: Bearer <key>` header on its MCP requests.
 
-> **Security note:** The REST API (`/api/*`) and the MCP endpoint (`/mcp`) are currently
-> **unauthenticated** and intended for localhost / single-user use only. Add authentication and
-> authorization before binding the host to any non-localhost interface.
+> **Security note:** `/api/*` and `/mcp` support opt-in API-key auth (set `Auth:ApiKey`; see
+> [Setup](#setup)). The **dashboard (`/`) is still unauthenticated** and, along with the whole host,
+> is intended for localhost / single-user use. Add dashboard authentication before binding the host
+> to any non-localhost interface.
 
 ### Scheduling and notifications
 
@@ -152,7 +167,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (79 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (98 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)

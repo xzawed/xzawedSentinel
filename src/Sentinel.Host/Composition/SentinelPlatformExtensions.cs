@@ -15,6 +15,9 @@ public static class SentinelPlatformExtensions
 {
     public static IServiceCollection AddSentinelPlatform(this IServiceCollection services, IConfiguration config)
     {
+        // --- 인증 (Auth:ApiKey, 옵트인 — 미설정 시 개방) ---
+        services.Configure<AuthOptions>(config.GetSection(AuthOptions.SectionName));
+
         // --- 영속 (팩토리 → 싱글턴 저장소, captive-dependency 회피) ---
         services.AddDbContextFactory<SentinelDbContext>(o => o.UseSqlite($"Data Source={SentinelDbPath.Default()}"));
         services.AddSingleton<IJobRunStore, EfJobRunStore>();

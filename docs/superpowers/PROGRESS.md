@@ -4,14 +4,16 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1·2 병합 완료 — PR #1 / #2)
-- **현재 작업 브랜치**: `feat/sentinel-slice3` (슬라이스 3 완료, main 병합 대기 — PR #3)
+- **기본 브랜치**: `main` (슬라이스 1·2·3 병합 완료 — PR #1 / #2 / #3)
+- **현재 작업 브랜치**: `feat/sentinel-slice4` (슬라이스 4 완료, main 병합 대기 — PR #4)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
-  [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task)
+  [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
+  [plans/2026-07-11-sentinel-slice4-auth.md](plans/2026-07-11-sentinel-slice4-auth.md) (3 Task)
 - **설계서**: [specs/2026-07-07-sentinel-slice1-design.md](specs/2026-07-07-sentinel-slice1-design.md) ·
   [specs/2026-07-08-sentinel-slice2-design.md](specs/2026-07-08-sentinel-slice2-design.md) ·
-  [specs/2026-07-08-sentinel-slice3-design.md](specs/2026-07-08-sentinel-slice3-design.md)
+  [specs/2026-07-08-sentinel-slice3-design.md](specs/2026-07-08-sentinel-slice3-design.md) ·
+  [specs/2026-07-11-sentinel-slice4-auth-design.md](specs/2026-07-11-sentinel-slice4-auth-design.md)
 - **실행 방식**: `superpowers:subagent-driven-development` (Task마다 구현 서브에이전트 → 리뷰어 → 픽스)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
@@ -96,7 +98,7 @@ WBS 10개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md` (브리핑/리포트, gitignore 대상 아님)와
 `.superpowers/sdd/progress.md`(세션 렛저, gitignore 대상)를 참고.
 
-## ✅ 슬라이스 3 완료 (`feat/sentinel-slice3`, main 병합 대기 — PR #3)
+## ✅ 슬라이스 3 완료 (main 병합됨 — PR #3, 병합 커밋 `959b32e`)
 
 **목표**: 스케줄 신뢰성 하드닝 — 잘못된 스케줄 설정 하나가 호스트 전체를 죽이지 않게 **fail-soft**로.
 슬라이스 2까지는 bad Cron이 `SchedulerWorker`를 fault → `BackgroundService` StopHost로 대시보드·REST·MCP
@@ -130,26 +132,55 @@ E2E 2/2(슬라이스 3은 `Sentinel.E2E`를 변경하지 않음 — 기본 `Sche
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`(브리핑/리포트, gitignore 대상 아님)와
 `.superpowers/sdd/progress.md`(세션 렛저, gitignore 대상)를 참고.
 
+## ✅ 슬라이스 4 완료 (`feat/sentinel-slice4`, main 병합 대기 — PR #4)
+
+**목표**: REST/MCP 인증(P1-1) — 미인증이던 `/api/*`·`/mcp`에 **옵트인 API-키**(Bearer) 인증 추가.
+`Auth:ApiKey`(user-secrets) 설정 시 보호, 미설정 시 개방(현행 유지 — 기존 테스트/E2E 무수정 통과).
+설계/계획 커밋: `b49eeb1`(설계서), `1e4e202`(WBS+TDD 계획서, 3 Task).
+
+WBS 3개 Task 전부 구현+리뷰 통과(T1은 opus 보안 리뷰). 최종 상태: 빌드 0 경고/0 에러,
+단위/통합 테스트 98/98 통과, E2E 2/2(인증 미설정으로 무영향), 워킹 트리 클린.
+
+| Task | 커밋 | 내용 |
+|---|---|---|
+| T1 | `3699a66` (+`892e898`) | `AuthOptions` + `ApiKeyAuthMiddleware`(옵트인, `/api`·`/mcp`, `FixedTimeEquals`) + 단위 테스트 + 하드닝 |
+| T2 | `5e3aa7b` | `Configure<AuthOptions>` DI + `Program.cs` 미들웨어 배선 + 통합 테스트(`AuthFactory`) |
+| T3 | (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+핵심 결과물:
+- **`Sentinel.Host`**: `Composition/AuthOptions`(`Auth:ApiKey`), `Middleware/ApiKeyAuthMiddleware` —
+  경로 프리픽스 `/api`·`/mcp`에만 `Authorization: Bearer <key>`를 **상수시간**(`CryptographicOperations.FixedTimeEquals`)
+  비교로 강제. 키 미설정 시 no-op(개방) + 기동 경고 1회. 401 → `WWW-Authenticate: Bearer` + `{"error":"unauthorized"}`.
+  대시보드(`/`)·`/health`는 비보호(로컬 인간/라이브니스 표면).
+- **보안 검토**: T1을 opus로 적대적 리뷰 — 상수시간 비교, 경로 프리픽스 우회 불가(`StartsWithSegments`
+  대소문자 무시·세그먼트 경계), fail-closed 파싱, 비밀 무유출 4축 모두 통과. 대칭 `.Trim()` + 경로/헤더
+  엣지 테스트 하드닝 반영.
+- **옵트인 보장**: `AuthOffTests`(`SentinelWebFactory`, 키 미설정)가 `/api` 개방을 검증 — 기존 테스트/E2E가
+  키 없이 그대로 통과하는 회귀 가드.
+
+세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`와 `.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 3의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice3` →
-`main` 병합(최종 리뷰/PR #3)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
+슬라이스 4의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice4` →
+`main` 병합(최종 리뷰/PR #4)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
 
-향후 잔여작업은 [BACKLOG.md](BACKLOG.md)에 우선순위별로 정리되어 있다. 다음 하드닝 1순위는 **REST/MCP
-인증(P1-1)**(외부 노출 전 필수), 이후 발신자 이력 성장 제한(P1-3)·JobRun 정렬 컬럼(P1-4). 다음 큰 방향은
-P2(데스크톱 클라이언트, Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩).
+향후 잔여작업은 [BACKLOG.md](BACKLOG.md)에 우선순위별로 정리되어 있다. 다음 슬라이스 후보는 **이력/정렬
+하드닝(P1-3 발신자 이력 성장 제한 · P1-4 JobRun 정렬 컬럼)**, 이후 이연 하드닝·테스트·코스메틱(P3·P4·P5).
+대시보드 인증(P1-1b)은 실제 외부 노출 전 필수. 다음 큰 방향은 P2(데스크톱 클라이언트, Discord/이메일
+알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩).
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice3
+git checkout feat/sentinel-slice4
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 79/79 확인
+dotnet test tests/Sentinel.Tests          # 98/98 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice3` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice4` → `main` 병합 절차부터 진행한다.
