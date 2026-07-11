@@ -8,9 +8,14 @@ Sentinel is a personal, extensible .NET 10 automation platform. Slice 1 shipped 
 seam plus one real capability: `mail.analyze` (IMAP mailbox header analysis → a
 sender/domain/keyword/category report). Slice 2 (complete) makes it a daily-usable tool: `mail.analyze`
 now runs on a config-bound cron schedule, tracks a cross-run sender history so `newSenders` are
-genuinely first-seen, and can push a plain-text digest via Telegram (best-effort). See
-`docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md` and
-`docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md` for the full design rationale and
+genuinely first-seen, and can push a plain-text digest via Telegram (best-effort). Slice 3 (complete)
+hardens scheduling reliability: schedule config is now **fail-soft** — `ScheduleBuilder` validates
+each entry (CapabilityId / Cron / Input JSON) at bind time and skips invalid ones with a warning
+instead of crashing the host, and `SchedulerWorker` isolates each schedule's loop so one schedule's
+failure can't fault the host. See
+`docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
+`docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`, and
+`docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md` for the full design rationale and
 `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -19,7 +24,7 @@ genuinely first-seen, and can push a plain-text digest via Telegram (best-effort
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (63 tests)
+# Run all unit + integration tests (79 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -48,8 +53,10 @@ with a run button). One `CapabilityDescriptor.InputSchema` (a JSON Schema 2020-1
 **Data flow.** A trigger — dashboard button click, `POST /api/capabilities/{id}/run`, an MCP
 `tools/call`, or a cron schedule (`SchedulerWorker` + `Cronos`; schedules are bound from
 appsettings `Schedules`, a list of `{CapabilityId, Cron, Input}` where `Input` is a JSON string,
-into `IReadOnlyList<ScheduledJob>` — default is empty, see `ScheduleConfig` and
-`AddSentinelPlatform`) — calls `IJobService` (`EnqueueAsync` fire-and-forget, or
+into `IReadOnlyList<ScheduledJob>` via `ScheduleBuilder.Build` — which validates each entry
+(CapabilityId registered / Cron parseable via `CronPlan.IsValid` / Input JSON) and **fail-soft
+skips** invalid entries with a warning rather than throwing; default is empty, see `ScheduleConfig`,
+`ScheduleBuilder`, and `AddSentinelPlatform`) — calls `IJobService` (`EnqueueAsync` fire-and-forget, or
 `RunAndWaitAsync` which blocks until completion; REST/MCP/dashboard all use `RunAndWaitAsync`,
 `SchedulerWorker` uses `EnqueueAsync`). `JobService` persists a `JobRun` (Queued) and pushes a
 `JobItem` onto the in-memory `ChannelJobQueue` (`Channel<JobItem>`, single reader). The single
@@ -102,8 +109,11 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (this is what makes the seams swappable for dynamic plugin loading later).
 - `src/Sentinel.Core` — job domain and orchestration: `JobRun`/`RunStatus` state machine,
   `ChannelJobQueue`, `JobService`, `JobWorker`, `SchedulerWorker` + `Cronos`-based schedule calc
-  (`ScheduledJob`, `CronPlan`), `ICapabilityRegistry`/`CapabilityRegistry`. Depends only on
-  `Sentinel.Abstractions`.
+  (`ScheduledJob`, `CronPlan` — including slice 3's `CronPlan.IsValid` cron pre-check),
+  `ICapabilityRegistry`/`CapabilityRegistry`. As of slice 3, `SchedulerWorker` wraps each
+  per-schedule loop in a try/catch so one schedule's unexpected failure is isolated + logged and
+  never faults the host (defense-in-depth behind `ScheduleBuilder`'s bind-time validation).
+  Depends only on `Sentinel.Abstractions`.
 - `src/Sentinel.Infrastructure` — EF Core + SQLite persistence: `SentinelDbContext`
   (`JobRuns`, `Reports`, `SeenSenders`), `EfJobRunStore`/`EfReportStore`/`EfSenderHistoryStore`
   (all factory-backed), migrations (`InitialCreate`, `AddSeenSenders`), `DbMigratorHostedService`,
@@ -117,14 +127,20 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   (`BotToken`/`ChatId`, user-secrets only), `AddNotifications` DI extension. Depends only on
   `Sentinel.Abstractions` (module isolation rule — same pattern as `Sentinel.Modules.Mail`).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
-  `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`), REST (`Api/SentinelApi.cs`),
-  MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (63 tests): pure-logic unit tests per
+  `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, and slice 3's
+  `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder),
+  REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
+  dashboard (`Components/`).
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (79 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
-  `Integration/RestFlowTests.cs` (fake `IMailSource`) and the slice 2
+  `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
   + a real `EfSenderHistoryStore` on a temp SQLite file, driving two runs to prove `newSenders`
-  goes to zero on the second run and `OnNewSenders` gates the notification).
+  goes to zero on the second run and `OnNewSenders` gates the notification), and the slice 3
+  `Integration/ScheduleBindingTests.cs` (`ScheduleBindingFactory` injects a good + a bad-cron
+  schedule via in-memory config and proves the host boots with only the valid schedule loaded —
+  fail-soft regression guard). Slice 3 also adds unit tests for `CronPlan.IsValid`,
+  `ScheduleBuilder.Build`, and `SchedulerWorker` per-schedule isolation.
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 
@@ -204,11 +220,27 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   above).
 - **`Schedules` config: `Input` is a JSON string, not a nested object**: each entry in appsettings
   `Schedules` is `{ CapabilityId, Cron, Input }` where `Input` is a **string** containing JSON
-  (e.g. `"{\"topN\":20,\"notify\":true}"`), parsed via `JsonDocument.Parse` in
-  `SentinelPlatformExtensions.AddSentinelPlatform`. This was a deliberate choice — binding a
-  `JsonElement` directly from `IConfiguration` is awkward — but it means a malformed `Input`
-  string (bad JSON) throws at startup when the `IReadOnlyList<ScheduledJob>` singleton factory
-  runs. The default `Schedules` list is empty (no auto-run jobs out of the box).
+  (e.g. `"{\"topN\":20,\"notify\":true}"`), parsed via `JsonDocument.Parse` inside
+  `ScheduleBuilder.Build` (called from `SentinelPlatformExtensions.AddSentinelPlatform`). This was
+  a deliberate choice — binding a `JsonElement` directly from `IConfiguration` is awkward. As of
+  slice 3 a malformed `Input` string (bad JSON) no longer throws at startup: `ScheduleBuilder`
+  catches it, logs a warning, and **skips only that entry** (see the fail-soft gotcha below). The
+  default `Schedules` list is empty (no auto-run jobs out of the box).
+- **Schedule config is fail-soft — one bad entry never crashes the host (slice 3)**:
+  `ScheduleBuilder.Build` (in `Sentinel.Host/Composition`) validates every `Schedules` entry in
+  order — CapabilityId must be registered (`ICapabilityRegistry.TryGet`), Cron must parse
+  (`CronPlan.IsValid`, same 5-field parse as `CronPlan.NextDelay` so a valid-at-bind cron never
+  re-throws at runtime), Input must be parseable JSON — and drops any invalid entry with a
+  `LogWarning` while keeping the valid ones, then logs a `"Loaded {Count} schedule(s); skipped
+  {Skipped} invalid."` summary. Defense-in-depth: `SchedulerWorker.RunScheduleAsync` also wraps
+  its per-schedule loop in an outer try/catch, so even an exception that bypasses bind-time
+  validation is isolated + logged and never faults `Task.WhenAll` (which on `BackgroundService`
+  would trigger `BackgroundServiceExceptionBehavior.StopHost` and kill the whole host —
+  dashboard/REST/MCP included). The `SchedulerWorkerTests` regression test asserts on the public
+  `BackgroundService.ExecuteTask.IsFaulted` (NOT `StartAsync` throwing — on .NET 10 `StartAsync`
+  does not synchronously rethrow an `ExecuteAsync` fault) and waits for the fault to settle via
+  `Task.WhenAny(ExecuteTask, Task.Delay(...))` before observing, since calling `StopAsync` first
+  would mask the fault as `Canceled`.
 - **New model entity ⇒ EF migration in the *same* change**: adding `SeenSender` to
   `SentinelDbContext` without immediately adding a matching migration (`AddSeenSenders`) breaks
   `MigrateAsync`-based tests with EF 10's `PendingModelChangesWarning` (a pending-model-changes

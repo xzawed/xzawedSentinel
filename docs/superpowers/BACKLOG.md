@@ -3,14 +3,14 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 현재 상태: 빌드 0/0, 단위/통합 63/63, E2E 2/2, `main` 최신.
+작성: 2026-07-08 · 최종 갱신: 2026-07-11 (슬라이스 3 완료) · 현재 상태: 빌드 0/0, 단위/통합 79/79, E2E 2/2.
 
 ---
 
 ## 🔴 P1 — 하드닝 · 보안 (실사용/노출 전 권장)
 
 - **[P1-1] REST(`/api/*`)·MCP(`/mcp`) 인증** — 현재 미인증 → localhost/1인 전용. 외부 노출 전 필수. (슬라이스 1·2 리뷰)
-- **[P1-2] 스케줄별 실패 격리** — 잘못된 Cron/Input JSON 하나가 `SchedulerWorker`를 fault → `BackgroundService` StopHost로 **전체 호스트(대시보드·REST·MCP 포함) 종료**. `ScheduleConfig` 항목별 검증·skip-with-log로 격리. (슬라이스 2 최종 리뷰)
+- ~~**[P1-2] 스케줄별 실패 격리**~~ — ✅ **슬라이스 3 완료**. `ScheduleBuilder`가 bind 시점에 항목별 검증(CapabilityId/Cron/Input JSON)해 무효 항목만 경고 로그 + 스킵(fail-soft), `SchedulerWorker`가 스케줄별 루프를 예외 격리(한 스케줄 실패가 호스트를 죽이지 않음), `CronPlan.IsValid` cron 사전 검증. (PR #3)
 - **[P1-3] 발신자 이력 성장 제한** — `EfSenderHistoryStore.GetKnownAsync`가 매 실행 전체 주소 로드, `RecordAsync` IN 절 무제한. 보존 기간(retention) 또는 `EXISTS` 프로브. (슬라이스 2)
 - **[P1-4] JobRun 정렬용 컬럼** — SQLite가 `DateTimeOffset` ORDER BY 미지원 → `EfJobRunStore.ListRecentAsync`가 전체 테이블 메모리 로드 후 정렬. 정렬 가능한 컬럼(ticks/UTC) + 마이그레이션으로 `ORDER BY … LIMIT` SQL pushdown, `IX_JobRuns_CreatedAt` 부활. (슬라이스 1)
 
@@ -59,4 +59,4 @@
 
 ---
 
-**요약**: 막힌·진행 중 작업 0건. P1(인증·스케줄 격리·이력/정렬 하드닝)이 실사용·안정성의 핵심, P2(데스크톱/채널/새 기능)가 다음 큰 방향.
+**요약**: 막힌·진행 중 작업 0건. P1-2(스케줄별 실패 격리)는 슬라이스 3에서 완료 — 남은 P1은 인증(P1-1)·이력 성장(P1-3)·정렬 컬럼(P1-4)이 실사용·안정성의 핵심이며, 그중 **REST/MCP 인증(P1-1)**이 외부 노출 전 다음 하드닝 1순위. P2(데스크톱/채널/새 기능)가 다음 큰 방향.

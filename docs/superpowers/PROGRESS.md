@@ -4,12 +4,14 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1 병합 완료)
-- **현재 작업 브랜치**: `feat/sentinel-slice2`
+- **기본 브랜치**: `main` (슬라이스 1·2 병합 완료 — PR #1 / #2)
+- **현재 작업 브랜치**: `feat/sentinel-slice3` (슬라이스 3 완료, main 병합 대기 — PR #3)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
-  [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task)
+  [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
+  [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task)
 - **설계서**: [specs/2026-07-07-sentinel-slice1-design.md](specs/2026-07-07-sentinel-slice1-design.md) ·
-  [specs/2026-07-08-sentinel-slice2-design.md](specs/2026-07-08-sentinel-slice2-design.md)
+  [specs/2026-07-08-sentinel-slice2-design.md](specs/2026-07-08-sentinel-slice2-design.md) ·
+  [specs/2026-07-08-sentinel-slice3-design.md](specs/2026-07-08-sentinel-slice3-design.md)
 - **실행 방식**: `superpowers:subagent-driven-development` (Task마다 구현 서브에이전트 → 리뷰어 → 픽스)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
@@ -51,7 +53,7 @@ WBS 26개 Task 전부 구현+리뷰 통과. 확장 심(`ICapability`) + 첫 기�
 `73d7ab2`(JobWorker 읽기 경로 보강), `e1d3db5`(mail 모듈이 Sentinel.Core를 더는 참조하지 않도록 정리)도
 포함.
 
-## ✅ 슬라이스 2 완료 (`feat/sentinel-slice2`, main 병합 대기)
+## ✅ 슬라이스 2 완료 (main 병합됨 — PR #2)
 
 **목표**: `mail.analyze`를 "매일 자동으로 유용한 알림을 주는 도구"로 실사용화 — ① 크로스-런 발신자
 이력(진짜 신규 발신자) ② 스케줄 자동 실행 ③ Telegram 알림. 설계/계획 커밋: `5b9066c`(설계서),
@@ -94,26 +96,60 @@ WBS 10개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에
 세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md` (브리핑/리포트, gitignore 대상 아님)와
 `.superpowers/sdd/progress.md`(세션 렛저, gitignore 대상)를 참고.
 
+## ✅ 슬라이스 3 완료 (`feat/sentinel-slice3`, main 병합 대기 — PR #3)
+
+**목표**: 스케줄 신뢰성 하드닝 — 잘못된 스케줄 설정 하나가 호스트 전체를 죽이지 않게 **fail-soft**로.
+슬라이스 2까지는 bad Cron이 `SchedulerWorker`를 fault → `BackgroundService` StopHost로 대시보드·REST·MCP
+포함 전체 종료, bad Input JSON은 기동 팩토리에서 throw. 슬라이스 3은 항목별 검증·스킵 + 런타임 예외 격리로
+바꿨다. 설계/계획 커밋: `64fc9ce`(설계서), `0e78f2a`(WBS+TDD 계획서, 5 Task).
+
+WBS 5개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 79/79 통과,
+E2E 2/2(슬라이스 3은 `Sentinel.E2E`를 변경하지 않음 — 기본 `Schedules: []`에서 동작 동일), 워킹 트리 클린.
+
+| Task | 커밋 | 내용 |
+|---|---|---|
+| T1 | `ec8ca49` | `CronPlan.IsValid` (cron 검증, NextDelay와 동일 5-field 파싱) |
+| T2 | `96af909` | `ScheduleBuilder` (CapabilityId/Cron/Input JSON 항목별 검증·스킵·로그) + DI 등록 교체 |
+| T3 | `8012be3` (+`a9d8573`) | `SchedulerWorker` 스케줄별 예외 격리 (심층 방어) + 테스트 하드닝 |
+| T4 | `b65f4ee` (+`fd1efb1`) | bad+good 스케줄 부트 통합 테스트 (호스트 부트 + 유효 스케줄만 로드) |
+| T5 | (본 커밋) | `CLAUDE.md` + `BACKLOG.md` + 스펙/PROGRESS 문서 동기화 |
+
+핵심 결과물:
+- **`Sentinel.Core`**: `CronPlan.IsValid`(NextDelay와 같은 파싱이라 bind 통과 cron은 런타임에 재-throw 안 함),
+  `SchedulerWorker.RunScheduleAsync`가 스케줄별 루프를 바깥 try/catch로 감싸 한 스케줄의 예외가
+  `Task.WhenAll`(= `BackgroundService.ExecuteTask`)을 fault시키지 않게 격리.
+- **`Sentinel.Host`**: `Composition/ScheduleBuilder.Build`가 `Schedules`를 항목별로 검증(등록된
+  CapabilityId → 유효 Cron → 파싱 가능한 Input JSON) — 무효 항목은 경고 로그 + 스킵, 유효만 `ScheduledJob`로.
+  DI 등록(`IReadOnlyList<ScheduledJob>`)이 기존 인라인 팩토리(무효 시 throw) 대신 `ScheduleBuilder.Build`
+  호출로 교체(둘 다 싱글턴 — captive-dependency 없음).
+- **테스트 메커니즘 주의**: `SchedulerWorkerTests`는 .NET 10에서 `StartAsync`가 `ExecuteAsync` fault를
+  동기 재-throw하지 않으므로, 공개 프로퍼티 `BackgroundService.ExecuteTask.IsFaulted`로 검증하고
+  `Task.WhenAny(ExecuteTask, Delay)`로 fault 정착을 기다린 뒤 관찰한다(StopAsync 먼저 부르면 취소가
+  fault를 Canceled로 가림). 자세한 근거는 `.superpowers/sdd/task-3-*.md`.
+
+세부 리뷰 이력·마이너 발견사항은 `.superpowers/sdd/task-*.md`(브리핑/리포트, gitignore 대상 아님)와
+`.superpowers/sdd/progress.md`(세션 렛저, gitignore 대상)를 참고.
+
 ## 다음에 할 일
 
-슬라이스 2의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice2` →
-`main` 병합(리뷰/PR)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
+슬라이스 3의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice3` →
+`main` 병합(최종 리뷰/PR #3)뿐이다 — `superpowers:finishing-a-development-branch`로 진행한다.
 
-이후 슬라이스(참고, 슬라이스 2 설계서 §13): 다른 알림 채널 추가(Discord/이메일 — 동일 `INotifier`
-심), 알림에 리포트 링크(대시보드 URL) 포함, REST/MCP 인증, `Sentinel.Desktop`(WPF/WinUI), LLM 기반
-메일 분류, 동적 플러그인 로딩(`AssemblyLoadContext`).
+향후 잔여작업은 [BACKLOG.md](BACKLOG.md)에 우선순위별로 정리되어 있다. 다음 하드닝 1순위는 **REST/MCP
+인증(P1-1)**(외부 노출 전 필수), 이후 발신자 이력 성장 제한(P1-3)·JobRun 정렬 컬럼(P1-4). 다음 큰 방향은
+P2(데스크톱 클라이언트, Discord/이메일 알림 채널, 새 capability 모듈, LLM 분류, 동적 플러그인 로딩).
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice2
+git checkout feat/sentinel-slice3
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 63/63 확인
+dotnet test tests/Sentinel.Tests          # 79/79 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice2` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice3` → `main` 병합 절차부터 진행한다.
