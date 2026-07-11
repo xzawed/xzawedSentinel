@@ -1,13 +1,15 @@
 # Sentinel — 슬라이스 14 설계 문서 (ApexCharts 리치 대시보드)
 
 - **작성일**: 2026-07-12
-- **상태**: 승인됨 (위임 창 — 사용자가 "다음 방향"으로 ApexCharts 선택; 권장 설계 자율 진행)
+- **상태**: 구현 완료 (PR 병합 대기) — 위임 창 하에 자율 진행(사용자가 "다음 방향"으로 ApexCharts 선택)
 - **브랜치**: `feat/sentinel-slice14-apexcharts`
 - **대상 범위**: 리포트 상세 페이지의 자체 SVG 바 차트(`BarChart.razor`)를 **ApexCharts**(인터랙티브 JS 차트)
   로 렌더링하는 `ApexBarChart` 컴포넌트로 교체. 벤더된 로컬 JS(오프라인·자기완결), JS interop.
 
-> ApexCharts는 로컬 벤더(runtime CDN 의존 없음). 신뢰 불가 라벨(메일 제목)은 **데이터로만** 전달되어
-> ApexCharts가 SVG 텍스트로 렌더 → HTML sink 없음(기존 `MarkupString` 수동 인코딩보다 안전).
+> ApexCharts는 로컬 벤더(runtime CDN 의존 없음). 신뢰 불가 라벨(메일 제목·발신자 주소/도메인)은
+> **데이터로만** 전달되어 ApexCharts가 축 라벨은 SVG 텍스트로 안전하게 렌더한다. **정정(구현 후)**: 다만
+> ApexCharts 자체의 **툴팁 타이틀**은 `innerHTML` sink였다 — 적대적 검증이 Critical XSS로 실측 확인,
+> `tooltip.enabled=false`로 수정(§2.2 참고). "HTML sink 없음"이라는 최초 결론은 툴팁 경로를 놓친 것이었다.
 
 ---
 
@@ -34,13 +36,32 @@ ApexCharts로 인터랙티브(호버 툴팁·데이터 라벨·반응형) 바 �
 - **`BarChart.razor`/`ChartScale` + 그 테스트는 유지**(의존성 없는 SSR 컴포넌트로 보존 — 삭제 아님).
 
 ### 2.2 보안 — 신뢰 불가 라벨(메일 제목)
+
+> **⚠️ 구현 후 정정 (원래 설계 가정이 불완전했음)**: 아래 원 설계 문단은 "라벨을 데이터로만 전달하면
+> XSS sink가 없다"고 결론지었으나, 이는 **ApexCharts의 축(axis) 라벨 렌더링 경로에만 해당**하는 사실이었다.
+> 적대적 보안 검증(Chromium 실측)이 구현 직후 **ApexCharts 툴팁 타이틀은 passthrough formatter로 `innerHTML`에
+> 쓰인다**는 것을 발견 — 발신자 `Address`/`Domain` 라벨(메일 `From` 헤더, 공격자 제어)이 툴팁으로 흘러들어가
+> `<img src=x onerror=...>` 라벨이 `/report/{id}` 호버 시 실행되는 **Critical 저장형/DOM XSS**였다(실측 확인).
+> **수정**(`e13f8c0`): `sentinel-charts.js`에서 **`tooltip: { enabled: false }`**로 설정 — 유일한 `innerHTML`
+> sink를 완전히 제거. 축 라벨은 여전히 안전한 SVG 텍스트 노드(`textContent`)이고, 값은 on-bar `dataLabels`로
+> 계속 보인다. 재검증이 수정 후 공격자 제어 라벨이 어떤 `innerHTML` sink에도 도달하지 않음을 확인(툴팁 DOM
+> 자체가 생성되지 않음; `dataLabels`는 숫자 값만 표시; 범례/툴바는 라벨 콘텐츠를 담지 않음). **툴팁을
+> 라벨 sink를 HTML-이스케이프하지 않고 재활성화하지 말 것.**
+>
+> 아래는 원래(구현 전) 설계 문단 — 축 라벨 부분은 여전히 유효하나 "XSS sink 없음"이라는 결론은 툴팁을
+> 놓쳤으므로 위 정정을 우선한다.
+
 - 라벨은 `InvokeVoidAsync(..., labels, values, title)`로 **JS 데이터(문자열 배열)**로 전달 → ApexCharts가
   `xaxis.categories`/`series`로 받아 **SVG 텍스트 노드**로 렌더(textContent). `sentinel-charts.js`는
-  **`innerHTML`을 신뢰 불가 데이터에 절대 사용하지 않는다** → XSS sink 없음. (기존 `BarChart`는 SVG `<text>`를
-  `MarkupString`으로 수동 `HtmlEncode`했는데, 데이터 바인딩은 그 필요 자체를 없앤다.)
-- ApexCharts 툴팁/데이터라벨은 **HTML 포매터 미사용**(기본 텍스트 렌더). 커스텀 `formatter`로 HTML을 반환하지
-  않는다.
-- 벤더 JS는 **버전 고정**(v3.54.1) + 로컬 → 런타임 공급망 리스크 0. (무결성은 커밋된 파일로 고정.)
+  **`innerHTML`을 신뢰 불가 데이터에 절대 사용하지 않는다** → ~~XSS sink 없음~~ (정정: 축 라벨 경로에는
+  sink 없음이 맞으나, ApexCharts 자체의 **툴팁 타이틀** 렌더 경로가 별도의 `innerHTML` sink였다 — 위 정정
+  박스 참고). (기존 `BarChart`는 SVG `<text>`를 `MarkupString`으로 수동 `HtmlEncode`했는데, 데이터 바인딩은
+  그 필요 자체를 없앤다.)
+- ApexCharts 툴팁/데이터라벨은 **HTML 포매터 미사용**(기본 텍스트 렌더)이라 가정했으나, ApexCharts의 **기본
+  툴팁 자체**가 라이브러리 내부에서 타이틀을 `innerHTML`로 쓴다는 사실을 놓쳤다 — 커스텀 `formatter`를 쓰지
+  않아도 sink가 존재했다. 최종 구현은 툴팁을 **비활성화**(`tooltip.enabled=false`)해 이 경로를 통째로 제거.
+- 벤더 JS는 **버전 고정**(v3.54.1) + 로컬 → 런타임 공급망 리스크 0. (무결성은 커밋된 파일로 고정.) 이 사실은
+  정정 이후에도 유효 — 공급망 리스크와 XSS sink는 별개 축이다.
 
 ### 2.3 E2E가 진짜 통합 가드
 기존 E2E(`DashboardE2ETests`)는 `[data-testid='chart-TopSenders'] svg`의 가시성을 기다린다. ApexCharts는
@@ -53,8 +74,16 @@ ApexCharts로 인터랙티브(호버 툴팁·데이터 라벨·반응형) 바 �
 ## 3. 컴포넌트
 
 ### 3.1 `wwwroot/js/sentinel-charts.js` (interop 래퍼)
+
+> **구현 후 갱신**: 아래는 `e13f8c0`(툴팁 XSS 수정) 반영 후, 실제로 병합될 최종 코드다. 원래 초안은
+> `tooltip: { enabled: true }`였으나 §2.2 정정 박스에서 설명한 Critical XSS 때문에 `false`로 변경됐다.
+
 ```javascript
-// 신뢰 불가 라벨은 데이터로만 전달 — ApexCharts가 SVG 텍스트로 렌더(innerHTML 미사용, XSS sink 없음).
+// 신뢰 불가 라벨(발신자 주소/도메인, 제목)은 데이터로만 전달 — ApexCharts는 축(axis) 라벨을 안전한 SVG
+// 텍스트 노드(textContent)로 렌더한다. 하지만 툴팁 타이틀은 라이브러리 내부에서 innerHTML로 쓰여
+// 공격자 제어 라벨의 XSS sink였다(호버 시 `<img src=x onerror=...>` 실행, Chromium 실측 확인). 따라서
+// 툴팁을 비활성화(tooltip.enabled=false)해 그 유일한 innerHTML sink를 제거한다. 값은 on-bar
+// dataLabels로 계속 보인다. **라벨 sink를 HTML-이스케이프하지 않고 툴팁을 재활성화하지 말 것.**
 window.sentinelCharts = (function () {
   function renderBar(canvasId, labels, values, title) {
     var el = document.getElementById(canvasId);
@@ -68,7 +97,7 @@ window.sentinelCharts = (function () {
       xaxis: { categories: labels },
       dataLabels: { enabled: true },
       colors: ['#4c78a8'],
-      tooltip: { enabled: true }
+      tooltip: { enabled: false }   // 보안: 툴팁 타이틀 innerHTML sink(신뢰 불가 라벨 XSS) — 비활성화, §2.2 참고
     };
     var chart = new ApexCharts(el, options);
     chart.render();
