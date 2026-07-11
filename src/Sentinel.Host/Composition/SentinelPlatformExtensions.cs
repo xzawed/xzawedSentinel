@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Sentinel.Abstractions;
 using Sentinel.Core.Capabilities;
 using Sentinel.Core.Jobs;
@@ -31,18 +31,12 @@ public static class SentinelPlatformExtensions
         services.AddSingleton<ConcurrentDictionary<Guid, TaskCompletionSource<JobRun>>>(
             sp => sp.GetRequiredService<JobService>().Signals);
 
-        // --- 스케줄 (appsettings "Schedules" → ScheduledJob 바인딩) ---
-        services.AddSingleton<IReadOnlyList<ScheduledJob>>(_ =>
-        {
-            var configs = config.GetSection("Schedules").Get<List<ScheduleConfig>>() ?? new List<ScheduleConfig>();
-            var jobs = new List<ScheduledJob>();
-            foreach (var c in configs)
-            {
-                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(c.Input) ? "{}" : c.Input);
-                jobs.Add(new ScheduledJob(c.CapabilityId, c.Cron, doc.RootElement.Clone()));
-            }
-            return jobs;
-        });
+        // --- 스케줄 (appsettings "Schedules" → ScheduledJob 바인딩, fail-soft 검증) ---
+        services.AddSingleton<IReadOnlyList<ScheduledJob>>(sp =>
+            ScheduleBuilder.Build(
+                config.GetSection("Schedules").Get<List<ScheduleConfig>>() ?? new List<ScheduleConfig>(),
+                sp.GetRequiredService<ICapabilityRegistry>(),
+                sp.GetRequiredService<ILoggerFactory>().CreateLogger("Sentinel.Schedules")));
 
         // --- 모듈 (ICapability 등록) ---
         services.AddMailModule(config);
