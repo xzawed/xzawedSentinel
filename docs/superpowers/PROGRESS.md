@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~10 병합 완료 — PR #1~#10)
-- **현재 작업 브랜치**: `feat/sentinel-slice11-files-report` (슬라이스 11 완료, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11)
+- **현재 작업 브랜치**: `feat/sentinel-slice12-report-link` (슬라이스 12 완료, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -341,7 +341,7 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 세부 리뷰 이력은 Workflow 저널(`subagents/workflows/wf_2b10219f-f8b/journal.jsonl`)과
 `.superpowers/sdd/progress.md`를 참고.
 
-## ✅ 슬라이스 11 완료 (`feat/sentinel-slice11-files-report`, main 병합 대기 — PR 예정)
+## ✅ 슬라이스 11 완료 (main 병합됨 — PR #11, 병합 커밋 `c978feb`)
 
 **목표**: 새 capability 모듈(P2-3) — 확장 심(`ICapability`)을 메일과 완전히 다른 도메인(파일시스템)에서
 재증명한다. **읽기 전용** 디렉터리 리포트 `files.report`(`Sentinel.Modules.Files`, 메일 모듈과 공유 코드
@@ -391,27 +391,48 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 
 세부 검증 이력은 Workflow 저널과 `.superpowers/sdd/progress.md`를 참고.
 
+## ✅ 슬라이스 12 완료 (`feat/sentinel-slice12-report-link`, main 병합 대기 — PR 예정)
+
+**목표**: 알림 다이제스트에 **대시보드 리포트 링크** 한 줄 추가(P2-6) — `MailModule:DashboardBaseUrl` 설정 시
+`🔗 리포트: {baseUrl}/report/{reportId}`로 수신자가 상세 리포트로 바로 이동. 미설정 시 링크 생략(기존 불변).
+설계 커밋: `597ea91` 이전(스펙 `docs/.../slice12-report-link-design.md`).
+
+작고 저위험한 슬라이스 — 인라인 구현 + 적대적 리뷰 1회(APPROVED). 최종 상태: 빌드 0/0, 단위/통합 **167/167**
+(163 + 다이제스트 4), E2E 2/2, 워킹 트리 클린.
+
+| 커밋 | 내용 |
+|---|---|
+| `ca78328` | `MailModuleOptions.DashboardBaseUrl`(비밀 아님) + `MailDigest.Format` 선택 `reportUrl` 인자 + `MailAnalyzeCapability` URL 배선(`TrimEnd('/')`로 이중슬래시 방지) + 단위/통합 테스트 |
+| `597ea91` | 리뷰 지적(트림 경로 무커버) 반영: 팩토리 base에 끝 슬래시 → 정확한 단일-슬래시 URL 어서션(회귀 가드) |
+| (본 커밋) | `CLAUDE.md`+`README`+`appsettings`+`BACKLOG`+스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **보안**: URL 두 조각(admin 설정 base + 시스템 생성 `reportId`) 모두 신뢰 입력 → 신뢰 불가 데이터 없음.
+  다이제스트는 여전히 플레인 텍스트(각 채널 마크업 무력화와 충돌 없음). 링크는 마지막 줄이라 Discord 2000자·
+  Slack 3900자 상한에서 가장 먼저 잘릴 수 있음(기존 truncation, 이 슬라이스가 도입한 것 아님).
+- 위임 창 하에 자율 진행(품질 게이트: 구현 → 적대적 리뷰 → 문서 → 병합).
+
 ## 다음에 할 일
 
-슬라이스 11의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice11-files-report` →
+슬라이스 12의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice12-report-link` →
 `main` 병합(PR)뿐이다.
 
-**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2-2 알림 채널 완료** — Discord(슬라이스 8)·이메일
-(슬라이스 9)·Slack(슬라이스 10)로 Telegram 포함 4채널 완비. **P2-3 새 capability 모듈 완료** —
-`files.report`(슬라이스 11)로 확장 심을 파일시스템 도메인에서 재증명. 남은 P2: 데스크톱 클라이언트(P2-1),
-알림 리포트 링크(P2-6), LLM 분류(P2-4), 동적 플러그인 로딩(P2-5), ApexCharts 대시보드.
+**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 소형 항목 소진** — P2-2 알림 채널 4종(슬라이스
+8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12) 완료. **남은 P2는 대형·방향 결정이
+필요**: P2-4 LLM 분류, P2-1 데스크톱 클라이언트, P2-5 동적 플러그인 로딩, ApexCharts 대시보드 — 각각 별도
+브레인스토밍(사용자 방향 입력)이 바람직한 지점.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice11-files-report
+git checkout feat/sentinel-slice12-report-link
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 163/163 확인
+dotnet test tests/Sentinel.Tests          # 167/167 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice11-files-report` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice12-report-link` → `main` 병합 절차부터 진행한다.

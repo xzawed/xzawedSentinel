@@ -21,6 +21,9 @@ public class CrossRunNotifyTests(MailNotifyFactory factory) : IClassFixture<Mail
         Assert.Equal(2, report1.GetProperty("newSenders").GetArrayLength());
         Assert.Single(_factory.Notifier.Sent);
         Assert.Contains("메일 리포트", _factory.Notifier.Sent.Single());   // P4-3: 다이제스트 본문 헤더
+        // P2-6: DashboardBaseUrl 설정 시 이번 실행의 reportId로 링크가 붙는다(엔드투엔드).
+        // 팩토리 base는 끝 슬래시 포함("…5034/") → 정확히 단일 슬래시 URL이어야 함(TrimEnd 이중슬래시 방지 가드).
+        Assert.Contains($"http://localhost:5034/report/{run1.GetProperty("reportId").GetString()}", _factory.Notifier.Sent.Single());
 
         // 2회차: 같은 발신자 → 크로스-런 이력으로 신규 0 → OnNewSenders 트리거로 알림 미발송
         var r2 = await client.PostAsJsonAsync("/api/capabilities/mail.analyze/run", new { topN = 10, notify = true });

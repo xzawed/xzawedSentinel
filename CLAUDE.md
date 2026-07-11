@@ -33,7 +33,10 @@ posting to a Slack incoming webhook), so the digest now fans out to Telegram, Di
 domain**: `files.report` (`Sentinel.Modules.Files`), a **read-only** filesystem directory report
 (file count/size, per-extension breakdown, largest files, newest/oldest) that shares zero code
 with the mail module and is auto-exposed via REST/MCP/dashboard purely by DI registration — the
-same proof slice 1 gave for `mail.analyze`, now independently confirmed. See
+same proof slice 1 gave for `mail.analyze`, now independently confirmed. Slice 12 (complete) adds a
+**dashboard report link to the digest**: when `MailModule:DashboardBaseUrl` is set, `mail.analyze`
+appends `🔗 리포트: {baseUrl}/report/{reportId}` so notification recipients click through to the
+full report (unset → no link; base URL is config, not a secret). See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
@@ -43,8 +46,9 @@ same proof slice 1 gave for `mail.analyze`, now independently confirmed. See
 `docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md`,
-`docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice11-files-report-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md`,
+`docs/superpowers/specs/2026-07-12-sentinel-slice11-files-report-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -53,7 +57,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (163 tests)
+# Run all unit + integration tests (167 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -115,7 +119,11 @@ logged and does not fail the run; the initial probe read is *not* best-effort, s
 plain-text) from the report and sends it (best-effort) to **all registered `INotifier`s** — Telegram,
 (slice 8) Discord, (slice 9) email, and (slice 10) Slack — resolved via
 `ctx.Services.GetServices(typeof(INotifier))` and fanned out with
-per-channel try/catch (one channel failing doesn't stop the others or fail the run). Manual
+per-channel try/catch (one channel failing doesn't stop the others or fail the run). As of slice 12,
+when `MailModule:DashboardBaseUrl` is set the digest ends with a
+`🔗 리포트: {baseUrl}/report/{reportId}` link (via `MailDigest.Format`'s optional `reportUrl` arg;
+`reportId` is system-generated and the base URL is admin config, so no untrusted data enters the
+link); unset → no link. Manual
 dashboard/REST/MCP runs omit `notify` (default false) so they never trigger a notification —
 only scheduled runs configured with `notify:true` do.
 
@@ -202,7 +210,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (163 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (167 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
