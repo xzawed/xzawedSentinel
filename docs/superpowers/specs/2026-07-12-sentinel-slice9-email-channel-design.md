@@ -118,7 +118,9 @@ public sealed class MailKitEmailSender : IEmailSender
         msg.Body = new TextPart("plain") { Text = body };   // 플레인 텍스트(마크업 파서 미적용)
 
         using var client = new SmtpClient();
-        await client.ConnectAsync(o.SmtpHost, o.SmtpPort, SecureSocketOptions.StartTlsWhenAvailable, ct);
+        // TLS 강제(자격증명 평문 노출 방지): 465=SslOnConnect, 그 외=StartTls(필수). WhenAvailable은 평문 폴백 위험이라 미사용.
+        var secure = o.SmtpPort == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls;
+        await client.ConnectAsync(o.SmtpHost, o.SmtpPort, secure, ct);
         if (!string.IsNullOrWhiteSpace(o.SmtpUser))
             await client.AuthenticateAsync(o.SmtpUser, o.SmtpPassword, ct);
         await client.SendAsync(msg, ct);

@@ -14,8 +14,11 @@ public sealed class MailKitEmailSender : IEmailSender
         msg.Subject = subject;
         msg.Body = new TextPart("plain") { Text = body };
 
+        // TLS를 **강제**한다(자격증명 평문 노출 방지). 465=암시적 SSL, 그 외(587 등)=STARTTLS 필수.
+        // WhenAvailable은 서버가 STARTTLS를 광고하지 않으면 평문으로 폴백해 비밀번호가 노출될 수 있어 쓰지 않는다.
+        var secure = o.SmtpPort == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls;
         using var client = new SmtpClient();
-        await client.ConnectAsync(o.SmtpHost, o.SmtpPort, SecureSocketOptions.StartTlsWhenAvailable, ct);
+        await client.ConnectAsync(o.SmtpHost, o.SmtpPort, secure, ct);
         if (!string.IsNullOrWhiteSpace(o.SmtpUser))
             await client.AuthenticateAsync(o.SmtpUser, o.SmtpPassword, ct);
         await client.SendAsync(msg, ct);
