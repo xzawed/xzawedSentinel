@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~9 병합 완료 — PR #1~#9)
-- **현재 작업 브랜치**: `feat/sentinel-slice10-slack` (슬라이스 10 완료, main 병합 대기 — PR #10)
+- **기본 브랜치**: `main` (슬라이스 1~10 병합 완료 — PR #1~#10)
+- **현재 작업 브랜치**: `feat/sentinel-slice11-files-report` (슬라이스 11 완료, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -24,8 +24,9 @@
   [specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md](specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md) ·
   [specs/2026-07-12-sentinel-slice8-discord-channel-design.md](specs/2026-07-12-sentinel-slice8-discord-channel-design.md) ·
   [specs/2026-07-12-sentinel-slice9-email-channel-design.md](specs/2026-07-12-sentinel-slice9-email-channel-design.md) ·
-  [specs/2026-07-12-sentinel-slice10-slack-channel-design.md](specs/2026-07-12-sentinel-slice10-slack-channel-design.md) (스펙이 완전한 코드를 담아 계획 겸용)
-- **실행 방식**: 슬라이스 1~9는 `superpowers:subagent-driven-development`(Task마다 구현 서브에이전트 → 리뷰어 → 픽스). 슬라이스 10은 **Workflow 오케스트레이션**(구현 1 에이전트 TDD → 적대적 검증 3 병렬[스펙·보안·정확성] → 문서, ultracode)
+  [specs/2026-07-12-sentinel-slice10-slack-channel-design.md](specs/2026-07-12-sentinel-slice10-slack-channel-design.md) (스펙이 완전한 코드를 담아 계획 겸용) ·
+  [specs/2026-07-12-sentinel-slice11-files-report-design.md](specs/2026-07-12-sentinel-slice11-files-report-design.md)
+- **실행 방식**: 슬라이스 1~9는 `superpowers:subagent-driven-development`(Task마다 구현 서브에이전트 → 리뷰어 → 픽스). 슬라이스 10~11은 **Workflow 오케스트레이션**(구현 1 에이전트 TDD → 적대적 검증 병렬[스펙·보안·정확성] → 문서, ultracode)
 
 ## ✅ 슬라이스 1 완료 (main 병합됨)
 
@@ -340,26 +341,77 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 세부 리뷰 이력은 Workflow 저널(`subagents/workflows/wf_2b10219f-f8b/journal.jsonl`)과
 `.superpowers/sdd/progress.md`를 참고.
 
+## ✅ 슬라이스 11 완료 (`feat/sentinel-slice11-files-report`, main 병합 대기 — PR 예정)
+
+**목표**: 새 capability 모듈(P2-3) — 확장 심(`ICapability`)을 메일과 완전히 다른 도메인(파일시스템)에서
+재증명한다. **읽기 전용** 디렉터리 리포트 `files.report`(`Sentinel.Modules.Files`, 메일 모듈과 공유 코드
+0): 파일 개수·총 용량, 확장자별 분포, 최대 N개 파일, 최신/최오래 파일. 등록만으로 REST/MCP/대시보드에
+자동 노출 — 슬라이스 1이 `mail.analyze`로 준 증명을 독립적으로 재확인한다. 설계 커밋: `2354a67`(스펙이
+완전한 코드를 담아 계획 겸용).
+
+**실행 방식은 슬라이스 10과 동일 — Workflow 오케스트레이션(ultracode)**: 구현 1 에이전트(TDD RED→GREEN,
+커밋) → **적대적 검증**(스펙 준수·보안·정확성) → 문서(검증 클린 시에만 게이트). 이번에도 검증이 실제
+보안 결함(아래)을 잡았고, 픽스 + 회귀 테스트 하드닝 후 재검증까지 통과시켜 반영했다. 사용자 위임 창 하에
+자율 진행(품질 게이트는 유지).
+
+최종 상태: 빌드 0 경고/0 에러, 단위/통합 테스트 **163/163** 통과(139 + files 24), E2E 2/2(무영향),
+워킹 트리 클린.
+
+| 단계 | 커밋 | 내용 |
+|---|---|---|
+| 구현 | `5652d82` | `FileEntry`/`IFileSystemSource`/`FileScanResult` + `FileReportAnalyzer`(순수 코어, TDD) |
+| 구현 | `8129cde` | `PhysicalFileSystemSource`(System.IO, 읽기전용 메타데이터만) + `FileReportCapability`(id `files.report`) + DI/호스트 배선(`AddFilesModule`) |
+| 구현 | `5669e42` | `Report.razor`에 files 리포트 뷰 추가(페이로드 형태 분기 — `totalFiles` 존재 시) |
+| 테스트 | `4d20ebd` | 분석기 + capability + physical source + 통합 플로우 테스트 23건 |
+| 보안 픽스 | `257bd8d` | 적대적 보안 검증 지적 반영: `FilesModule:Root` 샌드박스의 리파스포인트/정션 이스케이프 거부(어휘 검사만으론 불충분 — 상세는 스펙 §2.2 추가분) |
+| 테스트 하드닝 | `4b7f33b` | 권한 불필요한 Windows 정션(`mklink /J`)으로 Root 심링크 이스케이프 방어를 실제 구동하는 회귀 테스트 |
+| 문서 | (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **확장 심 재증명**: `Sentinel.Modules.Files`는 `Sentinel.Abstractions`에만 의존(모듈 격리 규칙 유지),
+  `mail.analyze`와 코드 공유 0. `AddFilesModule`을 `AddSentinelPlatform`에 추가하고 `Sentinel.slnx`/
+  `Sentinel.Host.csproj`/`tests/Sentinel.Tests.csproj`에 프로젝트 참조만 더한 것으로 REST
+  (`/api/capabilities/files.report/run`)·MCP·대시보드 카드에 자동 노출 — 슬라이스 1의 증명이 두 번째
+  도메인에서도 성립함을 확인했다.
+- **읽기 전용 불변식**: 디렉터리 열거 + `FileInfo` 메타데이터(Name/Extension/Length/LastWriteTimeUtc)만
+  읽는다 — 파일 **내용**은 절대 읽지 않고, 쓰기/삭제/이동 API를 전혀 사용하지 않는다.
+- **보안(적대적 검증이 잡은 실제 결함)**: 옵트인 `FilesModule:Root` 샌드박스의 원래 구현은 `Path.GetFullPath`
+  어휘 정규화 + 접두사 검사 1계층뿐이었다 — 이는 `..` 트래버설은 막지만, `Root` 하위에 심어진 정션/심링크가
+  `Root` 밖을 가리키는 경우(`mklink /J`는 Windows에서 관리자 권한 불필요)는 막지 못했다(어휘적 검사는
+  링크를 실경로로 풀지 않으므로). 적대적 리뷰가 이 우회(최상위·중간 컴포넌트 이스케이프 모두)를 잡았고,
+  `ResolvePath`에 2번째 계층 — `Root`부터 대상까지 각 경로 컴포넌트의 리파스포인트 속성 검사 — 를 추가해
+  닫았다. RED-without-fix / GREEN-with-fix로 검증(권한 불필요한 실제 Windows 정션 생성).
+  자세한 근거는 스펙 §2.2 "구현 후 추가" 절.
+- **리포트 뷰어 페이로드 형태 분기**: `IReportStore.GetAsync`가 capabilityId를 노출하지 않으므로, 저장소
+  인터페이스를 건드리지 않고 `Report.razor`가 페이로드의 distinctive 키(`total` vs `totalFiles`)로 뷰를
+  고른다 — 메일 파싱 경로는 `TryGetProperty` 가드로 회귀 0.
+- **알려진 잔여(Minor, 백로그)**: 병적으로 거대한 대부분-빈 하위디렉터리 트리는 스캔이 장시간 실행될 수
+  있음 — 취소는 파일 루프에서만 관찰(`MaxFiles`는 파일 수만 제한, 디렉터리 순회는 무제한). 이론적,
+  대시보드 요청 스코프 타임아웃(슬라이스 6)으로 부분 완화. BACKLOG.md P5 참고.
+
+세부 검증 이력은 Workflow 저널과 `.superpowers/sdd/progress.md`를 참고.
+
 ## 다음에 할 일
 
-슬라이스 10의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice10-slack` →
-`main` 병합(PR #10)뿐이다.
+슬라이스 11의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice11-files-report` →
+`main` 병합(PR)뿐이다.
 
 **P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2-2 알림 채널 완료** — Discord(슬라이스 8)·이메일
-(슬라이스 9)·Slack(슬라이스 10)로 Telegram 포함 4채널 완비. 남은 P2: 새 capability 모듈, 알림 리포트 링크(P2-6),
-LLM 분류, 데스크톱 클라이언트, 동적 플러그인 로딩, ApexCharts 대시보드.
+(슬라이스 9)·Slack(슬라이스 10)로 Telegram 포함 4채널 완비. **P2-3 새 capability 모듈 완료** —
+`files.report`(슬라이스 11)로 확장 심을 파일시스템 도메인에서 재증명. 남은 P2: 데스크톱 클라이언트(P2-1),
+알림 리포트 링크(P2-6), LLM 분류(P2-4), 동적 플러그인 로딩(P2-5), ApexCharts 대시보드.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice10-slack
+git checkout feat/sentinel-slice11-files-report
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 139/139 확인
+dotnet test tests/Sentinel.Tests          # 163/163 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice10-slack` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice11-files-report` → `main` 병합 절차부터 진행한다.

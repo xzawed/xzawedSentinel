@@ -13,6 +13,15 @@ Telegram — see [Scheduling and notifications](#scheduling-and-notifications) b
 channels are pluggable via an `INotifier` seam; Telegram, Discord, email, and Slack all ship, and
 more can be added without touching the mail module.
 
+The second capability is **`files.report`**: a **read-only** directory report — file count and
+total size, a per-extension breakdown, the largest files, and the newest/oldest file — built in a
+brand-new module (`Sentinel.Modules.Files`) that shares no code with the mail module, re-proving
+that the `ICapability` extension seam works in an entirely different domain. It only enumerates
+directories and reads file metadata; it never reads file contents and never writes, deletes, or
+moves anything. Path access is optionally sandboxed via `FilesModule:Root` — see
+[Adding a new capability](#adding-a-new-capability) below and `CLAUDE.md` for the security details.
+`FilesModule:Root` and `FilesModule:MaxFiles` are plain `appsettings.json` config, not secrets.
+
 ## Requirements
 
 - .NET 10 SDK
@@ -206,8 +215,9 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
    your inputs, plus `ExecuteAsync(ctx, input, ct)` that does the work and returns a
    `CapabilityResult`.
 2. Register your capability in DI: `services.AddSingleton<ICapability, YourCapability>()`
-   (see `src/Sentinel.Modules.Mail/MailModuleServiceCollectionExtensions.cs` for the pattern),
-   and wire that extension method into `AddSentinelPlatform`
+   (see `src/Sentinel.Modules.Mail/MailModuleServiceCollectionExtensions.cs` or
+   `src/Sentinel.Modules.Files/FilesModuleServiceCollectionExtensions.cs` for the pattern), and
+   wire that extension method into `AddSentinelPlatform`
    (`src/Sentinel.Host/Composition/SentinelPlatformExtensions.cs`).
 3. That's it — your capability now appears automatically in `GET /api/capabilities`, as an MCP
    tool at `/mcp`, and as a card on the dashboard home page. No REST, MCP, or Blazor code needs
@@ -216,7 +226,7 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (139 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (163 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
@@ -230,6 +240,7 @@ dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client 
 | `src/Sentinel.Core` | Job domain/orchestration: queue, worker, scheduler, capability registry |
 | `src/Sentinel.Infrastructure` | EF Core + SQLite persistence and migrations (job runs, reports, sender history) |
 | `src/Sentinel.Modules.Mail` | The `mail.analyze` capability (IMAP → analysis → report → optional digest) |
+| `src/Sentinel.Modules.Files` | The `files.report` capability (read-only directory scan → analysis → report) |
 | `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, email (SMTP via MailKit), and Slack |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard |
 | `tests/Sentinel.Tests` | xUnit unit + integration tests |
