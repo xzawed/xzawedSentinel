@@ -15,7 +15,7 @@ public sealed class SentinelDbContext(DbContextOptions<SentinelDbContext> option
             e.HasKey(x => x.Id);
             e.Property(x => x.CapabilityId).IsRequired();
             e.Property(x => x.Status).HasConversion<string>(); // enum→text 가독성
-            e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => x.CreatedAtTicks);
         });
         b.Entity<ReportRecord>(e =>
         {

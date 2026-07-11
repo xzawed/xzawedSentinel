@@ -42,4 +42,12 @@ public class JobRunTests
         Assert.Equal("imap down", run.Error);
         Assert.Equal(t0.AddSeconds(2), run.FinishedAt);
     }
+
+    [Fact]
+    public void Create_sets_CreatedAtTicks_from_utc()
+    {
+        var now = new DateTimeOffset(2026, 7, 8, 9, 0, 0, TimeSpan.FromHours(9)); // +09:00
+        var run = JobRun.Create("cap", "{}", now);
+        Assert.Equal(now.UtcTicks, run.CreatedAtTicks);
+    }
 }
