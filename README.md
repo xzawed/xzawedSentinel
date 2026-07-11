@@ -131,11 +131,14 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
 }
 ```
 
-- **`Schedules`** is a list of `{ CapabilityId, Cron, Input }` entries; `Input` is a **JSON
-  string** of the capability's input parameters (note the escaped quotes). The example above
-  runs `mail.analyze` every day at 08:00 (server-local time) with `notify:true`, so it also sends
-  a digest. The default `Schedules` list is empty — nothing runs automatically until you add an
-  entry. Manual runs from the dashboard, REST, or MCP never pass `notify:true` on their own, so
+- **`Schedules`** is a list of `{ CapabilityId, Cron, Input, TimeZone? }` entries; `Input` is a **JSON
+  string** of the capability's input parameters (note the escaped quotes). The optional **`TimeZone`**
+  is an IANA or Windows time-zone id (e.g. `"Asia/Seoul"`) the cron is evaluated in — omit it to use
+  the server's local zone; an unrecognized id falls back to local with a warning. The example above
+  runs `mail.analyze` every day at 08:00 (server-local time, since no `TimeZone` is set) with
+  `notify:true`, so it also sends a digest. The default `Schedules` list is empty — nothing runs
+  automatically until you add an entry. Manual runs from the dashboard, REST, or MCP never pass
+  `notify:true` on their own, so
   they never trigger a notification regardless of this setting.
 - **Schedule config is fail-soft.** Each entry is validated at startup — the CapabilityId must be
   registered, the Cron must be a valid expression, and the Input must be parseable JSON. An invalid
