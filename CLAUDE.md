@@ -29,7 +29,11 @@ adds a **Discord notification channel** (`DiscordNotifier`, a second `INotifier`
 seam + `MailKitEmailSender`), so the digest now fans out to Telegram, Discord, **and** email.
 Slice 10 (complete) adds a **Slack notification channel** (`SlackNotifier`, a fourth `INotifier`
 posting to a Slack incoming webhook), so the digest now fans out to Telegram, Discord, email,
-**and** Slack. See
+**and** Slack. Slice 11 (complete) re-proves the `ICapability` extension seam in a **second
+domain**: `files.report` (`Sentinel.Modules.Files`), a **read-only** filesystem directory report
+(file count/size, per-extension breakdown, largest files, newest/oldest) that shares zero code
+with the mail module and is auto-exposed via REST/MCP/dashboard purely by DI registration — the
+same proof slice 1 gave for `mail.analyze`, now independently confirmed. See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice3-design.md`,
@@ -38,9 +42,10 @@ posting to a Slack incoming webhook), so the digest now fans out to Telegram, Di
 `docs/superpowers/specs/2026-07-11-sentinel-slice6-polish-design.md`,
 `docs/superpowers/specs/2026-07-11-sentinel-slice7-dashboard-auth-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice8-discord-channel-design.md`,
-`docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md` for the full design rationale and
-`docs/superpowers/PROGRESS.md` for the task-by-task build history.
+`docs/superpowers/specs/2026-07-12-sentinel-slice9-email-channel-design.md`,
+`docs/superpowers/specs/2026-07-12-sentinel-slice10-slack-channel-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice11-files-report-design.md` for the full design
+rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
 
@@ -48,7 +53,7 @@ posting to a Slack incoming webhook), so the digest now fans out to Telegram, Di
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (139 tests)
+# Run all unit + integration tests (163 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -176,6 +181,19 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   the others or fail the run) — slice 9's `EmailNotifier` joins this fan-out with **zero**
   `MailAnalyzeCapability` changes. All user-secrets only. Depends only on `Sentinel.Abstractions`
   (module isolation rule).
+- `src/Sentinel.Modules.Files` (slice 11) — the `files.report` capability: a **read-only**
+  directory report re-proving the `ICapability` seam in the filesystem domain, zero shared code
+  with the mail module. `FileEntry`/`IFileSystemSource`/`FileScanResult` (scan seam, mirrors
+  `IMailSource`), `FileReport`/`ExtensionStat`/`FileStat` (records), `FileReportAnalyzer` (pure —
+  per-extension breakdown, largest files, newest/oldest), `FilesModuleOptions`
+  (`Root`/`DefaultTopN=10`/`MaxFiles=50000`, appsettings config — not secrets),
+  `PhysicalFileSystemSource` (the only class touching `System.IO`, same isolation policy as
+  `ImapMailSource`), `FileReportCapability` (id `files.report`; `ResolvePath` enforces the opt-in
+  `FilesModule:Root` sandbox — see Gotchas), `FilesModuleServiceCollectionExtensions.AddFilesModule`.
+  Report payload follows the same casing contract as mail: camelCase top-level keys
+  (`path`, `recursive`, `totalFiles`, `totalSizeBytes`, `byExtension`, `largestFiles`, `newest`,
+  `oldest`, `truncated`), PascalCase nested record properties. Depends only on
+  `Sentinel.Abstractions` (module isolation rule).
 - `src/Sentinel.Host` — the ASP.NET Core process: composition (`SentinelPlatformExtensions`,
   `McpExtensions`, `ScheduleConfig` for binding appsettings `Schedules`, slice 3's
   `Composition/ScheduleBuilder` — the fail-soft validate-and-skip schedule builder, slice 4's
@@ -184,7 +202,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   + `Components/Pages/Login.razor` — the opt-in dashboard cookie login),
   REST (`Api/SentinelApi.cs`), MCP tool adapter (`Mcp/CapabilityTool.cs`), and the Blazor
   dashboard (`Components/`).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (139 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (163 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -196,7 +214,14 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `ScheduleBuilder.Build`, and `SchedulerWorker` per-schedule isolation. Slice 4 adds
   `Host/ApiKeyAuthMiddlewareTests.cs` (unit: path/header/key matrix) and
   `Integration/AuthTests.cs` (`AuthFactory` injects `Auth:ApiKey` → `/api`·`/mcp` require Bearer,
-  `/health` open; `AuthOffTests` via `SentinelWebFactory` proves opt-in — open when no key).
+  `/health` open; `AuthOffTests` via `SentinelWebFactory` proves opt-in — open when no key). Slice
+  11 adds `Files/FileReportAnalyzerTests.cs` (pure grouping/sort/topN/empty-input), 
+  `Files/PhysicalFileSystemSourceTests.cs` (real temp-directory I/O), `Files/FileReportCapabilityTests.cs`
+  (fake `IFileSystemSource` + in-memory `IReportStore`, including the `FilesModule:Root` escape
+  matrix — a privilege-free Windows junction (`mklink /J`) planted under Root and pointed outside it
+  regression-tests the reparse-point defense), and `Files/FilesReportFlowTests.cs`
+  (`WebApplicationFactory` integration: `POST /api/capabilities/files.report/run` → 200 +
+  `GET /report/{id}` renders the files view, mail report view unaffected) — 24 tests total.
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 
@@ -361,8 +386,38 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   range" (that was the slice 1 behavior, before cross-run history existed). A second run over the
   same senders returns an empty `newSenders` list even if the date range is identical or
   overlapping — see `Integration/CrossRunNotifyTests.cs` for the regression test.
+- **`files.report` is strictly read-only, with a two-layer path sandbox (slice 11)**:
+  `Sentinel.Modules.Files` only enumerates directories and reads `FileInfo` metadata
+  (Name/Extension/Length/LastWriteTimeUtc) — it never writes, deletes, moves, or reads file
+  *contents*. Path containment is **opt-in**: `FilesModule:Root` (and `FilesModule:MaxFiles`) are
+  plain `appsettings.json` config, **not secrets** — unlike `Imap:*`/`Telegram:*`/`Auth:*` they are
+  fine to commit. When `Root` is unset, any path is allowed (localhost-trust posture, symmetric
+  with the opt-in Bearer/dashboard auth); when set, `FileReportCapability.ResolvePath` enforces it
+  in **two layers**: (1) a lexical check — `Path.GetFullPath` canonicalizes `..`, then a
+  `StartsWith(root + separator)` prefix check; (2) a **reparse-point walk** — every path component
+  from `Root` (exclusive) to the target (inclusive) is checked for the `ReparsePoint` attribute,
+  rejecting with `UnauthorizedAccessException` if any is a symlink/junction. Layer (1) alone is
+  **insufficient**: `Path.GetFullPath` is purely lexical and does not resolve reparse points, so a
+  junction/symlink planted *under* `Root` (Windows `mklink /J` needs no admin) that points *outside*
+  `Root` passes the prefix check while enumeration follows it out — an adversarial review of this
+  slice caught exactly this bypass (both a top-level and an intermediate-component escape), fixed in
+  `257bd8d`, and regression-tested with a privilege-free junction in
+  `FileReportCapabilityTests`/`4b7f33b` (RED-without-fix / GREEN-with-fix verified). Separately,
+  `FilesModule:MaxFiles` (default 50,000) bounds enumeration for DoS — the scan stops and the report
+  sets `truncated:true` — and `PhysicalFileSystemSource` sets `EnumerationOptions.AttributesToSkip =
+  ReparsePoint` (recursion loop mitigation) and `IgnoreInaccessible = true` (permission-denied
+  entries are skipped, not fatal). **Known residual (Minor, backlog):** a pathological tree of
+  millions of mostly-empty subdirectories can make a scan long-running while cancellation is only
+  observed in the per-file loop (`MaxFiles` caps files returned, not directories traversed) —
+  theoretical, needs an already-trusted caller plus a pathological filesystem, partially mitigated
+  by the dashboard's request-scoped timeout (slice 6). Because `IReportStore.GetAsync` doesn't
+  expose which capability produced a report, `Report.razor` picks its view by **payload shape**
+  instead: `TryGetProperty("total", ...)` → mail's bar-chart view (unchanged, guarded so it never
+  throws on a non-mail payload), `TryGetProperty("totalFiles", ...)` → the files summary view,
+  neither → a graceful "unknown report format" message.
 - **Adding a capability**: implement `ICapability` (a `Descriptor` built with
   `SchemaBuilder.Object(...)` plus `ExecuteAsync`), then register it as `ICapability` in DI
   (see `MailModuleServiceCollectionExtensions.AddMailModule` for the pattern). No REST, MCP, or
   dashboard code needs to change — it appears in all three automatically via
-  `ICapabilityRegistry`.
+  `ICapabilityRegistry`. `AddFilesModule` (`src/Sentinel.Modules.Files`) is a second worked example
+  of this pattern in a completely different domain (filesystem vs. IMAP) — see slice 11.
