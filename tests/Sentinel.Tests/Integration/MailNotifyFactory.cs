@@ -38,7 +38,11 @@ public sealed class MailNotifyFactory : WebApplicationFactory<Program>
             services.RemoveAll<DbContextOptions<SentinelDbContext>>();
             services.AddDbContextFactory<SentinelDbContext>(o => o.UseSqlite($"Data Source={_dbFile};Pooling=False"));
 
-            services.Configure<MailModuleOptions>(o => o.NotificationTrigger = NotificationTrigger.OnNewSenders);
+            services.Configure<MailModuleOptions>(o =>
+            {
+                o.NotificationTrigger = NotificationTrigger.OnNewSenders;
+                o.DashboardBaseUrl = "http://localhost:5034";   // P2-6: 다이제스트에 리포트 링크 포함
+            });
         });
     }
 

@@ -77,7 +77,10 @@ public sealed class MailAnalyzeCapability(IMailSource mailSource, IOptions<MailM
                 || (_o.NotificationTrigger == NotificationTrigger.OnNewSenders && report.NewSenders.Count > 0);
             if (shouldSend)
             {
-                var msg = new NotificationMessage(MailDigest.Format(report, since, until));
+                var reportUrl = string.IsNullOrWhiteSpace(_o.DashboardBaseUrl)
+                    ? null
+                    : $"{_o.DashboardBaseUrl.TrimEnd('/')}/report/{reportId}";
+                var msg = new NotificationMessage(MailDigest.Format(report, since, until, reportUrl));
                 foreach (var notifier in ctx.Services.GetServices(typeof(INotifier)).OfType<INotifier>())
                 {
                     try { await notifier.SendAsync(msg, ct); }

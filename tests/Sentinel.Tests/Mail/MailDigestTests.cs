@@ -36,6 +36,25 @@ public class MailDigestTests
     }
 
     [Fact]
+    public void Format_appends_report_link_when_url_provided()
+    {
+        var text = MailDigest.Format(Report(), DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow,
+            reportUrl: "http://localhost:5034/report/files-abc");
+        Assert.Contains("http://localhost:5034/report/files-abc", text);
+        Assert.Contains("🔗 리포트:", text);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Format_omits_report_link_when_url_blank(string? url)
+    {
+        var text = MailDigest.Format(Report(), DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow, reportUrl: url);
+        Assert.DoesNotContain("🔗 리포트:", text);
+    }
+
+    [Fact]
     public void Format_caps_new_senders_at_10_and_top_at_5()
     {
         var newSenders = Enumerable.Range(0, 12).Select(i => $"new{i}@x.com").ToList();
