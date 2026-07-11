@@ -1,6 +1,9 @@
-// Untrusted labels (mail subjects) are passed as DATA only — ApexCharts renders them as SVG
-// text nodes (textContent). This wrapper never assigns untrusted data via innerHTML, and never
-// configures an HTML tooltip/dataLabels formatter, so there is no XSS sink.
+// Untrusted labels (mail sender addresses/domains, subjects) are passed as DATA only. ApexCharts
+// renders AXIS labels as SVG text nodes (textContent) — safe. But its TOOLTIP title is written via
+// innerHTML with a passthrough formatter, which is an XSS sink for attacker-controlled labels
+// (empirically confirmed: an `<img src=x onerror=...>` sender label executes on hover). We therefore
+// DISABLE the tooltip (tooltip.enabled=false) — removing the only innerHTML sink. Values stay
+// visible via on-bar dataLabels. Do NOT re-enable the tooltip without HTML-escaping the label sink.
 window.sentinelCharts = (function () {
   function renderBar(canvasId, labels, values, title) {
     var el = document.getElementById(canvasId);
@@ -14,7 +17,7 @@ window.sentinelCharts = (function () {
       xaxis: { categories: labels },
       dataLabels: { enabled: true },
       colors: ['#4c78a8'],
-      tooltip: { enabled: true }
+      tooltip: { enabled: false }   // 보안: ApexCharts 툴팁 타이틀은 innerHTML sink(신뢰 불가 라벨 XSS) → 비활성
     };
     var chart = new ApexCharts(el, options);
     chart.render();
