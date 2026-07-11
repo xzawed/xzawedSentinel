@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Sentinel.Core\Sentinel.Core.csproj" />
     <ProjectReference Include="..\..\src\Sentinel.Abstractions\Sentinel.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Sentinel.Modules.Files\Sentinel.Modules.Files.csproj" />
     <ProjectReference Include="..\..\src\Sentinel.Modules.Mail\Sentinel.Modules.Mail.csproj" />
     <ProjectReference Include="..\..\src\Sentinel.Infrastructure\Sentinel.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Sentinel.Modules.Notifications\Sentinel.Modules.Notifications.csproj" />
