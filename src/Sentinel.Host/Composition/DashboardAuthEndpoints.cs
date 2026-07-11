@@ -30,7 +30,7 @@ public static class DashboardAuthEndpoints
                 CookieAuthenticationDefaults.AuthenticationScheme));
             await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal);
             return Results.Redirect(target);
-        });
+        }).WithOrder(-1);
 
         app.MapPost("/logout", async (HttpContext ctx) =>
         {
