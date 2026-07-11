@@ -54,4 +54,15 @@ public class TelegramNotifierTests
         await Assert.ThrowsAsync<HttpRequestException>(
             () => New(h).SendAsync(new NotificationMessage("x")));
     }
+
+    [Fact]
+    public async Task SendAsync_posts_json_content_type()
+    {
+        var h = new CapturingHandler();
+        await New(h).SendAsync(new NotificationMessage("hi"));
+
+        Assert.NotNull(h.Request);
+        Assert.Equal(HttpMethod.Post, h.Request!.Method);
+        Assert.Equal("application/json", h.Request.Content!.Headers.ContentType!.MediaType);
+    }
 }

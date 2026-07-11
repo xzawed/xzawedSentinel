@@ -50,4 +50,37 @@ public class MailAnalyzerSenderTests
         Assert.Equal(0, report.Total);
         Assert.Empty(report.TopSenders);
     }
+
+    [Fact]
+    public void TopDomains_are_truncated_by_topN()
+    {
+        var headers = new[] { H("a@x.com", "1"), H("b@y.com", "2"), H("c@z.com", "3"), H("d@w.com", "4") };
+        var report = MailAnalyzer.Analyze(headers, topN: 2);
+        Assert.Equal(2, report.TopDomains.Count);
+    }
+
+    [Fact]
+    public void Equal_counts_tie_break_ordinal_by_address_and_domain()
+    {
+        // 각 발신자·도메인 count=1로 동률 → count 내림차순 뒤 주소/도메인 ordinal 오름차순
+        var headers = new[] { H("b@y.com", "1"), H("a@x.com", "2") };
+        var report = MailAnalyzer.Analyze(headers, topN: 10);
+
+        Assert.Equal("a@x.com", report.TopSenders[0].Address);
+        Assert.Equal("b@y.com", report.TopSenders[1].Address);
+        Assert.Equal("x.com", report.TopDomains[0].Domain);
+        Assert.Equal("y.com", report.TopDomains[1].Domain);
+    }
+
+    [Fact]
+    public void Grouping_is_case_insensitive_for_sender_and_domain()
+    {
+        var headers = new[] { H("A@X.com", "1"), H("a@x.com", "2") };
+        var report = MailAnalyzer.Analyze(headers, topN: 10);
+
+        Assert.Single(report.TopSenders);
+        Assert.Equal(2, report.TopSenders[0].Count);
+        Assert.Single(report.TopDomains);
+        Assert.Equal(2, report.TopDomains[0].Count);
+    }
 }

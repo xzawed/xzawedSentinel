@@ -20,6 +20,7 @@ public class CrossRunNotifyTests(MailNotifyFactory factory) : IClassFixture<Mail
         var report1 = await client.GetFromJsonAsync<JsonElement>($"/api/reports/{run1.GetProperty("reportId").GetString()}");
         Assert.Equal(2, report1.GetProperty("newSenders").GetArrayLength());
         Assert.Single(_factory.Notifier.Sent);
+        Assert.Contains("메일 리포트", _factory.Notifier.Sent.Single());   // P4-3: 다이제스트 본문 헤더
 
         // 2회차: 같은 발신자 → 크로스-런 이력으로 신규 0 → OnNewSenders 트리거로 알림 미발송
         var r2 = await client.PostAsJsonAsync("/api/capabilities/mail.analyze/run", new { topN = 10, notify = true });
