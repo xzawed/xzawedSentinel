@@ -250,10 +250,47 @@ Both are opt-in via `src/Sentinel.Host/appsettings.json`:
    tool at `/mcp`, and as a card on the dashboard home page. No REST, MCP, or Blazor code needs
    to change.
 
+## Plugins (dynamic capabilities from external DLLs)
+
+You can add capabilities **without recompiling the host** by dropping a compiled DLL into a
+`plugins/` folder next to the host binary (configurable via `Plugins:Directory`; a relative path is
+resolved against the app base directory). On startup the host scans the folder, loads each `*.dll`
+in its own `AssemblyLoadContext`, discovers concrete `ICapability` types by reflection, and registers
+them — so a plugin capability auto-exposes via REST / MCP / dashboard exactly like a built-in.
+
+> **⚠️ Trust warning — plugins run at FULL TRUST.** A plugin executes arbitrary in-process code with
+> the same privileges as the host (the standard VS Code-extension / MSBuild-task model; there is no
+> sandbox). **Only install plugins you trust — a plugin can do anything the host can.**
+
+A plugin project is a `net10.0` class library that references only `Sentinel.Abstractions`. The
+capability needs a **public parameterless constructor**; resolve any services you need from
+`CapabilityContext.Services` at execution time.
+
+```csharp
+using System.Text.Json;
+using Sentinel.Abstractions;
+
+public sealed class HelloCapability : ICapability
+{
+    public CapabilityDescriptor Descriptor { get; } =
+        new("plugin.hello", "Hello", "sample plugin capability.", SchemaBuilder.Object());
+
+    public Task<CapabilityResult> ExecuteAsync(CapabilityContext ctx, JsonElement input, CancellationToken ct)
+        => Task.FromResult(CapabilityResult.Ok(
+            JsonSerializer.SerializeToElement(new { message = "hello from plugin" })));
+}
+```
+
+Build it, copy the output DLL (plus any of its own dependencies) into the host's `plugins/` folder,
+and restart the host — `plugin.hello` now appears in `GET /api/capabilities`, at `/mcp`, and on the
+dashboard. Everything is **opt-in and fail-soft**: no `plugins/` folder means no plugins loaded; a
+bad DLL, a reflection failure, a capability without a parameterless constructor, or an id that
+collides with a built-in (built-ins always win) is logged and skipped — the host never crashes.
+
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (184 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (193 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)

@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~14 병합 대기)
-- **현재 작업 브랜치**: `feat/sentinel-slice14-apexcharts` (슬라이스 14 완료, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~15 병합 대기)
+- **현재 작업 브랜치**: `feat/sentinel-slice15-dynamic-plugins` (슬라이스 15 완료, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -500,27 +500,59 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 
 세부 검증 이력(툴팁 XSS 발견 경위 포함)은 Workflow 저널과 `.superpowers/sdd/progress.md`를 참고.
 
+---
+
+## 슬라이스 15 — 동적 플러그인 로딩 (완료, P2-5)
+
+**브랜치**: `feat/sentinel-slice15-dynamic-plugins` · **설계**:
+[specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md](specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md)
+
+확장 심의 **아키텍처적 완성**: `plugins/` 폴더의 외부 `*.dll`을 `AssemblyLoadContext`로 로드해
+`ICapability`를 반사로 발견·등록 → 재컴파일 없이 REST/MCP/대시보드에 자동 노출. 옵트인·fail-soft·운영자 신뢰.
+
+- **`PluginLoadContext`**(비-collectible ALC): `AssemblyDependencyResolver`로 플러그인 자기 폴더 의존성을
+  해석하되 **공유 계약 `Sentinel.Abstractions`는 `Load`에서 null 반환** → 기본 ALC가 host 사본 제공 →
+  플러그인의 `ICapability`가 host의 `ICapability`와 **동일 타입**(타입 동일성). 플러그인이 Abstractions를
+  동봉해도 무시.
+- **`PluginLoader`** 2분할: `LoadFromDirectory`(파일별 fail-soft, 디렉터리 없으면 빈 리스트) +
+  `DiscoverCapabilities`(순수 반사 로직, `Activator.CreateInstance` 파라미터리스, 타입별 fail-soft,
+  `ReflectionTypeLoadException` 처리) — DLL 없이 단위 테스트 가능.
+- **`CapabilityRegistry`** 중복 id: throw → **skip+warn(first-wins)**, 옵셔널 `ILogger` 주입. built-in이
+  플러그인보다 먼저 합쳐지므로 플러그인이 built-in id를 가로챌 수 없음.
+- **지연 로드(설계 대비 편차)**: `AddPlugins`는 등록 시점에 즉시 로드하지 않고 `PluginCapabilities` 팩토리를
+  등록해 **resolution 시점**(호스트 빌드 후)에 config를 읽어 로드한다 — `WebApplicationFactory`가 주입한
+  인메모리 `Plugins:Directory`는 `Program.cs`의 동기 `AddSentinelPlatform(config)` 시점엔 아직 미적용이라
+  즉시 읽으면 놓치기 때문(스케줄 바인딩과 동일 패턴). 레지스트리 DI 팩토리가 built-in `ICapability`(먼저) +
+  `PluginCapabilities.Items`(뒤)를 합쳐 first-wins 유지.
+- **신뢰 모델**: 전체 신뢰·샌드박스 없음(VS Code 확장 모델). "신뢰하는 플러그인만 설치"를 README·CLAUDE.md에 명시.
+- **테스트(+9, 총 193)**: `PluginLoaderDiscoverTests`(인메모리 발견/스킵/fail-soft),
+  `PluginLoaderDirectoryTests`(미존재·빈·가비지 DLL), `PluginLoaderRoslynTests`(Roslyn으로 실 DLL 컴파일 →
+  ALC 공유 계약 타입 동일성 실증; 비-collectible ALC가 DLL을 잠그므로 임시 폴더 정리는 best-effort),
+  `CapabilityRegistryTests.Duplicate_ids_skip_first_wins`(교체), 통합 `PluginFlowTests`(인메모리
+  `Plugins:Directory` 주입 → `GET /api/capabilities`에 `plugin.hello` 노출). `Microsoft.CodeAnalysis.CSharp`
+  5.0.0을 CPM에 추가.
+
 ## 다음에 할 일
 
-슬라이스 14의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice14-apexcharts` →
-`main` 병합(PR)뿐이다(슬라이스 12·13 병합도 대기 중).
+슬라이스 15의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice15-dynamic-plugins` →
+`main` 병합(PR)뿐이다(슬라이스 12~14 병합도 대기 중).
 
 **P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 소형 항목 소진** — P2-2 알림 채널 4종(슬라이스
 8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12), P2-4 LLM 분류(슬라이스 13), 리치
-대시보드(슬라이스 14, ApexCharts) 완료. **남은 P2는 대형·방향 결정이 필요**: P2-1 데스크톱 클라이언트,
-P2-5 동적 플러그인 로딩 — 각각 별도 브레인스토밍(사용자 방향 입력)이 바람직한 지점.
+대시보드(슬라이스 14, ApexCharts), **P2-5 동적 플러그인 로딩(슬라이스 15) 완료**. **남은 P2는 대형·방향
+결정이 필요**: P2-1 데스크톱 클라이언트(마지막 남은 항목) — 별도 브레인스토밍(사용자 방향 입력)이 바람직한 지점.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice14-apexcharts
+git checkout feat/sentinel-slice15-dynamic-plugins
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 184/184 확인
+dotnet test tests/Sentinel.Tests          # 193/193 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice14-apexcharts` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice15-dynamic-plugins` → `main` 병합 절차부터 진행한다.
