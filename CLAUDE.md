@@ -100,7 +100,9 @@ records this run's sender addresses via `RecordAsync` afterward (best-effort —
 logged and does not fail the run; the initial probe read is *not* best-effort, see Gotchas). The capability also accepts an input `notify`
 (bool, default false); when `notify:true` and the configured `MailModule:NotificationTrigger`
 (`Always` | `OnNewSenders`, default `Always`) is satisfied, it formats a `MailDigest` (pure,
-plain-text) from the report and sends it via `INotifier.SendAsync` (best-effort). Manual
+plain-text) from the report and sends it (best-effort) to **all registered `INotifier`s** — Telegram
+and (slice 8) Discord — resolved via `ctx.Services.GetServices(typeof(INotifier))` and fanned out with
+per-channel try/catch (one channel failing doesn't stop the others or fail the run). Manual
 dashboard/REST/MCP runs omit `notify` (default false) so they never trigger a notification —
 only scheduled runs configured with `notify:true` do.
 
