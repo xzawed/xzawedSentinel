@@ -50,6 +50,7 @@
 - E2E `TimeoutException` catch를 `PlaywrightException`로(업그레이드 견고성).
 - `SentinelWebFactory.Dispose(false)` 파일 삭제 가드, csproj 정렬/개행, `Home.razor` 미사용 `NavigationManager`, `UseStaticFiles` 배치.
 - `Directory.Build.props` NuGetAuditSuppress 주석 문구.
+- `ScheduleBuilder` unknown-capability 스킵 로그가 빈 `CapabilityId`와 오타를 같은 템플릿(`unknown capability '{Cap}'`)으로 남김 — 빈 값은 `''`로 구분은 되나 "누락 vs 오타" 뉘앙스는 미노출(코스메틱). (슬라이스 3 최종 리뷰)
 
 ## ⚙️ 운영 — "실제로 매일 돌리기" (코드 아님, 설정)
 
