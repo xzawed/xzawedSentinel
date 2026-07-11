@@ -1,0 +1,76 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Sentinel.Abstractions;
+using Sentinel.Modules.Notifications;
+using Xunit;
+
+namespace Sentinel.Tests.Notifications;
+
+public class SlackNotifierTests
+{
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public HttpRequestMessage? Request; public string? Body; public int Calls;
+        public HttpStatusCode Status = HttpStatusCode.OK;   // Slack 웹훅 성공 = 200 "ok"
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++; Request = request;
+            Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(Status);
+        }
+    }
+
+    private static SlackNotifier New(CapturingHandler h, string url = "https://hooks.slack.com/services/T0/B0/tok")
+        => new(new HttpClient(h), Options.Create(new SlackOptions { WebhookUrl = url }),
+               NullLogger<SlackNotifier>.Instance);
+
+    [Fact]
+    public async Task Sends_code_block_text_and_suppresses_unfurl()
+    {
+        var h = new CapturingHandler();
+        await New(h).SendAsync(new NotificationMessage("hello https://example.com *hi*"));
+
+        Assert.Equal(1, h.Calls);
+        Assert.Equal(HttpMethod.Post, h.Request!.Method);
+        Assert.Equal("https://hooks.slack.com/services/T0/B0/tok", h.Request.RequestUri!.ToString());
+        Assert.Equal("application/json", h.Request.Content!.Headers.ContentType!.MediaType);
+
+        using var doc = JsonDocument.Parse(h.Body!);
+        var text = doc.RootElement.GetProperty("text").GetString()!;
+        Assert.StartsWith("```", text);                          // 코드블록으로 감쌈
+        Assert.EndsWith("```", text);
+        Assert.Contains("hello https://example.com *hi*", text); // 원문 포함
+        Assert.False(doc.RootElement.GetProperty("unfurl_links").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("unfurl_media").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Missing_webhook_is_noop_no_http_call()
+    {
+        var h = new CapturingHandler();
+        await New(h, url: "").SendAsync(new NotificationMessage("x"));
+        Assert.Equal(0, h.Calls);
+    }
+
+    [Fact]
+    public async Task Non_success_status_throws()
+    {
+        var h = new CapturingHandler { Status = HttpStatusCode.BadRequest };
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => New(h).SendAsync(new NotificationMessage("x")));
+    }
+
+    [Fact]
+    public async Task Truncation_caps_at_3900_and_does_not_split_a_surrogate_pair()
+    {
+        var h = new CapturingHandler();
+        // "x"(홀수 오프셋) + 이모지(서로게이트 쌍)로 3900 경계가 쌍 중간에 걸리게 유도.
+        await New(h).SendAsync(new NotificationMessage("x" + string.Concat(Enumerable.Repeat("😀", 3000))));
+        using var doc = JsonDocument.Parse(h.Body!);
+        var text = doc.RootElement.GetProperty("text").GetString()!;
+        Assert.True(text.Length <= 3900, $"text length {text.Length} > 3900");
+        Assert.DoesNotContain('�', text);   // 외톨이 서로게이트면 직렬화 중 U+FFFD로 대체됨 → 없어야 함
+    }
+}

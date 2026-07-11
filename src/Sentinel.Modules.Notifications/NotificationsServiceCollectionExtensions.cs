@@ -14,6 +14,8 @@ public static class NotificationsServiceCollectionExtensions
         services.Configure<EmailOptions>(config.GetSection(EmailOptions.SectionName));
         services.AddSingleton<IEmailSender, MailKitEmailSender>();
         services.AddSingleton<INotifier, EmailNotifier>();
+        services.Configure<SlackOptions>(config.GetSection(SlackOptions.SectionName));
+        services.AddHttpClient<INotifier, SlackNotifier>().RemoveAllLoggers();
         return services;
     }
 }
