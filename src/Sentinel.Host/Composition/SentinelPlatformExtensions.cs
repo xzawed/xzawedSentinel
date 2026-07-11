@@ -75,6 +75,9 @@ public static class SentinelPlatformExtensions
         services.AddNotifications(config);
         services.AddLlmModule(config);
 
+        // --- 플러그인 (외부 DLL의 ICapability, 옵트인·fail-soft) — built-in 뒤에 등록해 first-wins ---
+        services.AddPlugins(config);
+
         // --- 호스티드 서비스: 마이그레이터가 워커보다 먼저 ---
         services.AddHostedService<DbMigratorHostedService>();
         services.AddHostedService<JobWorker>();
