@@ -31,9 +31,15 @@ public class CapabilityRegistryTests
     }
 
     [Fact]
-    public void Duplicate_ids_throw()
+    public void Duplicate_ids_skip_first_wins()
     {
-        Assert.Throws<InvalidOperationException>(
-            () => new CapabilityRegistry(new[] { new FakeCapability("dup"), new FakeCapability("dup") }));
+        var first = new FakeCapability("dup");
+        var second = new FakeCapability("dup");
+        // 중복 id는 더 이상 throw하지 않는다 — 첫 등록 우선(first-wins) + 스킵(fail-soft).
+        var reg = new CapabilityRegistry(new[] { first, second });
+
+        Assert.Single(reg.List());
+        Assert.True(reg.TryGet("dup", out var found));
+        Assert.Same(first, found);
     }
 }
