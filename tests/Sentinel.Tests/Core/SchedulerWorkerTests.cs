@@ -23,13 +23,16 @@ public class SchedulerWorkerTests
 
         await worker.StartAsync(CancellationToken.None);
 
-        // 무효 cron의 fault는 StartAsync 반환 직후 한 틱 뒤에 비동기로 전파된다.
-        // ExecuteTask가 정착(완료)할 때까지 기다린 뒤 관찰해야 한다 —
-        // StopAsync를 먼저 부르면 그 토큰 취소가 아직 정착 안 된 fault를 Canceled로 덮어써 IsFaulted를 가린다.
-        await Task.WhenAny(worker.ExecuteTask!, Task.Delay(TimeSpan.FromSeconds(2)));
+        // 무효 cron의 fault는 StartAsync 반환 직후 한 틱 뒤에 비동기로 ExecuteTask로 전파된다.
+        // ExecuteTask가 정착(완료)할 때까지 기다린 뒤 관찰해야 한다 — StopAsync를 먼저 부르면
+        // 그 토큰 취소가 아직 정착 안 된 fault를 Canceled로 덮어써 IsFaulted를 가린다.
+        // Delay는 hang 방지용 상한일 뿐(예외는 CPU-only라 즉시 정착). 상한에 먼저 걸리면
+        // settled != ExecuteTask 이므로 아래 Assert.Same이 조용한 false-green 대신 큰 소리로 실패한다.
+        var settled = await Task.WhenAny(worker.ExecuteTask!, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.Same(worker.ExecuteTask, settled);   // 상한이 아니라 ExecuteTask가 실제로 정착했는지 보장
+        _ = worker.ExecuteTask!.Exception;          // fault를 관찰해 UnobservedTaskException을 남기지 않음
         await worker.StopAsync(CancellationToken.None);
 
-        Assert.NotNull(worker.ExecuteTask);
         Assert.False(worker.ExecuteTask!.IsFaulted,
             "per-schedule failure must be isolated, not fault the host's ExecuteTask");
         Assert.Equal(0, jobs.EnqueueCount);   // 무효 cron → enqueue 도달 안 함
