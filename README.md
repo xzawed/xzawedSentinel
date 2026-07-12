@@ -1,12 +1,14 @@
 # Sentinel
 
+**English** · [한국어](README.ko.md)
+
 Sentinel is a personal, extensible automation platform built on **.NET 10**. Instead of one-off
 scripts, each piece of automation (a "capability") plugs into a single seam and is instantly
 available from five client surfaces — a **web dashboard**, a **REST API**, an **MCP server** that AI
 agents can call, a **CLI**, and a **desktop GUI**.
 
-> ### 🚀 처음이신가요? → **[비개발자용 시작 가이드 (docs/시작하기.md)](docs/시작하기.md)**
-> 설치부터 첫 실행까지 한 단계씩 따라 할 수 있게 정리했습니다. 개발 경험이 없어도 약 5분이면 첫 기능을 돌려볼 수 있어요.
+> **🚀 New to Sentinel?** Non-developers can go from install to first run in about five minutes with
+> the step-by-step **[beginner's guide](docs/시작하기.md)** (written in Korean).
 
 ## Features
 
@@ -51,9 +53,9 @@ All optional integrations are **opt-in** — Sentinel builds and runs with none 
 
 ## Quick start
 
-**Windows, no typing:** double-click **`Sentinel 실행.bat`** in the project folder — it starts the host
-and opens the dashboard in your browser automatically. (Desktop app: **`Sentinel 데스크톱앱.bat`**.)
-The non-developer walkthrough is in **[docs/시작하기.md](docs/시작하기.md)**.
+**Windows, no typing:** double-click **`Start-Sentinel.bat`** in the project folder — it starts the host
+and opens the dashboard in your browser automatically. (Desktop app: **`Start-Desktop.bat`**.)
+The non-developer walkthrough is in **[docs/시작하기.md](docs/시작하기.md)** (Korean).
 
 **From a terminal:**
 
@@ -124,8 +126,8 @@ The key is sent in the `x-api-key` header (never the URL, so never logged). `Mod
 `MaxSubjects` / `MaxTokens` / `Categories` have non-secret defaults under `Llm` in `appsettings.json`.
 Classification is **best-effort** (a failure omits `aiCategories`; the job still succeeds), and mail
 subjects are untrusted — the LLM output is validated against the candidate set (out-of-set → `기타`,
-length mismatch → omitted), so prompt injection can at worst mis-classify, never execute code or
-exfiltrate data.
+the "other" bucket; length mismatch → omitted), so prompt injection can at worst mis-classify,
+never execute code or exfiltrate data.
 
 ### Authentication (optional)
 
@@ -145,7 +147,7 @@ dotnet user-secrets set "Auth:DashboardPassword" "your-dashboard-password" --pro
 
 ### Dashboard
 
-Open `/` to see every registered capability with a **실행 (Run)** button. After a run, follow the
+Open `/` to see every registered capability with a **Run** button. After a run, follow the
 report link to `/report/{id}` for sender/domain/category bar charts — rendered with **ApexCharts**
 (interactive, responsive) vendored locally under `src/Sentinel.Host/wwwroot/js/` (no runtime CDN, no
 config, no secret). `/jobs` shows recent job runs and their status live (no page refresh).
