@@ -126,6 +126,11 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
   target (PR/branch/local), spec path, one-line intent, what you already verified, and focus areas.
 - Treat Grok `request-changes` (critical/high) as blocking feedback to fix in-tree; do not "resolve"
   by re-scoping away real security/host-fault issues without user agreement.
+- **왕복(핑퐁) 협업:** 슬라이스는 `docs/superpowers/handoff/<날짜>-<slug>.md` 스레드에서
+  `빌드 → 적대검증 → 수정/반박 → 재검증 → 승인`으로 오간다. 맨 위 🎾 배너가 차례를 표시하고,
+  실행 규칙은 `docs/superpowers/handoff/PROTOCOL.md`(단일 진실원)를 따른다. 트리거 — Claude:
+  `핸드오프 <슬라이스>` / `네 차례`, Grok: `적대검증`. Claude 쪽 스킬은 `.claude/skills/handoff/`,
+  Grok 쪽은 `.grok/skills/adversarial-review/`.
 
 ## Commands
 
