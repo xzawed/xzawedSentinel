@@ -60,6 +60,13 @@ fail-soft (a bad DLL, reflection failure, non-parameterless capability, or dupli
 logged + skipped, never crashes the host); `CapabilityRegistry` duplicate-id handling changed from
 throw → skip+warn (first-wins). **Trust model: plugins run at FULL TRUST, no sandbox — only install
 plugins you trust; a plugin can do anything the host can** (the standard VS Code-extension model).
+Slice 16 (complete) adds a **fourth client surface**: `Sentinel.Cli` (`sentinel-cli`), a standalone
+console app that drives the host purely over REST — `list` capabilities, `run` one (with `--input`
+/ `--input-file` / `--report`), and `report <id>`. Its testable core is `SentinelClient`
+(an `HttpClient` REST wrapper with light DTOs, no Sentinel project refs) plus a hand-rolled pure
+`CliArgs.Parse` (no new deps); the API key travels only in the `Authorization: Bearer` header and is
+never printed. This fulfills P2-1's "a client that drives the host" intent in a fully testable form
+(a desktop GUI is deferred).
 See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
@@ -75,7 +82,8 @@ See
 `docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice13-llm-classification-design.md`, and
 `docs/superpowers/specs/2026-07-12-sentinel-slice14-apexcharts-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice16-cli-client-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -84,7 +92,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (194 tests)
+# Run all unit + integration tests (213 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -96,6 +104,10 @@ dotnet test tests/Sentinel.E2E
 
 # Run the host (dashboard on http://localhost:5034, REST under /api, MCP at /mcp)
 dotnet run --project src/Sentinel.Host
+
+# Drive the host from the CLI (list capabilities, run one, fetch a report)
+dotnet run --project src/Sentinel.Cli -- list
+dotnet run --project src/Sentinel.Cli -- run mail.analyze --input '{"topN":20}' --report
 
 # Add an EF Core migration (tool: dotnet tool install --global dotnet-ef --version 10.0.9)
 dotnet ef migrations add <Name> --project src/Sentinel.Infrastructure --startup-project src/Sentinel.Infrastructure
@@ -257,7 +269,18 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Composition/PluginServiceCollectionExtensions` (`AddPlugins` + the `PluginCapabilities` wrapper);
   the plugin capabilities are combined with the built-in `ICapability`s in the `ICapabilityRegistry`
   factory (built-ins first → first-wins).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (194 tests): pure-logic unit tests per
+- `src/Sentinel.Cli` (slice 16) — a **standalone** net10.0 console app (`OutputType=Exe`, assembly
+  `sentinel-cli`) that drives the host over REST. It references **no other Sentinel project** — it
+  parses the anonymous JSON responses with its own light DTOs. `SentinelClient : ISentinelClient`
+  (an `HttpClient` wrapper: `ListCapabilitiesAsync`/`RunAsync(id, JsonElement)`/`GetReportJsonAsync`,
+  camelCase keys, 404 → `null`/`RunResult("NotFound", …)`), `CliArgs.Parse` (a pure, hand-rolled
+  arg parser — no `System.CommandLine` or any new dep — commands `list`/`run`/`report`/`help`,
+  `--host`/env `SENTINEL_HOST`/default `localhost:5034`/trailing-slash, `--api-key`/env
+  `SENTINEL_API_KEY`, run `--input`/`--input-file`/`--report`), and `Program` (dispatch + exit codes
+  0 success / 1 runtime failure / 2 usage). The API key travels **only** in the `Authorization:
+  Bearer` header and is never printed to stdout/stderr or logs; errors surface as a human message +
+  exit code, never a stack trace or secret.
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (213 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -283,7 +306,12 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Host/PluginLoaderRoslynTests.cs` (`PluginCompiler` Roslyn-compiles a real external DLL →
   shared-contract type-identity proof), the replaced `Core/CapabilityRegistryTests`
   `Duplicate_ids_skip_first_wins`, and `Integration/PluginFlowTests.cs` (`PluginFlowFactory` injects
-  `Plugins:Directory` → `plugin.hello` exposed via `GET /api/capabilities`).
+  `Plugins:Directory` → `plugin.hello` exposed via `GET /api/capabilities`). Slice 16 adds
+  `Cli/SentinelClientTests.cs` (fake `HttpMessageHandler`: camelCase parse, run posts the input body,
+  404 → `RunResult("NotFound", …)`/`null`), `Cli/CliArgsTests.cs` (fake env func: command/flag/env
+  precedence, trailing-slash, error cases), and `Cli/CliClientFlowTests.cs` (end-to-end over the real
+  host via `SentinelWebFactory` — `list` → `run` → `report`) — 19 tests total; the test project adds a
+  `ProjectReference` to `src/Sentinel.Cli`.
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 

@@ -287,10 +287,37 @@ dashboard. Everything is **opt-in and fail-soft**: no `plugins/` folder means no
 bad DLL, a reflection failure, a capability without a parameterless constructor, or an id that
 collides with a built-in (built-ins always win) is logged and skipped — the host never crashes.
 
+## CLI client
+
+`sentinel-cli` (`src/Sentinel.Cli`) drives a running host over REST — a fourth client surface
+alongside the dashboard, REST API, and MCP server.
+
+```bash
+# List capabilities
+dotnet run --project src/Sentinel.Cli -- list
+
+# Run one (default input {}) and also print the report
+dotnet run --project src/Sentinel.Cli -- run mail.analyze --input '{"topN":20}' --report
+
+# Run with input from a file
+dotnet run --project src/Sentinel.Cli -- run files.report --input-file input.json
+
+# Fetch a report by id
+dotnet run --project src/Sentinel.Cli -- report mail-20260712-...
+
+# Point at a remote host / pass the API key (or use env SENTINEL_HOST / SENTINEL_API_KEY)
+dotnet run --project src/Sentinel.Cli -- list --host http://server:5034 --api-key <key>
+```
+
+The host URL defaults to `http://localhost:5034` (env `SENTINEL_HOST`); when the host has
+`Auth:ApiKey` set, pass `--api-key` (env `SENTINEL_API_KEY`) — it is sent only in the
+`Authorization: Bearer` header and never printed or logged. Exit codes: `0` success, `1` runtime
+failure (run not `Succeeded`, report 404, network/HTTP error), `2` usage error.
+
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (194 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (213 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)
@@ -308,6 +335,7 @@ dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client 
 | `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, email (SMTP via MailKit), and Slack |
 | `src/Sentinel.Modules.Llm` | `ILlmClassifier` implementation: `AnthropicClassifier` (opt-in, best-effort LLM subject classification → `aiCategories`) |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard |
+| `src/Sentinel.Cli` | Standalone console client (`sentinel-cli`) that drives the host over REST — `SentinelClient` + pure `CliArgs` parser, no other Sentinel refs |
 | `tests/Sentinel.Tests` | xUnit unit + integration tests |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E |
 

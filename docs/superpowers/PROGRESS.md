@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~15 병합 대기)
-- **현재 작업 브랜치**: `feat/sentinel-slice15-dynamic-plugins` (슬라이스 15 완료, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~16 병합 대기)
+- **현재 작업 브랜치**: `feat/sentinel-slice16-cli-client` (슬라이스 16 완료, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -537,27 +537,52 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
   (2) 보안 리뷰(APPROVED)가 `LoadFromDirectory`의 `EnumerateFiles`가 try 밖이라 열거 실패(ACL/TOCTOU)가
   호스트를 죽일 수 있음(Minor) → try 안에서 materialize하는 fail-soft 수정(`56e302d`).
 
+## 슬라이스 16 — CLI 클라이언트 (완료, P2-1)
+
+**브랜치**: `feat/sentinel-slice16-cli-client` · **설계**:
+[specs/2026-07-12-sentinel-slice16-cli-client-design.md](specs/2026-07-12-sentinel-slice16-cli-client-design.md)
+
+**네 번째 클라이언트 표면**: Host를 REST로 구동하는 독립 콘솔 앱 `sentinel-cli`. P2-1("Host를 구동하는
+클라이언트")을 **완전히 테스트 가능한** 형태로 충족 — 데스크톱 GUI는 이연.
+
+- **`src/Sentinel.Cli`**(net10.0, `OutputType=Exe`, 어셈블리 `sentinel-cli`): Sentinel 프로젝트 **무참조** —
+  응답은 익명 JSON이라 자체 경량 DTO로 파싱. slnx에 추가, `tests/Sentinel.Tests`가 이 프로젝트를 참조.
+- **`SentinelClient : ISentinelClient`**(`HttpClient` 래퍼): `ListCapabilitiesAsync` /
+  `RunAsync(id, JsonElement)` / `GetReportJsonAsync`. camelCase 키 파싱(`id`/`name`/`description`,
+  `jobRunId`/`status`/`reportId`/`error`), 404 → `null` / `RunResult("NotFound", …)`. 리포트는 원문 그대로.
+- **`CliArgs.Parse`**(순수·손파싱, 신규 의존 **없음** — `System.CommandLine` 등 미사용): 명령
+  `list`/`run`/`report`/`help`, `--host`(env `SENTINEL_HOST`, 기본 `localhost:5034`, 끝 슬래시 보장),
+  `--api-key`(env `SENTINEL_API_KEY`), run `--input`/`--input-file`/`--report`; 알 수 없는 명령·누락 인자 →
+  `Error`.
+- **`Program`**: 파싱 → `Error`면 stderr 사용법 + exit 2 → `HttpClient{BaseAddress}` (+ ApiKey면 Bearer) →
+  디스패치 → 종료코드 0(성공)/1(런타임 실패: run≠Succeeded·리포트 404·네트워크/HTTP 오류)/2(사용법). 네트워크
+  예외는 사람이 읽을 메시지로만 — **스택트레이스·비밀 노출 없음**. API 키는 오직 `Authorization: Bearer`
+  헤더로만 이동, 어디에도 출력·로깅 안 함.
+- **테스트(+19, 총 213)**: `Cli/SentinelClientTests`(fake `HttpMessageHandler`: camelCase 파싱, run 본문
+  POST, 404 처리), `Cli/CliArgsTests`(fake env: 명령/플래그/env 우선순위·끝 슬래시·오류), 통합
+  `Cli/CliClientFlowTests`(실 Host `SentinelWebFactory` 위 `list`→`run`→`report` 엔드투엔드). 빌드 0/0.
+
 ## 다음에 할 일
 
-슬라이스 15의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice15-dynamic-plugins` →
-`main` 병합(PR)뿐이다(슬라이스 12~14 병합도 대기 중).
+슬라이스 16의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice16-cli-client` →
+`main` 병합(PR)뿐이다(슬라이스 12~15 병합도 대기 중).
 
-**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 소형 항목 소진** — P2-2 알림 채널 4종(슬라이스
+**P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 전 항목 소진** — P2-2 알림 채널 4종(슬라이스
 8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12), P2-4 LLM 분류(슬라이스 13), 리치
-대시보드(슬라이스 14, ApexCharts), **P2-5 동적 플러그인 로딩(슬라이스 15) 완료**. **남은 P2는 대형·방향
-결정이 필요**: P2-1 데스크톱 클라이언트(마지막 남은 항목) — 별도 브레인스토밍(사용자 방향 입력)이 바람직한 지점.
+대시보드(슬라이스 14, ApexCharts), P2-5 동적 플러그인 로딩(슬라이스 15), **P2-1 CLI 클라이언트(슬라이스 16)
+완료**. 데스크톱 GUI는 `SentinelClient` 코어 위에 이연.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice15-dynamic-plugins
+git checkout feat/sentinel-slice16-cli-client
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 194/194 확인
+dotnet test tests/Sentinel.Tests          # 213/213 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice15-dynamic-plugins` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-slice16-cli-client` → `main` 병합 절차부터 진행한다.
