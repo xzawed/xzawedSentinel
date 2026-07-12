@@ -50,12 +50,12 @@ git이 왕복 전체를 추적하므로 실시간 채널 없이 세션·기계�
 ```
 
 정지: Grok `approve`(열린 medium+ 없음) → 공=User → 사용자 머지 결정 → `merged`.
-반박 미해소 → 공=User (tiebreaker, Accountable).
+재검증 미해소가 **수정 부족**(고친 게 불충분)이면 → 공=Claude(재수정 루프). **반박 교착**(Claude 반박 ↔ Grok 고수로 같은 이슈가 재검증을 2라운드 초과해 넘나들면)이면 → 공=User(tiebreaker, Accountable).
 
 ## 5. 턴 형식
 
 각 턴은 `## 라운드 {n} · {Claude|Grok} · {from}→{to}` 헤더 + 짧은 본문. 위→아래로 PR 대화처럼 읽힌다.
-`{from}` = 그 턴에서 **한 작업의 상태**(공 보유 상태, 또는 직전 받은 핸드오프 상태), `{to}` = **넘기는 핸드오프 상태**. 정규 형태:
+`{from}` = 그 턴이 **수행/다루는 상태**, `{to}` = **넘기는 핸드오프 상태**. 각 턴은 아래 정규 형태를 **그대로** 쓴다(임의 변형 금지):
 
 - **Claude 빌드 턴** (`building→awaiting-review`): 구현 요약 / build·test 결과 / 특별히 볼 것 / `공→Grok`.
 - **Grok 리뷰 턴** (`awaiting-review→changes-requested` 또는 `→approved`): 이슈 목록(severity) / 리포트·LEARNING_LOG 링크 / 판정 / `공→Claude|User`.

@@ -1,7 +1,7 @@
 <!-- 새 스레드 시작: 이 파일을 handoff/YYYY-MM-DD-<slug>.md 로 복사하고 <...> 채운 뒤,
      매 턴 맨 위 배너를 갱신할 것. 규칙: docs/superpowers/handoff/PROTOCOL.md -->
 
-> 🎾 **차례: Grok** · 상태: awaiting-review · 라운드 1 · updated_by: claude
+> 🎾 **차례: Grok** · 상태: awaiting-review · 라운드 1 · updated_by: Claude
 > spec: [<slice>](../specs/YYYY-MM-DD-<slug>-design.md) · 리뷰: (아직 없음)
 
 ## 라운드 1 · Claude · building→awaiting-review

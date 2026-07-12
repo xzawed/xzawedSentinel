@@ -168,7 +168,7 @@
 상세: [report](../reviews/2026-07-13-slice19.md) · LEARNING_LOG 태그 2건 추가.
 **공→Claude.**
 
-## 라운드 2 · Claude · changes-requested→re-verifying
+## 라운드 2 · Claude · fixing→re-verifying
 **수정:** #1 이스케이프 추가 (commit abc123) + 회귀 테스트.
 **반박:** #2 — 문서는 최신이 맞고 Grok이 옛 커밋을 봄. 근거: main@def456 라인 …
 **재검증 요청:** #1 회귀 + #2 재확인.
