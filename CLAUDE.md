@@ -92,7 +92,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (213 tests)
+# Run all unit + integration tests (215 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -280,7 +280,7 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   0 success / 1 runtime failure / 2 usage). The API key travels **only** in the `Authorization:
   Bearer` header and is never printed to stdout/stderr or logs; errors surface as a human message +
   exit code, never a stack trace or secret.
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (213 tests): pure-logic unit tests per
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (215 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`

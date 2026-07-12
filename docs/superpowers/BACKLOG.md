@@ -3,7 +3,7 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 최종 갱신: 2026-07-12 (슬라이스 16 완료) · 현재 상태: 빌드 0/0, 단위/통합 213/213, E2E 2/2.
+작성: 2026-07-08 · 최종 갱신: 2026-07-12 (슬라이스 16 완료) · 현재 상태: 빌드 0/0, 단위/통합 215/215, E2E 2/2.
 
 ---
 
@@ -17,7 +17,7 @@
 
 ## 🟡 P2 — 새 기능 슬라이스 (원래 비전 / 설계서 §13)
 
-- ~~**[P2-1] Host를 구동하는 클라이언트**~~ — ✅ **슬라이스 16 완료**. `Sentinel.Cli`(`sentinel-cli`) — Host를 REST로 구동하는 독립 콘솔 클라이언트(`list`/`run`/`report`). 테스트 가능한 코어 `SentinelClient`(HttpClient 래퍼 + 경량 DTO, Sentinel 무참조) + 순수 손파싱 `CliArgs`(신규 의존 없음). API 키는 `Authorization: Bearer` 헤더로만 이동·출력/로깅 안 함. fake 핸들러 단위 + 실 Host 통합 테스트 19건(총 213). **데스크톱 GUI(WPF/WinUI/Avalonia)는 이연** — `SentinelClient` 코어 위에 UI만 얹으면 됨. (PR 대기)
+- ~~**[P2-1] Host를 구동하는 클라이언트**~~ — ✅ **슬라이스 16 완료**. `Sentinel.Cli`(`sentinel-cli`) — Host를 REST로 구동하는 독립 콘솔 클라이언트(`list`/`run`/`report`). 테스트 가능한 코어 `SentinelClient`(HttpClient 래퍼 + 경량 DTO, Sentinel 무참조) + 순수 손파싱 `CliArgs`(신규 의존 없음). API 키는 `Authorization: Bearer` 헤더로만 이동·출력/로깅 안 함. fake 핸들러 단위 + 실 Host 통합 테스트 19건(총 215). **데스크톱 GUI(WPF/WinUI/Avalonia)는 이연** — `SentinelClient` 코어 위에 UI만 얹으면 됨. (PR 대기)
 - ~~**[P2-2] 알림 채널 추가**~~ — ✅ Discord **슬라이스 8**(`DiscordNotifier` + 모든 채널 팬아웃, PR #8), 이메일(SMTP) **슬라이스 9**(`EmailNotifier` + `IEmailSender` 심 + `MailKitEmailSender`, PR #9), Slack **슬라이스 10 완료**(`SlackNotifier` 인커밍 웹훅 + `RemoveAllLoggers` + 신뢰불가 텍스트 컨트롤문자 이스케이프로 펜스 탈출 핑/피싱 차단, 팬아웃 자동 합류·capability 무변경, PR #10). 네 채널(Telegram·Discord·Email·Slack) 완비. 추가 채널은 동일 `INotifier` 심으로 새 클래스만 추가.
 - ~~**[P2-3] 새 capability 모듈**~~ — ✅ **슬라이스 11 완료**. `files.report`(`Sentinel.Modules.Files`) — 메일과 코드 공유 0인 파일시스템 도메인에서 확장 심 재증명. 읽기 전용(메타데이터만, 내용/쓰기/삭제 없음), 옵트인 `FilesModule:Root` 샌드박스(어휘 검사 + 리파스포인트/정션 이스케이프 방어 2계층 — 적대적 리뷰가 잡은 실제 우회를 수정), `FilesModule:MaxFiles` DoS 상한, `Report.razor` 페이로드 형태 분기. REST/MCP/대시보드 자동 노출, capability 등록 코드 외 변경 없음. (PR #11)
 - ~~**[P2-4] LLM 기반 메일 분류**~~ — ✅ **슬라이스 13 완료**. 옵트인 `ILlmClassifier` 심(`Sentinel.Abstractions`) + `Sentinel.Modules.Llm`(`AnthropicClassifier`, Anthropic Messages API) → `mail.analyze`가 이번 실행 제목을 후보 카테고리로 분류해 리포트에 `aiCategories`를 규칙 기반 `categories`와 **나란히** 추가(대체 아님). best-effort(실패 시 aiCategories 생략, 잡 성공), 프롬프트 인젝션 방어는 출력 검증(후보 밖→기타, 길이 불일치→생략), 키는 `x-api-key` 헤더라 URL 로깅 없음(`RemoveAllLoggers` 불필요), `Llm:ApiKey`는 secret(user-secrets). 실 API 키 설정은 사용자 몫(위임 창). (PR 대기)

@@ -317,7 +317,7 @@ failure (run not `Succeeded`, report 404, network/HTTP error), `2` usage error.
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests          # unit + integration (213 tests)
+dotnet test tests/Sentinel.Tests          # unit + integration (215 tests)
 
 npx --yes playwright@1.61.0 install chromium   # one-time browser install
 dotnet test tests/Sentinel.E2E            # real-browser dashboard + MCP client E2E (2 tests)

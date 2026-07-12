@@ -558,9 +558,13 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
   디스패치 → 종료코드 0(성공)/1(런타임 실패: run≠Succeeded·리포트 404·네트워크/HTTP 오류)/2(사용법). 네트워크
   예외는 사람이 읽을 메시지로만 — **스택트레이스·비밀 노출 없음**. API 키는 오직 `Authorization: Bearer`
   헤더로만 이동, 어디에도 출력·로깅 안 함.
-- **테스트(+19, 총 213)**: `Cli/SentinelClientTests`(fake `HttpMessageHandler`: camelCase 파싱, run 본문
-  POST, 404 처리), `Cli/CliArgsTests`(fake env: 명령/플래그/env 우선순위·끝 슬래시·오류), 통합
+- **테스트(+21, 총 215)**: `Cli/SentinelClientTests`(fake `HttpMessageHandler`: camelCase 파싱, run 본문
+  POST, 404 처리), `Cli/CliArgsTests`(fake env: 명령/플래그/env 우선순위·끝 슬래시·오류·무효 host), 통합
   `Cli/CliClientFlowTests`(실 Host `SentinelWebFactory` 위 `list`→`run`→`report` 엔드투엔드). 빌드 0/0.
+- **적대적 검증 후속(에러 위생 Minor 4건, `5fd0bd1`)**: API 키 유출은 없었으나 무처리 예외가 스택트레이스를
+  찍을 수 있어 정리 — 무효 `--host` URI는 `CliArgs`에서 검증(exit 2), 2xx 비-JSON 응답은 `JsonException`
+  캐치(깨끗한 메시지), input-file은 `UnauthorizedAccessException`도 캐치, HTTP 오류는 `StatusCode` 유무로
+  "도달했으나 오류" vs "연결 실패" 구분.
 
 ## 다음에 할 일
 
@@ -579,7 +583,7 @@ git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
 git checkout feat/sentinel-slice16-cli-client
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 213/213 확인
+dotnet test tests/Sentinel.Tests          # 215/215 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
