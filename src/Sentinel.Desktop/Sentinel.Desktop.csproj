@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Sentinel.Client\Sentinel.Client.csproj" />
+    <ProjectReference Include="..\Sentinel.Desktop.Core\Sentinel.Desktop.Core.csproj" />
   </ItemGroup>
 
 </Project>
