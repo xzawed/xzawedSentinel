@@ -51,9 +51,14 @@ All optional integrations are **opt-in** — Sentinel builds and runs with none 
 
 ## Quick start
 
+**Windows, no typing:** double-click **`Sentinel 실행.bat`** in the project folder — it starts the host
+and opens the dashboard in your browser automatically. (Desktop app: **`Sentinel 데스크톱앱.bat`**.)
+The non-developer walkthrough is in **[docs/시작하기.md](docs/시작하기.md)**.
+
+**From a terminal:**
+
 ```bash
-dotnet build Sentinel.slnx -warnaserror     # build (warnings are errors)
-dotnet run --project src/Sentinel.Host      # run the host
+dotnet run --project src/Sentinel.Host      # build + run the host
 ```
 
 The host starts on `http://localhost:5034` (see `src/Sentinel.Host/Properties/launchSettings.json`).
