@@ -645,12 +645,13 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-desktop-gui
+git checkout main
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 227/227 확인
+dotnet test tests/Sentinel.Tests          # 255/255 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-desktop-gui` → `main` 병합 절차부터 진행한다.
+제품 백로그는 전부 소진됐고 슬라이스 1~18은 모두 main에 병합됐다. 새 작업은 위 "협업 워크플로우"의
+Grok↔Claude 핑퐁 핸드오프 루프(`핸드오프` → `적대검증` → `네 차례` …)로 진행한다.
