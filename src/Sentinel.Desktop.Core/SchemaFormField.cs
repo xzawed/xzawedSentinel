@@ -5,7 +5,7 @@ namespace Sentinel.Desktop.Core;
 public sealed class SchemaFormField : ViewModelBase
 {
     private string _text = "";
-    private bool _bool;
+    private bool? _bool;
 
     public required string Name { get; init; }
     public required string Type { get; init; }
@@ -18,7 +18,10 @@ public sealed class SchemaFormField : ViewModelBase
         set => SetProperty(ref _text, value);
     }
 
-    public bool Bool
+    /// <summary>Nullable so a boolean left at its default (null / three-state indeterminate) is OMITTED
+    /// from the run input — the server then applies its own default (e.g. files.report recursive=true).
+    /// Only an explicit true/false is sent.</summary>
+    public bool? Bool
     {
         get => _bool;
         set => SetProperty(ref _bool, value);

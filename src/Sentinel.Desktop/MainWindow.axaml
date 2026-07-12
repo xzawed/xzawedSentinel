@@ -84,8 +84,9 @@
                         <TextBlock Text="{Binding Name}" />
                         <TextBlock Text="*" Foreground="#C1462B" IsVisible="{Binding Required}" />
                       </StackPanel>
-                      <ToggleSwitch Grid.Column="1" IsChecked="{Binding Bool}"
-                                    IsVisible="{Binding IsBool}" />
+                      <ToggleSwitch Grid.Column="1" IsChecked="{Binding Bool}" IsThreeState="True"
+                                    IsVisible="{Binding IsBool}"
+                                    OffContent="아니오" OnContent="예" />
                       <TextBox Grid.Column="1" Text="{Binding Text}" IsVisible="{Binding IsText}"
                                Watermark="{Binding Description}" />
                     </Grid>

@@ -53,7 +53,9 @@ public static class SchemaForm
                 switch (f.Type)
                 {
                     case "boolean":
-                        w.WriteBoolean(f.Name, f.Bool);
+                        // null(미설정/three-state indeterminate) → 생략해 서버 기본값이 적용되게 한다.
+                        if (f.Bool.HasValue)
+                            w.WriteBoolean(f.Name, f.Bool.Value);
                         break;
                     case "integer":
                         if (long.TryParse(f.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l))

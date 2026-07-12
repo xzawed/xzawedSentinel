@@ -75,6 +75,22 @@ public sealed class SchemaFormTests
     }
 
     [Fact]
+    public void ToJson_omits_boolean_left_unset_but_keeps_explicit_false()
+    {
+        // 미설정 boolean(null)은 생략 → 서버가 자기 기본값을 적용(예: files.report recursive=true).
+        // 사용자가 명시적으로 false로 둔 것은 그대로 전송.
+        var fields = SchemaForm.Build(Parse("""
+            {"properties":{"recursive":{"type":"boolean"},"notify":{"type":"boolean"}}}
+            """));
+        fields.Single(f => f.Name == "notify").Bool = false;   // recursive는 건드리지 않음(null)
+
+        var json = SchemaForm.ToJson(fields);
+
+        Assert.False(json.TryGetProperty("recursive", out _));                     // 미설정 → 생략
+        Assert.Equal(JsonValueKind.False, json.GetProperty("notify").ValueKind);   // 명시적 false → 전송
+    }
+
+    [Fact]
     public void ToJson_omits_non_numeric_integer_text()
     {
         var fields = SchemaForm.Build(Parse("""{"properties":{"topN":{"type":"integer"}}}"""));
