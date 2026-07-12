@@ -5,6 +5,9 @@ scripts, each piece of automation (a "capability") plugs into a single seam and 
 available from five client surfaces — a **web dashboard**, a **REST API**, an **MCP server** that AI
 agents can call, a **CLI**, and a **desktop GUI**.
 
+> ### 🚀 처음이신가요? → **[비개발자용 시작 가이드 (docs/시작하기.md)](docs/시작하기.md)**
+> 설치부터 첫 실행까지 한 단계씩 따라 할 수 있게 정리했습니다. 개발 경험이 없어도 약 5분이면 첫 기능을 돌려볼 수 있어요.
+
 ## Features
 
 - **Extension seam** — implement `ICapability`, register it once, and it auto-appears in the
