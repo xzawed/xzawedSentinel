@@ -48,6 +48,10 @@ R = Responsible, A = Accountable, C = Consulted.
 
 ## 4. 핸드오프 프로토콜
 
+> 왕복은 이제 슬라이스당 스레드 `docs/superpowers/handoff/YYYY-MM-DD-<slug>.md`에서 진행한다.
+> 맨 위 🎾 배너가 "누구 차례"를 표시하고, 실행 규칙은 `docs/superpowers/handoff/PROTOCOL.md`가
+> 단일 진실원이다. 아래 최소 정보 블록은 그 스레드의 **첫 Claude 턴** 본문으로 들어간다.
+
 ### Claude → Grok (리뷰 요청 시 최소 정보)
 
 ```text
@@ -103,3 +107,20 @@ R = Responsible, A = Accountable, C = Consulted.
 - Critical/High는 재현 가능하거나 “미재현·잔여 위험”으로 명시된다
 - LEARNING_LOG에 **반복 패턴**이 쌓인다 (일회성 잔소리만 늘지 않음)
 - Grok이 구현으로 넘어가 역할이 섞이지 않는다
+
+---
+
+## 8. 핑퐁 핸드오프 스레드 (왕복 루프)
+
+한 방향 핸드오프(Claude 빌드 → Grok 리뷰 → 끝)를 **왕복 루프**로 확장한다. Grok의 역할은 그대로
+(독립 적대검증) — 바뀌는 건 *반복이 자연스럽게 돈다*는 것뿐이다.
+
+- **통로:** 슬라이스당 `docs/superpowers/handoff/<...>.md` 스레드 하나. 둘 다 append.
+- **차례 신호:** 맨 위 🎾 배너(`차례/상태/라운드/updated_by`). **배너 우선 확인** — 공이 내 것 아니면 정지.
+- **루프:** `building → awaiting-review → changes-requested ⇄ re-verifying → approved → merged`.
+- **반박(양방향):** Claude는 Grok 발견을 검증 후 수정 **또는** 근거 있는 반박을 할 수 있다. Grok은
+  수정본을 재공격(rubber-stamp 금지). 안 풀리면 사용자가 tiebreaker.
+- **아티팩트 분리:** 스레드=빠른 대화(요약+링크). 정식 리뷰 리포트(`reviews/*.md`)와 LEARNING_LOG는
+  기존대로 유지, 스레드가 링크만 한다.
+
+실행 규칙 전체는 `docs/superpowers/handoff/PROTOCOL.md`(단일 진실원)를 따른다.
