@@ -2,16 +2,20 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
-namespace Sentinel.Cli;
+namespace Sentinel.Client;
 
 public sealed record CapabilityInfo(string Id, string Name, string Description);
 public sealed record RunResult(string Status, string? ReportId, string? Error);
+public sealed record JobInfo(string CapabilityId, string Status, string? ReportId, DateTimeOffset CreatedAt);
 
+/// <summary>Sentinel Host의 REST 표면을 감싸는 클라이언트 코어. CLI·GUI가 공유한다.
+/// BaseAddress와 (선택) Bearer 인증은 호출자가 HttpClient에 구성한다.</summary>
 public interface ISentinelClient
 {
     Task<IReadOnlyList<CapabilityInfo>> ListCapabilitiesAsync(CancellationToken ct = default);
     Task<RunResult> RunAsync(string capabilityId, JsonElement input, CancellationToken ct = default);
     Task<string?> GetReportJsonAsync(string reportId, CancellationToken ct = default);   // 404 → null
+    Task<IReadOnlyList<JobInfo>> GetJobsAsync(CancellationToken ct = default);
 }
 
 public sealed class SentinelClient(HttpClient http) : ISentinelClient
@@ -47,8 +51,22 @@ public sealed class SentinelClient(HttpClient http) : ISentinelClient
         return await resp.Content.ReadAsStringAsync(ct);
     }
 
+    public async Task<IReadOnlyList<JobInfo>> GetJobsAsync(CancellationToken ct = default)
+    {
+        using var resp = await http.GetAsync("api/jobs", ct);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        var list = new List<JobInfo>();
+        foreach (var e in doc.RootElement.EnumerateArray())
+            list.Add(new JobInfo(Str(e, "capabilityId"), Str(e, "status"), NullableStr(e, "reportId"), Date(e, "createdAt")));
+        return list;
+    }
+
     private static string Str(JsonElement e, string n)
         => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
     private static string? NullableStr(JsonElement e, string n)
         => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    private static DateTimeOffset Date(JsonElement e, string n)
+        => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String
+           && DateTimeOffset.TryParse(v.GetString(), out var d) ? d : default;
 }

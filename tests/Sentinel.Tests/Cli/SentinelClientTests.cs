@@ -1,6 +1,6 @@
 using System.Net;
 using System.Text.Json;
-using Sentinel.Cli;
+using Sentinel.Client;
 using Xunit;
 
 namespace Sentinel.Tests.Cli;

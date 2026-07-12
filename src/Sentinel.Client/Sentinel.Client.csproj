@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 순수 REST 클라이언트 코어. Sentinel 프로젝트 무참조 — CLI·GUI가 공유한다.
+       TFM/Nullable/warnings-as-errors는 Directory.Build.props에서 상속. -->
+
+</Project>

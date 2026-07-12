@@ -6,4 +6,8 @@
     <RootNamespace>Sentinel.Cli</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Sentinel.Client\Sentinel.Client.csproj" />
+  </ItemGroup>
+
 </Project>
