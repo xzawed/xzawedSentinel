@@ -158,3 +158,23 @@ Do not start implementing fixes. If user then says “고쳐”, switch mode and
 ### Learning tags added
 …
 ```
+
+## 핑퐁 핸드오프 스레드 (필수)
+
+이 리뷰는 **왕복 루프**의 일부다. 실행 규칙 단일 진실원: `docs/superpowers/handoff/PROTOCOL.md` — 먼저 읽어라.
+
+**매 호출 시작 (배너 우선 확인, PROTOCOL §3):**
+
+1. 대상 스레드 `docs/superpowers/handoff/<...>.md`의 맨 위 배너를 읽는다.
+2. 공이 `grok`이 아니면 → "지금은 {X} 차례입니다" 출력하고 **정지**.
+3. 공이 `grok`이면 상태별로:
+   - **awaiting-review:** 위 워크플로우(공격/리뷰)를 수행 → 스레드에 Grok 리뷰 턴(이슈 + 리포트/LEARNING_LOG 링크 + 판정) append.
+   - **re-verifying:** Claude의 수정·반박 턴을 읽는다 → 각 이슈에 대해 **수정본을 독립 재공격**(rubber-stamp 금지) + **반박을 수용/고수**(근거로) → 스레드에 Grok 재검증 턴 append.
+
+**턴 끝 배너 갱신:**
+
+- 열린 medium+ 이슈 있음 → 상태 `changes-requested`, 공→`claude`.
+- 열린 medium+ 없음(반박도 해소) → 상태 `approved`, 공→`user`.
+- 라운드 번호는 **직전 Claude 턴의 라운드와 동일**하게 유지(같은 라운드의 응답 턴).
+
+정식 리포트(`reviews/*.md`)와 LEARNING_LOG는 기존대로 기록하고, 스레드 턴에서는 **요약 + 링크**만 남긴다(중복 방지).
