@@ -6,7 +6,7 @@
 
 ## 라운드 1 · Claude · building→awaiting-review
 **구현:** <무엇을 만들었나 — 슬라이스/기능 한두 줄>.
-**검증(1차):** build <__/__>, test <__/__>, 적대검증 1차 <통과|이슈 N>.
+**검증(1차):** build <__/__>, test <__/__>, 자체 적대검증(1차, Claude 스스로) <통과|이슈 N>.
 **특별히 볼 것:** <보안 / 계약 / untrusted 입력 / host-fault 등 초점>.
 **공→Grok.**
 

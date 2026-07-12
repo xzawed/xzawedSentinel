@@ -16,15 +16,15 @@ git이 왕복 전체를 추적하므로 실시간 채널 없이 세션·기계�
 스레드 맨 위 두 줄. **핸드오프하는 쪽이 갱신한다.**
 
 ```
-> 🎾 **차례: {claude|grok|user}** · 상태: {state} · 라운드 {n} · updated_by: {who}
+> 🎾 **차례: {Claude|Grok|User}** · 상태: {state} · 라운드 {n} · updated_by: {who}
 > spec: [<slice>](../specs/YYYY-MM-DD-<slug>-design.md) · 리뷰: [report](../reviews/YYYY-MM-DD-<slug>.md)
 ```
 
-- **차례(ball):** 다음에 행동할 주체 — `claude` | `grok` | `user`.
+- **차례(ball):** 다음에 행동할 주체 — `Claude` | `Grok` | `User` (대소문자 무관; 배너 예시는 고유명사처럼 대문자로 표기).
 - **상태(state):** 두 종류.
   - 작업 중(공 보유): `building`(Claude 최초 빌드), `fixing`(Claude 수정/반박).
   - 핸드오프·정지: `awaiting-review` | `changes-requested` | `re-verifying` | `approved` | `merged`.
-  - 배너의 상태는 보통 방금 넘긴 핸드오프 상태를 가리킨다.
+  - **배너의 `상태`에는 핸드오프·정지 상태만 쓴다.** `building`/`fixing`은 배너 값이 아니라 **턴 헤더의 `{from}`**(§5)에만 나타나는 작업 상태다 — 스레드는 핸드오프 시점에만 append 되므로 배너가 `building`/`fixing`으로 남는 일은 없다.
 - **라운드(round):** Claude가 턴을 여는 순간 +1 (최초 빌드=1). 같은 라운드에 Claude 턴과 Grok 응답이 짝을 이룬다.
 - **updated_by:** 배너를 마지막으로 갱신한 주체.
 
@@ -55,11 +55,12 @@ git이 왕복 전체를 추적하므로 실시간 채널 없이 세션·기계�
 ## 5. 턴 형식
 
 각 턴은 `## 라운드 {n} · {Claude|Grok} · {from}→{to}` 헤더 + 짧은 본문. 위→아래로 PR 대화처럼 읽힌다.
+`{from}` = 그 턴에서 **한 작업의 상태**(공 보유 상태, 또는 직전 받은 핸드오프 상태), `{to}` = **넘기는 핸드오프 상태**. 정규 형태:
 
-- **Claude 빌드 턴:** 구현 요약 / build·test 결과 / 특별히 볼 것 / `공→Grok`.
-- **Grok 리뷰 턴:** 이슈 목록(severity) / 리포트·LEARNING_LOG 링크 / 판정 / `공→Claude|User`.
-- **Claude 수정 턴:** 수정(커밋 노트) / 반박(근거) / 재검증 요청 / `공→Grok`.
-- **Grok 재검증 턴:** 해소 확인 / 반박 수용·고수 / 판정 / `공→Claude|User`.
+- **Claude 빌드 턴** (`building→awaiting-review`): 구현 요약 / build·test 결과 / 특별히 볼 것 / `공→Grok`.
+- **Grok 리뷰 턴** (`awaiting-review→changes-requested` 또는 `→approved`): 이슈 목록(severity) / 리포트·LEARNING_LOG 링크 / 판정 / `공→Claude|User`.
+- **Claude 수정 턴** (`fixing→re-verifying`): 수정(커밋 노트) / 반박(근거) / 재검증 요청 / `공→Grok`.
+- **Grok 재검증 턴** (`re-verifying→approved` 또는 `→changes-requested`): 해소 확인 / 반박 수용·고수 / 판정 / `공→Claude|User`.
 
 ## 6. 반박 규율 (양방향)
 
@@ -72,7 +73,8 @@ Grok은 수정본을 재공격한다(rubber-stamp 금지). 안 풀리면 User가
 - 스레드에 요약 턴(이슈 + 링크).
 - 정식 리포트 `docs/superpowers/reviews/YYYY-MM-DD-<slug>.md` (`reviews/TEMPLATE.md` 기반).
 - `docs/superpowers/reviews/LEARNING_LOG.md`에 패턴 1줄+ (이슈 있을 때).
-- 판정 하나: `approve` | `approve-with-nits` | `request-changes`.
+- 판정 하나: `approve` | `approve-with-nits` | `request-changes`. §4의 "해소됨/미해소"도 이 셋으로 기록한다 — 해소됨 → `approve`(잔여 nit만 있으면 `approve-with-nits`), 미해소 → `request-changes`.
+- 리포트·LEARNING_LOG는 슬라이스당 **한 파일을 라운드마다 갱신**한다(재검증은 새 섹션 추가; 매 라운드 새 파일을 만들지 않는다).
 
 ## 8. 트리거
 
