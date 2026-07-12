@@ -283,6 +283,12 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   — and `wwwroot/js/apexcharts.min.js` (vendored v3.54.1) + `wwwroot/js/sentinel-charts.js` (the
   interop wrapper; both loaded from `App.razor` after `blazor.web.js`). `BarChart.razor` +
   `ChartScale` (the original dependency-free SSR chart) are retained alongside `ApexBarChart`.
+  The dashboard uses a modern minimal design system in `wwwroot/app.css` (neutral base +
+  accent, cards, status pills, light/dark via `prefers-color-scheme` **and** an explicit
+  `:root[data-theme]` override) with a topbar **theme control** (4 accent colors + light/dark
+  toggle) driven by `wwwroot/js/theme.js` — the choice is persisted in `localStorage` and applied
+  by an inline `App.razor` `<head>` script before first paint (no flash); the report chart bar
+  color reads the picked `--accent`. Styling only — no `data-testid`/`data-cap` contracts changed.
   Slice 15 adds `Composition/PluginOptions` (`Plugins:Directory`, default `plugins`),
   `Composition/PluginLoadContext` (the shared-contract `AssemblyLoadContext`),
   `Composition/PluginLoader` (`LoadFromDirectory` + `DiscoverCapabilities`, both fail-soft), and
