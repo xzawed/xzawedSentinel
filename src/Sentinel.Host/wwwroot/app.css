@@ -3,7 +3,7 @@
   --ground:#f5f6f7; --panel:#ffffff; --sink:#f1f3f4;
   --ink:#161a1d; --muted:#5f6a70; --faint:#97a1a6;
   --line:rgba(20,23,26,.09); --line-2:rgba(20,23,26,.14);
-  --accent:#0f766e; --accent-ink:#0b5952; --accent-soft:rgba(15,118,110,.10); --on-accent:#ffffff;
+  --accent:#0d9488; --accent-soft:color-mix(in srgb,var(--accent) 13%,transparent); --on-accent:#ffffff;
   --ok:#0f8a43; --ok-soft:rgba(15,138,67,.12);
   --warn:#9a5b09; --warn-soft:rgba(154,91,9,.13);
   --crit:#c1462b; --crit-soft:rgba(193,70,43,.12);
@@ -17,13 +17,31 @@
     --ground:#0b0e0f; --panel:#12171a; --sink:#0e1315;
     --ink:#e8eded; --muted:#98a2a8; --faint:#646d72;
     --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.14);
-    --accent:#2dd4bf; --accent-ink:#7ee7d8; --accent-soft:rgba(45,212,191,.13); --on-accent:#04211d;
     --ok:#37c26b; --ok-soft:rgba(55,194,107,.14);
     --warn:#d69a3d; --warn-soft:rgba(214,154,61,.15);
     --crit:#f27171; --crit-soft:rgba(242,113,113,.14);
     --shadow:0 1px 2px rgba(0,0,0,.4), 0 14px 40px rgba(0,0,0,.5);
   }
 }
+
+/* Explicit theme choice (topbar toggle) overrides the OS preference, both directions. */
+:root[data-theme="light"]{
+  --ground:#f5f6f7; --panel:#ffffff; --sink:#f1f3f4; --ink:#161a1d; --muted:#5f6a70; --faint:#97a1a6;
+  --line:rgba(20,23,26,.09); --line-2:rgba(20,23,26,.14);
+  --ok:#0f8a43; --ok-soft:rgba(15,138,67,.12); --warn:#9a5b09; --warn-soft:rgba(154,91,9,.13);
+  --crit:#c1462b; --crit-soft:rgba(193,70,43,.12); --shadow:0 1px 2px rgba(20,23,26,.04), 0 8px 26px rgba(20,23,26,.06);
+}
+:root[data-theme="dark"]{
+  --ground:#0b0e0f; --panel:#12171a; --sink:#0e1315; --ink:#e8eded; --muted:#98a2a8; --faint:#646d72;
+  --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.14);
+  --ok:#37c26b; --ok-soft:rgba(55,194,107,.14); --warn:#d69a3d; --warn-soft:rgba(214,154,61,.15);
+  --crit:#f27171; --crit-soft:rgba(242,113,113,.14); --shadow:0 1px 2px rgba(0,0,0,.4), 0 14px 40px rgba(0,0,0,.5);
+}
+/* Accent picker — a single mid-tone that reads on both grounds; --accent-soft derives from it. */
+:root[data-accent="teal"]   { --accent:#0d9488; }
+:root[data-accent="blue"]   { --accent:#2563eb; }
+:root[data-accent="violet"] { --accent:#7c3aed; }
+:root[data-accent="pink"]   { --accent:#db2777; }
 
 * { box-sizing:border-box; }
 body {
@@ -43,7 +61,20 @@ code, .mono { font-family:var(--mono); }
 .nav { display:flex; gap:4px; }
 .nav a { color:var(--muted); font-weight:550; font-size:14px; padding:6px 12px; border-radius:var(--r-sm); text-decoration:none; }
 .nav a:hover { color:var(--ink); background:color-mix(in srgb,var(--ink) 5%,transparent); text-decoration:none; }
-.logout { margin-left:auto; }
+.logout { margin-left:12px; }
+
+/* theme control (accent swatches + light/dark toggle) */
+.theme-ctl { margin-left:auto; display:flex; align-items:center; gap:12px; }
+.swatches { display:flex; gap:6px; }
+.sw { width:18px; height:18px; padding:0; border:none; border-radius:50%; cursor:pointer;
+  background:currentColor; box-shadow:inset 0 0 0 1px rgba(0,0,0,.12); transition:transform .12s; }
+.sw:hover { transform:scale(1.12); }
+.sw[aria-pressed="true"] { box-shadow:0 0 0 2px var(--panel), 0 0 0 4px currentColor; }
+.mode-toggle { display:inline-flex; border:1px solid var(--line-2); border-radius:999px; padding:2px; gap:1px; }
+.mode-toggle button { width:30px; height:24px; display:grid; place-items:center; padding:0; border:none;
+  background:transparent; color:var(--faint); border-radius:999px; cursor:pointer; font-size:13px; line-height:1; }
+.mode-toggle button:hover { color:var(--ink); }
+.mode-toggle button[aria-pressed="true"] { background:color-mix(in srgb,var(--ink) 9%,transparent); color:var(--ink); }
 
 /* content shell */
 .shell { max-width:960px; margin:0 auto; padding:30px 22px 60px; }

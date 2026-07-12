@@ -9,6 +9,8 @@ window.sentinelCharts = (function () {
     var el = document.getElementById(canvasId);
     if (!el || typeof ApexCharts === 'undefined') return;   // safe no-op if the script isn't loaded
     if (el._apexChart) { el._apexChart.destroy(); el._apexChart = null; }
+    // Match the bar color to the dashboard's picked accent (falls back to teal if unset).
+    var accent = (getComputedStyle(document.documentElement).getPropertyValue('--accent') || '').trim() || '#0d9488';
     var options = {
       chart: { type: 'bar', height: Math.max(140, labels.length * 34 + 40),
                toolbar: { show: false }, animations: { enabled: false } },
@@ -16,7 +18,7 @@ window.sentinelCharts = (function () {
       series: [{ name: title, data: values }],
       xaxis: { categories: labels },
       dataLabels: { enabled: true },
-      colors: ['#0d9488'],
+      colors: [accent],
       tooltip: { enabled: false }   // 보안: ApexCharts 툴팁 타이틀은 innerHTML sink(신뢰 불가 라벨 XSS) → 비활성
     };
     var chart = new ApexCharts(el, options);
