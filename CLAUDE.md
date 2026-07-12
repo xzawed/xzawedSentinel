@@ -83,6 +83,17 @@ deferred to v1.1. An adversarial verify pass on this slice found and fixed one r
 `SchemaForm.ToJson` used to always emit boolean fields, so an untouched toggle silently overrode a
 server-side default (e.g. `files.report`'s `recursive=true` → sent as `false`); booleans are now
 three-state (`bool?`) and an unset one is **omitted** so the server's own default applies.
+Slice 18 (complete) is **desktop GUI v1.1**, resolving those MVP boundaries: an in-app **설정
+(Settings)** tab with a host field + API-key field + **Connect** button — the **host is persisted**
+to `%AppData%\Sentinel\settings.json` (`ISettingsStore`/`JsonFileSettingsStore` + `AppSettings`, all
+in `Sentinel.Desktop.Core`) and restored next launch, while the **API key is session-only** (masked
+input, in-memory, Bearer-header only, **never persisted or logged** — `AppSettings` has no key field,
+structurally enforcing it); **nav tabs** (실행/리포트/잡/설정); and **shape-branched report views**
+via a pure `ReportView.Parse` (mail/files/raw, never throws on malformed input) rendered by
+type-selected Avalonia `DataTemplate`s instead of raw JSON. An adversarial verify pass found + fixed
+two real bugs — `ReportView.Parse`'s top-level `GetInt32`/`GetInt64` threw on a fractional/out-of-range
+discriminator (→ `TryGet` raw-fallback), and `JsonFileSettingsStore.Save` was not fail-soft like
+`Load` (a persist failure could crash the app via the async-void command → made symmetric).
 See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
@@ -100,7 +111,8 @@ See
 `docs/superpowers/specs/2026-07-12-sentinel-slice14-apexcharts-design.md`, and
 `docs/superpowers/specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice16-cli-client-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice17-desktop-gui-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice17-desktop-gui-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice18-desktop-v1.1-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -109,7 +121,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (227 tests)
+# Run all unit + integration tests (255 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -318,19 +330,24 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   schema)` → form fields and `ToJson(fields)` → input `JsonElement`, both unit-testable with no I/O),
   and `MainViewModel` (the single root ViewModel — capability list/selection, schema-driven run,
   report display, jobs — depends only on `ISentinelClient`, so it is unit-tested end-to-end with a
-  fake client). This is where the GUI's quality bar (unit tests, not manual QA) lives.
+  fake client). This is where the GUI's quality bar (unit tests, not manual QA) lives. **Slice 18
+  (v1.1)** adds `AppSettings`/`ISettingsStore`/`JsonFileSettingsStore` (**host-only** persistence —
+  `AppSettings` has no key field; `Save` is fail-soft like `Load`), `ReportView` (`Parse` →
+  `MailReportView`/`FilesReportView`/`RawReportView`, a **pure, never-throws** shape detection
+  mirroring `Report.razor`'s casing contract), a `SentinelClientFactory` delegate, and extends
+  `MainViewModel` with host/session-key/tab/connect state + a parsed `CurrentReport`.
 - `src/Sentinel.Desktop` (slice 17) — the **Avalonia 11.3** desktop app (`OutputType=WinExe`,
-  `AvaloniaUseCompiledBindingsByDefault=true`): `App.axaml.cs` reads `SENTINEL_HOST`/
-  `SENTINEL_API_KEY` env vars (same convention as the CLI) to build the `HttpClient` + `Bearer`
-  header, constructs `SentinelClient` + `MainViewModel`, and shows `MainWindow` — thin XAML (window
-  + connection bar + capability list + schema-driven input form + run + report + jobs) binding to
-  `MainViewModel`; no logic beyond bindings/commands lives in the views. References `Sentinel.Client`
-  + `Sentinel.Desktop.Core` only. **MVP scope** (see the Gotchas below and
-  `docs/superpowers/specs/2026-07-12-sentinel-slice17-desktop-gui-design.md` §8 for what's deferred
-  to v1.1): env-var-only connection config (no in-app settings/host-switching/persistence), the
-  report shown as pretty-printed read-only JSON (no shape-branched charts/tables), and a single
-  `MainViewModel` (no nav tabs, no raw-JSON input fallback).
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (227 tests): pure-logic unit tests per
+  `AvaloniaUseCompiledBindingsByDefault=true`): `App.axaml.cs` builds a `SentinelClientFactory`
+  (HttpClient + optional `Bearer`) and a `JsonFileSettingsStore` (`%AppData%\Sentinel\settings.json`),
+  seeds the host from `SENTINEL_HOST` on first run, passes `SENTINEL_API_KEY` as the initial
+  **session** key, constructs `MainViewModel`, and shows `MainWindow`. **Slice 18 (v1.1)** made
+  `MainWindow` a **tabbed** view (실행/리포트/잡/설정): the Settings tab edits + connects to a host
+  (persisted) and takes a **masked, session-only** API key; the Report tab renders `CurrentReport` via
+  type-selected `DataTemplate`s (mail/files tables, or raw-JSON fallback). Thin XAML binding to
+  `MainViewModel` (compiled bindings); no logic in the views. References `Sentinel.Client` +
+  `Sentinel.Desktop.Core` only. (The one remaining v1.1 deferral: a raw-JSON input fallback for
+  schema-less capabilities.)
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (255 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -367,7 +384,12 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Desktop/MainViewModelTests.cs` (a fake `ISentinelClient` drives `LoadAsync`/capability
   selection/`RunAsync`/error handling — no Avalonia, no UI thread needed) — 12 tests total; the test
   project adds a `ProjectReference` to `src/Sentinel.Desktop.Core` (not to `Sentinel.Desktop` itself,
-  which has no testable logic of its own — see the Gotchas below).
+  which has no testable logic of its own — see the Gotchas below). Slice 18 adds
+  `Desktop/ReportViewTests.cs` (mail/files/raw shape detection + the never-throws matrix incl.
+  fractional/out-of-range discriminators), `Desktop/JsonFileSettingsStoreTests.cs` (round-trip,
+  fail-soft on missing/corrupt/unwritable, and the "saved file never contains a key" guard), and
+  extends `Desktop/MainViewModelTests.cs` (connect rebuilds client + saves host only + never persists
+  the key, invalid-host rejection, corrupt-host ctor fallback, report-tab switch) — +20 (total 255).
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 
@@ -663,3 +685,15 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   emitting the field (defaulting to `false`), which silently flipped `files.report`'s
   `recursive=true` server default to `false` on every run through the GUI unless the user manually
   checked the box.
+- **Desktop key handling: host is persisted, the API key is session-only (slice 18)**: the desktop
+  v1.1 in-app settings persist **only the host URL** (`AppSettings` in `Sentinel.Desktop.Core` has a
+  single `Host` field and deliberately **no key field** — so a key structurally *cannot* be written
+  to `settings.json`). The API key is entered masked, held in memory for the session, and flows
+  **only** into the HttpClient `Authorization: Bearer` header via `SentinelClientFactory`; it is
+  never persisted or logged. `ConnectAsync` saves `new AppSettings(Host)` (host only) and validates
+  the host with `Uri.TryCreate`; the ctor falls back to `http://localhost:5034` on a corrupt
+  persisted host so a bad settings file never crashes startup. `JsonFileSettingsStore.Save` is
+  **fail-soft** (symmetric with `Load`) — an adversarial verify caught that an unguarded `Save` throw
+  would escape the `async void` command and crash the app. `ReportView.Parse` is **pure and must
+  never throw** on untrusted report JSON (it uses `TryGetInt32`/`TryGetInt64` even on the top-level
+  `total`/`totalFiles` discriminator; a fractional/out-of-range value degrades to `RawReportView`).

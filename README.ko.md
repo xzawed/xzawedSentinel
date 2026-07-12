@@ -197,17 +197,22 @@ API 키는 `Authorization: Bearer` 헤더로만 전송되며 — 출력되거나
 dotnet run --project src/Sentinel.Desktop
 ```
 
-CLI와 마찬가지로 `SENTINEL_HOST` / `SENTINEL_API_KEY` 환경 변수로 연결합니다. 기능 목록을 나열하고,
-**각 기능의 JSON Schema로부터** 입력 폼을 만들며(text/number/boolean 필드, `required` 표시), 실행한
-뒤 리포트와 최근 작업을 보여줍니다.
+최초 실행 시 `SENTINEL_HOST` / `SENTINEL_API_KEY` 환경 변수로 초기값을 잡고, 화면을 탭
+(**실행 / 리포트 / 잡 / 설정**)으로 구성합니다. 기능 목록을 나열하고, **각 기능의 JSON Schema로부터**
+입력 폼을 만들며(text/number/boolean 필드, `required` 표시), 실행한 뒤 리포트와 최근 작업을 보여줍니다.
 
-**현재 MVP 제한 사항** (v1.1 예정, 버그 아님):
+**v1.1(이번 슬라이스) 추가:**
 
-- **연결은 환경 변수 전용** — 앱 내 호스트/API 키 입력란도, "connect" 동작도, 저장된 설정도 없습니다.
-  다른 곳을 가리키려면 다른 환경 변수로 재시작하세요.
-- **리포트는 보기 좋게 정리된 JSON으로 표시**됩니다(스크롤 가능한 읽기 전용 상자). 대시보드의
-  `/report/{id}`가 렌더링하는 형태별 분기 차트/표(메일 발신자/도메인/분류, 파일 요약)는 아닙니다.
-- 단일 메인 뷰(네비게이션 탭 없음, 스키마 없는 기능을 위한 원시 JSON 대체 입력 없음).
+- **인앱 연결 설정** — **설정** 탭에 host URL 입력란과 API 키 입력란 + **연결** 버튼이 있습니다.
+  **host는 `%AppData%\Sentinel\settings.json`에 저장**되어 다음 실행에 복원됩니다(저장 후에는
+  `SENTINEL_HOST`보다 우선).
+- **API 키는 세션 전용** — 마스킹 입력, 메모리에만 보관, `Authorization: Bearer` 헤더로만 전송됩니다.
+  **디스크에 저장되거나 로그에 남지 않습니다** — 저장 설정 모델에 키 필드 자체가 없어 구조적으로 강제됩니다.
+- **형태별 리포트 뷰** — **리포트** 탭이 페이로드 형태에 따라 렌더링합니다(메일 발신자/도메인/분류/
+  AI 분류, 또는 파일 요약 + 표). 대시보드의 `/report/{id}`와 동일한 규칙이며, 알 수 없는 형태는 원시
+  JSON으로 폴백합니다. `ReportView.Parse`는 순수 함수로 어떤 입력에도 예외를 던지지 않습니다.
+
+(대시보드의 인터랙티브 ApexCharts 대신 네이티브 표를 씁니다 — 그건 Blazor/JS 전용입니다.)
 
 ## 스케줄링
 
@@ -289,7 +294,7 @@ fail-soft**입니다: `plugins/` 폴더가 없으면 → 아무것도 로드되�
 ## 테스트
 
 ```bash
-dotnet test tests/Sentinel.Tests               # unit + integration (227 tests)
+dotnet test tests/Sentinel.Tests               # unit + integration (255 tests)
 
 npx --yes playwright@1.61.0 install chromium    # one-time browser install
 dotnet test tests/Sentinel.E2E                 # real-browser dashboard + MCP client E2E (2 tests)
@@ -311,7 +316,7 @@ dotnet test tests/Sentinel.E2E                 # real-browser dashboard + MCP cl
 | `src/Sentinel.Cli` | `Sentinel.Client` + 순수 `CliArgs`로 호스트를 REST로 제어하는 독립 콘솔 클라이언트(`sentinel-cli`) |
 | `src/Sentinel.Desktop.Core` | 테스트 가능한 데스크톱 GUI 코어(Avalonia 없음): `MainViewModel`, `SchemaForm`, 커맨드 — `ISentinelClient`에만 의존 |
 | `src/Sentinel.Desktop` | Avalonia 11.3 데스크톱 앱(MVP) — `Sentinel.Desktop.Core`의 `MainViewModel`에 바인딩된 얇은 XAML 뷰 |
-| `tests/Sentinel.Tests` | xUnit 단위 + 통합 테스트(227) |
+| `tests/Sentinel.Tests` | xUnit 단위 + 통합 테스트(255) |
 | `tests/Sentinel.E2E` | Playwright 대시보드 E2E + MCP 클라이언트 E2E(2) |
 
 아키텍처 세부 사항과 개발 시 주의점은 `CLAUDE.md`를, 슬라이스별 설계 문서는 `docs/superpowers/specs/`를

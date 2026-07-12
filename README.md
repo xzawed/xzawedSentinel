@@ -198,18 +198,25 @@ core as the CLI (`Sentinel.Client`):
 dotnet run --project src/Sentinel.Desktop
 ```
 
-Like the CLI, it connects via `SENTINEL_HOST` / `SENTINEL_API_KEY` env vars. It lists capabilities,
-builds an input form **from each capability's JSON Schema** (text/number/boolean fields,
-`required` marked), runs it, and shows the report and recent jobs.
+It seeds its host/key from `SENTINEL_HOST` / `SENTINEL_API_KEY` on first run, then organizes the app
+into tabs (**실행 / 리포트 / 잡 / 설정**). It lists capabilities, builds an input form **from each
+capability's JSON Schema** (text/number/boolean fields, `required` marked), runs it, and shows the
+report and recent jobs.
 
-**Current MVP limitations** (planned for v1.1, not bugs):
+**v1.1 (this slice) adds:**
 
-- **Connection is env-var-only** — no in-app host/API-key field, no "connect" action, and no saved
-  settings; restart with different env vars to point elsewhere.
-- **The report is shown as pretty-printed JSON** (a scrollable read-only box), not the
-  shape-branched charts/tables the dashboard's `/report/{id}` renders (mail senders/domains/
-  categories, files summary).
-- A single main view (no navigation tabs, no raw-JSON fallback input for schema-less capabilities).
+- **In-app connection settings** — the **설정** tab has a host URL field and an API-key field with a
+  **연결 (Connect)** button. The **host is persisted** to `%AppData%\Sentinel\settings.json` and
+  restored on next launch (once saved, it takes precedence over `SENTINEL_HOST`).
+- **The API key is session-only** — entered masked, held only in memory, and sent **only** as the
+  `Authorization: Bearer` header. It is **never written to disk or logged** — the persisted settings
+  model has no key field at all (structurally enforced).
+- **Shape-branched report views** — the **리포트** tab renders the report by payload shape (mail
+  senders/domains/categories/AI-categories, or the files summary + tables), mirroring the dashboard's
+  `/report/{id}`; an unrecognized shape falls back to raw JSON. `ReportView.Parse` is pure and never
+  throws on malformed input.
+
+(Still native tables rather than the dashboard's interactive ApexCharts — that stays Blazor/JS only.)
 
 ## Scheduling
 
@@ -290,7 +297,7 @@ logged and skipped — the host never crashes.
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests               # unit + integration (227 tests)
+dotnet test tests/Sentinel.Tests               # unit + integration (255 tests)
 
 npx --yes playwright@1.61.0 install chromium    # one-time browser install
 dotnet test tests/Sentinel.E2E                 # real-browser dashboard + MCP client E2E (2 tests)
@@ -312,7 +319,7 @@ dotnet test tests/Sentinel.E2E                 # real-browser dashboard + MCP cl
 | `src/Sentinel.Cli` | Standalone console client (`sentinel-cli`) driving the host over REST via `Sentinel.Client` + pure `CliArgs` |
 | `src/Sentinel.Desktop.Core` | Testable desktop-GUI core (no Avalonia): `MainViewModel`, `SchemaForm`, commands — depends only on `ISentinelClient` |
 | `src/Sentinel.Desktop` | Avalonia 11.3 desktop app (MVP) — thin XAML views bound to `Sentinel.Desktop.Core`'s `MainViewModel` |
-| `tests/Sentinel.Tests` | xUnit unit + integration tests (227) |
+| `tests/Sentinel.Tests` | xUnit unit + integration tests (255) |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E (2) |
 
 See `CLAUDE.md` for architectural details and development gotchas, and `docs/superpowers/specs/` for
