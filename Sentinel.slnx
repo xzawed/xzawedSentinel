@@ -4,6 +4,7 @@
     <Project Path="src/Sentinel.Client/Sentinel.Client.csproj" />
     <Project Path="src/Sentinel.Cli/Sentinel.Cli.csproj" />
     <Project Path="src/Sentinel.Desktop/Sentinel.Desktop.csproj" />
+    <Project Path="src/Sentinel.Desktop.Core/Sentinel.Desktop.Core.csproj" />
     <Project Path="src/Sentinel.Core/Sentinel.Core.csproj" />
     <Project Path="src/Sentinel.Host/Sentinel.Host.csproj" />
     <Project Path="src/Sentinel.Infrastructure/Sentinel.Infrastructure.csproj" />
