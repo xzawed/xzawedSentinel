@@ -6,19 +6,36 @@
 @inject IJobRunStore Store
 @inject IJobStatusNotifier Notifier
 
-<h1>작업 (Jobs)</h1>
-<table data-testid="jobs-table">
-    <thead><tr><th>capability</th><th>status</th><th>report</th></tr></thead>
-    <tbody>
-    @foreach (var r in _runs)
-    {
-        <tr><td>@r.CapabilityId</td><td data-status="@r.Status">@r.Status</td><td>@r.ReportId</td></tr>
-    }
-    </tbody>
-</table>
+<h1>작업</h1>
+<p class="subtitle">최근 실행 기록입니다. 상태는 실시간으로 갱신됩니다.</p>
+<div class="card">
+    <div class="table-scroll">
+        <table data-testid="jobs-table">
+            <thead><tr><th>capability</th><th>status</th><th>report</th></tr></thead>
+            <tbody>
+            @foreach (var r in _runs)
+            {
+                <tr>
+                    <td class="mono">@r.CapabilityId</td>
+                    <td data-status="@r.Status"><span class="pill @PillClass(r.Status)">@r.Status</span></td>
+                    <td class="mono">@r.ReportId</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
 
 @code {
     private IReadOnlyList<JobRun> _runs = Array.Empty<JobRun>();
+
+    private static string PillClass(RunStatus s) => s switch
+    {
+        RunStatus.Succeeded => "ok",
+        RunStatus.Running => "run",
+        RunStatus.Failed => "fail",
+        _ => "idle",
+    };
 
     protected override async Task OnInitializedAsync()
     {
