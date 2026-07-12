@@ -5,14 +5,15 @@
 @inject Sentinel.Abstractions.IReportStore Store
 @using Sentinel.Host.Components.Shared
 
-<h1>리포트 @Id</h1>
+<h1>리포트</h1>
+<p class="subtitle mono" style="margin-top:2px">@Id</p>
 @if (_notFound)
 {
     <p data-testid="report-missing">리포트를 찾을 수 없습니다.</p>
 }
 else if (_kind == ReportKind.Mail)
 {
-    <p>총 메일 수: <span data-testid="report-total">@_total</span></p>
+    <p class="report-total"><span data-testid="report-total">@_total</span><span class="report-total-unit">통 메일</span></p>
     <ApexBarChart Title="TopSenders" Items="_senders" />
     <ApexBarChart Title="TopDomains" Items="_domains" />
     <ApexBarChart Title="Categories" Items="_categories" />
@@ -23,7 +24,7 @@ else if (_kind == ReportKind.Mail)
 }
 else if (_kind == ReportKind.Files)
 {
-    <p>
+    <p class="report-summary">
         총 파일 수: <span data-testid="report-total-files">@_totalFiles</span>
         · 총 용량: <span data-testid="report-total-size">@HumanSize(_totalSizeBytes)</span>
         @if (_truncated)
@@ -33,29 +34,33 @@ else if (_kind == ReportKind.Files)
     </p>
 
     <h3>확장자별 (상위)</h3>
+    <div class="card"><div class="table-scroll">
     <table data-testid="files-by-extension">
         <thead><tr><th>확장자</th><th>개수</th><th>용량</th></tr></thead>
         <tbody>
         @foreach (var e in _byExtension)
         {
-            <tr><td>@e.Extension</td><td>@e.Count</td><td>@HumanSize(e.SizeBytes)</td></tr>
+            <tr><td class="mono">@e.Extension</td><td>@e.Count</td><td>@HumanSize(e.SizeBytes)</td></tr>
         }
         </tbody>
     </table>
+    </div></div>
 
     <h3>최대 파일 (상위)</h3>
+    <div class="card"><div class="table-scroll">
     <table data-testid="files-largest">
         <thead><tr><th>이름</th><th>용량</th><th>수정</th></tr></thead>
         <tbody>
         @foreach (var f in _largestFiles)
         {
-            <tr><td>@f.Name</td><td>@HumanSize(f.SizeBytes)</td><td>@f.LastModified.UtcDateTime.ToString("u")</td></tr>
+            <tr><td class="mono">@f.Name</td><td>@HumanSize(f.SizeBytes)</td><td class="mono">@f.LastModified.UtcDateTime.ToString("u")</td></tr>
         }
         </tbody>
     </table>
+    </div></div>
 
     <h3>최신 / 최오래</h3>
-    <ul>
+    <ul class="report-list">
         <li>최신: @(_newest is { } n ? $"{n.Name} ({n.LastModified.UtcDateTime:u})" : "-")</li>
         <li>최오래: @(_oldest is { } o ? $"{o.Name} ({o.LastModified.UtcDateTime:u})" : "-")</li>
     </ul>

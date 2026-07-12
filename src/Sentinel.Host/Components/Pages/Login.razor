@@ -2,17 +2,24 @@
 @page "/login"
 @attribute [AllowAnonymous]
 
-<h1>로그인</h1>
-<form method="post" action="/login">
-    <AntiforgeryToken />
-    <input type="hidden" name="returnUrl" value="@ReturnUrl" />
-    <p><label>비밀번호 <input type="password" name="password" autofocus /></label></p>
-    <button type="submit">로그인</button>
-    @if (Error)
-    {
-        <p role="alert" style="color:#b00">잘못된 비밀번호</p>
-    }
-</form>
+<div class="login-wrap">
+    <div class="login-card">
+        <h1>로그인</h1>
+        <form method="post" action="/login">
+            <AntiforgeryToken />
+            <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+            <label class="field">
+                <span>비밀번호</span>
+                <input type="password" name="password" autofocus />
+            </label>
+            <button type="submit" class="btn">로그인</button>
+            @if (Error)
+            {
+                <p role="alert" class="alert">잘못된 비밀번호입니다.</p>
+            }
+        </form>
+    </div>
+</div>
 
 @code {
     [SupplyParameterFromQuery(Name = "error")] public string? ErrorFlag { get; set; }

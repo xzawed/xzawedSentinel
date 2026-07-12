@@ -16,7 +16,7 @@ window.sentinelCharts = (function () {
       series: [{ name: title, data: values }],
       xaxis: { categories: labels },
       dataLabels: { enabled: true },
-      colors: ['#4c78a8'],
+      colors: ['#0d9488'],
       tooltip: { enabled: false }   // 보안: ApexCharts 툴팁 타이틀은 innerHTML sink(신뢰 불가 라벨 XSS) → 비활성
     };
     var chart = new ApexCharts(el, options);

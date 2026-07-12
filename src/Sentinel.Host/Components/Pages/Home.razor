@@ -6,21 +6,25 @@
 @inject IJobService Jobs
 @implements IDisposable
 
-<h1>기능 (Capabilities)</h1>
-<ul>
+<h1>기능</h1>
+<p class="subtitle">등록된 자동화 기능입니다. <strong>실행</strong> 을 누르면 바로 돌아갑니다.</p>
+
+<div class="cap-grid">
 @foreach (var cap in Registry.List())
 {
-    <li>
-        <strong>@cap.Name</strong> <code>@cap.Id</code> — @cap.Description
-        <button data-cap="@cap.Id" disabled="@_running" @onclick="() => RunAsync(cap.Id)">실행</button>
-    </li>
+    <div class="cap-card">
+        <code class="cap-id">@cap.Id</code>
+        <div class="cap-name">@cap.Name</div>
+        <div class="cap-desc">@cap.Description</div>
+        <button class="btn" data-cap="@cap.Id" disabled="@_running" @onclick="() => RunAsync(cap.Id)">실행</button>
+    </div>
 }
-</ul>
+</div>
 
 @if (_lastReportId is not null)
 {
-    <p data-testid="last-report">
-        완료: <a href="@($"/report/{_lastReportId}")">리포트 보기</a> (@_lastStatus)
+    <p class="note" data-testid="last-report">
+        ✓ 완료 (@_lastStatus) — <a href="@($"/report/{_lastReportId}")">리포트 보기</a>
     </p>
 }
 
