@@ -27,6 +27,7 @@
     <ProjectReference Include="..\..\src\Sentinel.Modules.Mail\Sentinel.Modules.Mail.csproj" />
     <ProjectReference Include="..\..\src\Sentinel.Infrastructure\Sentinel.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Sentinel.Modules.Notifications\Sentinel.Modules.Notifications.csproj" />
+    <ProjectReference Include="..\..\src\Sentinel.Cli\Sentinel.Cli.csproj" />
   </ItemGroup>
 
   <ItemGroup>
