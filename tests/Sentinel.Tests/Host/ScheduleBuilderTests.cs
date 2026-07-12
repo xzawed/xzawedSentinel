@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Sentinel.Abstractions;
 using Sentinel.Core.Capabilities;
@@ -61,6 +62,35 @@ public class ScheduleBuilderTests
     [Fact]
     public void Empty_configs_returns_empty()
         => Assert.Empty(Build());
+
+    [Fact]
+    public void Missing_capability_id_and_unknown_id_get_distinct_skip_logs()
+    {
+        var log = new ListLogger();
+        var jobs = ScheduleBuilder.Build(new[]
+        {
+            new ScheduleConfig { CapabilityId = "",     Cron = "0 8 * * *", Input = "{}" },  // 빈 id
+            new ScheduleConfig { CapabilityId = "nope", Cron = "0 8 * * *", Input = "{}" },  // 오타/미등록 id
+        }, Registry(), log);
+
+        Assert.Empty(jobs);
+        // 빈 CapabilityId는 "누락"으로, 미등록 id는 "unknown"으로 구분해 로깅한다.
+        Assert.Contains(log.Messages, m => m.Contains("missing", StringComparison.OrdinalIgnoreCase) && m.Contains("CapabilityId"));
+        Assert.Contains(log.Messages, m => m.Contains("unknown capability") && m.Contains("nope"));
+        // 빈 id가 "unknown capability ''" 로 뭉뚱그려지지 않아야 한다.
+        Assert.DoesNotContain(log.Messages, m => m.Contains("unknown capability ''"));
+    }
+
+    private sealed class ListLogger : ILogger
+    {
+        public readonly List<string> Messages = new();
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScope.Instance;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                                Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
+        private sealed class NullScope : IDisposable { public static readonly NullScope Instance = new(); public void Dispose() { } }
+    }
 
     [Fact]
     public void Build_resolves_valid_timezone()
