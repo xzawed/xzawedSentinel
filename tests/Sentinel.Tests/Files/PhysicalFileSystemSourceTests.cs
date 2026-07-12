@@ -74,6 +74,20 @@ public sealed class PhysicalFileSystemSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task Scan_observes_cancellation_during_directory_traversal_even_with_no_files()
+    {
+        // 파일 없이 하위 디렉터리만 있는 트리. 옛 구현은 취소를 파일 루프에서만 관찰하므로
+        // (EnumerateFiles가 파일을 하나도 내지 않으면) 취소를 놓친다 — 디렉터리 순회 중에도 관찰해야 한다.
+        Directory.CreateDirectory(Path.Combine(_dir, "a", "b", "c"));
+        Directory.CreateDirectory(Path.Combine(_dir, "d", "e"));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();   // 이미 취소된 토큰
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new PhysicalFileSystemSource().ScanAsync(_dir, recursive: true, maxFiles: 1000, cts.Token));
+    }
+
+    [Fact]
     public async Task Scan_missing_directory_throws_DirectoryNotFound()
     {
         var missing = Path.Combine(_dir, "does-not-exist");

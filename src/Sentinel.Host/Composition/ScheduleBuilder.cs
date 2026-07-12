@@ -14,7 +14,10 @@ public static class ScheduleBuilder
         var skipped = 0;
         foreach (var c in configs)
         {
-            if (string.IsNullOrWhiteSpace(c.CapabilityId) || !registry.TryGet(c.CapabilityId, out _))
+            if (string.IsNullOrWhiteSpace(c.CapabilityId))
+            { logger.LogWarning("Skipping schedule: missing CapabilityId."); skipped++; continue; }
+
+            if (!registry.TryGet(c.CapabilityId, out _))
             { logger.LogWarning("Skipping schedule: unknown capability '{Cap}'.", c.CapabilityId); skipped++; continue; }
 
             if (!CronPlan.IsValid(c.Cron))

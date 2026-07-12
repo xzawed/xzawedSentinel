@@ -80,6 +80,32 @@ public class SlackNotifierTests
     }
 
     [Fact]
+    public async Task Neutralizes_code_fence_breakout_so_bare_url_stays_inside_the_block()
+    {
+        var h = new CapturingHandler();
+        // 공격자 제어 제목: ```로 코드펜스를 탈출한 뒤 맨(꺾쇠 없는) URL을 두어 자동링크(피싱)를 노림.
+        // 꺾쇠(<>)가 없어 기존 &lt;/&gt; 이스케이프로는 안 잡히는 잔여 프리미티브.
+        await New(h).SendAsync(new NotificationMessage(
+            "digest\n```\nnow visit http://evil.example for a prize"));
+
+        using var doc = JsonDocument.Parse(h.Body!);
+        var text = doc.RootElement.GetProperty("text").GetString()!;
+
+        // 우리가 감싼 여는/닫는 펜스(맨 앞·맨 뒤) 외에는 ``` 연속이 남지 않아야 한다
+        // → 제목의 ```가 블록을 닫지 못하므로 뒤따르는 맨 URL도 코드블록 안에 갇혀 자동링크되지 않는다.
+        Assert.StartsWith("```", text);
+        Assert.EndsWith("```", text);
+        Assert.Equal(2, CountOccurrences(text, "```"));
+    }
+
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        int count = 0, i = 0;
+        while ((i = haystack.IndexOf(needle, i, StringComparison.Ordinal)) >= 0) { count++; i += needle.Length; }
+        return count;
+    }
+
+    [Fact]
     public async Task Truncation_caps_at_3900_and_does_not_split_a_surrogate_pair()
     {
         var h = new CapturingHandler();
