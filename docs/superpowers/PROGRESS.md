@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~16 병합 대기)
-- **현재 작업 브랜치**: `feat/sentinel-slice16-cli-client` (슬라이스 16 완료, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~17 병합 대기)
+- **현재 작업 브랜치**: `feat/sentinel-desktop-gui` (슬라이스 17 완료 — 데스크톱 GUI MVP, main 병합 대기 — PR 예정)
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
@@ -566,27 +566,75 @@ WBS 3개 Task 전부 구현+리뷰 통과. 최종 상태: 빌드 0 경고/0 에�
   캐치(깨끗한 메시지), input-file은 `UnauthorizedAccessException`도 캐치, HTTP 오류는 `StatusCode` 유무로
   "도달했으나 오류" vs "연결 실패" 구분.
 
+## 슬라이스 17 — 데스크톱 GUI (Avalonia) MVP 완료 (P2-1 후속)
+
+**브랜치**: `feat/sentinel-desktop-gui` · **설계**:
+[specs/2026-07-12-sentinel-slice17-desktop-gui-design.md](specs/2026-07-12-sentinel-slice17-desktop-gui-design.md)
+
+**다섯 번째 클라이언트 표면**: 슬라이스 16이 이연했던 데스크톱 GUI를 `Sentinel.Desktop`(Avalonia 11.3)으로
+구현 — capability 목록·스키마 기반 입력 폼·실행·리포트·잡 현황을 그래픽으로 제공한다. `Sentinel.Cli`가
+확립한 `SentinelClient` REST 코어를 재사용(공유)하는 것이 이 슬라이스의 핵심 아키텍처 결정이다.
+
+빌드 진행 순서(커밋 순): `Sentinel.Client` 추출 → Avalonia 빌드 가능성 확인 → 테스트 가능한
+`Sentinel.Desktop.Core`(ViewModel+SchemaForm) → Avalonia 뷰 → 불리언 기본값 버그 수정. Workflow
+오케스트레이션(구현 TDD → 적대적 검증[스펙·보안·정확성] 병렬 → 문서)으로 진행했다.
+
+최종 상태: 빌드 0 경고/0 에러(Avalonia XAML 포함), 단위/통합 테스트 **227/227**(215 + 데스크톱 12), E2E
+2/2(무영향 — `Sentinel.E2E`는 이 슬라이스에서 변경하지 않음), 워킹 트리 클린.
+
+| 커밋 | 내용 |
+|---|---|
+| `982961a` | `Sentinel.Client` 추출 — `SentinelClient`/`ISentinelClient`/DTO를 `Sentinel.Cli`에서 신규 공유 라이브러리로 이동, CLI는 참조만 조정(회귀 없음) |
+| `c4d3c24` | `Sentinel.Desktop` Avalonia 앱 스켈레톤(빌드 0/0 on .NET 10) + `Tmds.DBus.Protocol` 감사 억제(SQLite 억제와 동일 사유·형식) |
+| `0ad2322` | `Sentinel.Client`의 `CapabilityInfo`에 `InputSchema` 추가 — 스키마 기반 폼을 구동하는 데 필요 |
+| `6c227c3` | `Sentinel.Desktop.Core` 테스트 가능한 MVVM 코어 — `ViewModelBase`, `RelayCommand`/`AsyncRelayCommand`(순수 손구현, 신규 MVVM 패키지 없음), `SchemaForm`(`Build`/`ToJson` 순수 함수) |
+| `b9f3182` | Avalonia `MainWindow` 레이아웃 + 앱 배선(`App.axaml.cs`가 `SENTINEL_HOST`/`SENTINEL_API_KEY` env var로 `HttpClient`+`MainViewModel` 구성) |
+| `9c39cab` | `SchemaForm`(양방향) + `MainViewModel`(load/select/run/error, fake `ISentinelClient`) 단위 테스트 12건 |
+| `699941f` | **버그 수정**: `SchemaForm.ToJson`이 미조작 불리언 필드도 항상 내보내 서버 기본값을 침묵 무시하던 결함 → `bool?` 3상태로 변경, 미설정 시 생략 |
+| (본 커밋) | `CLAUDE.md` + `README` + `BACKLOG` + 스펙/PROGRESS 문서 동기화 |
+
+핵심/주의:
+- **REST 코어 공유**: `Sentinel.Client`(신규)를 `Sentinel.Cli`·`Sentinel.Desktop`이 함께 참조 — CLI는
+  이 슬라이스에서 로직 변경 없이 참조만 `Sentinel.Client`로 바뀌었다(기존 CLI 테스트 무회귀 통과).
+- **GUI 품질 전략**: 로직은 Avalonia 미참조 `Sentinel.Desktop.Core`의 `MainViewModel`/`SchemaForm`에만
+  두고 fake `ISentinelClient`로 단위 테스트 — XAML 뷰는 얇은 바인딩만. Avalonia **컴파일드 바인딩**
+  (`AvaloniaUseCompiledBindingsByDefault=true`)이 `x:DataType` 오탈자를 빌드 에러로 잡아주므로, 헤드리스
+  렌더가 어려운 GUI에서도 "빌드 0/0"이 바인딩 정합성의 실질적 증거가 된다.
+- **적대적 검증 결과**: 보안 **APPROVED**(API 키는 Bearer 헤더에만 존재 — UI 바인딩·로그·영속화 없음;
+  신뢰 불가 리포트/라벨 데이터는 텍스트 컨트롤에만 표시), 스펙 **APPROVED**, 정확성 리뷰가 실 결함 1건
+  발견 → 즉시 수정(`699941f`, 아래).
+- **불리언 3상태(`bool?`) 버그와 수정**: `CapabilityDescriptor.InputSchema`는 JSON-Schema `default`를
+  담지 않아 GUI가 서버측 실제 기본값을 알 수 없다. 수정 전 `SchemaForm.ToJson`은 체크박스를 항상 값으로
+  내보내(미조작 시 `false`), 예를 들어 `files.report`의 `recursive=true` 서버 기본값을 GUI 실행 경로에서
+  침묵 무시했다. 수정 후 `SchemaFormField.Bool`은 `bool?`(3상태)이고 `null`(미조작)은 `ToJson`에서
+  **생략**돼 서버 기본값이 그대로 적용된다 — 명시적 `true`/`false`만 전송.
+- **MVP 경계(설계 대비 축소, §9 참고 — 미구현이지 결함 아님)**: 연결은 `SENTINEL_HOST`/`SENTINEL_API_KEY`
+  env var뿐(인앱 설정/host 전환/영속화 없음); 리포트는 pretty-print 원시 JSON(대시보드류 도형 분기
+  차트/표 아님); 단일 `MainViewModel`(내비 탭·다중 VM 분할·스키마 없는 capability용 원시 JSON 폴백 없음).
+  설계서 §9 "MVP 범위 vs 이후(v1.1)"에 정리.
+
 ## 다음에 할 일
 
-슬라이스 16의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-slice16-cli-client` →
-`main` 병합(PR)뿐이다(슬라이스 12~15 병합도 대기 중).
+슬라이스 17의 코드/테스트/문서 작업은 모두 끝났다. 남은 것은 `feat/sentinel-desktop-gui` → `main` 병합
+(PR)뿐이다(슬라이스 12~16 병합도 대기 중).
 
 **P1 하드닝 전부 소진**([BACKLOG.md](BACKLOG.md) 참고). **P2 전 항목 소진** — P2-2 알림 채널 4종(슬라이스
 8~10), P2-3 `files.report`(슬라이스 11), P2-6 리포트 링크(슬라이스 12), P2-4 LLM 분류(슬라이스 13), 리치
-대시보드(슬라이스 14, ApexCharts), P2-5 동적 플러그인 로딩(슬라이스 15), **P2-1 CLI 클라이언트(슬라이스 16)
-완료**. 데스크톱 GUI는 `SentinelClient` 코어 위에 이연.
+대시보드(슬라이스 14, ApexCharts), P2-5 동적 플러그인 로딩(슬라이스 15), P2-1 CLI 클라이언트(슬라이스 16),
+**P2-1 후속 데스크톱 GUI MVP(슬라이스 17) 완료** — 다섯 번째 클라이언트 표면까지 갖춰 P2-1이 완전히
+소진됐다.
 
 ## 다른 PC에서 재개하는 법
 
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-git checkout feat/sentinel-slice16-cli-client
+git checkout feat/sentinel-desktop-gui
 dotnet build Sentinel.slnx -warnaserror   # 0/0 확인
-dotnet test tests/Sentinel.Tests          # 215/215 확인
+dotnet test tests/Sentinel.Tests          # 227/227 확인
 
 npx --yes playwright@1.61.0 install chromium   # 최초 1회
 dotnet test tests/Sentinel.E2E            # 2/2 확인
 ```
 
-그 후 이 문서를 기준으로 `feat/sentinel-slice16-cli-client` → `main` 병합 절차부터 진행한다.
+그 후 이 문서를 기준으로 `feat/sentinel-desktop-gui` → `main` 병합 절차부터 진행한다.

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Sentinel.Cli;
+using Sentinel.Client;
 using Sentinel.Tests.Integration;
 using Xunit;
 

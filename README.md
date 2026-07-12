@@ -2,8 +2,8 @@
 
 Sentinel is a personal, extensible automation platform built on **.NET 10**. Instead of one-off
 scripts, each piece of automation (a "capability") plugs into a single seam and is instantly
-available from four client surfaces — a **web dashboard**, a **REST API**, an **MCP server** that AI
-agents can call, and a **CLI**.
+available from five client surfaces — a **web dashboard**, a **REST API**, an **MCP server** that AI
+agents can call, a **CLI**, and a **desktop GUI**.
 
 ## Features
 
@@ -22,6 +22,8 @@ agents can call, and a **CLI**.
 - **Opt-in auth** — API-key Bearer for `/api` · `/mcp`, cookie login for the dashboard; open on
   localhost when unset.
 - **Rich dashboard** — interactive ApexCharts report charts (vendored locally, no CDN), live job status.
+- **Desktop GUI (Avalonia, MVP)** — a cross-platform desktop app with a schema-driven capability form,
+  built on the same REST client core as the CLI.
 
 ## Contents
 
@@ -29,7 +31,8 @@ agents can call, and a **CLI**.
 - [Quick start](#quick-start)
 - [Configuration & secrets](#configuration--secrets) — [IMAP](#imap-mailanalyze) ·
   [Notifications](#notification-channels) · [LLM](#llm-classification-optional) · [Auth](#authentication-optional)
-- [Client surfaces](#client-surfaces) — [Dashboard](#dashboard) · [REST](#rest-api) · [MCP](#mcp) · [CLI](#cli-client)
+- [Client surfaces](#client-surfaces) — [Dashboard](#dashboard) · [REST](#rest-api) · [MCP](#mcp) ·
+  [CLI](#cli-client) · [Desktop GUI](#desktop-gui-avalonia)
 - [Scheduling](#scheduling)
 - [Adding a capability](#adding-a-new-capability) · [Plugins](#plugins-dynamic-capabilities-from-external-dlls)
 - [Testing](#testing) · [Project layout](#project-layout)
@@ -176,6 +179,28 @@ The API key is sent only in the `Authorization: Bearer` header — never printed
 codes: `0` success, `1` runtime failure (run not `Succeeded`, report 404, network/HTTP error),
 `2` usage error.
 
+### Desktop GUI (Avalonia)
+
+`Sentinel.Desktop` is a cross-platform desktop app (Avalonia 11.3) built on the same REST client
+core as the CLI (`Sentinel.Client`):
+
+```bash
+dotnet run --project src/Sentinel.Desktop
+```
+
+Like the CLI, it connects via `SENTINEL_HOST` / `SENTINEL_API_KEY` env vars. It lists capabilities,
+builds an input form **from each capability's JSON Schema** (text/number/boolean fields,
+`required` marked), runs it, and shows the report and recent jobs.
+
+**Current MVP limitations** (planned for v1.1, not bugs):
+
+- **Connection is env-var-only** — no in-app host/API-key field, no "connect" action, and no saved
+  settings; restart with different env vars to point elsewhere.
+- **The report is shown as pretty-printed JSON** (a scrollable read-only box), not the
+  shape-branched charts/tables the dashboard's `/report/{id}` renders (mail senders/domains/
+  categories, files summary).
+- A single main view (no navigation tabs, no raw-JSON fallback input for schema-less capabilities).
+
 ## Scheduling
 
 `mail.analyze` can run on a cron schedule and (with `notify:true`) push a digest. Configure in
@@ -255,7 +280,7 @@ logged and skipped — the host never crashes.
 ## Testing
 
 ```bash
-dotnet test tests/Sentinel.Tests               # unit + integration (215 tests)
+dotnet test tests/Sentinel.Tests               # unit + integration (227 tests)
 
 npx --yes playwright@1.61.0 install chromium    # one-time browser install
 dotnet test tests/Sentinel.E2E                 # real-browser dashboard + MCP client E2E (2 tests)
@@ -273,8 +298,11 @@ dotnet test tests/Sentinel.E2E                 # real-browser dashboard + MCP cl
 | `src/Sentinel.Modules.Notifications` | `INotifier` implementations: Telegram, Discord, email (SMTP via MailKit), Slack |
 | `src/Sentinel.Modules.Llm` | `ILlmClassifier`: `AnthropicClassifier` (opt-in, best-effort subject classification → `aiCategories`) |
 | `src/Sentinel.Host` | ASP.NET Core process: REST API, MCP server, Blazor Server dashboard, plugin loader |
-| `src/Sentinel.Cli` | Standalone console client (`sentinel-cli`) driving the host over REST — `SentinelClient` + pure `CliArgs`, no other Sentinel refs |
-| `tests/Sentinel.Tests` | xUnit unit + integration tests (215) |
+| `src/Sentinel.Client` | Shared REST client core (`ISentinelClient`/`SentinelClient` + DTOs) used by both the CLI and the desktop GUI |
+| `src/Sentinel.Cli` | Standalone console client (`sentinel-cli`) driving the host over REST via `Sentinel.Client` + pure `CliArgs` |
+| `src/Sentinel.Desktop.Core` | Testable desktop-GUI core (no Avalonia): `MainViewModel`, `SchemaForm`, commands — depends only on `ISentinelClient` |
+| `src/Sentinel.Desktop` | Avalonia 11.3 desktop app (MVP) — thin XAML views bound to `Sentinel.Desktop.Core`'s `MainViewModel` |
+| `tests/Sentinel.Tests` | xUnit unit + integration tests (227) |
 | `tests/Sentinel.E2E` | Playwright dashboard E2E + MCP client E2E (2) |
 
 See `CLAUDE.md` for architectural details and development gotchas, and `docs/superpowers/specs/` for

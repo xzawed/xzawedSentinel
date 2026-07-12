@@ -66,7 +66,23 @@ console app that drives the host purely over REST — `list` capabilities, `run`
 (an `HttpClient` REST wrapper with light DTOs, no Sentinel project refs) plus a hand-rolled pure
 `CliArgs.Parse` (no new deps); the API key travels only in the `Authorization: Bearer` header and is
 never printed. This fulfills P2-1's "a client that drives the host" intent in a fully testable form
-(a desktop GUI is deferred).
+(a desktop GUI is deferred). Slice 17 (complete, MVP) delivers that deferred desktop GUI: a **fifth
+client surface**, `Sentinel.Desktop` (Avalonia 11.3). `SentinelClient`/`ISentinelClient`/DTOs were
+first **extracted from `Sentinel.Cli` into a new `src/Sentinel.Client` library** so the CLI and the
+GUI share one REST core (`CapabilityInfo` gained `InputSchema`; the client gained `GetJobsAsync`/
+`JobInfo`). The GUI's logic lives in a **no-Avalonia** classlib, `src/Sentinel.Desktop.Core`
+(`ViewModelBase`, `RelayCommand`/`AsyncRelayCommand`, `SchemaFormField`, `SchemaForm` — a pure
+schema→form/form→JSON mapper — and `MainViewModel`, which depends only on `ISentinelClient`), unit
+tested with a fake `ISentinelClient`; `src/Sentinel.Desktop` itself is thin XAML views (compiled
+bindings) binding to `MainViewModel`. Host/API key come from `SENTINEL_HOST`/`SENTINEL_API_KEY` env
+vars, same as the CLI. **MVP boundaries (current limitations, not gaps to silently work around):**
+host/API-key configuration is env-var-only (no in-app settings/host-switching yet); the report is
+shown as pretty-printed read-only JSON, not shape-branched charts/tables like `Report.razor`; and
+it's a single `MainViewModel` (no multi-VM split, no nav tabs, no raw-JSON fallback input) — all
+deferred to v1.1. An adversarial verify pass on this slice found and fixed one real bug:
+`SchemaForm.ToJson` used to always emit boolean fields, so an untouched toggle silently overrode a
+server-side default (e.g. `files.report`'s `recursive=true` → sent as `false`); booleans are now
+three-state (`bool?`) and an unset one is **omitted** so the server's own default applies.
 See
 `docs/superpowers/specs/2026-07-07-sentinel-slice1-design.md`,
 `docs/superpowers/specs/2026-07-08-sentinel-slice2-design.md`,
@@ -82,8 +98,9 @@ See
 `docs/superpowers/specs/2026-07-12-sentinel-slice12-report-link-design.md`,
 `docs/superpowers/specs/2026-07-12-sentinel-slice13-llm-classification-design.md`, and
 `docs/superpowers/specs/2026-07-12-sentinel-slice14-apexcharts-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md`, and
-`docs/superpowers/specs/2026-07-12-sentinel-slice16-cli-client-design.md` for the full design
+`docs/superpowers/specs/2026-07-12-sentinel-slice15-dynamic-plugins-design.md`,
+`docs/superpowers/specs/2026-07-12-sentinel-slice16-cli-client-design.md`, and
+`docs/superpowers/specs/2026-07-12-sentinel-slice17-desktop-gui-design.md` for the full design
 rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 
 ## Commands
@@ -92,7 +109,7 @@ rationale and `docs/superpowers/PROGRESS.md` for the task-by-task build history.
 # Build (warnings are errors — must be 0/0)
 dotnet build Sentinel.slnx -warnaserror
 
-# Run all unit + integration tests (215 tests)
+# Run all unit + integration tests (227 tests)
 dotnet test tests/Sentinel.Tests
 
 # Run a single test class or method by (partial) fully qualified name
@@ -108,6 +125,9 @@ dotnet run --project src/Sentinel.Host
 # Drive the host from the CLI (list capabilities, run one, fetch a report)
 dotnet run --project src/Sentinel.Cli -- list
 dotnet run --project src/Sentinel.Cli -- run mail.analyze --input '{"topN":20}' --report
+
+# Run the desktop GUI (Avalonia; reads SENTINEL_HOST / SENTINEL_API_KEY like the CLI)
+dotnet run --project src/Sentinel.Desktop
 
 # Add an EF Core migration (tool: dotnet tool install --global dotnet-ef --version 10.0.9)
 dotnet ef migrations add <Name> --project src/Sentinel.Infrastructure --startup-project src/Sentinel.Infrastructure
@@ -269,18 +289,42 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   `Composition/PluginServiceCollectionExtensions` (`AddPlugins` + the `PluginCapabilities` wrapper);
   the plugin capabilities are combined with the built-in `ICapability`s in the `ICapabilityRegistry`
   factory (built-ins first → first-wins).
+- `src/Sentinel.Client` (slice 17 — **extracted from** `Sentinel.Cli` in slice 16) — the shared REST
+  client core: `ISentinelClient`/`SentinelClient` (an `HttpClient` wrapper: `ListCapabilitiesAsync`/
+  `RunAsync(id, JsonElement)`/`GetReportJsonAsync`/`GetJobsAsync`, camelCase keys, 404 →
+  `null`/`RunResult("NotFound", …)`) + light DTOs (`CapabilityInfo` — now carries `InputSchema`,
+  needed to drive the desktop GUI's schema form — `RunResult`, `JobInfo`). References **no other
+  Sentinel project**; `Sentinel.Cli` and `Sentinel.Desktop` both depend on it instead of each having
+  their own copy.
 - `src/Sentinel.Cli` (slice 16) — a **standalone** net10.0 console app (`OutputType=Exe`, assembly
-  `sentinel-cli`) that drives the host over REST. It references **no other Sentinel project** — it
-  parses the anonymous JSON responses with its own light DTOs. `SentinelClient : ISentinelClient`
-  (an `HttpClient` wrapper: `ListCapabilitiesAsync`/`RunAsync(id, JsonElement)`/`GetReportJsonAsync`,
-  camelCase keys, 404 → `null`/`RunResult("NotFound", …)`), `CliArgs.Parse` (a pure, hand-rolled
-  arg parser — no `System.CommandLine` or any new dep — commands `list`/`run`/`report`/`help`,
-  `--host`/env `SENTINEL_HOST`/default `localhost:5034`/trailing-slash, `--api-key`/env
-  `SENTINEL_API_KEY`, run `--input`/`--input-file`/`--report`), and `Program` (dispatch + exit codes
-  0 success / 1 runtime failure / 2 usage). The API key travels **only** in the `Authorization:
-  Bearer` header and is never printed to stdout/stderr or logs; errors surface as a human message +
-  exit code, never a stack trace or secret.
-- `tests/Sentinel.Tests` — xUnit unit + integration tests (215 tests): pure-logic unit tests per
+  `sentinel-cli`) that drives the host over REST, now via `Sentinel.Client`. `CliArgs.Parse` (a
+  pure, hand-rolled arg parser — no `System.CommandLine` or any new dep — commands
+  `list`/`run`/`report`/`help`, `--host`/env `SENTINEL_HOST`/default `localhost:5034`/trailing-slash,
+  `--api-key`/env `SENTINEL_API_KEY`, run `--input`/`--input-file`/`--report`), and `Program`
+  (dispatch + exit codes 0 success / 1 runtime failure / 2 usage). The API key travels **only** in
+  the `Authorization: Bearer` header and is never printed to stdout/stderr or logs; errors surface
+  as a human message + exit code, never a stack trace or secret.
+- `src/Sentinel.Desktop.Core` (slice 17) — the **testable, no-Avalonia** core of the desktop GUI: a
+  plain classlib with `ViewModelBase` (`INotifyPropertyChanged` + `SetProperty`),
+  `RelayCommand`/`AsyncRelayCommand` (hand-rolled, no MVVM toolkit dep), `SchemaFormField` (one form
+  field — `Text` for string/integer/number, `Bool` for boolean, `bool?` three-state so an untouched
+  toggle is distinguishable from an explicit `false`), `SchemaForm` (**pure** `Build(JsonElement
+  schema)` → form fields and `ToJson(fields)` → input `JsonElement`, both unit-testable with no I/O),
+  and `MainViewModel` (the single root ViewModel — capability list/selection, schema-driven run,
+  report display, jobs — depends only on `ISentinelClient`, so it is unit-tested end-to-end with a
+  fake client). This is where the GUI's quality bar (unit tests, not manual QA) lives.
+- `src/Sentinel.Desktop` (slice 17) — the **Avalonia 11.3** desktop app (`OutputType=WinExe`,
+  `AvaloniaUseCompiledBindingsByDefault=true`): `App.axaml.cs` reads `SENTINEL_HOST`/
+  `SENTINEL_API_KEY` env vars (same convention as the CLI) to build the `HttpClient` + `Bearer`
+  header, constructs `SentinelClient` + `MainViewModel`, and shows `MainWindow` — thin XAML (window
+  + connection bar + capability list + schema-driven input form + run + report + jobs) binding to
+  `MainViewModel`; no logic beyond bindings/commands lives in the views. References `Sentinel.Client`
+  + `Sentinel.Desktop.Core` only. **MVP scope** (see the Gotchas below and
+  `docs/superpowers/specs/2026-07-12-sentinel-slice17-desktop-gui-design.md` §8 for what's deferred
+  to v1.1): env-var-only connection config (no in-app settings/host-switching/persistence), the
+  report shown as pretty-printed read-only JSON (no shape-branched charts/tables), and a single
+  `MainViewModel` (no nav tabs, no raw-JSON input fallback).
+- `tests/Sentinel.Tests` — xUnit unit + integration tests (227 tests): pure-logic unit tests per
   project plus `WebApplicationFactory<Program>`-based integration tests — the slice 1
   `Integration/RestFlowTests.cs` (fake `IMailSource`), the slice 2
   `Integration/CrossRunNotifyTests.cs` (`MailNotifyFactory`: fake `IMailSource` + fake `INotifier`
@@ -311,7 +355,13 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   404 → `RunResult("NotFound", …)`/`null`), `Cli/CliArgsTests.cs` (fake env func: command/flag/env
   precedence, trailing-slash, error cases), and `Cli/CliClientFlowTests.cs` (end-to-end over the real
   host via `SentinelWebFactory` — `list` → `run` → `report`) — 19 tests total; the test project adds a
-  `ProjectReference` to `src/Sentinel.Cli`.
+  `ProjectReference` to `src/Sentinel.Cli`. Slice 17 adds `Desktop/SchemaFormTests.cs` (`Build`:
+  string/integer/number/boolean field mapping, `required`, unknown/missing schema → empty list;
+  `ToJson`: both directions, including the three-state boolean omit-when-unset regression) and
+  `Desktop/MainViewModelTests.cs` (a fake `ISentinelClient` drives `LoadAsync`/capability
+  selection/`RunAsync`/error handling — no Avalonia, no UI thread needed) — 12 tests total; the test
+  project adds a `ProjectReference` to `src/Sentinel.Desktop.Core` (not to `Sentinel.Desktop` itself,
+  which has no testable logic of its own — see the Gotchas below).
 - `tests/Sentinel.E2E` — Playwright dashboard E2E + MCP client E2E (2 tests), both driving a real
   Kestrel instance of the Host (`KestrelWebFactory`) with a fake `IMailSource` and a temp SQLite file.
 
@@ -349,7 +399,11 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   connection string to avoid a file-lock on cleanup (`KestrelWebFactory`, integration tests).
 - **NuGet audit suppression**: `Directory.Build.props` scopes a suppression for
   `GHSA-2m69-gcr7-jv3q` (`SQLitePCLRaw.lib.e_sqlite3`, transitive via EF Core Sqlite) — there is
-  no patched version anywhere in the current `Microsoft.Data.Sqlite` dependency chain yet.
+  no patched version anywhere in the current `Microsoft.Data.Sqlite` dependency chain yet. Slice 17
+  adds a second, mirrored suppression for `GHSA-xrw6-gwf8-vvr9` (`Tmds.DBus.Protocol`, pulled in
+  transitively by `Avalonia.Desktop` as its Linux D-Bus transport) — unused on the Windows desktop
+  target this repo builds/runs on, and not upgradable without an Avalonia bump; re-check both on
+  dependency upgrades.
 - **Opt-in API-key auth on `/api` and `/mcp` (slice 4)**: `ApiKeyAuthMiddleware`
   (`src/Sentinel.Host/Middleware/`) protects the programmatic surfaces. When `Auth:ApiKey`
   (user-secrets) is **set**, requests to `/api/*` or `/mcp` require `Authorization: Bearer <key>`
@@ -577,3 +631,29 @@ this order: `DbMigratorHostedService` (applies pending EF migrations), `JobWorke
   an eager read there sees only the default `plugins` dir and the `PluginFlowTests` integration test
   fails. The `ICapabilityRegistry` DI factory concatenates built-in `ICapability`s **first**, then
   `PluginCapabilities.Items`, preserving first-wins so a plugin can't hijack a built-in id.
+- **Avalonia compiled bindings require `x:DataType` on every binding scope (slice 17)**:
+  `Sentinel.Desktop.csproj` sets `AvaloniaUseCompiledBindingsByDefault=true`, so every `{Binding
+  ...}` is resolved at compile time against an `x:DataType` declared on the `Window` (or each
+  `DataTemplate`, for templated items) — omit it, or typo a property name, and the build **fails**
+  (not a silent runtime binding error). This was used deliberately as a verification lever during
+  this slice: the GUI can't be headlessly rendered like the Blazor dashboard, so a green
+  `dotnet build Sentinel.slnx -warnaserror` is the strongest available proof every `MainWindow.axaml`
+  binding actually resolves against `MainViewModel`.
+- **The GUI's quality strategy: logic in `Sentinel.Desktop.Core`, thin XAML views (slice 17)**: all
+  testable behavior — `SchemaForm.Build`/`ToJson`, `MainViewModel`'s load/select/run/error handling —
+  lives in the no-Avalonia `Sentinel.Desktop.Core` classlib and is unit-tested with a fake
+  `ISentinelClient` (mirrors the `mail.analyze`/`files.report` pattern of pure-core-plus-thin-adapter).
+  `src/Sentinel.Desktop`'s XAML views only bind; they carry no logic of their own and are not
+  unit-tested (see the compiled-bindings gotcha above for how build-time still catches binding bugs).
+  Both the CLI and the GUI now share one REST core, `src/Sentinel.Client` (extracted from
+  `Sentinel.Cli` this slice) — do not reintroduce a second `SentinelClient` copy in either project.
+- **Schemas carry no JSON-Schema `default`, so booleans are three-state (slice 17)**:
+  `CapabilityDescriptor.InputSchema` (built via `SchemaBuilder.Object(...)`) never emits a
+  `default` keyword, so the desktop GUI cannot pre-fill a toggle with the capability's actual
+  server-side default — it can only know whether the user touched it. `SchemaFormField.Bool` is
+  therefore `bool?`: `null` (untouched) is **omitted** from `SchemaForm.ToJson`'s output so the
+  server applies its own default, while an explicit `true`/`false` is always sent. Getting this
+  wrong is not cosmetic — an adversarial verify pass on this slice caught the pre-fix version always
+  emitting the field (defaulting to `false`), which silently flipped `files.report`'s
+  `recursive=true` server default to `false` on every run through the GUI unless the user manually
+  checked the box.

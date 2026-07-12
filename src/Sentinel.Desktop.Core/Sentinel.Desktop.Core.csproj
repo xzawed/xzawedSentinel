@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 테스트 가능한 데스크톱 GUI 코어 (MVVM). Avalonia 무참조 — Sentinel.Client에만 의존.
+       TFM/Nullable/warnings-as-errors는 Directory.Build.props에서 상속. -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sentinel.Client\Sentinel.Client.csproj" />
+  </ItemGroup>
+
+</Project>

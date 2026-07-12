@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Sentinel.Cli;
+using Sentinel.Client;
 
 var opts = CliArgs.Parse(args, Environment.GetEnvironmentVariable);
 
