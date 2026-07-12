@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Sentinel.Client;
 
-public sealed record CapabilityInfo(string Id, string Name, string Description);
+public sealed record CapabilityInfo(string Id, string Name, string Description, JsonElement InputSchema = default);
 public sealed record RunResult(string Status, string? ReportId, string? Error);
 public sealed record JobInfo(string CapabilityId, string Status, string? ReportId, DateTimeOffset CreatedAt);
 
@@ -27,7 +27,11 @@ public sealed class SentinelClient(HttpClient http) : ISentinelClient
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var list = new List<CapabilityInfo>();
         foreach (var e in doc.RootElement.EnumerateArray())
-            list.Add(new CapabilityInfo(Str(e, "id"), Str(e, "name"), Str(e, "description")));
+        {
+            // inputSchema는 JsonDocument가 dispose되므로 Clone()해 독립 보관(스키마 기반 폼 생성용).
+            var schema = e.TryGetProperty("inputSchema", out var s) ? s.Clone() : default;
+            list.Add(new CapabilityInfo(Str(e, "id"), Str(e, "name"), Str(e, "description"), schema));
+        }
         return list;
     }
 
