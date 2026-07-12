@@ -15,7 +15,7 @@ if errorlevel 1 (
 
 echo.
 echo   Sentinel 데스크톱 앱을 실행합니다...
-echo   (먼저 'Sentinel 실행.bat' 으로 호스트가 켜져 있어야 기능이 보입니다.)
+echo   (먼저 'Start-Sentinel.bat' 으로 호스트가 켜져 있어야 기능이 보입니다.)
 echo   (처음 실행은 준비 작업으로 시간이 걸릴 수 있어요)
 echo.
 
