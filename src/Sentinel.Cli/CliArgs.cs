@@ -65,6 +65,11 @@ public static class CliArgs
 
         if (command is null) command = "help";
 
+        // host가 잘 형성된 절대 http/https URI인지 검증 → Program의 new Uri(host)가 던지지 않도록(사용법 오류로 조기 반환).
+        if (!Uri.TryCreate(host, UriKind.Absolute, out var hostUri)
+            || (hostUri.Scheme != Uri.UriSchemeHttp && hostUri.Scheme != Uri.UriSchemeHttps))
+            return Err(host, apiKey, $"invalid host URL: {host}");
+
         switch (command)
         {
             case "help":
@@ -82,7 +87,8 @@ public static class CliArgs
                     if (!File.Exists(inputFile))
                         return Err(host, apiKey, $"input file not found: {inputFile}");
                     try { inputJson = File.ReadAllText(inputFile); }
-                    catch (IOException) { return Err(host, apiKey, $"cannot read input file: {inputFile}"); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    { return Err(host, apiKey, $"cannot read input file: {inputFile}"); }
                 }
                 inputJson ??= "{}";
                 return new CliOptions("run", host, apiKey, capabilityId, inputJson, showReport, null, null);

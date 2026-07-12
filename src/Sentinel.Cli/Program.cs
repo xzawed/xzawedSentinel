@@ -98,13 +98,22 @@ try
 }
 catch (HttpRequestException ex)
 {
-    // 연결 거부/HTTP 오류 — 명확한 사람 메시지만(스택트레이스·비밀 노출 없음).
-    Console.Error.WriteLine($"error: could not reach host {opts.Host} ({ex.Message})");
+    // 명확한 사람 메시지만(스택트레이스·비밀 노출 없음). StatusCode가 있으면 호스트에 도달했으나 오류 응답,
+    // 없으면 연결 자체 실패로 구분(오해 소지 있는 "could not reach host" 방지).
+    Console.Error.WriteLine(ex.StatusCode is { } status
+        ? $"error: host {opts.Host} returned HTTP {(int)status} {status}"
+        : $"error: could not reach host {opts.Host} ({ex.Message})");
     return 1;
 }
 catch (TaskCanceledException)
 {
     Console.Error.WriteLine($"error: request to host {opts.Host} timed out");
+    return 1;
+}
+catch (JsonException)
+{
+    // 2xx인데 JSON이 아닌 본문(예: 프록시의 HTML 오류 페이지) — 스택트레이스 없이 명확히.
+    Console.Error.WriteLine($"error: unexpected (non-JSON) response from host {opts.Host}");
     return 1;
 }
 

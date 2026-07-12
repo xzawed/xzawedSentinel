@@ -101,6 +101,17 @@ public class CliArgsTests
         Assert.Equal("env-key", fromEnv.ApiKey);
     }
 
+    [Theory]
+    [InlineData("not-a-url")]      // 스킴 없음 → 절대 URI 아님
+    [InlineData("ftp://host")]     // http/https 아님
+    public void Invalid_host_url_sets_error(string host)
+    {
+        var o = CliArgs.Parse(["list", "--host", host], NoEnv);
+
+        Assert.NotNull(o.Error);
+        Assert.Contains("invalid host", o.Error);
+    }
+
     [Fact]
     public void Unknown_command_sets_error()
     {
