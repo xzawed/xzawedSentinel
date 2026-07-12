@@ -3,7 +3,7 @@
 > 슬라이스 1·2 완료(main 병합) 이후의 향후 작업 목록. 출처: 최종 리뷰 지적사항 + 이연된 마이너 발견 + 설계서 §13/비목표.
 > 진행 중이거나 막힌 작업은 없다 — 아래는 전부 백로그다. 우선순위별로 정리.
 
-작성: 2026-07-08 · 최종 갱신: 2026-07-12 (슬라이스 17 완료 — 데스크톱 GUI MVP) · 현재 상태: 빌드 0/0, 단위/통합 227/227, E2E 2/2.
+작성: 2026-07-08 · 최종 갱신: 2026-07-12 (슬라이스 17 완료 + 이후 UI/문서 폴리시 PR #17–#24) · 현재 상태: 빌드 0/0, 단위/통합 227/227, E2E 2/2.
 
 ---
 
@@ -17,12 +17,12 @@
 
 ## 🟡 P2 — 새 기능 슬라이스 (원래 비전 / 설계서 §13)
 
-- ~~**[P2-1] Host를 구동하는 클라이언트**~~ — ✅ **슬라이스 16 완료**(CLI) + **슬라이스 17 완료(데스크톱 GUI MVP)**. 슬라이스 16: `Sentinel.Cli`(`sentinel-cli`) — Host를 REST로 구동하는 독립 콘솔 클라이언트(`list`/`run`/`report`), 테스트 가능한 코어 `SentinelClient`(HttpClient 래퍼 + 경량 DTO) + 순수 손파싱 `CliArgs`. 슬라이스 17: 이연됐던 **데스크톱 GUI**를 `Sentinel.Desktop`(Avalonia 11.3, 다섯 번째 클라이언트 표면)으로 구현 — `SentinelClient`를 `Sentinel.Cli`에서 **`src/Sentinel.Client`로 추출**해 CLI·GUI가 공유(`CapabilityInfo`에 `InputSchema` 추가, `GetJobsAsync` 신설), 테스트 가능한 무-Avalonia 코어 `Sentinel.Desktop.Core`(`MainViewModel`+`SchemaForm`, fake `ISentinelClient`로 단위 테스트)에 얇은 XAML 뷰(컴파일드 바인딩)를 얹었다. **현재(MVP)**: 연결은 `SENTINEL_HOST`/`SENTINEL_API_KEY` 환경변수뿐(인앱 설정/연결 UI·영속화 없음), 리포트는 원시 JSON pretty-print(대시보드류 도형 분기 차트/표 아님). **이후(v1.1)**: 인앱 host/키 설정+영속화, 리포트 도형 분기 뷰, 내비 탭, 스키마 없는 capability용 원시 JSON 폴백 입력. API 키는 `Authorization: Bearer` 헤더로만 이동·출력/로깅 안 함. 적대적 검증이 실 결함 1건 발견+수정(불리언 미조작 시 서버 기본값을 침묵 무시 → 3상태 `bool?`로 미조작 시 생략). 단위 테스트 12건 추가(총 227). (PR 대기)
+- ~~**[P2-1] Host를 구동하는 클라이언트**~~ — ✅ **슬라이스 16 완료**(CLI) + **슬라이스 17 완료(데스크톱 GUI MVP)**. 슬라이스 16: `Sentinel.Cli`(`sentinel-cli`) — Host를 REST로 구동하는 독립 콘솔 클라이언트(`list`/`run`/`report`), 테스트 가능한 코어 `SentinelClient`(HttpClient 래퍼 + 경량 DTO) + 순수 손파싱 `CliArgs`. 슬라이스 17: 이연됐던 **데스크톱 GUI**를 `Sentinel.Desktop`(Avalonia 11.3, 다섯 번째 클라이언트 표면)으로 구현 — `SentinelClient`를 `Sentinel.Cli`에서 **`src/Sentinel.Client`로 추출**해 CLI·GUI가 공유(`CapabilityInfo`에 `InputSchema` 추가, `GetJobsAsync` 신설), 테스트 가능한 무-Avalonia 코어 `Sentinel.Desktop.Core`(`MainViewModel`+`SchemaForm`, fake `ISentinelClient`로 단위 테스트)에 얇은 XAML 뷰(컴파일드 바인딩)를 얹었다. **현재(MVP)**: 연결은 `SENTINEL_HOST`/`SENTINEL_API_KEY` 환경변수뿐(인앱 설정/연결 UI·영속화 없음), 리포트는 원시 JSON pretty-print(대시보드류 도형 분기 차트/표 아님). **이후(v1.1)**: 인앱 host/키 설정+영속화, 리포트 도형 분기 뷰, 내비 탭, 스키마 없는 capability용 원시 JSON 폴백 입력. API 키는 `Authorization: Bearer` 헤더로만 이동·출력/로깅 안 함. 적대적 검증이 실 결함 1건 발견+수정(불리언 미조작 시 서버 기본값을 침묵 무시 → 3상태 `bool?`로 미조작 시 생략). 단위 테스트 12건 추가(총 227). (슬라이스 16 = PR #16, 슬라이스 17 = PR #18)
 - ~~**[P2-2] 알림 채널 추가**~~ — ✅ Discord **슬라이스 8**(`DiscordNotifier` + 모든 채널 팬아웃, PR #8), 이메일(SMTP) **슬라이스 9**(`EmailNotifier` + `IEmailSender` 심 + `MailKitEmailSender`, PR #9), Slack **슬라이스 10 완료**(`SlackNotifier` 인커밍 웹훅 + `RemoveAllLoggers` + 신뢰불가 텍스트 컨트롤문자 이스케이프로 펜스 탈출 핑/피싱 차단, 팬아웃 자동 합류·capability 무변경, PR #10). 네 채널(Telegram·Discord·Email·Slack) 완비. 추가 채널은 동일 `INotifier` 심으로 새 클래스만 추가.
 - ~~**[P2-3] 새 capability 모듈**~~ — ✅ **슬라이스 11 완료**. `files.report`(`Sentinel.Modules.Files`) — 메일과 코드 공유 0인 파일시스템 도메인에서 확장 심 재증명. 읽기 전용(메타데이터만, 내용/쓰기/삭제 없음), 옵트인 `FilesModule:Root` 샌드박스(어휘 검사 + 리파스포인트/정션 이스케이프 방어 2계층 — 적대적 리뷰가 잡은 실제 우회를 수정), `FilesModule:MaxFiles` DoS 상한, `Report.razor` 페이로드 형태 분기. REST/MCP/대시보드 자동 노출, capability 등록 코드 외 변경 없음. (PR #11)
-- ~~**[P2-4] LLM 기반 메일 분류**~~ — ✅ **슬라이스 13 완료**. 옵트인 `ILlmClassifier` 심(`Sentinel.Abstractions`) + `Sentinel.Modules.Llm`(`AnthropicClassifier`, Anthropic Messages API) → `mail.analyze`가 이번 실행 제목을 후보 카테고리로 분류해 리포트에 `aiCategories`를 규칙 기반 `categories`와 **나란히** 추가(대체 아님). best-effort(실패 시 aiCategories 생략, 잡 성공), 프롬프트 인젝션 방어는 출력 검증(후보 밖→기타, 길이 불일치→생략), 키는 `x-api-key` 헤더라 URL 로깅 없음(`RemoveAllLoggers` 불필요), `Llm:ApiKey`는 secret(user-secrets). 실 API 키 설정은 사용자 몫(위임 창). (PR 대기)
+- ~~**[P2-4] LLM 기반 메일 분류**~~ — ✅ **슬라이스 13 완료**. 옵트인 `ILlmClassifier` 심(`Sentinel.Abstractions`) + `Sentinel.Modules.Llm`(`AnthropicClassifier`, Anthropic Messages API) → `mail.analyze`가 이번 실행 제목을 후보 카테고리로 분류해 리포트에 `aiCategories`를 규칙 기반 `categories`와 **나란히** 추가(대체 아님). best-effort(실패 시 aiCategories 생략, 잡 성공), 프롬프트 인젝션 방어는 출력 검증(후보 밖→기타, 길이 불일치→생략), 키는 `x-api-key` 헤더라 URL 로깅 없음(`RemoveAllLoggers` 불필요), `Llm:ApiKey`는 secret(user-secrets). 실 API 키 설정은 사용자 몫(위임 창). (PR #13)
 - ~~**[P2-5] 동적 플러그인 로딩 (`AssemblyLoadContext`)**~~ — ✅ **슬라이스 15 완료**. `plugins/*.dll`을 공유 계약 ALC(`PluginLoadContext` — `Sentinel.Abstractions`는 기본 ALC로 위임해 타입 동일성 유지)로 로드해 플러그인 `ICapability`를 발견·등록 → REST/MCP/대시보드 자동 노출. 운영자 신뢰(전체 신뢰·샌드박스 없음), 옵트인(`plugins/` 없으면 no-op), fail-soft(불량 DLL·열거 실패·중복 id 스킵). `CapabilityRegistry` 중복 id는 throw→skip+warn(first-wins, built-in 우선). 확장 심의 아키텍처적 완성. (PR #15)
-- ~~**[P2-6] 알림에 리포트 링크(대시보드 URL) 포함**~~ — ✅ **슬라이스 12 완료**. `MailModule:DashboardBaseUrl` 설정 시 다이제스트 끝에 `🔗 리포트: {baseUrl}/report/{reportId}`(TrimEnd로 이중슬래시 방지) — 네 채널 모두 적용, 미설정 시 링크 생략. reportId는 시스템 생성·base는 admin 설정이라 신뢰 불가 데이터 없음. (PR 대기)
+- ~~**[P2-6] 알림에 리포트 링크(대시보드 URL) 포함**~~ — ✅ **슬라이스 12 완료**. `MailModule:DashboardBaseUrl` 설정 시 다이제스트 끝에 `🔗 리포트: {baseUrl}/report/{reportId}`(TrimEnd로 이중슬래시 방지) — 네 채널 모두 적용, 미설정 시 링크 생략. reportId는 시스템 생성·base는 admin 설정이라 신뢰 불가 데이터 없음. (PR #12)
 
 ## 🟢 P3 — 이연 하드닝 — ✅ 슬라이스 6 완료
 
@@ -38,11 +38,19 @@
 ## ⚪ P5 — 코스메틱 · 폴리시 — 대부분 슬라이스 6 완료
 
 - ~~`TelegramOptions.ChatId` 이중 공백 오타~~ ✅ / ~~`MailDigest` doc 채널 결합~~ ✅(채널 독립) / ~~`Sentinel.Core`/registry XML-doc~~ ✅ / ~~`BarChart` 라벨 겹침(→ `<title>` 툴팁)·`ChartScale` rounding(→ AwayFromZero)~~ ✅ / ~~`SentinelWebFactory.Dispose` 가드·`Home.razor` 미사용 `NavigationManager`~~ ✅ / ~~`Directory.Build.props` 주석~~ ✅. (PR #6)
-- ~~**ApexCharts 등 리치 대시보드**~~ — ✅ **슬라이스 14 완료**. 리포트 상세 페이지 바 차트를 자체 SVG(`BarChart.razor`, 계속 보존)에서 **ApexCharts**(v3.54.1, MIT, 로컬 벤더 — 런타임 CDN 없음)로 교체. JS interop용 신규 `ApexBarChart.razor` + `Report.razor`에 `@rendermode InteractiveServer` 추가. 적대적 보안 검증이 ApexCharts 툴팁 타이틀의 `innerHTML` XSS sink(신뢰 불가 발신자 라벨)를 실측 확인 → `tooltip.enabled=false`로 수정(`e13f8c0`), 축 라벨은 안전한 SVG 텍스트로 유지. E2E가 `.apexcharts-canvas` 가시성까지 강화 검증. (PR 예정)
+- ~~**ApexCharts 등 리치 대시보드**~~ — ✅ **슬라이스 14 완료**. 리포트 상세 페이지 바 차트를 자체 SVG(`BarChart.razor`, 계속 보존)에서 **ApexCharts**(v3.54.1, MIT, 로컬 벤더 — 런타임 CDN 없음)로 교체. JS interop용 신규 `ApexBarChart.razor` + `Report.razor`에 `@rendermode InteractiveServer` 추가. 적대적 보안 검증이 ApexCharts 툴팁 타이틀의 `innerHTML` XSS sink(신뢰 불가 발신자 라벨)를 실측 확인 → `tooltip.enabled=false`로 수정(`e13f8c0`), 축 라벨은 안전한 SVG 텍스트로 유지. E2E가 `.apexcharts-canvas` 가시성까지 강화 검증. (PR #14)
 - **[won't-do] E2E `TimeoutException`→`PlaywrightException`** — 전제 오류로 반려: Playwright `WaitForFunctionAsync`는 이 경로에서 `System.TimeoutException`을 던지므로 `PlaywrightException`으로 바꾸면 재시도 catch가 유실돼 E2E가 깨진다. 현행 `catch (TimeoutException)`이 정확. (슬라이스 6에서 실측 확인)
 - **[남음]** `ScheduleBuilder` unknown-capability 스킵 로그가 빈 `CapabilityId`와 오타를 같은 템플릿으로 남김(코스메틱). (슬라이스 3 최종 리뷰) · csproj 정렬/개행·`UseStaticFiles` 배치(초경미).
 - **[남음] `SlackNotifier` 맨 URL 자동링크 잔여** — 컨트롤문자(`&<>`) 이스케이프로 `<!channel>` 핑·`<url|text>` 앵커스푸핑은 차단되나, `<>` 없는 **맨 URL**은 펜스 탈출 시 Slack이 자동 링크할 수 있음(더 약한 프리미티브 — 표시 텍스트=실제 목적지라 스푸핑 불가). 완전 무력화 원하면 후속(예: URL 스킴 토큰 무력화). (슬라이스 10 보안 리뷰)
 - **[남음, Minor] `files.report` 디렉터리 순회 취소 관찰 지점** — 병적으로 거대한(수백만) 대부분-빈 하위디렉터리 트리는 스캔이 장시간 실행될 수 있음: `CancellationToken`은 파일 루프에서만 관찰되고(`MaxFiles`는 반환 파일 수만 제한, 순회하는 디렉터리 수는 미제한) 디렉터리 열거 자체는 취소 지점이 없음. 이론적 잔여 — 병적 파일시스템 + 이미 신뢰된 호출자가 필요, 대시보드의 요청 스코프 타임아웃(슬라이스 6)으로 부분 완화. 수정된 것으로 간주하지 말 것. (슬라이스 11 적대적 보안 리뷰)
+
+## 🎨 UI·문서 폴리시 (슬라이스 외 · main 반영 완료)
+
+슬라이스 17 이후의 사용성/문서 개선 — 코드 계약(`data-testid`/`data-cap` 등)·테스트 무변경, E2E 2/2 유지:
+
+- **비개발자 온보딩** — `docs/시작하기.md` 시작 가이드(PR #19), 더블클릭 런처 `Start-Sentinel.bat`/`Start-Desktop.bat`(PR #20, 이후 안내 문구 이중언어(EN/KO)화).
+- **대시보드 리디자인** — 모던 미니멀 디자인 시스템(무채색 + teal 액센트, 카드/상태 pill, 라이트/다크)(PR #21) + 상단 바 **색상 테마 4종 + 라이트/다크 토글**(`localStorage` 저장, 첫 페인트 전 적용, 차트색 액센트 연동)(PR #22).
+- **문서** — CLAUDE.md 동기화(PR #23), 배치 파일 영문명 + **영/한 README**(README.md 기본 영문 + `README.ko.md` 전체 번역, 상단 언어 전환)(PR #24).
 
 ## ⚙️ 운영 — "실제로 매일 돌리기" (코드 아님, 설정)
 
