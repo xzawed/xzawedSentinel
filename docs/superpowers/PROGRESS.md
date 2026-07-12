@@ -4,8 +4,8 @@
 > (세션 중 실시간 렛저는 `.superpowers/sdd/progress.md`에 있으나 gitignore 대상이라 push되지 않는다.)
 
 - **저장소**: `xzawed/xzawedSentinel` (GitHub, private)
-- **기본 브랜치**: `main` (슬라이스 1~11 병합 완료 — PR #1~#11; 슬라이스 12~17 병합 대기)
-- **현재 작업 브랜치**: `feat/sentinel-desktop-gui` (슬라이스 17 완료 — 데스크톱 GUI MVP, main 병합 대기 — PR 예정)
+- **기본 브랜치**: `main` (슬라이스 1~18 제품 전부 병합 완료; 협업 워크플로우 PR #28 병합 — 머지 `a3ec521`)
+- **현재 상태**: 열린 작업 브랜치 없음. 제품 백로그 소진 — 새 작업은 Grok↔Claude 핑퐁 핸드오프 루프로 진행([handoff/PROTOCOL.md](handoff/PROTOCOL.md))
 - **계획서**: [plans/2026-07-07-sentinel-slice1.md](plans/2026-07-07-sentinel-slice1.md) (26 Task) ·
   [plans/2026-07-08-sentinel-slice2.md](plans/2026-07-08-sentinel-slice2.md) (10 Task) ·
   [plans/2026-07-08-sentinel-slice3.md](plans/2026-07-08-sentinel-slice3.md) (5 Task) ·
