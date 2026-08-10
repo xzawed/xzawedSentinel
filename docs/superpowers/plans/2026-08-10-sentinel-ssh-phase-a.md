@@ -77,13 +77,15 @@ packages/core/
       key-blob.ts                  parseKeyType · sha256Fingerprint
       trust-store.ts               HostKeyStore 이음매 + 파일 구현
       host-verifier.ts             makeHostVerifier
+      collect.ts                   출력 수집 + 바이트 상한 (읽는 시점에 적용)
       exec.ts                      SshAdapter (ssh2 exec, exit/signal, timeout, abort)
     audit/
-      redact.ts                    Secret 마스킹
+      redact.ts                    키 이름 기준 재귀 마스킹
       chain.ts                     AuditSink 이음매 + 해시 체인 파일 구현
     output/
-      truncate.ts                  바이트 상한
       envelope.ts                  provenance 봉투 + nonce
+    taint/
+      session.ts                   taintId 발급 + 최근 목록
     pipeline.ts                    runPipeline (단일 진입점, resolve 유일 호출 사이트)
   test/                            *.test.ts (unit)
 
@@ -1998,7 +2000,7 @@ export interface HostKeyStore {
 
 /** 엔트리 키는 (hostId, hostname, port) 다. 포트가 다르면 별개 신뢰다. */
 function keyOf(e: Pick<TrustEntry, 'hostId' | 'hostname' | 'port'>): string {
-  return `${e.hostId} ${e.hostname} ${e.port}`
+  return `${e.hostId}\0${e.hostname}\0${e.port}`
 }
 
 export function createMemoryTrustStore(): HostKeyStore {
@@ -3151,3 +3153,760 @@ git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
 종료시키는 공격을 막는다. 모델이 봉투를 무시하거나 그럴듯한 여는 태그를
 심는 것은 막지 못하며, 스펙 9-11 에 한계로 적혀 있다."
 ```
+
+---
+
+## Task 11: 파이프라인 — 단일 진입점
+
+모든 원격 작업이 여기를 통과한다. **`inventory.resolve()`를 호출하는 유일한 파일**이다.
+
+**Files:**
+- Create: `packages/core/src/pipeline.ts`, `packages/core/src/index.ts`
+- Test: `packages/core/test/pipeline.test.ts`
+
+**Interfaces:**
+- Consumes: Task 2~10 전부
+- Produces:
+  - `type Approver = { request(req: ApprovalRequest): Promise<'accept' | 'decline'> }` — A단계에는 주입되지 않는다
+  - `type StructuredResult` — 스펙 §6-5 필드 집합
+  - `type PipelineDeps = { inventory; policy; adapter; audit; taint; approver?: Approver }`
+  - `type PipelineResult = { structured: StructuredResult; text: string }`
+  - `function runPipeline(deps, principal, hostRef, intent, signal): Promise<PipelineResult>`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/pipeline.test.ts`:
+```ts
+import { describe, expect, it, vi } from 'vitest'
+import { runPipeline } from '../src/pipeline.js'
+import { parseConfig } from '../src/config/load.js'
+import { createFileInventory } from '../src/inventory/file-inventory.js'
+import { createPolicyEngine } from '../src/policy/engine.js'
+import { createMemoryAuditSink, verifyChain } from '../src/audit/chain.js'
+import { createTaintSession } from '../src/taint/session.js'
+import { localPrincipal } from '../src/principal.js'
+import { SentinelError } from '../src/errors.js'
+import type { RawResult } from '../src/ssh/collect.js'
+import type { SshAdapter } from '../src/ssh/exec.js'
+
+const cfg = parseConfig({
+  tenantId: 'local',
+  hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+  policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
+})
+
+const okResult: RawResult = {
+  stdout: Buffer.from('DISK OK'),
+  stderr: Buffer.alloc(0),
+  bytesRawStdout: 7,
+  bytesRawStderr: 0,
+  truncated: false,
+  exitCode: 0,
+  exitSignal: null,
+  coreDumped: false,
+  timedOut: false,
+}
+
+function deps(over: Partial<Parameters<typeof runPipeline>[0]> = {}) {
+  const exec = vi.fn<SshAdapter['exec']>().mockResolvedValue(okResult)
+  const clock = () => new Date('2026-08-10T00:00:00Z')
+  return {
+    d: {
+      inventory: createFileInventory(cfg),
+      policy: createPolicyEngine(cfg),
+      adapter: { exec } as SshAdapter,
+      audit: createMemoryAuditSink(clock),
+      taint: createTaintSession(),
+      ...over,
+    },
+    exec,
+  }
+}
+
+const p = localPrincipal('local')
+const run = (d: ReturnType<typeof deps>['d'], intent: Parameters<typeof runPipeline>[3]) =>
+  runPipeline(d, p, 'web1', intent, new AbortController().signal)
+
+describe('허용 경로', () => {
+  it('실행하고 봉투에 싸서 돌려준다', async () => {
+    const { d, exec } = deps()
+    const r = await run(d, { kind: 'exec', argv: ['df', '-h'] })
+    expect(exec).toHaveBeenCalledOnce()
+    expect(r.structured.decision).toBe('allow')
+    expect(r.structured.exitCode).toBe(0)
+    expect(r.structured.taintId).toBe('t1')
+    expect(r.text).toContain('<untrusted-output')
+    expect(r.text).toContain('DISK OK')
+  })
+
+  it('begin 과 end 를 모두 기록하고 체인이 온전하다', async () => {
+    const { d } = deps()
+    await run(d, { kind: 'exec', argv: ['df', '-h'] })
+    const rows = d.audit.read('local')
+    expect(rows.map((r) => r.type)).toEqual(['begin', 'end'])
+    expect(verifyChain(rows)).toEqual({ ok: true })
+  })
+
+  it('감사에 기록되는 wireText 는 실제로 보낸 문자열이다', async () => {
+    const { d, exec } = deps()
+    await run(d, { kind: 'exec', argv: ['df', '-h'] })
+    const begin = d.audit.read('local')[0] as { wireText: string }
+    const sent = exec.mock.calls[0]?.[1]
+    expect(begin.wireText).toBe("'df' '-h'")
+    expect(sent?.wire.text).toBe(begin.wireText)
+  })
+
+  it('exit≠0 은 성공한 툴 호출이다', async () => {
+    const { d } = deps()
+    d.adapter = {
+      exec: vi.fn().mockResolvedValue({ ...okResult, exitCode: 2 }),
+    } as unknown as SshAdapter
+    const r = await run(d, { kind: 'exec', argv: ['df', '-h'] })
+    expect(r.structured.exitCode).toBe(2)
+    expect(r.structured.auditIncomplete).toBe(false)
+  })
+})
+
+describe('거부 경로 — 실행되지 않아야 한다', () => {
+  it('A단계에는 Approver 가 없으므로 에스컬레이션은 DENY 다', async () => {
+    const { d, exec } = deps()
+    await expect(run(d, { kind: 'exec', argv: ['rm', '-rf', '/tmp/x'] })).rejects.toThrow(
+      SentinelError,
+    )
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('shell 도 A단계에서는 DENY 다', async () => {
+    const { d, exec } = deps()
+    await expect(run(d, { kind: 'shell', script: 'df -h' })).rejects.toThrow(SentinelError)
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('거부도 감사에 남는다', async () => {
+    const { d } = deps()
+    await run(d, { kind: 'exec', argv: ['rm'] }).catch(() => undefined)
+    const rows = d.audit.read('local')
+    expect(rows.some((r) => r.type === 'security')).toBe(true)
+  })
+
+  it('미등록 호스트는 실행 전에 막힌다', async () => {
+    const { d, exec } = deps()
+    await expect(
+      runPipeline(d, p, 'nope', { kind: 'exec', argv: ['df', '-h'] }, new AbortController().signal),
+    ).rejects.toThrow(SentinelError)
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('audit.begin 이 실패하면 실행하지 않는다 — 무감사 실행 금지', async () => {
+    const { d, exec } = deps()
+    d.audit = {
+      append: () => {
+        throw new SentinelError('AUDIT_WRITE_FAILED', 'disk full')
+      },
+      read: () => [],
+    }
+    await expect(run(d, { kind: 'exec', argv: ['df', '-h'] })).rejects.toThrow(SentinelError)
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('이미 abort 된 요청은 실행하지 않는다', async () => {
+    const { d, exec } = deps()
+    const ac = new AbortController()
+    ac.abort()
+    await expect(
+      runPipeline(d, p, 'web1', { kind: 'exec', argv: ['df', '-h'] }, ac.signal),
+    ).rejects.toThrow()
+    expect(exec).not.toHaveBeenCalled()
+  })
+})
+
+describe('audit.end 실패 — 원격은 이미 실행됐다', () => {
+  it('결과를 돌려주되 auditIncomplete 를 세운다', async () => {
+    const { d } = deps()
+    let n = 0
+    const inner = createMemoryAuditSink(() => new Date('2026-08-10T00:00:00Z'))
+    d.audit = {
+      append: (t, e) => {
+        n += 1
+        if (n === 2) throw new SentinelError('AUDIT_WRITE_FAILED', 'disk full')
+        return inner.append(t, e)
+      },
+      read: (t) => inner.read(t),
+    }
+    const r = await run(d, { kind: 'exec', argv: ['df', '-h'] })
+    expect(r.structured.auditIncomplete).toBe(true)
+    expect(r.structured.exitCode).toBe(0)
+  })
+})
+
+describe('truncate 와 taint 의 순서', () => {
+  it('봉투의 바이트 수는 잘린 뒤 기준이다', async () => {
+    const { d } = deps()
+    d.adapter = {
+      exec: vi.fn().mockResolvedValue({
+        ...okResult,
+        stdout: Buffer.from('12345'),
+        bytesRawStdout: 1000,
+        truncated: true,
+      }),
+    } as unknown as SshAdapter
+    const r = await run(d, { kind: 'exec', argv: ['df', '-h'] })
+    expect(r.text).toContain('bytes="5/1000"')
+    expect(r.text).toContain('truncated="true"')
+    expect(r.structured.bytesReturned).toBe(5)
+    expect(r.structured.bytesRaw).toBe(1000)
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/pipeline.test.ts`
+Expected: FAIL — 모듈 없음
+
+- [ ] **Step 3: 구현**
+
+`packages/core/src/pipeline.ts`:
+```ts
+import type { AuditSink } from './audit/chain.js'
+import { SentinelError } from './errors.js'
+import type { HostInventory } from './inventory/types.js'
+import { makeEnvelope } from './output/envelope.js'
+import type { PolicyEngine } from './policy/engine.js'
+import { vet } from './policy/vet.js'
+import type { Principal } from './principal.js'
+import type { SshAdapter } from './ssh/exec.js'
+import type { TaintSession } from './taint/session.js'
+import type { Intent } from './types.js'
+import { assemble } from './wire/assemble.js'
+
+export type ApprovalRequest = {
+  readonly principal: Principal
+  readonly hostId: string
+  readonly wireText: string
+  readonly reason: string
+  readonly recentTaints: readonly { id: string; source: string }[]
+}
+
+/** B단계에서 주입된다. A단계에는 없고, 없으면 에스컬레이션이 DENY 로 귀결된다. */
+export interface Approver {
+  request(req: ApprovalRequest): Promise<'accept' | 'decline'>
+}
+
+export type StructuredResult = {
+  readonly hostId: string
+  readonly wireHash: string
+  readonly decision: 'allow' | 'approved'
+  readonly exitCode: number | null
+  readonly exitSignal: string | null
+  readonly coreDumped: boolean
+  readonly truncated: boolean
+  readonly bytesRaw: number
+  readonly bytesReturned: number
+  readonly taintId: string | null
+  readonly timedOut: boolean
+  readonly auditIncomplete: boolean
+}
+
+export type PipelineDeps = {
+  readonly inventory: HostInventory
+  readonly policy: PolicyEngine
+  readonly adapter: SshAdapter
+  readonly audit: AuditSink
+  readonly taint: TaintSession
+  readonly approver?: Approver
+}
+
+export type PipelineResult = { readonly structured: StructuredResult; readonly text: string }
+
+/**
+ * resolve → assemble → vet → approve → audit.begin → execute → taint → audit.end
+ *
+ * 이 파일이 `inventory.resolve()` 를 호출하는 **유일한 곳**이다 (메타테스트로 강제).
+ * 레퍼런스 C1 은 정책용 해석기와 연결용 해석기가 따로 있어 결과가 갈린 결함이었다.
+ */
+export async function runPipeline(
+  deps: PipelineDeps,
+  principal: Principal,
+  hostRef: string,
+  intent: Intent,
+  signal: AbortSignal,
+): Promise<PipelineResult> {
+  const securityEvent = (code: string, detail?: Record<string, unknown>): void => {
+    // 아무것도 실행되지 않았으므로 기록 실패가 툴을 막지 않는다 (best-effort).
+    try {
+      deps.audit.append(principal.tenantId, {
+        type: 'security',
+        principalId: principal.id,
+        tenantId: principal.tenantId,
+        code,
+        ...(detail === undefined ? {} : { detail }),
+      })
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  const fail = (e: SentinelError): never => {
+    securityEvent(e.code, e.detail)
+    throw e
+  }
+
+  signal.throwIfAborted()
+
+  // 1. resolve
+  let host
+  try {
+    host = deps.inventory.resolve(principal, hostRef)
+  } catch (e) {
+    return fail(e as SentinelError)
+  }
+  if (host.config.shellFamily !== 'posix-sh') {
+    return fail(
+      new SentinelError('SHELL_FAMILY_UNSUPPORTED', `지원하지 않는 셸 계열: ${host.config.shellFamily}`),
+    )
+  }
+
+  // 2. assemble — 여기서 나온 값이 이후 전 단계의 유일한 진실이다
+  let op
+  try {
+    op = assemble(intent, host.config.shellFamily)
+  } catch (e) {
+    return fail(e as SentinelError)
+  }
+
+  signal.throwIfAborted()
+
+  // 3. vet
+  const decision = deps.policy.evaluate(principal, host, intent)
+  let finalDecision: 'allow' | 'approved'
+
+  if (decision.kind === 'denied') {
+    return fail(new SentinelError('POLICY_DENIED', decision.reason))
+  }
+  if (decision.kind === 'allow') {
+    finalDecision = 'allow'
+  } else {
+    // 4. approve
+    if (deps.approver === undefined) {
+      return fail(
+        new SentinelError(
+          'APPROVAL_UNAVAILABLE',
+          `승인이 필요하지만 승인 경로가 없다: ${decision.reason}`,
+        ),
+      )
+    }
+    const answer = await deps.approver.request({
+      principal,
+      hostId: host.config.id,
+      wireText: op.wire.text,
+      reason: decision.reason,
+      recentTaints: deps.taint.recent(3),
+    })
+    if (answer !== 'accept') {
+      return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+    }
+    finalDecision = 'approved'
+  }
+
+  const vetted = vet(op, {
+    principal,
+    hostId: host.config.id,
+    tenantId: host.tenantId,
+    decision: finalDecision,
+    policyEpoch: deps.policy.epoch,
+    inventoryEpoch: host.inventoryEpoch,
+  })
+
+  signal.throwIfAborted()
+
+  // 5. audit.begin — 실패하면 실행하지 않는다 (보안 불변조건 1)
+  deps.audit.append(principal.tenantId, {
+    type: 'begin',
+    principalId: principal.id,
+    tenantId: principal.tenantId,
+    hostId: host.config.id,
+    wireHash: op.hash,
+    wireText: op.wire.text,
+    decision: finalDecision,
+    policyEpoch: deps.policy.epoch,
+    inventoryEpoch: host.inventoryEpoch,
+  })
+
+  // 6. execute — 상한은 어댑터가 읽는 시점에 적용한다
+  const raw = await deps.adapter.exec(host, vetted, signal)
+
+  // 7. taint — 잘린 바이트에 대해 발급한다
+  const body = Buffer.concat([raw.stdout, raw.stderr]).toString('utf8')
+  const taintRef = deps.taint.next(`${host.config.id}:${op.wire.text}`)
+  const text = makeEnvelope({
+    hostId: host.config.id,
+    wireHash: op.hash,
+    taintId: taintRef.id,
+    truncated: raw.truncated,
+    bytesRaw: raw.bytesRawStdout + raw.bytesRawStderr,
+    bytesReturned: raw.stdout.length + raw.stderr.length,
+    body,
+  })
+
+  // 8. audit.end — 원격은 이미 실행됐다. 실패해도 결과는 돌려주되 정직하게 표시한다.
+  let auditIncomplete = false
+  try {
+    deps.audit.append(principal.tenantId, {
+      type: 'end',
+      wireHash: op.hash,
+      exitCode: raw.exitCode,
+      exitSignal: raw.exitSignal,
+      bytesRaw: raw.bytesRawStdout + raw.bytesRawStderr,
+      bytesReturned: raw.stdout.length + raw.stderr.length,
+      truncated: raw.truncated,
+      timedOut: raw.timedOut,
+      taintId: taintRef.id,
+    })
+  } catch (e) {
+    auditIncomplete = true
+    console.error(`[sentinel-ssh] audit.end 실패 — 결과는 유효하나 증적이 불완전하다: ${String(e)}`)
+  }
+
+  return {
+    structured: {
+      hostId: host.config.id,
+      wireHash: op.hash,
+      decision: finalDecision,
+      exitCode: raw.exitCode,
+      exitSignal: raw.exitSignal,
+      coreDumped: raw.coreDumped,
+      truncated: raw.truncated,
+      bytesRaw: raw.bytesRawStdout + raw.bytesRawStderr,
+      bytesReturned: raw.stdout.length + raw.stderr.length,
+      taintId: taintRef.id,
+      timedOut: raw.timedOut,
+      auditIncomplete,
+    },
+    text,
+  }
+}
+```
+
+`packages/core/src/index.ts`: 위 모듈들의 공개 재export. **`SshAdapter` 구현체(`createSsh2Adapter`)는 export하되 `vet`의 브랜드 생성자는 export하지 않는다.**
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/pipeline.test.ts && npm run check`
+Expected: 13 tests PASS
+
+- [ ] **Step 5: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): 파이프라인 단일 진입점
+
+resolve → assemble → vet → approve → audit.begin → execute → taint → audit.end
+
+- inventory.resolve() 를 호출하는 유일한 파일이다 (C단계 메타테스트로 강제)
+- audit.begin 실패 시 어댑터를 부르지 않는다 — 부정 단언으로 고정
+- A단계는 approver 가 없어 에스컬레이션이 APPROVAL_UNAVAILABLE 로
+  귀결된다. 판단은 파이프라인이 하고 정책 엔진은 그대로다
+- audit.end 실패는 결과를 돌려주되 auditIncomplete 로 정직하게 표시한다
+- 봉투의 바이트 수는 잘린 뒤 기준이다 (truncate → taint 순서)"
+```
+
+---
+
+## Task 12: MCP 서버 배선
+
+**Files:**
+- Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
+- Create: `packages/mcp-server/src/register.ts`, `src/tools/exec.ts`, `src/tools/list-hosts.ts`, `src/tools/approve-host-key.ts`, `src/server.ts`
+- Test: `packages/mcp-server/test/register.test.ts`
+
+**Interfaces:**
+- Consumes: `runPipeline`, `Intent`, `HostInventory`, `HostKeyStore` (core)
+- Produces:
+  - `type PolicyMeta = { mode: 'pipeline'; extract: (args: unknown) => Intent } | { mode: 'local-only' }`
+  - `type ToolDef = { name: string; description: string; inputSchema: ZodRawShape; policy: PolicyMeta; handler: ... }`
+  - `function registerPipelineTool(server, def, ctx): void`
+
+> **버전 민감 — RED에서 확인할 것.** `@modelcontextprotocol/server@2.0.0`의 정확한
+> `registerTool`/`serveStdio` 시그니처와 zod 4 연동은 문서 기준이며 실측하지 않았다.
+> Step 2에서 실패 메시지를 보고 시그니처를 맞춘 뒤 진행한다. 어긋나면 **이 태스크만**
+> 수정하면 된다 — `core`는 MCP를 모른다.
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/mcp-server/test/register.test.ts`:
+```ts
+import { describe, expect, it } from 'vitest'
+import { execTool } from '../src/tools/exec.js'
+import { listHostsTool } from '../src/tools/list-hosts.js'
+import { approveHostKeyTool } from '../src/tools/approve-host-key.js'
+import { ALL_TOOLS } from '../src/register.js'
+
+describe('툴 등록 계약', () => {
+  it('모든 툴이 policy 메타를 갖는다 — 폐쇄 유니온', () => {
+    for (const t of ALL_TOOLS) {
+      expect(['pipeline', 'local-only']).toContain(t.policy.mode)
+    }
+  })
+
+  it('원격 effect 툴은 pipeline 모드다', () => {
+    expect(execTool.policy.mode).toBe('pipeline')
+  })
+
+  it('로컬 메타 툴은 local-only 다', () => {
+    expect(listHostsTool.policy.mode).toBe('local-only')
+    expect(approveHostKeyTool.policy.mode).toBe('local-only')
+  })
+
+  it('툴 이름은 언더스코어 규약을 따른다', () => {
+    for (const t of ALL_TOOLS) {
+      expect(t.name).toMatch(/^ssh_[a-z_]+$/)
+    }
+  })
+
+  it('이름이 중복되지 않는다', () => {
+    const names = ALL_TOOLS.map((t) => t.name)
+    expect(new Set(names).size).toBe(names.length)
+  })
+})
+
+describe('exec 툴의 extract', () => {
+  it('argv 를 Intent 로 옮긴다', () => {
+    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
+    const intent = execTool.policy.extract({ host: 'web1', argv: ['df', '-h'] })
+    expect(intent).toEqual({ kind: 'exec', argv: ['df', '-h'] })
+  })
+
+  it('cwd/env/timeoutMs 를 그대로 옮긴다', () => {
+    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
+    const intent = execTool.policy.extract({
+      host: 'web1',
+      argv: ['ls'],
+      cwd: '/tmp',
+      env: { A: '1' },
+      timeoutMs: 5000,
+    })
+    expect(intent).toEqual({ kind: 'exec', argv: ['ls'], cwd: '/tmp', env: { A: '1' }, timeoutMs: 5000 })
+  })
+
+  it('없는 필드는 undefined 로 남기지 않는다 — exactOptionalPropertyTypes', () => {
+    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
+    const intent = execTool.policy.extract({ host: 'web1', argv: ['ls'] })
+    expect(Object.keys(intent)).toEqual(['kind', 'argv'])
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인 + SDK 시그니처 실측**
+
+```bash
+npm install -w @sentinel-ssh/mcp-server @modelcontextprotocol/server@^2.0.0 zod@^4.2.0
+npx vitest run --project unit packages/mcp-server/test/register.test.ts
+```
+Expected: FAIL — 모듈 없음. 이어서 `node -e "import('@modelcontextprotocol/server').then(m => console.error(Object.keys(m)))"` 로 실제 export를 확인하고 Step 3의 배선을 맞춘다.
+
+- [ ] **Step 3: 툴 정의 구현**
+
+`packages/mcp-server/src/register.ts`:
+```ts
+import { z } from 'zod'
+import type { Intent } from '@sentinel-ssh/core'
+
+/**
+ * 폐쇄 유니온. `'none'` / `'skip'` 같은 탈출구가 없다 — 레퍼런스는 게이트 호출을
+ * 규율에 맡겼고 ssh_db_query 에서 그 호출이 통째로 빠져 비게이트 RCE 가 됐다.
+ */
+export type PolicyMeta =
+  | { readonly mode: 'pipeline'; readonly extract: (args: unknown) => Intent }
+  | { readonly mode: 'local-only' }
+
+export type ToolDef = {
+  readonly name: string
+  readonly description: string
+  readonly inputSchema: z.ZodRawShape
+  readonly policy: PolicyMeta
+}
+
+export const ALL_TOOLS: readonly ToolDef[] = []  // Step 4에서 채운다
+```
+
+`packages/mcp-server/src/tools/exec.ts`:
+```ts
+import { z } from 'zod'
+import type { Intent } from '@sentinel-ssh/core'
+import type { ToolDef } from '../register.js'
+
+export const execTool: ToolDef = {
+  name: 'ssh_exec',
+  description:
+    '원격 호스트에서 명령을 실행한다. argv 배열로 받으며 셸 메타문자는 해석되지 않는다. ' +
+    'allowlist 에 등재된 명령만 승인 없이 실행된다.',
+  inputSchema: {
+    host: z.string().describe('설정에 등재된 호스트 id (정확 일치)'),
+    argv: z.array(z.string()).min(1).describe('실행할 명령. 각 원소가 하나의 인자가 된다'),
+    cwd: z.string().optional().describe('작업 디렉터리. 지정하면 항상 승인이 필요하다'),
+    env: z.record(z.string(), z.string()).optional().describe('환경변수. 지정하면 항상 승인이 필요하다'),
+    timeoutMs: z.number().int().positive().optional(),
+  },
+  policy: {
+    mode: 'pipeline',
+    extract: (args: unknown): Intent => {
+      const a = args as {
+        argv: string[]
+        cwd?: string
+        env?: Record<string, string>
+        timeoutMs?: number
+      }
+      return {
+        kind: 'exec',
+        argv: a.argv,
+        ...(a.cwd === undefined ? {} : { cwd: a.cwd }),
+        ...(a.env === undefined ? {} : { env: a.env }),
+        ...(a.timeoutMs === undefined ? {} : { timeoutMs: a.timeoutMs }),
+      }
+    },
+  },
+}
+```
+
+`packages/mcp-server/src/tools/list-hosts.ts` — `mode: 'local-only'`. 반환은 `id`/`hostname`/`port`/`user`/`auth.kind`/`trust: 'ok' | 'missing'`만. **비밀은 절대 싣지 않는다.**
+
+`packages/mcp-server/src/tools/approve-host-key.ts` — `mode: 'local-only'`. 입력 `{ host: string, replace?: boolean }`. 대상 호스트에 연결을 시도해 제시된 키를 받고, **`hostname:port` · 키 타입 · SHA-256 지문**을 표시한 뒤 사람 확인을 거쳐 신뢰 저장소에 등록한다. `replace: true`면 기존 지문과 새 지문을 나란히 보여준다.
+
+- [ ] **Step 4: `ALL_TOOLS` 채우고 서버 부팅 배선**
+
+`packages/mcp-server/src/register.ts` 하단:
+```ts
+import { execTool } from './tools/exec.js'
+import { listHostsTool } from './tools/list-hosts.js'
+import { approveHostKeyTool } from './tools/approve-host-key.js'
+
+export const ALL_TOOLS: readonly ToolDef[] = [execTool, listHostsTool, approveHostKeyTool]
+```
+
+`packages/mcp-server/src/server.ts`는 다음만 한다:
+1. `configPath(process.env, os.homedir())` → 읽기 → `parseConfig` — **실패 시 `console.error` 후 `process.exit(1)`**
+2. `riskyArgv0Warnings(cfg.policy.autoAllow)`를 `console.error`로 출력
+3. `createFileInventory` / `createPolicyEngine` / `createFileTrustStore` / `createFileAuditSink` / `createTaintSession` / `createSsh2Adapter` 조립
+4. `localPrincipal(cfg.tenantId)` 생성 — **툴 인자에서 principal 을 받지 않는다**
+5. 각 `ToolDef`를 SDK에 등록. `mode: 'pipeline'`이면 핸들러는 `runPipeline(deps, principal, args.host, extract(args), ctx.signal)` **한 줄**이다 — 핸들러는 `SshAdapter`를 주입받지 못한다(DI 경계)
+6. `serveStdio`
+
+- [ ] **Step 5: 테스트 통과 + 타입체크**
+
+Run: `npx vitest run --project unit packages/mcp-server/test/register.test.ts && npm run check`
+Expected: 8 tests PASS
+
+- [ ] **Step 6: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(mcp-server): 툴 배선 — 폐쇄 유니온 policy 메타
+
+핸들러는 runPipeline 한 줄이며 SshAdapter 를 주입받지 못한다(DI 경계).
+policy 메타는 pipeline | local-only 폐쇄 유니온이라 'none' 탈출구가 없다.
+레퍼런스는 게이트 호출을 규율에 맡겼고 ssh_db_query 에서 그 호출이
+통째로 빠져 비게이트 무감사 RCE 가 됐다.
+
+principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
+```
+
+---
+
+## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
+
+인용기가 보안 경계이므로(스펙 §4-1), **실제 sshd 왕복**으로 증명한다. 유닛 테스트만으로는 "우리가 만든 문자열"만 검증하고 "셸이 복원한 argv"는 검증하지 못한다.
+
+**Files:**
+- Create: `test/docker/Dockerfile.sshd`, `test/docker/harness.ts`
+- Test: `test/integration/quote-roundtrip.test.ts`, `test/integration/wire-snapshot.test.ts`, `test/integration/host-key.test.ts`
+
+**Interfaces:**
+- Consumes: Task 1~12 전부
+- Produces: `function startSshd(opts: { shell: 'dash' | 'bash' | 'ash' }): Promise<{ host, port, hostKeyBlob, stop() }>`
+
+- [ ] **Step 1: sshd 하네스 작성**
+
+`test/docker/Dockerfile.sshd`:
+```dockerfile
+FROM alpine:3.21
+RUN apk add --no-cache openssh-server dash bash \
+ && ssh-keygen -A \
+ && adduser -D -s /bin/dash tester \
+ && passwd -u tester \
+ && mkdir -p /home/tester/.ssh && chmod 700 /home/tester/.ssh
+COPY test_key.pub /home/tester/.ssh/authorized_keys
+RUN chown -R tester:tester /home/tester/.ssh && chmod 600 /home/tester/.ssh/authorized_keys
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]
+```
+
+`test/docker/harness.ts`는 `docker run -p 0:22`로 컨테이너를 띄우고, 할당된 포트를 읽고, `docker exec ... cat /etc/ssh/ssh_host_ed25519_key.pub`로 호스트키 blob을 얻어 반환한다. 로그인 셸은 `usermod -s /bin/<shell> tester`로 바꾼다. `stop()`은 컨테이너를 제거한다.
+
+- [ ] **Step 2: T1 — 인용기 왕복 퍼즈**
+
+`test/integration/quote-roundtrip.test.ts`:
+```ts
+import { describe, expect, it } from 'vitest'
+// 각 셸에 대해:
+//   argv = ['printf', '%s\0', ...corpus]
+//   → assemble → 실제 sshd 로 exec
+//   → stdout 을 NUL 로 split → corpus 와 바이트 동일한가
+//
+// 코퍼스 (필수):
+//   "a'b'c", "'", "''", "$(id)", "`id`", "a; reboot", "a | b", "*", "~",
+//   "a\nb", "a\tb", "  spaced  ", "한글", "\\", "\"quoted\"", "x".repeat(3000),
+//   "--", "-rf", "", "\0 은 별도 — assemble 이 거부하는지"
+```
+셸 매트릭스 `dash` / `bash` / `ash` 각각에 대해 전체 코퍼스를 돌린다.
+
+**T1b** — 같은 파일에서 `cwd`·`env`가 붙은 wire도 왕복시킨다. argv-only 왕복은 `cd --`/대입 접두 조립 버그(레퍼런스 C2 재현)를 잡지 못한다.
+
+- [ ] **Step 3: T2 — 최종 와이어 스냅샷**
+
+`test/integration/wire-snapshot.test.ts`: 각 툴이 sshd에 **실제로 보낸 문자열**을 어댑터 경계에서 캡처해 스냅샷으로 고정한다. 레퍼런스가 "정책이 본 것 ≠ 실행된 것"으로 무너진 클래스의 회귀 가드다.
+
+- [ ] **Step 4: T5 — 호스트키**
+
+`test/integration/host-key.test.ts`:
+- 신뢰 저장소가 빈 상태로 실행 → `HOST_KEY_UNKNOWN`, **명령이 실행되지 않았음**을 원격 부작용 부재로 확인
+- 등록 후 실행 → 성공
+- 컨테이너 호스트키를 재생성(`ssh-keygen -A -f`) 후 재실행 → `HOST_KEY_MISMATCH`, 자동 갱신 없음
+- 같은 컨테이너를 다른 포트로 노출 → 별개 엔트리이므로 다시 `HOST_KEY_UNKNOWN`
+
+- [ ] **Step 5: 통합 테스트 실행**
+
+Run: `npm run test:integration`
+Expected: 전 셸 매트릭스 PASS. Docker가 없으면 이 프로젝트만 스킵되고 `npm test`(unit)는 영향받지 않는다.
+
+- [ ] **Step 6: 커밋**
+
+```bash
+git add -A
+git commit -m "test: Docker sshd 통합 — 인용기 왕복·와이어 스냅샷·호스트키
+
+인용기가 보안 경계이므로 실제 sshd 왕복으로 증명한다. 유닛 테스트는
+'우리가 만든 문자열'만 검증하고 '셸이 복원한 argv'는 검증하지 못한다.
+
+- T1: printf '%s\\0' 왕복으로 인자 경계 보존을 dash/bash/ash 에서 확인
+- T1b: cwd/env 접두가 붙은 wire 도 왕복 (C2 재현 방지)
+- T2: 실제로 보낸 문자열 스냅샷
+- T5: 미등록/변경/포트분리 호스트키 하드 실패"
+```
+
+---
+
+## A단계 완료 게이트
+
+Task 13까지 끝나면 GOVERNANCE §5-3을 적용한다:
+
+- [ ] 모든 태스크 DoD 충족
+- [ ] `npm run check` 전체 통과
+- [ ] `npm run test:integration` 통과 (셸 3종)
+- [ ] **수동 검증 노트 작성 및 커밋** — `docs/superpowers/phase-notes/2026-XX-XX-phase-a.md` (GOVERNANCE §6-2 템플릿, stdout 청정 확인 필수)
+- [ ] **Grok 적대 검증 라운드** — 대상은 이번엔 **구현 코드와 테스트**다. 핵심 질문: *"테스트 오라클이 구현의 실수를 그대로 고정하고 있지 않은가"*
+- [ ] 치명 0건
+- [ ] 스펙 §9 알려진 한계가 현재 코드 기준으로 정확한지 재확인
+- [ ] B단계 계획 작성 (A가 만든 실제 시그니처 위에서)
+
+**A단계 산출물의 정직한 설명**: allowlist에 등재된 명령만 실행되고, 그 외에는 거부되며, 호스트키가 실제로 검증되고, 모든 실행이 변조 탐지 가능한 감사 체인에 남고, 모든 출력이 신뢰 불가로 봉인되는 MCP 서버. **승인은 아직 없다** — B단계다.

@@ -198,6 +198,11 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
   `upload`/`download`는 SFTP `realpath` 해석. **여기서 나온 값이 이후 전 단계의 유일한 진실이다.**
 - `truncate`가 `taint`보다 **앞**인 것이 중요하다. 반대 순서면 봉투가 수반하는 바이트와
   모델이 실제로 보는 바이트가 어긋난다.
+  > **구현 위치 (계획 단계에서 확정)**: 바이트 상한은 파이프라인의 별도 단계가 아니라
+  > **SSH 어댑터가 스트림을 읽는 시점**에 적용한다. 파이프라인 단계로 두면 1GB 출력을
+  > 메모리에 다 담은 뒤 자르게 된다. 어댑터가 원래 크기(`bytesRaw*`)를 계속 세므로
+  > 감사와 봉투가 보고하는 수치는 동일하게 정확하다. 논리적 순서(truncate → taint)는
+  > 그대로다.
 - SFTP 연산은 `truncate`/`taint`가 no-op이다 (원격 출력 텍스트가 없다).
 
 각 단계 사이에 `signal.throwIfAborted()`.
