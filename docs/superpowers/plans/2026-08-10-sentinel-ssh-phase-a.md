@@ -1188,3 +1188,1343 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 반환하는 동안 연결은 성공한 결함이었다. resolve 는 null 대신 던진다."
 ```
 
+
+---
+
+## Task 5: allowlist 매칭 엔진
+
+정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
+
+**Files:**
+- Create: `packages/core/src/policy/rules.ts`, `packages/core/src/policy/allowlist.ts`
+- Test: `packages/core/test/allowlist.test.ts`
+
+**Interfaces:**
+- Consumes: `ArgRule`, `AllowRule` (Task 3), `Intent` (Task 2)
+- Produces:
+  - `const RISKY_ARGV0: readonly string[]`
+  - `const MAX_AUTO_ALLOW_ARG_BYTES = 4096`
+  - `function hasDotDotSegment(s: string): boolean`
+  - `function matchArgRule(rule: ArgRule, arg: string): boolean`
+  - `function matchAllowRule(rule: AllowRule, argv: readonly string[]): boolean`
+  - `function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): boolean`
+  - `function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string[]`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/allowlist.test.ts`:
+```ts
+import { describe, expect, it } from 'vitest'
+import {
+  hasDotDotSegment,
+  isAutoAllowed,
+  matchAllowRule,
+  riskyArgv0Warnings,
+} from '../src/policy/allowlist.js'
+import type { AllowRule } from '../src/config/schema.js'
+import type { Intent } from '../src/types.js'
+
+const exec = (argv: string[], extra: Record<string, unknown> = {}): Intent =>
+  ({ kind: 'exec', argv, ...extra }) as Intent
+
+describe('인자 개수 정확 소비', () => {
+  const rule: AllowRule = { argv0: 'systemctl', args: [{ arg: 'status' }, { anyOne: true }] }
+
+  it('개수가 맞고 값이 맞으면 통과', () => {
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx'])).toBe(true)
+  })
+
+  it('인자가 부족하면 불통과', () => {
+    expect(matchAllowRule(rule, ['systemctl', 'status'])).toBe(false)
+  })
+
+  it('인자가 남으면 불통과 — 숨은 인자 금지', () => {
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx', ';reboot'])).toBe(false)
+  })
+
+  it('argv0 이 다르면 불통과', () => {
+    expect(matchAllowRule(rule, ['systemctl2', 'status', 'nginx'])).toBe(false)
+  })
+
+  it('argv0 은 경로 없는 정확 일치', () => {
+    expect(matchAllowRule(rule, ['/bin/systemctl', 'status', 'nginx'])).toBe(false)
+  })
+
+  it('argv0 대소문자를 폴딩하지 않는다', () => {
+    expect(matchAllowRule(rule, ['SystemCtl', 'status', 'nginx'])).toBe(false)
+  })
+
+  it('인자 0개 규칙은 인자 0개만 받는다', () => {
+    const r: AllowRule = { argv0: 'uptime', args: [] }
+    expect(matchAllowRule(r, ['uptime'])).toBe(true)
+    expect(matchAllowRule(r, ['uptime', '-p'])).toBe(false)
+  })
+
+  it('빈 argv 는 어떤 규칙에도 매칭되지 않는다', () => {
+    expect(matchAllowRule({ argv0: 'uptime', args: [] }, [])).toBe(false)
+  })
+})
+
+describe('argPattern — 자동 앵커링', () => {
+  const rule: AllowRule = { argv0: 'systemctl', args: [{ arg: 'status' }, { argPattern: '[a-z]+' }] }
+
+  it('전체가 매칭돼야 한다', () => {
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx'])).toBe(true)
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx; reboot'])).toBe(false)
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'NGINX'])).toBe(false)
+  })
+
+  it('개행을 넣어 앵커를 우회할 수 없다', () => {
+    // ^…$ 를 그냥 붙이면 JS 정규식에서 m 플래그 없이도 $ 가 끝 개행을 허용하는
+    // 언어가 있다. 여기서는 (?:…) 로 감싸 전체 일치를 강제한다.
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx\nrm'])).toBe(false)
+    expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx\n'])).toBe(false)
+  })
+
+  it('설정에 사용자가 앵커를 넣어도 이중 앵커로 깨지지 않는다', () => {
+    const r: AllowRule = { argv0: 'x', args: [{ argPattern: '^abc$' }] }
+    // ^(?:^abc$)$ 는 abc 에 매칭된다 — 앵커가 중복돼도 동작이 무너지지 않는지 고정한다.
+    expect(matchAllowRule(r, ['x', 'abc'])).toBe(true)
+  })
+
+  it('교대(|)가 들어가도 전체 일치가 강제된다', () => {
+    const r: AllowRule = { argv0: 'x', args: [{ argPattern: 'a|b' }] }
+    expect(matchAllowRule(r, ['x', 'a'])).toBe(true)
+    expect(matchAllowRule(r, ['x', 'ac'])).toBe(false)
+  })
+})
+
+describe('.. 전역 가드 (Grok 2라운드 치명 1)', () => {
+  it('세그먼트 .. 를 탐지한다', () => {
+    expect(hasDotDotSegment('/var/log/../../etc/passwd')).toBe(true)
+    expect(hasDotDotSegment('..')).toBe(true)
+    expect(hasDotDotSegment('../x')).toBe(true)
+    expect(hasDotDotSegment('x/..')).toBe(true)
+  })
+
+  it('세그먼트가 아닌 .. 는 탐지하지 않는다', () => {
+    expect(hasDotDotSegment('a..b')).toBe(false)
+    expect(hasDotDotSegment('/var/log/foo..bar')).toBe(false)
+  })
+
+  it('느슨한 argPattern 이라도 .. 는 auto-allow 되지 않는다', () => {
+    // 이 규칙은 스펙 초안에 예시로 실렸다가 Grok 2라운드에서 탈출 가능으로 판정됐다.
+    const rule: AllowRule = { argv0: 'cat', args: [{ argPattern: '/var/log/[A-Za-z0-9._/-]+' }] }
+    expect(matchAllowRule(rule, ['cat', '/var/log/nginx.log'])).toBe(true)
+    expect(matchAllowRule(rule, ['cat', '/var/log/../../etc/passwd'])).toBe(false)
+    expect(matchAllowRule(rule, ['cat', '/var/log/./../../home/u/.ssh/id_rsa'])).toBe(false)
+  })
+
+  it('anyOne 규칙에도 적용된다', () => {
+    expect(matchAllowRule({ argv0: 'cat', args: [{ anyOne: true }] }, ['cat', '../x'])).toBe(false)
+  })
+})
+
+describe('pathUnder', () => {
+  const rule: AllowRule = { argv0: 'tail', args: [{ pathUnder: '/var/log' }] }
+
+  it('접두 아래 경로를 받는다', () => {
+    expect(matchAllowRule(rule, ['tail', '/var/log/a/b.log'])).toBe(true)
+  })
+
+  it('접두 자체는 받지 않는다 (디렉터리이지 파일이 아니다)', () => {
+    expect(matchAllowRule(rule, ['tail', '/var/log'])).toBe(false)
+  })
+
+  it('접두 문자열만 같은 형제 디렉터리를 거부한다', () => {
+    expect(matchAllowRule(rule, ['tail', '/var/logsecret/x'])).toBe(false)
+  })
+
+  it('상대 경로를 거부한다', () => {
+    expect(matchAllowRule(rule, ['tail', 'var/log/x'])).toBe(false)
+  })
+
+  it('중복 슬래시처럼 정규화가 필요한 형태를 거부한다', () => {
+    // 정규화 결과가 원본과 다르면 거부한다 — 정규화 후 통과시키면
+    // "설정 작성자가 본 문자열" 과 "검사한 문자열" 이 달라진다.
+    expect(matchAllowRule(rule, ['tail', '/var//log/x'])).toBe(false)
+    expect(matchAllowRule(rule, ['tail', '/var/log/./x'])).toBe(false)
+  })
+
+  it('.. 로 탈출할 수 없다', () => {
+    expect(matchAllowRule(rule, ['tail', '/var/log/../../etc/passwd'])).toBe(false)
+  })
+})
+
+describe('길이 상한 (ReDoS 유계화)', () => {
+  const rule: AllowRule = { argv0: 'echo', args: [{ anyOne: true }] }
+
+  it('4096 바이트까지는 통과한다', () => {
+    expect(matchAllowRule(rule, ['echo', 'x'.repeat(4096)])).toBe(true)
+  })
+
+  it('4096 바이트를 넘으면 auto-allow 되지 않는다', () => {
+    expect(matchAllowRule(rule, ['echo', 'x'.repeat(4097)])).toBe(false)
+  })
+
+  it('바이트 기준이다 — 멀티바이트 문자로 우회할 수 없다', () => {
+    // 'ㄱ' 은 UTF-8 3바이트. 1400자 = 4200바이트 > 4096
+    expect(matchAllowRule(rule, ['echo', 'ㄱ'.repeat(1400)])).toBe(false)
+  })
+})
+
+describe('isAutoAllowed — kind 별 정책', () => {
+  const rules: readonly AllowRule[] = [{ argv0: 'df', args: [{ arg: '-h' }] }]
+
+  it('exec 은 매칭되면 통과', () => {
+    expect(isAutoAllowed(rules, exec(['df', '-h']))).toBe(true)
+  })
+
+  it('cwd 가 있으면 매칭 자체를 건너뛴다', () => {
+    expect(isAutoAllowed(rules, exec(['df', '-h'], { cwd: '/tmp' }))).toBe(false)
+  })
+
+  it('env 가 있으면 매칭 자체를 건너뛴다', () => {
+    expect(isAutoAllowed(rules, exec(['df', '-h'], { env: { A: '1' } }))).toBe(false)
+  })
+
+  it('빈 env 객체여도 건너뛴다 — 필드 존재 자체가 신호다', () => {
+    expect(isAutoAllowed(rules, exec(['df', '-h'], { env: {} }))).toBe(false)
+  })
+
+  it('shell 은 언제나 불통과', () => {
+    expect(isAutoAllowed(rules, { kind: 'shell', script: 'df -h' })).toBe(false)
+  })
+
+  it('규칙이 하나도 없으면 아무것도 통과하지 않는다', () => {
+    expect(isAutoAllowed([], exec(['df', '-h']))).toBe(false)
+  })
+})
+
+describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
+  it('래퍼·인터프리터를 경고한다', () => {
+    const w = riskyArgv0Warnings([
+      { argv0: 'timeout', args: [{ anyOne: true }] },
+      { argv0: 'df', args: [{ arg: '-h' }] },
+    ])
+    expect(w).toHaveLength(1)
+    expect(w[0]).toContain('timeout')
+  })
+
+  it('경고이지 차단이 아니다 — 매칭 자체는 정상 동작한다', () => {
+    const rule: AllowRule = { argv0: 'timeout', args: [{ arg: '1' }, { arg: 'true' }] }
+    expect(matchAllowRule(rule, ['timeout', '1', 'true'])).toBe(true)
+  })
+
+  it('위험 목록에 없으면 경고하지 않는다', () => {
+    expect(riskyArgv0Warnings([{ argv0: 'uptime', args: [] }])).toHaveLength(0)
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/allowlist.test.ts`
+Expected: FAIL — `Cannot find module '../src/policy/allowlist.js'`
+
+- [ ] **Step 3: 구현**
+
+`packages/core/src/policy/rules.ts`:
+```ts
+/**
+ * 다른 프로그램을 실행하는 래퍼·인터프리터. allowlist 에 올리면 argv0 검사의
+ * 의미가 사라진다. 차단이 아니라 부팅 경고다 — 이건 denylist 가 아니라
+ * 운영자에게 보내는 신호이며, 보안 경계는 여전히 인자 정확 소비 규칙이다.
+ */
+export const RISKY_ARGV0: readonly string[] = [
+  'sh', 'bash', 'dash', 'ash', 'zsh',
+  'env', 'xargs', 'timeout', 'nice', 'stdbuf', 'nohup',
+  'sudo', 'su', 'busybox', 'find', 'eval',
+  'python', 'python3', 'perl', 'ruby', 'node',
+  'docker', 'nsenter', 'ssh', 'scp', 'rsync',
+]
+
+/** 정규식 매칭 입력을 유계로 만들어 ReDoS 를 구조적으로 제한한다. */
+export const MAX_AUTO_ALLOW_ARG_BYTES = 4096
+```
+
+`packages/core/src/policy/allowlist.ts`:
+```ts
+import path from 'node:path'
+import type { AllowRule, ArgRule } from '../config/schema.js'
+import type { Intent } from '../types.js'
+import { MAX_AUTO_ALLOW_ARG_BYTES, RISKY_ARGV0 } from './rules.js'
+
+const DOT_DOT = /(^|\/)\.\.(\/|$)/
+
+export function hasDotDotSegment(s: string): boolean {
+  return DOT_DOT.test(s)
+}
+
+function withinLengthLimit(s: string): boolean {
+  return Buffer.byteLength(s, 'utf8') <= MAX_AUTO_ALLOW_ARG_BYTES
+}
+
+export function matchArgRule(rule: ArgRule, arg: string): boolean {
+  if ('arg' in rule) return rule.arg === arg
+  if ('anyOne' in rule) return true
+  if ('argPattern' in rule) {
+    // (?:…) 로 감싸 전체 일치를 강제한다. 사용자 패턴에 교대(|)가 있어도
+    // 앵커가 한쪽에만 붙는 사고가 나지 않는다. s 플래그를 쓰지 않으므로
+    // . 이 개행을 먹지 않는다.
+    const re = new RegExp(`^(?:${rule.argPattern})$`, 'u')
+    return re.test(arg)
+  }
+  // pathUnder — 정규화 결과가 원본과 다르면 거부한다.
+  // 정규화 후 통과시키면 "설정 작성자가 본 문자열"과 "검사한 문자열"이 달라진다.
+  if (!arg.startsWith('/')) return false
+  if (path.posix.normalize(arg) !== arg) return false
+  const prefix = path.posix.normalize(rule.pathUnder)
+  return arg.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
+}
+
+/**
+ * 위치 기반 · 정확 소비. anyRest(나머지 전부 삼키기)는 존재하지 않는다 —
+ * 그것 하나가 래퍼 argv0(timeout/env/xargs)을 무승인 임의 실행으로 바꾸는 단일 지점이다.
+ */
+export function matchAllowRule(rule: AllowRule, argv: readonly string[]): boolean {
+  if (argv.length === 0) return false
+  const [head, ...rest] = argv
+  if (head !== rule.argv0) return false
+  if (rest.length !== rule.args.length) return false
+
+  for (let i = 0; i < rule.args.length; i += 1) {
+    const arg = rest[i] as string
+    // 전역 가드: 규칙 종류와 무관하게 먼저 적용된다.
+    if (hasDotDotSegment(arg)) return false
+    if (!withinLengthLimit(arg)) return false
+    if (!matchArgRule(rule.args[i] as ArgRule, arg)) return false
+  }
+  return true
+}
+
+export function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): boolean {
+  if (intent.kind !== 'exec') return false
+  // cwd/env 를 정책 문법으로 표현할 방법이 없으므로, 표현 못 하는 것을 통과시키지 않는다.
+  if (intent.cwd !== undefined || intent.env !== undefined) return false
+  return rules.some((r) => matchAllowRule(r, intent.argv))
+}
+
+export function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string[] {
+  return rules
+    .filter((r) => RISKY_ARGV0.includes(r.argv0))
+    .map(
+      (r) =>
+        `autoAllow 에 위험한 argv0 이 있다: ${r.argv0} — 다른 프로그램을 실행하는 래퍼/인터프리터이므로 allowlist 의 의미가 약해진다`,
+    )
+}
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/allowlist.test.ts && npm run typecheck && npm run lint`
+Expected: 31 tests PASS, typecheck/lint 0 에러
+
+- [ ] **Step 5: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): allowlist 매칭 엔진 — 위치 기반 정확 소비
+
+Grok 2라운드 치명 3건 대응:
+- argPattern 이 .. 를 허용해 /var/log/../../etc/passwd 가 통과하던 문제
+  → 규칙 종류와 무관한 .. 세그먼트 전역 가드
+- any 의 인자 개수 의미가 미정의라 구현마다 허용 집합이 달라지던 문제
+  → 인자 개수 정확 일치 요구
+- 래퍼 argv0 + 나머지 삼키기가 allowlist 를 무력화하던 문제
+  → anyRest 부재 + 위험 argv0 부팅 경고"
+```
+
+---
+
+## Task 6: 정책 엔진 + `Vetted` 이중 경계
+
+브랜디드 타입만으로는 `as` 캐스트로 위조된다(Grok 1라운드 F2). 타입 브랜드 + WeakMap 런타임 토큰의 이중 경계로 만든다.
+
+**Files:**
+- Create: `packages/core/src/policy/vet.ts`, `packages/core/src/policy/engine.ts`
+- Test: `packages/core/test/vet.test.ts`
+
+**Interfaces:**
+- Consumes: `Operation` (Task 2), `Principal` (Task 4), `ResolvedHost` (Task 4), `isAutoAllowed` (Task 5), `SentinelConfig`/`epochOf` (Task 3)
+- Produces:
+  - `type Decision = { kind: 'allow' } | { kind: 'needs-approval'; reason: string } | { kind: 'denied'; reason: string }`
+  - `type VetRecord = { principal: Principal; hostId: string; tenantId: string; decision: 'allow' | 'approved'; policyEpoch: string; inventoryEpoch: string }`
+  - `type Vetted` — `Operation`에 브랜드가 붙은 타입. **생성자는 export되지 않는다**
+  - `function vet(op: Operation, rec: VetRecord): Vetted`
+  - `function vetRecordOf(op: Operation): VetRecord` — 미검증이면 `SentinelError('NOT_VETTED')`
+  - `interface PolicyEngine { readonly epoch: string; evaluate(principal, host, intent): Decision }`
+  - `function createPolicyEngine(cfg: SentinelConfig): PolicyEngine`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/vet.test.ts`:
+```ts
+import { describe, expect, it } from 'vitest'
+import { vet, vetRecordOf } from '../src/policy/vet.js'
+import { createPolicyEngine } from '../src/policy/engine.js'
+import { assemble } from '../src/wire/assemble.js'
+import { parseConfig } from '../src/config/load.js'
+import { createFileInventory } from '../src/inventory/file-inventory.js'
+import { localPrincipal } from '../src/principal.js'
+import { SentinelError } from '../src/errors.js'
+import type { VetRecord } from '../src/policy/vet.js'
+
+const cfg = parseConfig({
+  tenantId: 'local',
+  hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+  policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
+})
+const inv = createFileInventory(cfg)
+const engine = createPolicyEngine(cfg)
+const p = localPrincipal('local')
+const host = inv.resolve(p, 'web1')
+
+const record = (): VetRecord => ({
+  principal: p,
+  hostId: host.config.id,
+  tenantId: host.tenantId,
+  decision: 'allow',
+  policyEpoch: engine.epoch,
+  inventoryEpoch: inv.epoch,
+})
+
+describe('PolicyEngine.evaluate', () => {
+  it('allowlist 매칭은 allow', () => {
+    expect(engine.evaluate(p, host, { kind: 'exec', argv: ['df', '-h'] })).toEqual({ kind: 'allow' })
+  })
+
+  it('매칭 실패는 거부가 아니라 에스컬레이션이다', () => {
+    const d = engine.evaluate(p, host, { kind: 'exec', argv: ['rm', '-rf', '/tmp/x'] })
+    expect(d.kind).toBe('needs-approval')
+  })
+
+  it('shell 은 언제나 에스컬레이션이다 — 거부가 아니다', () => {
+    const d = engine.evaluate(p, host, { kind: 'shell', script: 'df -h' })
+    expect(d.kind).toBe('needs-approval')
+  })
+
+  it('cwd 가 있으면 에스컬레이션', () => {
+    const d = engine.evaluate(p, host, { kind: 'exec', argv: ['df', '-h'], cwd: '/tmp' })
+    expect(d.kind).toBe('needs-approval')
+  })
+
+  it('epoch 은 정책 내용의 해시다', () => {
+    const other = createPolicyEngine(
+      parseConfig({ ...JSON.parse(JSON.stringify(cfg)), policy: { autoAllow: [] } }),
+    )
+    expect(other.epoch).not.toBe(engine.epoch)
+  })
+})
+
+describe('Vetted — 이중 경계', () => {
+  const op = assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
+
+  it('vet 을 거친 Operation 은 기록을 되돌려준다', () => {
+    const v = vet(op, record())
+    expect(vetRecordOf(v).decision).toBe('allow')
+    expect(vetRecordOf(v).hostId).toBe('web1')
+  })
+
+  it('vet 을 거치지 않은 Operation 은 NOT_VETTED', () => {
+    const raw = assemble({ kind: 'exec', argv: ['uptime'] }, 'posix-sh')
+    expect(() => vetRecordOf(raw)).toThrow(SentinelError)
+    try {
+      vetRecordOf(raw)
+    } catch (e) {
+      expect((e as SentinelError).code).toBe('NOT_VETTED')
+    }
+  })
+
+  it('as 캐스트로 위조할 수 없다 — WeakMap 멤버십은 타입이 아니다', () => {
+    const forged = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    // 타입 시스템은 이 캐스트를 막지 못한다. 런타임 토큰이 막는다.
+    const asVetted = forged as unknown as ReturnType<typeof vet>
+    expect(() => vetRecordOf(asVetted)).toThrow(SentinelError)
+  })
+
+  it('JSON 왕복은 검증을 잃는다 — 의도된 동작이다', () => {
+    const v = vet(op, record())
+    const round = JSON.parse(JSON.stringify(v)) as typeof op
+    expect(() => vetRecordOf(round)).toThrow(SentinelError)
+  })
+
+  it('vet 은 원본 객체 동일성을 보존한다', () => {
+    const v = vet(op, record())
+    expect(v).toBe(op)
+  })
+
+  it('서로 다른 Operation 의 기록이 섞이지 않는다', () => {
+    const a = assemble({ kind: 'exec', argv: ['a'] }, 'posix-sh')
+    const b = assemble({ kind: 'exec', argv: ['b'] }, 'posix-sh')
+    vet(a, { ...record(), hostId: 'A' })
+    vet(b, { ...record(), hostId: 'B' })
+    expect(vetRecordOf(a).hostId).toBe('A')
+    expect(vetRecordOf(b).hostId).toBe('B')
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/vet.test.ts`
+Expected: FAIL — 모듈 없음
+
+- [ ] **Step 3: 구현**
+
+`packages/core/src/policy/vet.ts`:
+```ts
+import { SentinelError } from '../errors.js'
+import type { Principal } from '../principal.js'
+import type { Operation } from '../types.js'
+
+export type VetRecord = {
+  readonly principal: Principal
+  readonly hostId: string
+  readonly tenantId: string
+  readonly decision: 'allow' | 'approved'
+  readonly policyEpoch: string
+  readonly inventoryEpoch: string
+}
+
+declare const VettedBrand: unique symbol
+export type Vetted = Operation & { readonly [VettedBrand]: true }
+
+/**
+ * 모듈 private. 이 파일 밖에서는 접근할 수 없으므로 `as Vetted` 캐스트로
+ * 멤버십을 위조할 수 없다. 타입 브랜드는 마찰이고, 이 맵이 경계다.
+ */
+const vetted = new WeakMap<Operation, VetRecord>()
+
+/** Vetted 를 만드는 유일한 함수. 다른 생성 경로를 추가하지 말 것. */
+export function vet(op: Operation, rec: VetRecord): Vetted {
+  vetted.set(op, rec)
+  return op as Vetted
+}
+
+export function vetRecordOf(op: Operation): VetRecord {
+  const rec = vetted.get(op)
+  if (rec === undefined) {
+    throw new SentinelError('NOT_VETTED', '검증되지 않은 Operation 을 실행하려 했다')
+  }
+  return rec
+}
+```
+
+`packages/core/src/policy/engine.ts`:
+```ts
+import { epochOf } from '../config/load.js'
+import type { SentinelConfig } from '../config/schema.js'
+import type { ResolvedHost } from '../inventory/types.js'
+import type { Principal } from '../principal.js'
+import type { Intent } from '../types.js'
+import { isAutoAllowed } from './allowlist.js'
+
+export type Decision =
+  | { readonly kind: 'allow' }
+  | { readonly kind: 'needs-approval'; readonly reason: string }
+  | { readonly kind: 'denied'; readonly reason: string }
+
+export interface PolicyEngine {
+  readonly epoch: string
+  evaluate(principal: Principal, host: ResolvedHost, intent: Intent): Decision
+}
+
+export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
+  const epoch = epochOf(cfg.policy)
+  return {
+    epoch,
+    evaluate(_principal, _host, intent): Decision {
+      if (isAutoAllowed(cfg.policy.autoAllow, intent)) return { kind: 'allow' }
+      // 매칭 실패는 거부가 아니라 에스컬레이션이다. A단계에는 Approver 가 없어
+      // 파이프라인이 이것을 DENY 로 귀결시키지만, 그 판단은 정책 엔진이 하지 않는다.
+      return {
+        kind: 'needs-approval',
+        reason:
+          intent.kind === 'shell'
+            ? '원시 셸 스크립트는 항상 승인 대상이다'
+            : 'allowlist 에 매칭되는 규칙이 없다',
+      }
+    },
+  }
+}
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/vet.test.ts && npm run typecheck && npm run lint`
+Expected: 12 tests PASS
+
+- [ ] **Step 5: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): 정책 엔진 + Vetted 이중 경계
+
+Grok 1라운드 F2 대응: 타입 브랜드만으로는 as 캐스트로 위조된다.
+vet() 만이 모듈 private WeakMap 에 등록하고, 실행 경로는 멤버십을
+런타임 확인한다. JSON 왕복이 검증을 잃는 것은 의도된 동작이다.
+
+정책 엔진은 매칭 실패를 needs-approval 로 반환한다. A단계에서 이것이
+DENY 로 귀결되는 것은 파이프라인의 일이며, 정책 코드는 B단계에서
+Approver 를 주입해도 바뀌지 않는다."
+```
+
+---
+
+## Task 7: 자체 신뢰 저장소 + `hostVerifier`
+
+**ssh2는 `hostVerifier`를 지정하지 않으면 호스트 키를 무조건 수락한다.** 레퍼런스는 지정했으나 모든 분기가 `return true`였다. 여기가 그 대응이다.
+
+`~/.ssh/known_hosts`를 읽지 않는다 — 멀티테넌시가 어차피 테넌트별 신뢰 저장소를 요구하고(스펙 §6-4), 자체 포맷을 쓰면 hashed `|1|`·`@revoked`·`@cert-authority`·와일드카드 문법 함정이 A단계에서 사라진다.
+
+**Files:**
+- Create: `packages/core/src/ssh/key-blob.ts`, `packages/core/src/ssh/trust-store.ts`, `packages/core/src/ssh/host-verifier.ts`
+- Test: `packages/core/test/host-key.test.ts`
+
+**Interfaces:**
+- Consumes: `SentinelError` (Task 1), `HostConfig` (Task 3)
+- Produces:
+  - `function parseKeyType(blob: Buffer): string` — SSH 와이어 포맷의 첫 length-prefixed string
+  - `function sha256Fingerprint(blob: Buffer): string` — `SHA256:<base64, 패딩 없음>`
+  - `type TrustEntry = { hostId: string; hostname: string; port: number; keyType: string; keyBlobBase64: string; addedAt: string; addedBy: string }`
+  - `interface HostKeyStore { get(tenantId, hostId, hostname, port): TrustEntry | undefined; put(tenantId, e: TrustEntry): void; list(tenantId): readonly TrustEntry[] }`
+  - `function createMemoryTrustStore(): HostKeyStore`
+  - `function createFileTrustStore(dir: string): HostKeyStore`
+  - `type VerifyOutcome = { kind: 'ok' } | { kind: 'unknown'; keyType; fingerprint } | { kind: 'mismatch'; keyType; fingerprint; knownFingerprint } | { kind: 'malformed' }`
+  - `function makeHostVerifier(store, tenantId, host): { verify(key: Buffer): boolean; outcome(): VerifyOutcome | undefined }`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/host-key.test.ts`:
+```ts
+import { describe, expect, it } from 'vitest'
+import { parseKeyType, sha256Fingerprint } from '../src/ssh/key-blob.js'
+import { createMemoryTrustStore } from '../src/ssh/trust-store.js'
+import { makeHostVerifier } from '../src/ssh/host-verifier.js'
+import type { HostConfig } from '../src/config/schema.js'
+
+/** SSH 와이어 포맷: uint32 길이 + 바이트. 첫 항목이 알고리즘 이름이다. */
+function blobOf(algo: string, body = 'BODY'): Buffer {
+  const name = Buffer.from(algo, 'utf8')
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(name.length, 0)
+  return Buffer.concat([len, name, Buffer.from(body, 'utf8')])
+}
+
+const host = (over: Partial<HostConfig> = {}): HostConfig =>
+  ({
+    id: 'web1',
+    hostname: '10.0.0.11',
+    port: 22,
+    user: 'deploy',
+    auth: { kind: 'agent' },
+    shellFamily: 'posix-sh',
+    defaultTimeoutMs: 120_000,
+    maxOutputBytes: 102_400,
+    ...over,
+  }) as HostConfig
+
+describe('parseKeyType', () => {
+  it('알고리즘 이름을 읽는다', () => {
+    expect(parseKeyType(blobOf('ssh-ed25519'))).toBe('ssh-ed25519')
+    expect(parseKeyType(blobOf('rsa-sha2-512'))).toBe('rsa-sha2-512')
+  })
+
+  it('길이가 거짓인 blob 에서 던지지 않고 빈 문자열을 준다', () => {
+    const bad = Buffer.alloc(4)
+    bad.writeUInt32BE(9999, 0)
+    expect(parseKeyType(bad)).toBe('')
+  })
+
+  it('너무 짧은 blob 도 던지지 않는다', () => {
+    expect(parseKeyType(Buffer.alloc(2))).toBe('')
+  })
+})
+
+describe('sha256Fingerprint', () => {
+  it('SHA256: 접두 + 패딩 없는 base64', () => {
+    const fp = sha256Fingerprint(blobOf('ssh-ed25519'))
+    expect(fp.startsWith('SHA256:')).toBe(true)
+    expect(fp).not.toContain('=')
+  })
+
+  it('같은 blob 은 같은 지문', () => {
+    expect(sha256Fingerprint(blobOf('a'))).toBe(sha256Fingerprint(blobOf('a')))
+  })
+
+  it('다른 blob 은 다른 지문', () => {
+    expect(sha256Fingerprint(blobOf('a'))).not.toBe(sha256Fingerprint(blobOf('b')))
+  })
+})
+
+describe('makeHostVerifier', () => {
+  it('미등록 호스트는 거부하고 unknown 을 남긴다 — 자동 TOFU 없음', () => {
+    const store = createMemoryTrustStore()
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('등록된 키와 바이트가 같으면 통과', () => {
+    const store = createMemoryTrustStore()
+    const blob = blobOf('ssh-ed25519')
+    store.put('local', {
+      hostId: 'web1',
+      hostname: '10.0.0.11',
+      port: 22,
+      keyType: 'ssh-ed25519',
+      keyBlobBase64: blob.toString('base64'),
+      addedAt: '2026-08-10T00:00:00Z',
+      addedBy: 'local',
+    })
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blob)).toBe(true)
+    expect(v.outcome()?.kind).toBe('ok')
+  })
+
+  it('키가 바뀌면 하드 실패 — 자동 갱신 없음', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', {
+      hostId: 'web1',
+      hostname: '10.0.0.11',
+      port: 22,
+      keyType: 'ssh-ed25519',
+      keyBlobBase64: blobOf('ssh-ed25519', 'OLD').toString('base64'),
+      addedAt: '2026-08-10T00:00:00Z',
+      addedBy: 'local',
+    })
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519', 'NEW'))).toBe(false)
+    const o = v.outcome()
+    expect(o?.kind).toBe('mismatch')
+    if (o?.kind === 'mismatch') {
+      expect(o.knownFingerprint).not.toBe(o.fingerprint)
+    }
+  })
+
+  it('같은 호스트라도 포트가 다르면 별개 엔트리다', () => {
+    const store = createMemoryTrustStore()
+    const blob = blobOf('ssh-ed25519')
+    store.put('local', {
+      hostId: 'web1',
+      hostname: '10.0.0.11',
+      port: 22,
+      keyType: 'ssh-ed25519',
+      keyBlobBase64: blob.toString('base64'),
+      addedAt: '2026-08-10T00:00:00Z',
+      addedBy: 'local',
+    })
+    const v = makeHostVerifier(store, 'local', host({ port: 2222 }))
+    expect(v.verify(blob)).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('다른 테넌트의 신뢰 엔트리는 쓰이지 않는다', () => {
+    const store = createMemoryTrustStore()
+    const blob = blobOf('ssh-ed25519')
+    store.put('other', {
+      hostId: 'web1',
+      hostname: '10.0.0.11',
+      port: 22,
+      keyType: 'ssh-ed25519',
+      keyBlobBase64: blob.toString('base64'),
+      addedAt: '2026-08-10T00:00:00Z',
+      addedBy: 'other',
+    })
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blob)).toBe(false)
+  })
+
+  it('절대 던지지 않는다 — ssh2 는 throw 를 무의미한 프로토콜 에러로 바꾼다', () => {
+    const store = createMemoryTrustStore()
+    const v = makeHostVerifier(store, 'local', host())
+    expect(() => v.verify(Buffer.alloc(0))).not.toThrow()
+    expect(v.verify(Buffer.alloc(0))).toBe(false)
+    expect(v.outcome()?.kind).toBe('malformed')
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/host-key.test.ts`
+Expected: FAIL — 모듈 없음
+
+- [ ] **Step 3: 구현**
+
+`packages/core/src/ssh/key-blob.ts`:
+```ts
+import { createHash } from 'node:crypto'
+
+/**
+ * SSH 공개키 blob 의 첫 필드는 length-prefixed 알고리즘 이름이다 (RFC 4253 §6.6).
+ * 절대 던지지 않는다 — 호출자가 hostVerifier 안이며, 거기서 throw 하면
+ * ssh2 가 원인을 알 수 없는 프로토콜 에러로 바꿔버린다.
+ */
+export function parseKeyType(blob: Buffer): string {
+  if (blob.length < 4) return ''
+  const len = blob.readUInt32BE(0)
+  if (len > 64 || blob.length < 4 + len) return ''
+  return blob.subarray(4, 4 + len).toString('utf8')
+}
+
+/** OpenSSH `ssh-keygen -lf` 와 같은 표기: SHA256: + 패딩 없는 base64 */
+export function sha256Fingerprint(blob: Buffer): string {
+  return `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`
+}
+```
+
+`packages/core/src/ssh/trust-store.ts`:
+```ts
+import fs from 'node:fs'
+import path from 'node:path'
+
+export type TrustEntry = {
+  readonly hostId: string
+  readonly hostname: string
+  readonly port: number
+  readonly keyType: string
+  readonly keyBlobBase64: string
+  readonly addedAt: string
+  readonly addedBy: string
+}
+
+export interface HostKeyStore {
+  get(tenantId: string, hostId: string, hostname: string, port: number): TrustEntry | undefined
+  put(tenantId: string, entry: TrustEntry): void
+  list(tenantId: string): readonly TrustEntry[]
+}
+
+/** 엔트리 키는 (hostId, hostname, port) 다. 포트가 다르면 별개 신뢰다. */
+function keyOf(e: Pick<TrustEntry, 'hostId' | 'hostname' | 'port'>): string {
+  return `${e.hostId} ${e.hostname} ${e.port}`
+}
+
+export function createMemoryTrustStore(): HostKeyStore {
+  const byTenant = new Map<string, Map<string, TrustEntry>>()
+  const tenant = (t: string) => {
+    let m = byTenant.get(t)
+    if (m === undefined) {
+      m = new Map()
+      byTenant.set(t, m)
+    }
+    return m
+  }
+  return {
+    get: (t, hostId, hostname, port) => tenant(t).get(keyOf({ hostId, hostname, port })),
+    put: (t, e) => void tenant(t).set(keyOf(e), e),
+    list: (t) => [...tenant(t).values()],
+  }
+}
+
+/** `<dir>/<tenantId>.json` 에 배열로 저장한다. 파일 모드 0600 (POSIX 한정). */
+export function createFileTrustStore(dir: string): HostKeyStore {
+  const file = (t: string) => path.join(dir, `${t}.json`)
+
+  const read = (t: string): TrustEntry[] => {
+    try {
+      return JSON.parse(fs.readFileSync(file(t), 'utf8')) as TrustEntry[]
+    } catch {
+      return []
+    }
+  }
+
+  const write = (t: string, entries: readonly TrustEntry[]): void => {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(file(t), `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 })
+  }
+
+  return {
+    get: (t, hostId, hostname, port) =>
+      read(t).find((e) => keyOf(e) === keyOf({ hostId, hostname, port })),
+    put: (t, e) => {
+      const entries = read(t).filter((x) => keyOf(x) !== keyOf(e))
+      entries.push(e)
+      write(t, entries)
+    },
+    list: (t) => read(t),
+  }
+}
+```
+
+`packages/core/src/ssh/host-verifier.ts`:
+```ts
+import type { HostConfig } from '../config/schema.js'
+import { parseKeyType, sha256Fingerprint } from './key-blob.js'
+import type { HostKeyStore } from './trust-store.js'
+
+export type VerifyOutcome =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'unknown'; readonly keyType: string; readonly fingerprint: string }
+  | {
+      readonly kind: 'mismatch'
+      readonly keyType: string
+      readonly fingerprint: string
+      readonly knownFingerprint: string
+    }
+  | { readonly kind: 'malformed' }
+
+/**
+ * ssh2 는 `hostVerifier` 를 지정하지 않으면 호스트 키를 무조건 수락한다
+ * (`lib/protocol/kex.js`: `if (this._protocol._hostVerifier === undefined) { ret = true }`).
+ * 또한 verifier 안에서 throw 하면 원인을 알 수 없는 프로토콜 에러가 되므로,
+ * 여기서는 절대 던지지 않고 false 를 반환하며 이유는 outcome() 으로 밖에 낸다.
+ *
+ * `hostHash` 를 설정하지 않는 것이 전제다 — 그래야 key 가 원본 blob Buffer 다.
+ */
+export function makeHostVerifier(
+  store: HostKeyStore,
+  tenantId: string,
+  host: HostConfig,
+): { verify(key: Buffer): boolean; outcome(): VerifyOutcome | undefined } {
+  let last: VerifyOutcome | undefined
+
+  return {
+    verify(key: Buffer): boolean {
+      const keyType = parseKeyType(key)
+      if (keyType === '') {
+        last = { kind: 'malformed' }
+        return false
+      }
+      const fingerprint = sha256Fingerprint(key)
+      const known = store.get(tenantId, host.id, host.hostname, host.port)
+
+      if (known === undefined) {
+        last = { kind: 'unknown', keyType, fingerprint }
+        return false
+      }
+      // 비교는 지문 문자열이 아니라 키 blob 바이트 동치다.
+      if (Buffer.from(known.keyBlobBase64, 'base64').equals(key)) {
+        last = { kind: 'ok' }
+        return true
+      }
+      last = {
+        kind: 'mismatch',
+        keyType,
+        fingerprint,
+        knownFingerprint: sha256Fingerprint(Buffer.from(known.keyBlobBase64, 'base64')),
+      }
+      return false
+    },
+    outcome: () => last,
+  }
+}
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/host-key.test.ts && npm run typecheck && npm run lint`
+Expected: 13 tests PASS
+
+- [ ] **Step 5: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): 자체 신뢰 저장소 + hostVerifier
+
+ssh2 는 hostVerifier 미지정 시 호스트 키를 무조건 수락한다. 레퍼런스는
+지정했으나 모든 분기가 return true 였다(주석: TODO: Implement proper
+fingerprint comparison).
+
+- 미등록 = 하드 실패. 자동 TOFU 없음
+- 키 변경 = 하드 실패. 자동 갱신 없음
+- 비교는 지문 문자열이 아니라 키 blob 바이트 동치
+- verifier 는 절대 던지지 않는다 — ssh2 가 throw 를 무의미한 프로토콜
+  에러로 바꾸므로 false 를 반환하고 이유는 outcome() 으로 낸다
+- 신뢰 엔트리 키는 (hostId, hostname, port). 포트가 다르면 별개 신뢰다"
+```
+
+---
+
+## Task 8: SSH exec 어댑터
+
+**Files:**
+- Create: `packages/core/src/ssh/collect.ts`, `packages/core/src/ssh/exec.ts`
+- Test: `packages/core/test/collect.test.ts`
+
+**Interfaces:**
+- Consumes: `Vetted`/`vetRecordOf` (Task 6), `ResolvedHost` (Task 4), `makeHostVerifier` (Task 7)
+- Produces:
+  - `type RawResult = { stdout: Buffer; stderr: Buffer; bytesRawStdout: number; bytesRawStderr: number; truncated: boolean; exitCode: number | null; exitSignal: string | null; coreDumped: boolean; timedOut: boolean }`
+  - `type ChannelLike` — 테스트용 최소 구조 타입
+  - `function collectChannel(ch: ChannelLike, opts: { maxBytes: number; timeoutMs: number; signal: AbortSignal }): Promise<RawResult>`
+  - `interface SshAdapter { exec(host: ResolvedHost, vetted: Vetted, signal: AbortSignal): Promise<RawResult> }`
+  - `function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string }): SshAdapter`
+
+> **설계 메모.** 바이트 상한은 파이프라인의 `truncate` 단계가 아니라 **읽는 시점**에 적용한다.
+> 그러지 않으면 1GB 출력을 메모리에 다 담은 뒤 자르게 된다. `bytesRaw*` 로 원래 크기를 보고하므로
+> 감사와 봉투는 여전히 정확한 수치를 낸다.
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/collect.test.ts`:
+```ts
+import { EventEmitter } from 'node:events'
+import { describe, expect, it } from 'vitest'
+import { collectChannel, type ChannelLike } from '../src/ssh/collect.js'
+
+/** ssh2 ClientChannel 을 흉내내는 최소 페이크. stdout 은 자신, stderr 은 별도 emitter. */
+function fakeChannel(): ChannelLike & {
+  out(s: string): void
+  err(s: string): void
+  exit(code: number | null, signal?: string, core?: boolean): void
+  end(): void
+} {
+  const stdout = new EventEmitter()
+  const stderr = new EventEmitter()
+  const ch = stdout as unknown as ChannelLike & Record<string, unknown>
+  ;(ch as { stderr: EventEmitter }).stderr = stderr
+  ;(ch as { close: () => void }).close = () => void stdout.emit('close')
+  return Object.assign(ch, {
+    out: (s: string) => void stdout.emit('data', Buffer.from(s, 'utf8')),
+    err: (s: string) => void stderr.emit('data', Buffer.from(s, 'utf8')),
+    exit: (code: number | null, signal?: string, core?: boolean) =>
+      void stdout.emit('exit', code, signal, core),
+    end: () => void stdout.emit('close'),
+  })
+}
+
+const opts = (over: Partial<Parameters<typeof collectChannel>[1]> = {}) => ({
+  maxBytes: 1024,
+  timeoutMs: 5_000,
+  signal: new AbortController().signal,
+  ...over,
+})
+
+describe('collectChannel', () => {
+  it('stdout/stderr 를 모으고 exit code 를 싣는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out('hello ')
+    ch.out('world')
+    ch.err('warn')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString()).toBe('hello world')
+    expect(r.stderr.toString()).toBe('warn')
+    expect(r.exitCode).toBe(0)
+    expect(r.exitSignal).toBeNull()
+    expect(r.truncated).toBe(false)
+  })
+
+  it('exit≠0 도 정상 결과다 — 에러가 아니다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(2)
+    ch.end()
+    const r = await p
+    expect(r.exitCode).toBe(2)
+  })
+
+  it('신호 종료는 exitCode 가 아니라 exitSignal 로 온다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(null, 'KILL', true)
+    ch.end()
+    const r = await p
+    expect(r.exitCode).toBeNull()
+    expect(r.exitSignal).toBe('KILL')
+    expect(r.coreDumped).toBe(true)
+  })
+
+  it('바이트 상한에서 자르고 원래 크기를 보고한다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 5 }))
+    ch.out('0123456789')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString()).toBe('01234')
+    expect(r.bytesRawStdout).toBe(10)
+    expect(r.truncated).toBe(true)
+  })
+
+  it('상한을 넘어도 계속 세지만 버퍼는 늘지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 4 }))
+    for (let i = 0; i < 100; i += 1) ch.out('xxxx')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.length).toBe(4)
+    expect(r.bytesRawStdout).toBe(400)
+  })
+
+  it('타임아웃이면 timedOut 을 세우고 채널을 닫는다', async () => {
+    const ch = fakeChannel()
+    let closed = false
+    ;(ch as unknown as { close: () => void }).close = () => {
+      closed = true
+      ch.end()
+    }
+    const r = await collectChannel(ch, opts({ timeoutMs: 10 }))
+    expect(r.timedOut).toBe(true)
+    expect(closed).toBe(true)
+  })
+
+  it('abort 되면 채널을 닫고 즉시 끝난다', async () => {
+    const ch = fakeChannel()
+    const ac = new AbortController()
+    let closed = false
+    ;(ch as unknown as { close: () => void }).close = () => {
+      closed = true
+      ch.end()
+    }
+    const p = collectChannel(ch, opts({ signal: ac.signal }))
+    ac.abort()
+    const r = await p
+    expect(closed).toBe(true)
+    expect(r.timedOut).toBe(false)
+  })
+
+  it('이미 abort 된 signal 이면 아무것도 읽지 않는다', async () => {
+    const ch = fakeChannel()
+    const ac = new AbortController()
+    ac.abort()
+    ;(ch as unknown as { close: () => void }).close = () => void ch.end()
+    const r = await collectChannel(ch, opts({ signal: ac.signal }))
+    expect(r.stdout.length).toBe(0)
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/collect.test.ts`
+Expected: FAIL — 모듈 없음
+
+- [ ] **Step 3: 수집기 구현**
+
+`packages/core/src/ssh/collect.ts`:
+```ts
+export type RawResult = {
+  readonly stdout: Buffer
+  readonly stderr: Buffer
+  readonly bytesRawStdout: number
+  readonly bytesRawStderr: number
+  readonly truncated: boolean
+  readonly exitCode: number | null
+  readonly exitSignal: string | null
+  readonly coreDumped: boolean
+  readonly timedOut: boolean
+}
+
+/** ssh2 ClientChannel 중 우리가 쓰는 표면만. 테스트에서 페이크로 대체 가능하게 좁혔다. */
+export type ChannelLike = {
+  on(event: string, listener: (...args: unknown[]) => void): unknown
+  close(): void
+  stderr: { on(event: string, listener: (...args: unknown[]) => void): unknown }
+}
+
+type CollectOptions = {
+  readonly maxBytes: number
+  readonly timeoutMs: number
+  readonly signal: AbortSignal
+}
+
+/** 상한을 넘어도 총 바이트는 계속 센다 — 감사·봉투가 원래 크기를 보고해야 하기 때문. */
+class Cap {
+  private readonly parts: Buffer[] = []
+  private kept = 0
+  total = 0
+
+  constructor(private readonly max: number) {}
+
+  push(chunk: Buffer): void {
+    this.total += chunk.length
+    const room = this.max - this.kept
+    if (room <= 0) return
+    const slice = chunk.length <= room ? chunk : chunk.subarray(0, room)
+    this.parts.push(slice)
+    this.kept += slice.length
+  }
+
+  get truncated(): boolean {
+    return this.total > this.kept
+  }
+
+  buffer(): Buffer {
+    return Buffer.concat(this.parts, this.kept)
+  }
+}
+
+export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<RawResult> {
+  return new Promise<RawResult>((resolve) => {
+    const out = new Cap(opts.maxBytes)
+    const err = new Cap(opts.maxBytes)
+    let exitCode: number | null = null
+    let exitSignal: string | null = null
+    let coreDumped = false
+    let timedOut = false
+    let settled = false
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      ch.close()
+    }, opts.timeoutMs)
+    // 장수명 프로세스에서 타이머가 이벤트 루프를 잡지 않게 한다.
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      ;(timer as { unref: () => void }).unref()
+    }
+
+    const onAbort = (): void => ch.close()
+    if (opts.signal.aborted) {
+      queueMicrotask(onAbort)
+    } else {
+      opts.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      opts.signal.removeEventListener('abort', onAbort)
+      resolve({
+        stdout: out.buffer(),
+        stderr: err.buffer(),
+        bytesRawStdout: out.total,
+        bytesRawStderr: err.total,
+        truncated: out.truncated || err.truncated,
+        exitCode,
+        exitSignal,
+        coreDumped,
+        timedOut,
+      })
+    }
+
+    ch.on('data', (chunk) => out.push(chunk as Buffer))
+    ch.stderr.on('data', (chunk) => err.push(chunk as Buffer))
+    ch.on('exit', (code, signal, core) => {
+      exitCode = typeof code === 'number' ? code : null
+      exitSignal = typeof signal === 'string' ? signal : null
+      coreDumped = core === true
+    })
+    ch.on('close', finish)
+    ch.on('end', finish)
+  })
+}
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/collect.test.ts && npm run typecheck && npm run lint`
+Expected: 8 tests PASS
+
+- [ ] **Step 5: ssh2 어댑터 구현**
+
+> 이 부분은 실제 sshd 없이는 단위 테스트가 무의미하다. **Task 13의 Docker 통합 테스트가 이 코드의 RED/GREEN이다.** 여기서는 배선만 하고, 통합 테스트에서 검증한다.
+
+```bash
+npm install -w @sentinel-ssh/core ssh2@^1.17.0
+npm install -D -w @sentinel-ssh/core @types/ssh2@^1.15.5
+```
+
+`packages/core/src/ssh/exec.ts`:
+```ts
+import fs from 'node:fs'
+import { Client } from 'ssh2'
+import { SentinelError } from '../errors.js'
+import type { ResolvedHost } from '../inventory/types.js'
+import { vetRecordOf, type Vetted } from '../policy/vet.js'
+import { collectChannel, type ChannelLike, type RawResult } from './collect.js'
+import { makeHostVerifier } from './host-verifier.js'
+import type { HostKeyStore } from './trust-store.js'
+
+export interface SshAdapter {
+  exec(host: ResolvedHost, vetted: Vetted, signal: AbortSignal): Promise<RawResult>
+}
+
+export function createSsh2Adapter(deps: {
+  store: HostKeyStore
+  tenantId: string
+}): SshAdapter {
+  return {
+    async exec(host, vetted, signal): Promise<RawResult> {
+      // 런타임 토큰 확인. 타입 브랜드는 as 캐스트로 위조되므로 여기서 한 번 더 본다.
+      vetRecordOf(vetted)
+
+      const verifier = makeHostVerifier(deps.store, deps.tenantId, host.config)
+      const client = new Client()
+
+      const channel = await new Promise<ChannelLike>((resolve, reject) => {
+        client
+          .on('ready', () => {
+            // 어댑터는 재조립하지 않는다. vetted.wire.text 를 그대로 보낸다.
+            client.exec(vetted.wire.text, (err, ch) => {
+              if (err) reject(new SentinelError('SSH_CONNECT_FAILED', err.message))
+              else resolve(ch as unknown as ChannelLike)
+            })
+          })
+          .on('error', (err) => {
+            const o = verifier.outcome()
+            if (o?.kind === 'unknown') {
+              reject(
+                new SentinelError(
+                  'HOST_KEY_UNKNOWN',
+                  `호스트 키가 등록되어 있지 않다. ssh_approve_host_key 로 등록하라: ${o.fingerprint}`,
+                  { keyType: o.keyType, fingerprint: o.fingerprint },
+                ),
+              )
+            } else if (o?.kind === 'mismatch') {
+              reject(
+                new SentinelError(
+                  'HOST_KEY_MISMATCH',
+                  '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.',
+                  { known: o.knownFingerprint, offered: o.fingerprint },
+                ),
+              )
+            } else {
+              reject(new SentinelError('SSH_CONNECT_FAILED', err.message))
+            }
+          })
+          .connect({
+            host: host.config.hostname,
+            port: host.config.port,
+            username: host.config.user,
+            // hostHash 를 설정하지 않는다 — 그래야 key 가 원본 blob Buffer 다.
+            hostVerifier: (key: Buffer) => verifier.verify(key),
+            ...(host.config.auth.kind === 'agent'
+              ? { agent: process.env['SSH_AUTH_SOCK'] }
+              : { privateKey: fs.readFileSync(host.config.auth.identityFile) }),
+          })
+      })
+
+      try {
+        return await collectChannel(channel, {
+          maxBytes: host.config.maxOutputBytes,
+          timeoutMs: host.config.defaultTimeoutMs,
+          signal,
+        })
+      } finally {
+        client.end()
+      }
+    },
+  }
+}
+```
+
+- [ ] **Step 6: 타입체크 통과 확인**
+
+Run: `npm run typecheck && npm run lint`
+Expected: 0 에러 (동작 검증은 Task 13)
+
+- [ ] **Step 7: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
+
+수집기는 읽는 시점에 바이트 상한을 적용한다 — 파이프라인 truncate 단계에서
+자르면 1GB 출력을 메모리에 다 담은 뒤 자르게 된다. 원래 크기는 계속 세서
+감사와 봉투가 정확한 수치를 보고한다.
+
+- exit≠0 은 정상 결과다. 신호 종료는 exitSignal 로 구분한다
+- 타이머 unref 로 장수명 프로세스에서 이벤트 루프를 잡지 않는다
+- 어댑터는 vetted.wire.text 를 재조립 없이 그대로 보내며,
+  진입 시 WeakMap 토큰을 한 번 더 확인한다
+- hostHash 미설정 (verifier 가 원본 blob 을 받아야 한다)
+
+어댑터의 실제 동작 검증은 Task 13 Docker 통합 테스트가 담당한다."
+```
