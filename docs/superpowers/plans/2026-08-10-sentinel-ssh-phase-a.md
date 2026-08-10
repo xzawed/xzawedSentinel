@@ -24,6 +24,34 @@ A단계에서는 **`NeedsApproval` ≡ `DENY`**로 동작한다. 승인이 붙�
 `DENY`로 귀결시키는 것은 파이프라인이지 정책 엔진이 아니다 — B단계에서 `Approver`를 주입하면
 정책 코드를 고치지 않고 승인이 켜진다.
 
+**같은 이유로 `ssh_approve_host_key`는 A단계에서 MCP 툴이 아니다.** 스펙은 이 툴을 "사람 확인
+전용"이라 규정하는데, A단계에는 사람에게 물을 경로(elicitation)가 없다. 모델이 자기 자신에게
+확인시키는 것은 확인이 아니다. 따라서 A단계의 호스트키 등록은 **CLI 서브커맨드**로만 제공한다:
+
+```bash
+sentinel-ssh trust add web1     # 연결해 제시된 키를 받아 지문을 출력하고, 사람이 y 를 눌러야 저장
+sentinel-ssh trust list
+sentinel-ssh trust remove web1
+```
+
+이건 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차이며, 진짜 사람이 터미널 앞에 있다.
+**A단계의 MCP 툴 표면은 `ssh_exec` · `ssh_list_hosts` 두 개**로 줄어든다 — 툴 개수는 그 자체가
+공격 표면이다. B단계에서 elicitation이 생기면 MCP 툴로 승격할지 그때 판단한다.
+
+---
+
+## 착륙 분할 — A0 / A1 / A2
+
+13개 태스크를 한 덩어리로 "완료" 선언하지 않는다. 각 서브단계 끝에서 중간 수용이 가능하다.
+
+| 서브 | 태스크 | 손에 쥐는 것 |
+|---|---|---|
+| **A0** | 1~6, 9(메모리 싱크), 11(가짜 어댑터) | allowlist·vet·감사 체인이 단위로 증명된다. 원격 접속 0. `npm run check` 초록 |
+| **A1** | 7~8(실 ssh2), 9(파일 싱크), 10, 11(실배선), 12 | Claude Code에 붙여 `ssh_exec df -h` 가 봉투와 함께 돌아온다. allowlist 밖은 DENY + 감사. 미등록 키는 하드 실패 |
+| **A2** | 13 + 수동 검증 노트 + 구현 대상 Grok 라운드 | 인용기 왕복·와이어 스냅샷·호스트키 회귀가 고정된다. **여기서 A 완료 선언** |
+
+**절대 하지 말 것**: `execute` 경로를 여는 커밋에 `audit.begin`이 없는 상태. 보안 불변조건 1이다.
+
 ---
 
 ## Global Constraints
@@ -97,7 +125,7 @@ packages/mcp-server/
     tools/
       exec.ts                      ssh_exec
       list-hosts.ts                ssh_list_hosts
-      approve-host-key.ts          ssh_approve_host_key
+
     server.ts                      부팅 + serveStdio
 test/
   docker/
@@ -2619,7 +2647,7 @@ export function createSsh2Adapter(deps: {
               reject(
                 new SentinelError(
                   'HOST_KEY_UNKNOWN',
-                  `호스트 키가 등록되어 있지 않다. ssh_approve_host_key 로 등록하라: ${o.fingerprint}`,
+                  `호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라: ${o.fingerprint}`,
                   { keyType: o.keyType, fingerprint: o.fingerprint },
                 ),
               )
@@ -3788,7 +3816,7 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 
 **Files:**
 - Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
-- Create: `packages/mcp-server/src/register.ts`, `src/tools/exec.ts`, `src/tools/list-hosts.ts`, `src/tools/approve-host-key.ts`, `src/server.ts`
+- Create: `packages/mcp-server/src/register.ts`, `src/tools/exec.ts`, `src/tools/list-hosts.ts`, `src/cli.ts`, `src/server.ts`
 - Test: `packages/mcp-server/test/register.test.ts`
 
 **Interfaces:**
@@ -3810,7 +3838,6 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 import { describe, expect, it } from 'vitest'
 import { execTool } from '../src/tools/exec.js'
 import { listHostsTool } from '../src/tools/list-hosts.js'
-import { approveHostKeyTool } from '../src/tools/approve-host-key.js'
 import { ALL_TOOLS } from '../src/register.js'
 
 describe('툴 등록 계약', () => {
@@ -3826,7 +3853,16 @@ describe('툴 등록 계약', () => {
 
   it('로컬 메타 툴은 local-only 다', () => {
     expect(listHostsTool.policy.mode).toBe('local-only')
-    expect(approveHostKeyTool.policy.mode).toBe('local-only')
+  })
+
+  it('A단계 MCP 툴 표면은 정확히 두 개다 — 툴 개수가 곧 공격 표면이다', () => {
+    expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual(['ssh_exec', 'ssh_list_hosts'])
+  })
+
+  it('호스트키 등록은 MCP 툴로 노출되지 않는다', () => {
+    // A단계에는 elicitation 이 없어 사람에게 물을 경로가 없다. 모델이 자기
+    // 자신에게 확인시키는 것은 확인이 아니므로 CLI 서브커맨드로만 제공한다.
+    expect(ALL_TOOLS.some((t) => t.name.includes('host_key'))).toBe(false)
   })
 
   it('툴 이름은 언더스코어 규약을 따른다', () => {
@@ -3942,7 +3978,7 @@ export const execTool: ToolDef = {
 
 `packages/mcp-server/src/tools/list-hosts.ts` — `mode: 'local-only'`. 반환은 `id`/`hostname`/`port`/`user`/`auth.kind`/`trust: 'ok' | 'missing'`만. **비밀은 절대 싣지 않는다.**
 
-`packages/mcp-server/src/tools/approve-host-key.ts` — `mode: 'local-only'`. 입력 `{ host: string, replace?: boolean }`. 대상 호스트에 연결을 시도해 제시된 키를 받고, **`hostname:port` · 키 타입 · SHA-256 지문**을 표시한 뒤 사람 확인을 거쳐 신뢰 저장소에 등록한다. `replace: true`면 기존 지문과 새 지문을 나란히 보여준다.
+`packages/mcp-server/src/cli.ts` — **MCP 툴이 아니라 CLI 서브커맨드**다 (`sentinel-ssh trust add|list|remove`). 대상 호스트에 연결해 제시된 키를 받고 **`hostname:port` · 키 타입 · SHA-256 지문**을 stderr에 출력한 뒤, **stdin에서 `y`를 받아야** 신뢰 저장소에 저장한다. 기존 엔트리와 다른 키면 두 지문을 나란히 보여주고 `--replace` 를 요구한다. TTY가 아니면(파이프 입력) **거부한다** — 자동화가 사람 확인을 흉내낼 수 없어야 한다.
 
 - [ ] **Step 4: `ALL_TOOLS` 채우고 서버 부팅 배선**
 
@@ -3950,9 +3986,8 @@ export const execTool: ToolDef = {
 ```ts
 import { execTool } from './tools/exec.js'
 import { listHostsTool } from './tools/list-hosts.js'
-import { approveHostKeyTool } from './tools/approve-host-key.js'
 
-export const ALL_TOOLS: readonly ToolDef[] = [execTool, listHostsTool, approveHostKeyTool]
+export const ALL_TOOLS: readonly ToolDef[] = [execTool, listHostsTool]
 ```
 
 `packages/mcp-server/src/server.ts`는 다음만 한다:
@@ -4012,7 +4047,17 @@ EXPOSE 22
 CMD ["/usr/sbin/sshd", "-D", "-e"]
 ```
 
-`test/docker/harness.ts`는 `docker run -p 0:22`로 컨테이너를 띄우고, 할당된 포트를 읽고, `docker exec ... cat /etc/ssh/ssh_host_ed25519_key.pub`로 호스트키 blob을 얻어 반환한다. 로그인 셸은 `usermod -s /bin/<shell> tester`로 바꾼다. `stop()`은 컨테이너를 제거한다.
+`test/docker/harness.ts`는 `docker run -p 0:22`로 컨테이너를 띄우고 `docker port`로 할당 포트를 읽는다. 로그인 셸은 `docker exec ... sed -i 's#/bin/dash#/bin/<shell>#' /etc/passwd`로 바꾼다. `stop()`은 컨테이너를 제거한다.
+
+**호스트키 blob 획득** — `.pub` 파일은 `<algo> <base64> <comment>` 형식이고, **가운데 base64가 곧 와이어 blob**이다:
+
+```ts
+const pub = await dockerExec(id, 'cat', '/etc/ssh/ssh_host_ed25519_key.pub')
+const hostKeyBlob = Buffer.from(pub.trim().split(/\s+/)[1] as string, 'base64')
+// 이 blob 이 hostVerifier 가 받는 바이트와 같다 → 신뢰 저장소에 그대로 넣는다
+```
+
+키 회전 테스트는 `docker exec ... sh -c 'rm -f /etc/ssh/ssh_host_* && ssh-keygen -A' && docker restart`로 만든다.
 
 - [ ] **Step 2: T1 — 인용기 왕복 퍼즈**
 
@@ -4042,7 +4087,24 @@ const PRINTF_FMT = '%s\\0'
 
 - [ ] **Step 3: T2 — 최종 와이어 스냅샷**
 
-`test/integration/wire-snapshot.test.ts`: 각 툴이 sshd에 **실제로 보낸 문자열**을 어댑터 경계에서 캡처해 스냅샷으로 고정한다. 레퍼런스가 "정책이 본 것 ≠ 실행된 것"으로 무너진 클래스의 회귀 가드다.
+`test/integration/wire-snapshot.test.ts`. 프로덕션 코드에 훅을 넣지 않는다 — 테스트가 `SshAdapter`를 **데코레이터로 감싸** 실제로 보낸 문자열을 기록한다:
+
+```ts
+function recordingAdapter(inner: SshAdapter): { adapter: SshAdapter; sent: string[] } {
+  const sent: string[] = []
+  return {
+    sent,
+    adapter: {
+      exec: (host, vetted, signal, opts) => {
+        sent.push(vetted.wire.text)   // ssh2 에 넘어가는 바로 그 바이트
+        return inner.exec(host, vetted, signal, opts)
+      },
+    },
+  }
+}
+```
+
+각 툴 호출 후 `sent` 를 스냅샷으로 고정한다. 레퍼런스가 "정책이 본 것 ≠ 실행된 것"으로 무너진 클래스의 회귀 가드다.
 
 - [ ] **Step 4: T5 — 호스트키**
 
