@@ -29,6 +29,11 @@ sentinel-ssh는 원격 출력을 **신뢰 불가 입력으로 봉인**하고, �
 
 > 정직한 한계: 이것은 데이터플로우 taint가 아니라 **세션 내 시간적 상관관계**다.
 > "오염된 출력을 읽은 뒤에 제안됨"이지 "그 출력 때문에 제안됨"의 증명이 아니다.
+>
+> 그리고 provenance의 단위는 **실행한 명령**이지 읽힌 파일이 아니다. 원격 셸이 명령을
+> 해석하므로 서버는 어떤 파일이 열렸는지 알 수 없다. 승인 프롬프트는 `web1$ 'cat'
+> '/var/log/nginx/access.log'` 처럼 명령을 보여준다 — 대개 그것으로 충분하지만,
+> `sh -c '...'` 안에 숨은 읽기는 드러나지 않는다.
 
 ### 1-2. 시장 현실 (인지하고 진행)
 
@@ -528,13 +533,13 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 4 vet      allowlist 미매칭 → NeedsApproval { tier:"unlisted" }
 5 approve  Approver.request({ principal, host, wireText,
                               recentTaints:[{ id:"t7",
-                                source:"web1:/var/log/nginx/access.log" }],
+                                source:"web1$ 'cat' '/var/log/nginx/access.log'" }],
                               deadlineMs })
            │
            └─ MCP elicitation 표시:
                 web1 에서 실행:  rm -rf /tmp/build
-                ⚠ 이 명령은 web1:/var/log/nginx/access.log 를
-                  읽은 뒤 제안되었습니다 (t7)
+                ⚠ 직전에 신뢰 불가 출력을 읽었습니다 (t7):
+                  web1$ 'cat' '/var/log/nginx/access.log'
            │
            ├─ accept → Grant = HMAC(principal, tenantId, hostId,
            │                        wireHash, policyEpoch, exp)   단일 사용, exp 5분

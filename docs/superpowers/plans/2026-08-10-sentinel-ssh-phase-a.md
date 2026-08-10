@@ -928,6 +928,24 @@ export const ConfigSchema = z
       }
       seen.add(key)
     }
+
+    // argPattern 을 부팅 시점에 컴파일한다. 매칭 시점에 컴파일하면 잘못된 패턴이
+    // 요청 경로에서 SyntaxError 를 던져 툴이 감사도 없이 터진다. 설정 검증 실패는
+    // 프로세스 종료라는 원칙(스펙 §6-1)과도 일관되게 만든다.
+    for (const [ri, rule] of cfg.policy.autoAllow.entries()) {
+      for (const [ai, a] of rule.args.entries()) {
+        if (!('argPattern' in a)) continue
+        try {
+          new RegExp(a.argPattern, 'u')
+        } catch (e) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `argPattern 을 컴파일할 수 없다: ${String(e)}`,
+            path: ['policy', 'autoAllow', ri, 'args', ai],
+          })
+        }
+      }
+    }
   })
 
 export type AuthConfig = z.infer<typeof AuthSchema>
@@ -1218,11 +1236,14 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 ```ts
 import { describe, expect, it } from 'vitest'
 import {
+  compilePattern,
   hasDotDotSegment,
   isAutoAllowed,
   matchAllowRule,
   riskyArgv0Warnings,
 } from '../src/policy/allowlist.js'
+import { parseConfig } from '../src/config/load.js'
+import { SentinelError } from '../src/errors.js'
 import type { AllowRule } from '../src/config/schema.js'
 import type { Intent } from '../src/types.js'
 
@@ -1293,6 +1314,48 @@ describe('argPattern — 자동 앵커링', () => {
     const r: AllowRule = { argv0: 'x', args: [{ argPattern: 'a|b' }] }
     expect(matchAllowRule(r, ['x', 'a'])).toBe(true)
     expect(matchAllowRule(r, ['x', 'ac'])).toBe(false)
+  })
+
+  it('그룹 탈출로 앵커를 무력화할 수 없다 (Grok 4라운드 치명 1)', () => {
+    // ^(?:${p})$ 로 감싸는 구현이면 p = "x)|(.*)|(?:y" 가
+    // ^(?:x)|(.*)|(?:y)$ 가 되어 두 번째 대안이 임의 인자에 매칭된다.
+    // 패턴을 그대로 컴파일하면 괄호가 닫히지 않아 컴파일 자체가 실패한다.
+    const escaped = 'x)|(.*)|(?:y'
+    expect(() => compilePattern(escaped)).toThrow()
+  })
+
+  it('부분 일치 패턴은 전체 일치를 요구한다', () => {
+    const r: AllowRule = { argv0: 'x', args: [{ argPattern: 'abc' }] }
+    expect(matchAllowRule(r, ['x', 'abc'])).toBe(true)
+    expect(matchAllowRule(r, ['x', 'xabcx'])).toBe(false)
+    expect(matchAllowRule(r, ['x', 'abcd'])).toBe(false)
+  })
+
+  it('패턴 안의 ^ $ 는 그대로 동작한다', () => {
+    const r: AllowRule = { argv0: 'x', args: [{ argPattern: '^abc$' }] }
+    expect(matchAllowRule(r, ['x', 'abc'])).toBe(true)
+  })
+})
+
+describe('패턴 프리컴파일 (Grok 4라운드 치명 2)', () => {
+  it('설정 로드 시점에 컴파일 실패를 잡는다 — 요청 경로에서 터지지 않는다', () => {
+    expect(() =>
+      parseConfig({
+        tenantId: 'local',
+        hosts: [{ id: 'h', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+        policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: '(unclosed' }] }] },
+      }),
+    ).toThrow(SentinelError)
+  })
+
+  it('u 플래그에서 불법인 이스케이프도 로드 시점에 거부한다', () => {
+    expect(() =>
+      parseConfig({
+        tenantId: 'local',
+        hosts: [{ id: 'h', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+        policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: '\\p{Nope}' }] }] },
+      }),
+    ).toThrow(SentinelError)
   })
 })
 
@@ -1462,15 +1525,32 @@ function withinLengthLimit(s: string): boolean {
   return Buffer.byteLength(s, 'utf8') <= MAX_AUTO_ALLOW_ARG_BYTES
 }
 
-export function matchArgRule(rule: ArgRule, arg: string): boolean {
+/**
+ * 사용자 패턴을 **문자열 연결로 감싸지 않는다.**
+ *
+ * `new RegExp('^(?:' + p + ')$')` 방식은 그룹 탈출에 뚫린다:
+ *   p = "x)|(.*)|(?:y"  →  ^(?:x)|(.*)|(?:y)$
+ *   두 번째 대안 (.*) 이 임의의 인자 전체에 매칭된다.
+ *
+ * 대신 패턴을 **그대로** 컴파일하고, 전체 일치를 exec 결과로 검사한다.
+ * 닫히지 않은 괄호는 컴파일 자체가 실패하므로 탈출할 그룹이 없다.
+ */
+export function compilePattern(pattern: string): RegExp {
+  return new RegExp(pattern, 'u')
+}
+
+function fullMatch(re: RegExp, arg: string): boolean {
+  const m = re.exec(arg)
+  return m !== null && m.index === 0 && m[0].length === arg.length
+}
+
+export function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boolean {
   if ('arg' in rule) return rule.arg === arg
   if ('anyOne' in rule) return true
   if ('argPattern' in rule) {
-    // (?:…) 로 감싸 전체 일치를 강제한다. 사용자 패턴에 교대(|)가 있어도
-    // 앵커가 한쪽에만 붙는 사고가 나지 않는다. s 플래그를 쓰지 않으므로
-    // . 이 개행을 먹지 않는다.
-    const re = new RegExp(`^(?:${rule.argPattern})$`, 'u')
-    return re.test(arg)
+    // compiled 는 부팅 시 미리 컴파일된 것을 넘긴다. 요청 경로에서
+    // new RegExp 가 SyntaxError 를 던지면 툴이 감사도 없이 터진다.
+    return fullMatch(compiled ?? compilePattern(rule.argPattern), arg)
   }
   // pathUnder — 정규화 결과가 원본과 다르면 거부한다.
   // 정규화 후 통과시키면 "설정 작성자가 본 문자열"과 "검사한 문자열"이 달라진다.
@@ -2289,6 +2369,42 @@ describe('collectChannel', () => {
     const r = await collectChannel(ch, opts({ signal: ac.signal }))
     expect(r.stdout.length).toBe(0)
   })
+
+  it('close() 후에도 close/end 를 내지 않는 채널에서 hang 하지 않는다', async () => {
+    // Grok 4라운드 M-R4-1. grace 타이머가 없으면 Promise 가 영원히 대기해
+    // MCP 호출이 클라이언트 idle(30분)까지 점유된다.
+    const ch = fakeChannel()
+    ;(ch as unknown as { close: () => void }).close = () => {
+      /* 아무것도 하지 않는다 — 죽은 채널을 흉내낸다 */
+    }
+    const r = await collectChannel(ch, opts({ timeoutMs: 10 }))
+    expect(r.timedOut).toBe(true)
+  }, 5_000)
+
+  it('exit 없이 close 만 와도 결과를 준다', async () => {
+    // Grok 4라운드 M-R4-2. exit 을 기다리지 않고 즉시 resolve 하면
+    // "코드 0" 과 "종료 정보 없음" 이 구분되지 않는다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out('partial')
+    ch.end()
+    const r = await p
+    expect(r.exitCode).toBeNull()
+    expect(r.exitSignal).toBeNull()
+    expect(r.stdout.toString()).toBe('partial')
+  })
+
+  it('문자열 청크도 바이트 기준으로 센다', async () => {
+    // Grok 4라운드 M-R4-3. encoding 이 켜지면 ssh2 는 string 을 낸다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ;(ch as unknown as { emit: (e: string, v: unknown) => void }).emit('data', '한글')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.bytesRawStdout).toBe(6) // UTF-8 3바이트 × 2
+    expect(r.stdout.toString()).toBe('한글')
+  })
 })
 ```
 
@@ -2334,11 +2450,14 @@ class Cap {
 
   constructor(private readonly max: number) {}
 
-  push(chunk: Buffer): void {
-    this.total += chunk.length
+  push(chunk: Buffer | string): void {
+    // encoding 이 켜지면 ssh2 는 string 을 낸다. Buffer 로 정규화하지 않으면
+    // subarray 가 없어 던지고, 바이트 상한이 문자 길이로 바뀐다.
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
+    this.total += buf.length
     const room = this.max - this.kept
     if (room <= 0) return
-    const slice = chunk.length <= room ? chunk : chunk.subarray(0, room)
+    const slice = buf.length <= room ? buf : buf.subarray(0, room)
     this.parts.push(slice)
     this.kept += slice.length
   }
@@ -2362,26 +2481,43 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<R
     let timedOut = false
     let settled = false
 
-    const timer = setTimeout(() => {
-      timedOut = true
-      ch.close()
-    }, opts.timeoutMs)
-    // 장수명 프로세스에서 타이머가 이벤트 루프를 잡지 않게 한다.
-    if (typeof (timer as { unref?: () => void }).unref === 'function') {
-      ;(timer as { unref: () => void }).unref()
+    const timers: NodeJS.Timeout[] = []
+    const later = (fn: () => void, ms: number): void => {
+      const t = setTimeout(fn, ms)
+      // 장수명 프로세스에서 타이머가 이벤트 루프를 잡지 않게 한다.
+      if (typeof (t as { unref?: () => void }).unref === 'function') {
+        ;(t as { unref: () => void }).unref()
+      }
+      timers.push(t)
     }
 
-    const onAbort = (): void => ch.close()
+    /**
+     * ch.close() 를 부른 뒤에도 채널이 close/end 를 내지 않는 상태가 있다
+     * (이미 destroy 됐거나 네트워크가 반쯤 죽은 경우). grace 없이 두면 Promise 가
+     * 영원히 대기해 MCP 호출이 클라이언트 idle(30분)까지 점유된다.
+     */
+    const GRACE_MS = 1_000
+    const closeThenFinish = (): void => {
+      ch.close()
+      later(finishNow, GRACE_MS)
+    }
+
+    later(() => {
+      timedOut = true
+      closeThenFinish()
+    }, opts.timeoutMs)
+
+    const onAbort = (): void => closeThenFinish()
     if (opts.signal.aborted) {
       queueMicrotask(onAbort)
     } else {
       opts.signal.addEventListener('abort', onAbort, { once: true })
     }
 
-    const finish = (): void => {
+    function finishNow(): void {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      for (const t of timers) clearTimeout(t)
       opts.signal.removeEventListener('abort', onAbort)
       resolve({
         stdout: out.buffer(),
@@ -2396,15 +2532,28 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<R
       })
     }
 
-    ch.on('data', (chunk) => out.push(chunk as Buffer))
-    ch.stderr.on('data', (chunk) => err.push(chunk as Buffer))
+    let sawExit = false
+
+    ch.on('data', (chunk) => out.push(chunk as Buffer | string))
+    ch.stderr.on('data', (chunk) => err.push(chunk as Buffer | string))
     ch.on('exit', (code, signal, core) => {
+      sawExit = true
       exitCode = typeof code === 'number' ? code : null
       exitSignal = typeof signal === 'string' ? signal : null
       coreDumped = core === true
     })
-    ch.on('close', finish)
-    ch.on('end', finish)
+
+    /**
+     * ssh2 관례는 exit → close 이지만, premature close 시 close 만 오기도 한다.
+     * exit 을 못 본 상태로 즉시 resolve 하면 "정상 종료 코드 0" 과 "종료 정보 없음"이
+     * 구분되지 않는다. 한 틱만 더 기다렸다가 마무리한다.
+     */
+    const onEnd = (): void => {
+      if (sawExit) finishNow()
+      else later(finishNow, 0)
+    }
+    ch.on('close', onEnd)
+    ch.on('end', onEnd)
   })
 }
 ```
@@ -2435,7 +2584,12 @@ import { makeHostVerifier } from './host-verifier.js'
 import type { HostKeyStore } from './trust-store.js'
 
 export interface SshAdapter {
-  exec(host: ResolvedHost, vetted: Vetted, signal: AbortSignal): Promise<RawResult>
+  exec(
+    host: ResolvedHost,
+    vetted: Vetted,
+    signal: AbortSignal,
+    opts: { readonly timeoutMs: number },
+  ): Promise<RawResult>
 }
 
 export function createSsh2Adapter(deps: {
@@ -2443,7 +2597,7 @@ export function createSsh2Adapter(deps: {
   tenantId: string
 }): SshAdapter {
   return {
-    async exec(host, vetted, signal): Promise<RawResult> {
+    async exec(host, vetted, signal, opts): Promise<RawResult> {
       // 런타임 토큰 확인. 타입 브랜드는 as 캐스트로 위조되므로 여기서 한 번 더 본다.
       vetRecordOf(vetted)
 
@@ -2496,7 +2650,7 @@ export function createSsh2Adapter(deps: {
       try {
         return await collectChannel(channel, {
           maxBytes: host.config.maxOutputBytes,
-          timeoutMs: host.config.defaultTimeoutMs,
+          timeoutMs: opts.timeoutMs,
           signal,
         })
       } finally {
@@ -3373,7 +3527,7 @@ import { SentinelError } from './errors.js'
 import type { HostInventory } from './inventory/types.js'
 import { makeEnvelope } from './output/envelope.js'
 import type { PolicyEngine } from './policy/engine.js'
-import { vet } from './policy/vet.js'
+import { vet, vetRecordOf } from './policy/vet.js'
 import type { Principal } from './principal.js'
 import type { SshAdapter } from './ssh/exec.js'
 import type { TaintSession } from './taint/session.js'
@@ -3520,6 +3674,16 @@ export async function runPipeline(
 
   signal.throwIfAborted()
 
+  /**
+   * 실행 직전 epoch 재확인. 슬라이스 1 은 핫리로드가 없어 항상 통과하지만,
+   * 나중에 핫리로드를 붙일 때 vet↔execute 사이의 TOCTOU 가 **조용히** 생기지
+   * 않게 지금 넣는다 (스펙 §5-1).
+   */
+  const rec = vetRecordOf(vetted)
+  if (rec.policyEpoch !== deps.policy.epoch || rec.inventoryEpoch !== host.inventoryEpoch) {
+    return fail(new SentinelError('EPOCH_MISMATCH', '검증 이후 정책 또는 인벤토리가 바뀌었다'))
+  }
+
   // 5. audit.begin — 실패하면 실행하지 않는다 (보안 불변조건 1)
   deps.audit.append(principal.tenantId, {
     type: 'begin',
@@ -3533,12 +3697,19 @@ export async function runPipeline(
     inventoryEpoch: host.inventoryEpoch,
   })
 
-  // 6. execute — 상한은 어댑터가 읽는 시점에 적용한다
-  const raw = await deps.adapter.exec(host, vetted, signal)
+  // 6. execute — 상한은 어댑터가 읽는 시점에 적용한다.
+  //    툴 인자 timeoutMs 가 있으면 그것을, 없으면 호스트 기본값을 쓴다.
+  const timeoutMs =
+    intent.kind === 'exec' || intent.kind === 'shell'
+      ? (intent.timeoutMs ?? host.config.defaultTimeoutMs)
+      : host.config.defaultTimeoutMs
+  const raw = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
 
-  // 7. taint — 잘린 바이트에 대해 발급한다
+  // 7. taint — 잘린 바이트에 대해 발급한다.
+  //    provenance source 는 **실행한 명령**이다. 어떤 파일이 읽혔는지는 서버가 알 수 없다
+  //    (셸이 해석하므로). 승인 프롬프트에는 "이 명령을 실행한 뒤" 로 표시된다.
   const body = Buffer.concat([raw.stdout, raw.stderr]).toString('utf8')
-  const taintRef = deps.taint.next(`${host.config.id}:${op.wire.text}`)
+  const taintRef = deps.taint.next(`${host.config.id}$ ${op.wire.text}`)
   const text = makeEnvelope({
     hostId: host.config.id,
     wireHash: op.hash,
@@ -3848,10 +4019,17 @@ CMD ["/usr/sbin/sshd", "-D", "-e"]
 `test/integration/quote-roundtrip.test.ts`:
 ```ts
 import { describe, expect, it } from 'vitest'
+
+// ⚠ 포맷 문자열은 **네 글자** `% s \ 0` 이지 NUL 바이트가 아니다.
+//   JS 소스에 '%s\0' 이라고 쓰면 실제 NUL 이 들어가 assemble 이 UNQUOTABLE_ARG 로
+//   거부한다(Task 1·2). printf 가 해석할 백슬래시-제로여야 한다.
+const PRINTF_FMT = '%s\\0'
+
 // 각 셸에 대해:
-//   argv = ['printf', '%s\0', ...corpus]
+//   argv = ['printf', PRINTF_FMT, ...corpus]
 //   → assemble → 실제 sshd 로 exec
-//   → stdout 을 NUL 로 split → corpus 와 바이트 동일한가
+//   → stdout 을 NUL(0x00) 로 split → corpus 와 바이트 동일한가
+//   (assemble 이 NUL 을 거부하는 것은 이 테스트가 아니라 Task 2 단위 테스트가 본다)
 //
 // 코퍼스 (필수):
 //   "a'b'c", "'", "''", "$(id)", "`id`", "a; reboot", "a | b", "*", "~",
