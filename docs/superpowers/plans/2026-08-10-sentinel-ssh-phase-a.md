@@ -10,6 +10,22 @@
 
 **스펙:** [docs/superpowers/specs/2026-08-10-sentinel-ssh-slice1-design.md](../specs/2026-08-10-sentinel-ssh-slice1-design.md)
 
+## ⚠ A단계의 명시적 정책 절단 — 조용한 범위 축소가 아니다
+
+A단계에는 **`Approver`가 없다.** 따라서 스펙 §6-2의 "allowlist 매칭 실패 = 승인 에스컬레이션"이
+A단계에서는 **`NeedsApproval` ≡ `DENY`**로 동작한다. 승인이 붙는 것은 B단계다.
+
+이것은 스펙 §9-13("Approver 부재 = 전면 DENY")과 **모순되지 않는다** — 같은 fail-closed 규칙의
+극단적 형태다. 다만 A단계만 놓고 보면 제품이 "allowlist 전용 도구"이므로, 이 절단을 계획 맨 위에
+적어 둔다. 나중에 "왜 승인이 안 뜨지"가 버그로 보고되는 것을 막고, 무엇보다 **범위 축소를
+문서 없이 진행하지 않기 위해서**다.
+
+파이프라인은 A단계에서도 `Decision.NeedsApproval`을 **생성**한다. `Approver`가 주입되지 않았을 때
+`DENY`로 귀결시키는 것은 파이프라인이지 정책 엔진이 아니다 — B단계에서 `Approver`를 주입하면
+정책 코드를 고치지 않고 승인이 켜진다.
+
+---
+
 ## Global Constraints
 
 - 패키지명: `@sentinel-ssh/core`, `@sentinel-ssh/mcp-server`. 저장소 루트는 npm workspaces.
@@ -241,6 +257,18 @@ describe('posixQuote', () => {
     expect(posixQuote("it's")).toBe("'it'\\''s'")
   })
 
+  it('여러 개의 작은따옴표를 각각 처리한다', () => {
+    expect(posixQuote("a'b'c")).toBe("'a'\\''b'\\''c'")
+  })
+
+  it('작은따옴표 단독', () => {
+    expect(posixQuote("'")).toBe("''\\'''")
+  })
+
+  it('연속된 작은따옴표', () => {
+    expect(posixQuote("''")).toBe("''\\'''\\'''")
+  })
+
   it('셸 메타문자를 리터럴로 만든다', () => {
     for (const s of ['$(id)', '`id`', 'a; reboot', 'a | b', '*', '~', '>out']) {
       expect(posixQuote(s)).toBe(`'${s}'`)
@@ -268,6 +296,15 @@ describe('posixQuote', () => {
 describe('quoteArgv', () => {
   it('인자를 공백으로 잇는다', () => {
     expect(quoteArgv(['ls', '-la', '/var/log'])).toBe("'ls' '-la' '/var/log'")
+  })
+
+  it('공백을 포함한 인자가 하나로 유지된다', () => {
+    // 인용을 빠뜨린 join 구현을 잡는 케이스. 공백 없는 토큰만 쓰면 약한 구현이 살아남는다.
+    expect(quoteArgv(['printf', '%s', 'a b'])).toBe("'printf' '%s' 'a b'")
+  })
+
+  it('요소 하나의 NUL 실패를 전파한다', () => {
+    expect(() => quoteArgv(['ls', 'a\0b'])).toThrow(SentinelError)
   })
 
   it('빈 argv 는 빈 문자열', () => {
@@ -378,17 +415,16 @@ SSH exec 요청은 argv 벡터가 아니라 단일 문자열을 나르고(RFC 42
 - Consumes: `posixQuote`, `quoteArgv`, `SentinelError` (Task 1)
 - Produces:
   - `type ShellFamily = 'posix-sh'`
-  - `type Intent` — 4-변형 유니온 (`exec` | `shell` | `upload` | `download`)
+  - `type Intent` — **2-변형 유니온** (`exec` | `shell`). `upload`/`download`는 C단계 전송 태스크에서 추가한다
   - `type WireCommand = { readonly text: string; readonly argvCanonical: readonly string[]; readonly quoteStyle: ShellFamily }`
-  - `type SftpOperation = { readonly direction: 'upload' | 'download'; readonly remotePathAbsolute: string; readonly localPathAbsolute: string }`
-  - `type Operation = { kind: 'exec'; wire: WireCommand; hash: string } | { kind: 'sftp'; op: SftpOperation; hash: string }`
-  - `function assemble(intent: Intent, shellFamily: ShellFamily): Operation`
-  - `function operationHash(op: { kind: string } & Record<string, unknown>): string`
+  - `type Operation = { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }`
+  - `function assemble(intent: Intent, shellFamily: ShellFamily): Operation` — `hash`는 `sha256(wire.text)`
 
 - [ ] **Step 1: 실패하는 테스트 작성**
 
 `packages/core/test/assemble.test.ts`:
 ```ts
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/wire/assemble.js'
 import { SentinelError } from '../src/errors.js'
@@ -442,10 +478,45 @@ describe('assemble — exec', () => {
     }
   })
 
-  it('eval 을 절대 생성하지 않는다', () => {
+  it('조립기가 eval 접두를 생성하지 않는다', () => {
+    // 오라클 주의: not.toContain('eval') 은 argv0 가 'eval' 이면 오탐이다.
+    // 검사해야 할 것은 "조립기가 만든 접두"이므로 인용된 argv 부분을 잘라내고 본다.
     const op = exec(['x'], { cwd: '/tmp', env: { A: '1' } })
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).not.toContain('eval')
+    const prefix = op.wire.text.slice(0, op.wire.text.indexOf("'x'"))
+    expect(prefix).toBe("cd -- '/tmp' && A='1' ")
+    expect(prefix).not.toMatch(/\beval\b/)
+  })
+
+  it('env 값의 작은따옴표를 인용한다', () => {
+    const op = exec(['x'], { env: { MSG: "it's" } })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("MSG='it'\\''s' 'x'")
+  })
+
+  it('env 값의 NUL 을 거부한다', () => {
+    expect(() => exec(['x'], { env: { A: 'b\0c' } })).toThrow(SentinelError)
+  })
+
+  it('공백·개행을 포함한 cwd 를 인용한다', () => {
+    const op = exec(['x'], { cwd: '/tmp/a b\nc' })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("cd -- '/tmp/a b\nc' && 'x'")
+  })
+
+  it('timeoutMs 는 wire 와 hash 에 영향을 주지 않는다', () => {
+    const a = exec(['df', '-h'], { timeoutMs: 1000 })
+    const b = exec(['df', '-h'], { timeoutMs: 9999 })
+    if (a.kind !== 'exec' || b.kind !== 'exec') throw new Error('unreachable')
+    expect(a.wire.text).toBe(b.wire.text)
+    expect(a.hash).toBe(b.hash)
+  })
+
+  it('hash 는 wire.text 만의 sha256 이다', () => {
+    const op = exec(['df', '-h'])
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    const expected = createHash('sha256').update(op.wire.text, 'utf8').digest('hex')
+    expect(op.hash).toBe(`sha256:${expected}`)
   })
 
   it('빈 argv 를 거부한다', () => {
@@ -478,23 +549,23 @@ describe('assemble — shell', () => {
     if (op.kind !== 'exec') throw new Error('unreachable')
     expect(op.wire.text).toBe("cd -- '/tmp' && ls")
   })
-})
 
-describe('assemble — sftp', () => {
-  it('upload 를 SftpOperation 으로 만든다', () => {
-    const op = assemble(
-      { kind: 'upload', localPath: 'C:/w/a.txt', remotePath: '/srv/a.txt' },
-      'posix-sh',
-    )
-    expect(op.kind).toBe('sftp')
-    if (op.kind !== 'sftp') throw new Error('unreachable')
-    expect(op.op.direction).toBe('upload')
-    expect(op.op.remotePathAbsolute).toBe('/srv/a.txt')
+  it('스크립트는 인용하지 않는다 — 그래서 항상 승인 대상이다', () => {
+    const op = assemble({ kind: 'shell', script: 'rm -rf /tmp/x || true' }, 'posix-sh')
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe('rm -rf /tmp/x || true')
+    expect(op.wire.argvCanonical).toEqual([])
   })
 
-  it('상대 원격 경로를 거부한다', () => {
+  it('NUL 을 포함한 스크립트를 거부한다', () => {
+    expect(() => assemble({ kind: 'shell', script: 'a\0b' }, 'posix-sh')).toThrow(SentinelError)
+  })
+})
+
+describe('assemble — 미지원 셸', () => {
+  it('posix-sh 가 아니면 거부한다', () => {
     expect(() =>
-      assemble({ kind: 'upload', localPath: 'a.txt', remotePath: 'srv/a.txt' }, 'posix-sh'),
+      assemble({ kind: 'exec', argv: ['ls'] }, 'powershell' as never),
     ).toThrow(SentinelError)
   })
 })
@@ -513,6 +584,12 @@ Expected: FAIL — `Cannot find module '../src/wire/assemble.js'`
 ```ts
 export type ShellFamily = 'posix-sh'
 
+/**
+ * A단계는 exec 와 shell 만 다룬다. upload/download 변형은 SFTP realpath 해석이
+ * 붙는 C단계 전송 태스크에서 이 유니온에 추가한다 — 지금 넣으면 realpath 없이
+ * "Absolute" 라는 거짓 이름의 필드가 생긴다. 유니온에 나중에 추가하면 TypeScript
+ * 망라성 검사가 assemble 을 강제로 갱신시킨다.
+ */
 export type Intent =
   | {
       readonly kind: 'exec'
@@ -522,8 +599,6 @@ export type Intent =
       readonly timeoutMs?: number
     }
   | { readonly kind: 'shell'; readonly script: string; readonly cwd?: string; readonly timeoutMs?: number }
-  | { readonly kind: 'upload'; readonly localPath: string; readonly remotePath: string }
-  | { readonly kind: 'download'; readonly remotePath: string; readonly localPath: string }
 
 export type WireCommand = {
   readonly text: string
@@ -531,15 +606,11 @@ export type WireCommand = {
   readonly quoteStyle: ShellFamily
 }
 
-export type SftpOperation = {
-  readonly direction: 'upload' | 'download'
-  readonly remotePathAbsolute: string
-  readonly localPathAbsolute: string
-}
-
-export type Operation =
-  | { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }
-  | { readonly kind: 'sftp'; readonly op: SftpOperation; readonly hash: string }
+/**
+ * hash 는 `sha256(wire.text)` 다 — 즉 **원격에 실제로 보낸 바이트**의 해시.
+ * `timeoutMs` 는 wire 에 들어가지 않으므로 해시에도 들어가지 않는다(스펙 §4-2 정합).
+ */
+export type Operation = { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }
 ```
 
 - [ ] **Step 4: assemble 구현**
@@ -600,19 +671,6 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
         throw new SentinelError('UNQUOTABLE_ARG', 'NUL 바이트를 포함한 스크립트는 전달할 수 없다')
       }
       return wire(`${cdPrefix(intent.cwd)}${intent.script}`, [])
-    }
-    case 'upload':
-    case 'download': {
-      const remote = intent.remotePath
-      if (!remote.startsWith('/')) {
-        throw new SentinelError('PATH_OUTSIDE_ROOT', '원격 경로는 절대 경로여야 한다', { remote })
-      }
-      const op = {
-        direction: intent.kind,
-        remotePathAbsolute: remote,
-        localPathAbsolute: intent.localPath,
-      } as const
-      return { kind: 'sftp', op, hash: sha256(JSON.stringify(op)) }
     }
   }
 }
@@ -698,6 +756,52 @@ describe('parseConfig', () => {
 
   it('호스트 id 중복을 거부한다', () => {
     const bad = { ...minimal, hosts: [minimal.hosts[0], minimal.hosts[0]] }
+    expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  it('NFC 정규화 후 같아지는 id 도 중복으로 거부한다', () => {
+    // "café"(U+00E9) 와 "café"(NFD) — 정규화 없이 검사하면 둘 다 통과한 뒤
+    // resolve 의 NFC 맵에서 뒤 항목이 앞을 덮어써 앞 호스트가 조용히 사라진다.
+    const bad = {
+      ...minimal,
+      hosts: [
+        { ...minimal.hosts[0], id: 'café' },
+        { ...minimal.hosts[0], id: 'café', hostname: '10.0.0.99' },
+      ],
+    }
+    expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  it('비밀번호 인증을 거부한다 (코드 경로 자체가 없어야 한다)', () => {
+    const bad = {
+      ...minimal,
+      hosts: [{ ...minimal.hosts[0], auth: { kind: 'password', password: 'x' } }],
+    }
+    expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  it('호스트가 하나도 없으면 거부한다', () => {
+    expect(() => parseConfig({ ...minimal, hosts: [] })).toThrow(SentinelError)
+  })
+
+  it('중첩된 알 수 없는 키도 거부한다', () => {
+    const bad = { ...minimal, hosts: [{ ...minimal.hosts[0], extra: 1 }] }
+    expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  it('pathUnder 는 절대 경로여야 한다', () => {
+    const bad = {
+      ...minimal,
+      policy: { autoAllow: [{ argv0: 'tail', args: [{ pathUnder: 'var/log' }] }] },
+    }
+    expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  it('argPattern 길이 상한을 넘으면 거부한다', () => {
+    const bad = {
+      ...minimal,
+      policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: 'a'.repeat(201) }] }] },
+    }
     expect(() => parseConfig(bad)).toThrow(SentinelError)
   })
 
@@ -811,12 +915,16 @@ export const ConfigSchema = z
   })
   .strict()
   .superRefine((cfg, ctx) => {
+    // NFC 정규화 기준으로 중복을 본다. 정규화 없이 검사하면 "café"(U+00E9) 와
+    // "café"(NFD) 가 서로 다른 id 로 통과한 뒤, resolve 의 NFC 맵에서
+    // 뒤 항목이 앞을 덮어써 앞 호스트 설정이 조용히 사라진다.
     const seen = new Set<string>()
     for (const h of cfg.hosts) {
-      if (seen.has(h.id)) {
-        ctx.addIssue({ code: 'custom', message: `호스트 id 중복: ${h.id}`, path: ['hosts'] })
+      const key = h.id.normalize('NFC')
+      if (seen.has(key)) {
+        ctx.addIssue({ code: 'custom', message: `호스트 id 중복(NFC 기준): ${h.id}`, path: ['hosts'] })
       }
-      seen.add(h.id)
+      seen.add(key)
     }
   })
 
@@ -862,8 +970,9 @@ export function canonicalJson(v: unknown): string {
   return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${canonicalJson(val)}`).join(',')}}`
 }
 
+/** 스펙 §6-5 대로 sha256 hex 전체다. 잘라 쓰지 않는다 — 한쪽만 자르면 비교가 어긋난다. */
 export function epochOf(v: unknown): string {
-  return createHash('sha256').update(canonicalJson(v), 'utf8').digest('hex').slice(0, 16)
+  return createHash('sha256').update(canonicalJson(v), 'utf8').digest('hex')
 }
 ```
 
