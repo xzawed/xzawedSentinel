@@ -158,6 +158,29 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 `as Vetted` 캐스트로 WeakMap 멤버십은 위조할 수 없다. JSON 왕복은 객체 동일성을 잃으므로
 자동으로 미검증 처리된다 — 이는 의도된 동작이다.
 
+### 4-3. 와이어 인코딩 규칙 (구현자 간 해석 고정)
+
+```
+quote(s) = "'" + s.replaceAll("'", "'\\''") + "'"
+```
+
+| Intent | `wire.text` |
+|---|---|
+| `exec` (cwd·env 없음) | `quote(argv[0]) ' ' quote(argv[1]) …` |
+| `exec` + `cwd` | `cd -- {quote(cwd)} && {quoted argv}` |
+| `exec` + `env` | `{K}={quote(V)} … {quoted argv}` (assign 접두, cd가 있으면 그 뒤) |
+| `shell` | `script` 원문 그대로. `cwd`가 있으면 `cd -- {quote(cwd)} && {script}` |
+
+- `cd --`의 `--`는 `-`로 시작하는 cwd를 옵션으로 오인하지 않게 한다.
+- `env` 키는 `^[A-Za-z_][A-Za-z0-9_]*$`만 허용. 위반 시 assemble이 거부한다.
+- **`eval`을 절대 생성하지 않는다.**
+- NUL 바이트를 포함한 인자는 assemble이 거부한다 (§8).
+
+**SSH `env` 채널 요청(RFC 4254 §6.4)을 쓰지 않는 이유**: 서버의 `AcceptEnv` 설정에 따라
+**조용히 무시**될 수 있어, "우리가 보낸 것 = 실행된 환경"이 깨진다. 대입 접두는 wire 문자열
+안에 남으므로 정책·감사·grant가 보는 값과 실제 환경이 일치한다 — 이 설계의 핵심 불변조건
+(§4)과 정합한다.
+
 ---
 
 ## 5. 아키텍처
@@ -292,28 +315,87 @@ SENTINEL_SSH_CONFIG 환경변수 → 없으면 ~/.sentinel-ssh/config.json
   ],
   "policy": {
     "autoAllow": [
-      { "argv0": "df",        "args": [{ "any": true }] },
       { "argv0": "uptime",    "args": [] },
-      { "argv0": "systemctl", "args": [{ "literal": "status" }, { "pattern": "[a-z0-9@._-]+" }] },
-      { "argv0": "cat",       "args": [{ "pattern": "/var/log/[A-Za-z0-9._/-]+" }] }
+      { "argv0": "df",        "args": [{ "arg": "-h" }] },
+      { "argv0": "systemctl", "args": [{ "arg": "status" }, { "argPattern": "[a-z0-9@._-]+" }] },
+      { "argv0": "tail",      "args": [{ "arg": "-n" }, { "argPattern": "[0-9]{1,5}" },
+                                       { "pathUnder": "/var/log" }] }
     ]
+  },
+  "transfer": {
+    "localRoot":   "C:/work/sentinel-ssh-transfer",
+    "remoteRoots": ["/srv/app/releases", "/tmp/sentinel"]
   }
 }
 ```
 
-**allowlist 문법**
+**allowlist 문법 — 위치 기반, 정확 소비**
 
-- `argv0`는 경로 없는 정확 일치. `/bin/df`는 `df`와 다르다.
-- `args`는 **필수**. 임의 인자를 허용하려면 명시적으로 `[{any:true}]`.
-- `pattern`은 자동으로 `^…$` 앵커링된다 — 레퍼런스는 앵커를 사용자 책임으로 두어
-  부분 일치 우회를 허용했다.
-- `cwd` 또는 `env`가 지정되면 **allowlist 매칭 대상에서 제외**되어 무조건 승인으로 간다.
-  이 둘을 정책 문법으로 표현할 방법이 슬라이스 1에 없으므로, 표현 못 하는 것을
-  통과시키지 않는다.
-- **denylist는 없다.** 레퍼런스의 34개 정규식 거부목록은 `cp`/`ln`/`bash -c`/`R=rm; $R -rf /`/
-  `$(echo cm0=|base64 -d)`/`> ~/.ssh/authorized_keys`로 자명하게 우회됐고, 반대로 오탐이
-  운영자를 `unrestricted`(기본값)로 몰았다.
-- 매칭 실패 = **거부가 아니라 승인 에스컬레이션**.
+규칙 하나는 `{ argv0, args: ArgRule[] }`이고 `ArgRule`은 넷뿐이다:
+
+| 규칙 | 의미 |
+|---|---|
+| `{ "arg": "status" }` | 인자 1개, 바이트 정확 일치 |
+| `{ "argPattern": "[a-z]+" }` | 인자 1개, **자동 `^…$` 앵커** 정규식 (`u` 플래그) |
+| `{ "pathUnder": "/var/log" }` | 인자 1개, **경로 정규화 후** 해당 접두 아래 |
+| `{ "anyOne": true }` | 인자 1개, 값 무관 |
+
+매칭 알고리즘 (구현자 간 해석이 갈리지 않도록 고정):
+
+```
+match(argv, rule):
+  if argv[0] !== rule.argv0            → no
+  if argv.length - 1 !== rule.args.length → no      ← 개수가 정확히 같아야 한다
+  for i in 0 .. rule.args.length-1:
+    if not matchOne(rule.args[i], argv[i+1]) → no
+  return yes
+```
+
+**`anyRest`(나머지 전부 삼키기)는 슬라이스 1에 없다.** 이것 하나가 래퍼 argv0
+(`timeout`/`env`/`xargs`/`nice`/`busybox`)을 무승인 임의 실행으로 바꾸는 단일 지점이기
+때문이다. 인자를 전부 열거해야 하는 마찰은 **의도된 것**이며, 열거하기 싫으면 승인 경로로
+가면 된다 — 막히는 게 아니라 승인이 붙을 뿐이다.
+
+**전역 안전 가드 (규칙 종류와 무관하게 적용)**
+
+1. **`..` 세그먼트를 포함한 인자는 절대 auto-allow되지 않는다.** `(^|/)\.\.(/|$)` 매칭 시
+   무조건 에스컬레이션. `pathUnder`는 `path.posix.normalize` 후 `prefix + '/'` 접두를
+   재확인한다.
+   > 이 가드가 없으면 `{"argPattern": "/var/log/[A-Za-z0-9._/-]+"}` 가
+   > `/var/log/../../etc/passwd`를 통과시킨다 — 문자 클래스에 `.`과 `/`가 있으므로 `..`가
+   > 합법이다. 무승인 경로에서 `~/.ssh/id_rsa`가 읽힌다.
+2. **4096바이트를 넘는 인자는 auto-allow되지 않는다.** 정규식 매칭 입력을 유계로 만들어
+   ReDoS를 구조적으로 제한한다.
+3. `argv0`는 경로 없는 정확 일치. `/bin/df`는 `df`와 다르다. 대소문자 폴딩 없음.
+4. **`cwd` 또는 `env`가 지정되면 allowlist 매칭 자체를 건너뛰고 무조건 승인.** 이 둘을
+   정책 문법으로 표현할 방법이 슬라이스 1에 없으므로, **표현 못 하는 것을 통과시키지 않는다.**
+
+**부팅 경고 (차단이 아님)**
+
+`autoAllow`의 `argv0`가 아래에 해당하면 stderr 경고를 남긴다 — 다른 프로그램을 실행하는
+래퍼·인터프리터이므로 allowlist의 의미를 무력화하기 쉽다:
+
+```
+sh bash dash ash zsh env xargs timeout nice stdbuf nohup sudo su busybox
+find python python3 perl ruby node docker nsenter ssh scp rsync eval
+```
+
+차단이 아니라 경고인 이유: 이건 denylist가 아니라 **운영자에게 보내는 신호**다. 정당한
+이유가 있을 수 있고, 보안 경계는 여전히 allowlist의 정확 소비 규칙이다.
+
+**denylist는 없다.** 레퍼런스의 34개 정규식 거부목록은 `cp`/`ln`/`bash -c`/`R=rm; $R -rf /`/
+`$(echo cm0=|base64 -d)`/`> ~/.ssh/authorized_keys`로 자명하게 우회됐고, 반대로 오탐이
+운영자를 `unrestricted`(기본값)로 몰았다.
+
+**매칭 실패 = 거부가 아니라 승인 에스컬레이션.**
+
+**전송 경로 정책**
+
+`transfer.localRoot` / `transfer.remoteRoots`가 **없으면 `ssh_upload`/`ssh_download`는
+비활성**이다(fail-closed). 있으면 `localPath`는 `localRoot` 아래, `remotePath`는
+SFTP `realpath` 결과가 `remoteRoots` 중 하나 아래여야 한다. 양쪽 모두 `..` 가드 적용.
+전송은 §6-2 kind별 정책대로 **경로가 맞아도 여전히 승인이 필요하다** — 경로 검사는 승인의
+대체가 아니라 승인 이전의 하한선이다.
 
 **kind별 정책 (슬라이스 1)**
 
@@ -362,6 +444,45 @@ OpenSSH known_hosts 임포트는 **별도 기능**으로 분리하며, 그때 �
 `if (this._protocol._hostVerifier === undefined) { ret = true; … }`가 그대로 있다. 레퍼런스는
 `hostVerifier`를 지정했으나 **모든 분기가 `return true`**였다(주석: *TODO: Implement proper
 fingerprint comparison*).
+
+`ssh_approve_host_key`의 승인 화면은 **`hostname:port` · 키 타입 · SHA-256 지문**을 반드시
+표시한다(표시 없이 승인 버튼만 있는 TOFU는 통제의 착시다). 등록된 키와 다른 키가 제시되는
+경우에는 `replace: true`를 명시해야 하며, 이때 승인 화면은 **기존 지문과 새 지문을 나란히**
+보여준다.
+
+### 6-5. 구현 상수 — 값 고정 (구현자 간 분기 제거)
+
+| 항목 | 값 | 비고 |
+|---|---|---|
+| `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
+| `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능. **클라이언트 idle(30분)보다 반드시 작게** |
+| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose |
+| Grant TTL | 300,000 ms, **단일 사용** | |
+| Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |
+| `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회 |
+| `inventoryEpoch` | `sha256(canonicalJson(config.hosts))` | 부팅 시 1회 |
+| argv 인자 길이 상한 (auto-allow) | 4,096 바이트 | 초과 시 에스컬레이션 |
+| 봉투 nonce | 48비트 랜덤 hex, 충돌 시 최대 8회 재생성 후 실패 | |
+| `taintId` | `t1`, `t2`, … 프로세스 단위 단조 증가 | 보안 토큰이 아니라 사람이 읽는 라벨 |
+
+**`structuredContent` 필드 (전 원격 툴 공통)**
+
+```ts
+{
+  hostId: string
+  wireHash: string
+  decision: 'allow' | 'approved'
+  exitCode: number | null          // exec/shell 만. 신호 종료 시 null
+  exitSignal: string | null        // 신호 종료 시에만 non-null
+  coreDumped: boolean
+  truncated: boolean
+  bytesRaw: number
+  bytesReturned: number
+  taintId: string | null           // SFTP 는 null
+  timedOut: boolean
+  auditIncomplete: boolean         // true 면 결과는 유효하나 증적이 불완전
+}
+```
 
 ---
 
@@ -448,8 +569,8 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 | 계층 | 상황 | 처리 |
 |---|---|---|
 | 부팅 | config zod 실패 / 인벤토리 없음 | **프로세스 종료** |
-| resolve | 미등록 호스트 · `shellFamily` 미지원 · epoch 불일치 | `isError` + 감사 |
-| assemble | 인용 불가 바이트(NUL) | `isError`. 실행 안 함 |
+| resolve | 미등록 호스트 · `shellFamily` 미지원 · epoch 불일치 | `isError` + `audit.securityEvent` (best-effort 한 줄, 체인 밖. 아무것도 실행되지 않았으므로 기록 실패가 툴을 막지 않는다) |
+| assemble | NUL 바이트 · 잘못된 env 키 · 4096바이트 초과 경로 | `isError` + `audit.securityEvent`. 실행 안 함 |
 | vet · approve | Denied · 거부 · 타임아웃 · 승인자 부재 | `isError` + 사유. **감사 필수** |
 | audit.begin | 기록 실패 | **툴 거부.** 무감사 실행 금지 |
 | 호스트키 | 미등록 | 하드 실패 + `ssh_approve_host_key` 안내. **자동 TOFU 없음** |
@@ -486,6 +607,18 @@ timeout(30분)**. 취소가 안 올 수 있다고 가정한다(Claude Code #4400
    경로 확인 + 경고까지만 한다.
 9. **감사 로그의 증거력** — 해시 체인은 *변조 탐지*를 제공하지만 서명·외부 보관·시간
    스탬프(TSA)가 없으므로 규제 증거로는 부족하다. SIEM 반출과 서명은 다음 슬라이스다.
+10. **`shellFamily`는 운영자 정직 가정** — 설정에 `posix-sh`라고 적힌 것을 신뢰하며 원격
+    프로브로 검증하지 않는다. PowerShell 호스트에 `posix-sh`를 기입하면 인용 계약이 무효가
+    된다. 원격 셸 프로브는 다음 슬라이스 후보다.
+11. **봉투는 모델 준수에 의존한다** — nonce는 본문에 심은 가짜 *닫는* 태그로 봉투를 조기
+    종료시키는 공격을 막지만, 모델이 봉투를 무시하거나 공격자가 그럴듯한 *여는* 태그를 심어
+    "여기부터는 신뢰 가능"이라는 서사를 만드는 것은 막지 못한다. **봉투는 정책의 대체가
+    아니라 표시 계층이다.**
+12. **`recentTaints` 경고의 노이즈화** — 공격자가 무해한 로그 읽기로 taint를 채운 뒤 파괴적
+    명령을 제안하면 경고가 상시 표시되어 무뎌진다. 승인자 피로는 이 접근의 구조적 비용이다.
+13. **Approver 부재 = 전면 DENY** — Codex처럼 elicitation을 지원하지 않는 클라이언트에서는
+    allowlist 밖 작업이 **전부 불가능**하다. 설계 의도이지만 제품 절벽이며, out-of-band
+    Approver가 다음 슬라이스의 우선순위인 이유다.
 
 ---
 
@@ -502,21 +635,42 @@ argv = ['printf', '%s\0', ...무작위_바이트열]
 셸 매트릭스: dash / bash / busybox ash
 ```
 
+**T1이 증명하지 못하는 것**(별도 테스트로 덮는다):
+- `cwd`/`env` 접두가 붙은 wire — argv-only 왕복은 `cd --`/대입 접두 조립 버그(레퍼런스 C2
+  재현)를 못 잡는다 → **T1b**: `assemble({cwd, env, argv})`의 wire 스냅샷 + 동일 왕복.
+- 거부 경로 — NUL·잘못된 env 키·4096 초과는 **실행 0회**를 단언하는 별도 테스트.
+- `ForceCommand` 환경에서 "보낸 argv ≠ 실행된 argv"를 컨테이너 픽스처로 관측 (감사 한계의
+  회귀 증빙, 차단이 아니라 **문서화된 한계의 실증**).
+
 **T2. 최종 와이어 스냅샷** — 각 툴이 sshd에 **실제로 보낸 문자열**을 캡처해 스냅샷 단언.
 레퍼런스가 "정책이 본 것 ≠ 실행된 것"으로 무너진 클래스의 회귀 고정.
 
 **T3. 정책 우회 퍼즈** — 호스트명 변형(대소문자 / NFD·NFC / 키릴 `р` U+0440 / 부분 문자열),
 `cwd`·`env` 주입, **다른 `wireHash`로 grant 재생**, policy/inventory epoch 변경 후 실행.
+필수 픽스처 (Grok 2라운드 치명 3건의 회귀 고정):
+```
+/var/log/../../etc/passwd        → auto-allow 되지 않아야 함 (.. 가드)
+/var/log/./../../home/x/.ssh/id_rsa
+argv 개수 초과·부족               → 매칭 실패 (정확 소비)
+argv0: timeout|env|xargs         → 부팅 경고가 나야 함
+4097바이트 인자                   → auto-allow 되지 않아야 함
+localPath/remotePath 가 루트 밖   → 거부
+```
 
 **T4. 구조 메타테스트** — 레퍼런스가 통째로 빠뜨린 층.
 ```
 ✓ 모든 등록 툴이 PolicyMeta 폐쇄 유니온을 만족
 ✓ 핸들러 본문에 adapter.* 직접 호출 0건
 ✓ resolve() 호출 사이트가 pipeline.ts 밖에 0건
-✓ `as Vetted` 0건 (eslint 커스텀 룰)
-✓ packages/core 가 @modelcontextprotocol/* 를 import 하지 않음
-✓ console.log 0건
+✓ `as Vetted` · `as unknown as Vetted` · `as any` 등록 0건 (eslint 커스텀 룰)
+✓ packages/core 가 @modelcontextprotocol/* 를 import 하지 않음 (dependency-cruiser)
+✓ console.log · process.stdout.write 0건
 ```
+**이건 "구조적으로 불가능"이 아니라 CI에 박아두는 마찰이다.** grep/AST 검사는 동적 접근
+(`obj['run']`), 이름만 다른 복제 함수, `as unknown as` 이중 단언으로 우회할 수 있다. 우회
+표면을 줄이기 위해 등록 API를 `registerPipelineTool()` **한 함수**로 좁히고, `SshAdapter`는
+`packages/core` 밖으로 export하지 않는다. F2·F5에서 "컴파일 타임 불가능"이라는 과장을
+폐기한 것과 같은 정직함을 T4에도 적용한다.
 
 ### 10-2. 그 외
 
@@ -561,6 +715,29 @@ Grok의 F1 **예시는 부정확했다** — `argv:['ls','$(id)']`가 command su
 했으나, POSIX 작은따옴표 조립 시 성립하지 않는다. 결론(와이어는 문자열)은 맞고 illustration이
 틀렸으며, 그 구분이 "무엇을 테스트할 것인가"(인용기)와 "무엇을 금지할 것인가"(비POSIX 셸)를
 가른다.
+
+### 11-2. 2라운드 (스펙 재검증)
+
+Grok 2라운드는 1라운드 지적의 착지를 확인하고(대부분 LANDED + 수정 방향 옳음), **저자 반박
+3건을 모두 인용**했다 — 원격 에이전트 배포 거부 정당, `pty`/`stdinPolicy` 필드 거부 정당
+(1라운드 권고 철회), 인용기 논쟁은 저자 승("POSIX sh 계열에서 깔끔한 반례를 찾지 못했다").
+다만 **"전역적으로 완전"은 NUL·ForceCommand 제외를 명시해야 정확**하다는 지적을 받아 §4-1의
+조건을 명시화했다.
+
+새로 발견된 치명 3건은 전부 **§6-2 allowlist 문법**에 몰려 있었다 — 정책 문법이 곧 보안
+경계인데 그 문법이 헐거웠다.
+
+| 발견 | 반영 |
+|---|---|
+| `argPattern`이 `..`를 허용해 읽기 allowlist 탈출 (`/var/log/../../etc/passwd`) | **`..` 세그먼트 전역 가드** + `pathUnder` 규칙 타입 신설 + T3 회귀 픽스처 |
+| `any`의 카디널리티·인자 개수 매칭 미정의 → 같은 config가 구현마다 다른 허용 집합 | 매칭 알고리즘 의사코드 고정. **인자 개수 정확 일치** 요구 |
+| 래퍼 argv0(`timeout`/`env`/`xargs`) + 나머지 삼키기 = allowlist 무력화 | **`anyRest` 자체를 슬라이스 1에서 제거** + 위험 argv0 부팅 경고 |
+| cwd/env 와이어 인코딩 미기재 (F8c PARTIAL) | §4-3 인코딩 규칙 표 신설. SSH env 채널 대신 대입 접두를 쓰는 이유 명시 |
+| 전송 경로 정책 노브가 스키마에 없음 | `transfer.localRoot`/`remoteRoots` 신설. 없으면 전송 툴 **비활성**(fail-closed) |
+| 구현 상수 10종 미지정 (Grant HMAC 키·풀 TTL·epoch 해시 입력 등) | §6-5 상수 표 + `structuredContent` 필드 집합 고정 |
+| T4 메타테스트도 우회 가능 | "구조적 불가능"이 아니라 CI 마찰이라고 재진술. 우회 패턴을 룰에 포함 |
+| 봉투는 조기 종료만 막고 모델 기만은 못 막음 | §9-11 한계로 명시 |
+| 호스트키 승인 화면 표시 필드 미지정 | `hostname:port`·키 타입·SHA-256 지문 표시 강제, 교체는 `replace:true` + 양쪽 지문 대조 |
 
 ---
 
