@@ -59,7 +59,7 @@ packages/core/
   src/
     errors.ts                      SentinelError + 코드 유니온
     principal.ts                   Principal, localPrincipal()
-    types.ts                       Intent · WireCommand · SftpOperation · Operation
+    types.ts                       Intent(exec·shell) · WireCommand · Operation
     config/
       schema.ts                    zod 스키마 (SentinelConfig)
       load.ts                      단일 소스 로더 + canonicalJson + epochOf
