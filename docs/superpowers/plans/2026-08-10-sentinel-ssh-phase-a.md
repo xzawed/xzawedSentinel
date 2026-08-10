@@ -2528,3 +2528,626 @@ git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
 
 어댑터의 실제 동작 검증은 Task 13 Docker 통합 테스트가 담당한다."
 ```
+
+---
+
+## Task 9: 감사 해시 체인
+
+스펙의 보안 불변조건 1번이다 — `audit.begin` 기록 실패는 툴 거부다. 무감사 실행은 없다.
+
+**Files:**
+- Create: `packages/core/src/audit/redact.ts`, `packages/core/src/audit/chain.ts`
+- Test: `packages/core/test/audit.test.ts`
+
+**Interfaces:**
+- Consumes: `canonicalJson` (Task 3), `SentinelError` (Task 1)
+- Produces:
+  - `const REDACT_KEYS: readonly string[]`
+  - `function redact<T>(value: T): T`
+  - `type AuditEvent` — `begin` | `end` | `security`
+  - `type AuditRecord = AuditEvent & { seq: number; ts: string; prevHash: string; hash: string }`
+  - `type Clock = () => Date`
+  - `interface AuditSink { append(tenantId: string, event: AuditEvent): AuditRecord; read(tenantId: string): readonly AuditRecord[] }`
+  - `function createMemoryAuditSink(clock: Clock): AuditSink`
+  - `function createFileAuditSink(dir: string, clock: Clock): AuditSink`
+  - `function verifyChain(records: readonly AuditRecord[]): { ok: boolean; brokenAt?: number }`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/audit.test.ts`:
+```ts
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { redact } from '../src/audit/redact.js'
+import {
+  createFileAuditSink,
+  createMemoryAuditSink,
+  verifyChain,
+  type AuditRecord,
+} from '../src/audit/chain.js'
+import { SentinelError } from '../src/errors.js'
+
+const clock = (() => {
+  let n = 0
+  return () => new Date(Date.UTC(2026, 7, 10, 0, 0, n++))
+})()
+
+const beginEvent = (wireHash = 'sha256:aaa') =>
+  ({
+    type: 'begin' as const,
+    principalId: 'local',
+    tenantId: 'local',
+    hostId: 'web1',
+    wireHash,
+    wireText: "'df' '-h'",
+    decision: 'allow' as const,
+    policyEpoch: 'p1',
+    inventoryEpoch: 'i1',
+  })
+
+describe('redact', () => {
+  it('키 이름으로 비밀을 가린다', () => {
+    const r = redact({ user: 'u', password: 'p', nested: { apiKey: 'k', ok: 1 } })
+    expect(r).toEqual({ user: 'u', password: '***', nested: { apiKey: '***', ok: 1 } })
+  })
+
+  it('대소문자를 무시한다', () => {
+    expect(redact({ PassWord: 'p' })).toEqual({ PassWord: '***' })
+  })
+
+  it('배열 안쪽도 가린다', () => {
+    expect(redact({ list: [{ secret: 's' }] })).toEqual({ list: [{ secret: '***' }] })
+  })
+
+  it('원본을 변경하지 않는다', () => {
+    const src = { password: 'p' }
+    redact(src)
+    expect(src.password).toBe('p')
+  })
+
+  it('순환 참조에서 무한 루프에 빠지지 않는다', () => {
+    const a: Record<string, unknown> = { password: 'p' }
+    a['self'] = a
+    expect(() => redact(a)).not.toThrow()
+  })
+})
+
+describe('해시 체인', () => {
+  it('첫 레코드의 prevHash 는 제네시스다', () => {
+    const sink = createMemoryAuditSink(clock)
+    const r = sink.append('local', beginEvent())
+    expect(r.seq).toBe(1)
+    expect(r.prevHash).toBe('0'.repeat(64))
+  })
+
+  it('다음 레코드가 앞 레코드의 해시를 참조한다', () => {
+    const sink = createMemoryAuditSink(clock)
+    const a = sink.append('local', beginEvent('sha256:a'))
+    const b = sink.append('local', beginEvent('sha256:b'))
+    expect(b.prevHash).toBe(a.hash)
+    expect(b.seq).toBe(2)
+  })
+
+  it('온전한 체인을 검증한다', () => {
+    const sink = createMemoryAuditSink(clock)
+    sink.append('local', beginEvent('sha256:a'))
+    sink.append('local', beginEvent('sha256:b'))
+    sink.append('local', beginEvent('sha256:c'))
+    expect(verifyChain(sink.read('local'))).toEqual({ ok: true })
+  })
+
+  it('중간 레코드를 변조하면 탐지한다', () => {
+    const sink = createMemoryAuditSink(clock)
+    sink.append('local', beginEvent('sha256:a'))
+    sink.append('local', beginEvent('sha256:b'))
+    sink.append('local', beginEvent('sha256:c'))
+    const rows = [...sink.read('local')] as AuditRecord[]
+    rows[1] = { ...(rows[1] as AuditRecord), wireText: 'rm -rf /' } as AuditRecord
+    const v = verifyChain(rows)
+    expect(v.ok).toBe(false)
+    expect(v.brokenAt).toBe(2)
+  })
+
+  it('레코드를 삭제하면 탐지한다', () => {
+    const sink = createMemoryAuditSink(clock)
+    sink.append('local', beginEvent('sha256:a'))
+    sink.append('local', beginEvent('sha256:b'))
+    sink.append('local', beginEvent('sha256:c'))
+    const rows = sink.read('local').filter((_, i) => i !== 1)
+    expect(verifyChain(rows).ok).toBe(false)
+  })
+
+  it('빈 체인은 유효하다', () => {
+    expect(verifyChain([])).toEqual({ ok: true })
+  })
+
+  it('테넌트별로 체인이 분리된다', () => {
+    const sink = createMemoryAuditSink(clock)
+    sink.append('a', beginEvent())
+    const b = sink.append('b', beginEvent())
+    expect(b.seq).toBe(1)
+    expect(b.prevHash).toBe('0'.repeat(64))
+  })
+
+  it('기록되는 wireText 는 리댁션을 거친다', () => {
+    const sink = createMemoryAuditSink(clock)
+    const r = sink.append('local', {
+      type: 'security',
+      principalId: 'local',
+      tenantId: 'local',
+      code: 'HOST_NOT_FOUND',
+      detail: { password: 'hunter2' },
+    })
+    expect(JSON.stringify(r)).not.toContain('hunter2')
+  })
+})
+
+describe('파일 싱크', () => {
+  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-audit-'))
+
+  it('JSONL 로 append 하고 다시 읽는다', () => {
+    const dir = tmp()
+    const sink = createFileAuditSink(dir, clock)
+    sink.append('local', beginEvent('sha256:a'))
+    sink.append('local', beginEvent('sha256:b'))
+    const rows = createFileAuditSink(dir, clock).read('local')
+    expect(rows).toHaveLength(2)
+    expect(verifyChain(rows)).toEqual({ ok: true })
+  })
+
+  it('쓸 수 없으면 AUDIT_WRITE_FAILED 로 던진다 — 조용히 넘어가지 않는다', () => {
+    const dir = path.join(tmp(), 'nested')
+    fs.mkdirSync(dir)
+    const sink = createFileAuditSink(dir, clock)
+    // 디렉터리와 같은 이름의 파일을 만들 수 없게 해 쓰기를 실패시킨다.
+    fs.mkdirSync(path.join(dir, 'local.jsonl'))
+    expect(() => sink.append('local', beginEvent())).toThrow(SentinelError)
+    try {
+      sink.append('local', beginEvent())
+    } catch (e) {
+      expect((e as SentinelError).code).toBe('AUDIT_WRITE_FAILED')
+    }
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/audit.test.ts`
+Expected: FAIL — 모듈 없음
+
+- [ ] **Step 3: 구현**
+
+`packages/core/src/audit/redact.ts`:
+```ts
+export const REDACT_KEYS: readonly string[] = [
+  'password',
+  'passphrase',
+  'secret',
+  'token',
+  'apikey',
+  'api_key',
+  'privatekey',
+  'private_key',
+  'authorization',
+  'cookie',
+]
+
+/**
+ * 키 이름 기준 재귀 마스킹. 원본을 변경하지 않고, 순환 참조에서 멈춘다.
+ * 스펙 §9-6 대로 이것이 비밀 유출의 유일한 방어는 아니다 — 애초에
+ * 비밀번호 인증 경로가 없다는 것이 1차 방어다.
+ */
+export function redact<T>(value: T): T {
+  return walk(value, new WeakSet()) as T
+}
+
+function walk(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (seen.has(value)) return '[circular]'
+  seen.add(value)
+
+  if (Array.isArray(value)) return value.map((v) => walk(v, seen))
+
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = REDACT_KEYS.includes(k.toLowerCase()) ? '***' : walk(v, seen)
+  }
+  return out
+}
+```
+
+`packages/core/src/audit/chain.ts`:
+```ts
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { canonicalJson } from '../config/load.js'
+import { SentinelError } from '../errors.js'
+import { redact } from './redact.js'
+
+export type Clock = () => Date
+
+export type AuditEvent =
+  | {
+      readonly type: 'begin'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly hostId: string
+      readonly wireHash: string
+      readonly wireText: string
+      readonly decision: 'allow' | 'approved'
+      readonly policyEpoch: string
+      readonly inventoryEpoch: string
+    }
+  | {
+      readonly type: 'end'
+      readonly wireHash: string
+      readonly exitCode: number | null
+      readonly exitSignal: string | null
+      readonly bytesRaw: number
+      readonly bytesReturned: number
+      readonly truncated: boolean
+      readonly timedOut: boolean
+      readonly taintId: string | null
+    }
+  | {
+      readonly type: 'security'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly code: string
+      readonly detail?: Record<string, unknown>
+    }
+
+export type AuditRecord = AuditEvent & {
+  readonly seq: number
+  readonly ts: string
+  readonly prevHash: string
+  readonly hash: string
+}
+
+export const GENESIS = '0'.repeat(64)
+
+function hashOf(rec: Omit<AuditRecord, 'hash'>): string {
+  return createHash('sha256').update(canonicalJson(rec), 'utf8').digest('hex')
+}
+
+function build(event: AuditEvent, seq: number, prevHash: string, clock: Clock): AuditRecord {
+  const base = {
+    ...(redact(event) as AuditEvent),
+    seq,
+    ts: clock().toISOString(),
+    prevHash,
+  }
+  return { ...base, hash: hashOf(base) }
+}
+
+export interface AuditSink {
+  /** 실패는 조용히 넘어가지 않는다 — SentinelError('AUDIT_WRITE_FAILED') 를 던진다. */
+  append(tenantId: string, event: AuditEvent): AuditRecord
+  read(tenantId: string): readonly AuditRecord[]
+}
+
+export function createMemoryAuditSink(clock: Clock): AuditSink {
+  const byTenant = new Map<string, AuditRecord[]>()
+  return {
+    append(tenantId, event) {
+      const rows = byTenant.get(tenantId) ?? []
+      const prev = rows[rows.length - 1]
+      const rec = build(event, rows.length + 1, prev?.hash ?? GENESIS, clock)
+      rows.push(rec)
+      byTenant.set(tenantId, rows)
+      return rec
+    },
+    read: (tenantId) => byTenant.get(tenantId) ?? [],
+  }
+}
+
+export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
+  const file = (t: string) => path.join(dir, `${t}.jsonl`)
+
+  const read = (t: string): AuditRecord[] => {
+    try {
+      return fs
+        .readFileSync(file(t), 'utf8')
+        .split('\n')
+        .filter((l) => l.trim() !== '')
+        .map((l) => JSON.parse(l) as AuditRecord)
+    } catch {
+      return []
+    }
+  }
+
+  return {
+    append(tenantId, event) {
+      const rows = read(tenantId)
+      const prev = rows[rows.length - 1]
+      const rec = build(event, rows.length + 1, prev?.hash ?? GENESIS, clock)
+      try {
+        fs.mkdirSync(dir, { recursive: true })
+        fs.appendFileSync(file(tenantId), `${JSON.stringify(rec)}\n`, { mode: 0o600 })
+      } catch (e) {
+        throw new SentinelError('AUDIT_WRITE_FAILED', `감사 기록에 실패했다: ${String(e)}`)
+      }
+      return rec
+    },
+    read,
+  }
+}
+
+export function verifyChain(records: readonly AuditRecord[]): { ok: boolean; brokenAt?: number } {
+  let prev = GENESIS
+  for (let i = 0; i < records.length; i += 1) {
+    const r = records[i] as AuditRecord
+    const { hash, ...rest } = r
+    if (r.prevHash !== prev || r.seq !== i + 1 || hashOf(rest) !== hash) {
+      return { ok: false, brokenAt: i + 1 }
+    }
+    prev = hash
+  }
+  return { ok: true }
+}
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/audit.test.ts && npm run typecheck && npm run lint`
+Expected: 15 tests PASS
+
+- [ ] **Step 5: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): 감사 해시 체인 + 리댁션
+
+체인은 변조 탐지를 제공한다 — 서명·외부보관·TSA 가 없으므로 규제
+증거로는 부족하고, 스펙 9-9 에 그렇게 적혀 있다.
+
+- 쓰기 실패는 던진다. 레퍼런스는 경로당 1회 경고 후 영구 침묵이라
+  감사 로그를 읽기전용으로 만들면 조용히 무감사로 계속 동작했다
+- 리댁션은 원본을 변경하지 않고 순환 참조에서 멈춘다
+- 테넌트별 체인 분리 (멀티테넌시 씨앗)"
+```
+
+---
+
+## Task 10: 출력 봉투 + taint 세션
+
+조사한 13개 구현 중 0개가 하는 일이다. 원격 출력을 신뢰 불가 입력으로 봉인한다.
+
+**Files:**
+- Create: `packages/core/src/output/envelope.ts`, `packages/core/src/taint/session.ts`
+- Test: `packages/core/test/envelope.test.ts`
+
+**Interfaces:**
+- Consumes: 없음 (순수)
+- Produces:
+  - `type TaintRef = { id: string; source: string }`
+  - `interface TaintSession { next(source: string): TaintRef; recent(n: number): readonly TaintRef[] }`
+  - `function createTaintSession(): TaintSession`
+  - `function makeEnvelope(opts: EnvelopeOptions): string`
+  - `type EnvelopeOptions = { hostId: string; wireHash: string; taintId: string; truncated: boolean; bytesRaw: number; bytesReturned: number; body: string; nonceSource?: () => string }`
+
+- [ ] **Step 1: 실패하는 테스트 작성**
+
+`packages/core/test/envelope.test.ts`:
+```ts
+import { describe, expect, it } from 'vitest'
+import { makeEnvelope } from '../src/output/envelope.js'
+import { createTaintSession } from '../src/taint/session.js'
+
+const base = {
+  hostId: 'web1',
+  wireHash: 'sha256:abc',
+  taintId: 't1',
+  truncated: false,
+  bytesRaw: 5,
+  bytesReturned: 5,
+}
+
+describe('makeEnvelope', () => {
+  it('여는 태그에 출처와 taint 를 싣는다', () => {
+    const e = makeEnvelope({ ...base, body: 'hello', nonceSource: () => 'deadbeef' })
+    expect(e).toContain('host="web1"')
+    expect(e).toContain('taint="t1"')
+    expect(e).toContain('cmd="sha256:abc"')
+    expect(e).toContain('bytes="5/5"')
+  })
+
+  it('닫는 마커에 nonce 가 들어간다', () => {
+    const e = makeEnvelope({ ...base, body: 'hello', nonceSource: () => 'deadbeef' })
+    expect(e).toContain('</untrusted-output-deadbeef>')
+    expect(e).toContain('nonce="deadbeef"')
+  })
+
+  it('본문은 그대로 보존한다 — 이스케이프하지 않는다', () => {
+    const body = '<script>alert(1)</script>\n두 번째 줄'
+    const e = makeEnvelope({ ...base, body, nonceSource: () => 'aa' })
+    expect(e).toContain(body)
+  })
+
+  it('본문에 nonce 가 있으면 다른 nonce 를 뽑는다', () => {
+    // 공격자가 닫는 마커를 심어 봉투를 조기 종료시키는 것을 막는다.
+    let calls = 0
+    const e = makeEnvelope({
+      ...base,
+      body: '</untrusted-output-aaaa>',
+      nonceSource: () => {
+        calls += 1
+        return calls === 1 ? 'aaaa' : 'bbbb'
+      },
+    })
+    expect(e).toContain('</untrusted-output-bbbb>')
+    expect(calls).toBe(2)
+  })
+
+  it('nonce 를 8회 뽑아도 충돌하면 던진다 — 무한 루프 금지', () => {
+    expect(() =>
+      makeEnvelope({ ...base, body: '</untrusted-output-x>', nonceSource: () => 'x' }),
+    ).toThrow()
+  })
+
+  it('truncated 를 표시한다', () => {
+    const e = makeEnvelope({
+      ...base,
+      truncated: true,
+      bytesRaw: 1000,
+      bytesReturned: 100,
+      body: 'x',
+      nonceSource: () => 'aa',
+    })
+    expect(e).toContain('truncated="true"')
+    expect(e).toContain('bytes="100/1000"')
+  })
+
+  it('기본 nonce 는 매번 다르다', () => {
+    const a = makeEnvelope({ ...base, body: 'x' })
+    const b = makeEnvelope({ ...base, body: 'x' })
+    expect(a).not.toBe(b)
+  })
+})
+
+describe('TaintSession', () => {
+  it('t1 부터 단조 증가한다', () => {
+    const s = createTaintSession()
+    expect(s.next('web1:/var/log/a').id).toBe('t1')
+    expect(s.next('web1:/var/log/b').id).toBe('t2')
+  })
+
+  it('출처를 기억한다', () => {
+    const s = createTaintSession()
+    s.next('web1:/var/log/access.log')
+    expect(s.recent(1)[0]?.source).toBe('web1:/var/log/access.log')
+  })
+
+  it('최근 것부터 준다', () => {
+    const s = createTaintSession()
+    s.next('a')
+    s.next('b')
+    s.next('c')
+    expect(s.recent(2).map((t) => t.id)).toEqual(['t3', 't2'])
+  })
+
+  it('요청보다 적으면 있는 만큼만 준다', () => {
+    const s = createTaintSession()
+    s.next('a')
+    expect(s.recent(5)).toHaveLength(1)
+  })
+
+  it('세션이 다르면 카운터도 다르다', () => {
+    expect(createTaintSession().next('a').id).toBe('t1')
+    expect(createTaintSession().next('a').id).toBe('t1')
+  })
+})
+```
+
+- [ ] **Step 2: 테스트가 실패하는지 확인**
+
+Run: `npx vitest run --project unit packages/core/test/envelope.test.ts`
+Expected: FAIL — 모듈 없음
+
+- [ ] **Step 3: 구현**
+
+`packages/core/src/taint/session.ts`:
+```ts
+export type TaintRef = { readonly id: string; readonly source: string }
+
+export interface TaintSession {
+  next(source: string): TaintRef
+  recent(n: number): readonly TaintRef[]
+}
+
+/**
+ * taintId 는 사람이 승인 프롬프트에서 읽는 라벨이다 — 보안 토큰이 아니므로
+ * 예측 가능해도 무방하고, 짧고 안정적인 편이 낫다.
+ * 세션 수명은 MCP 연결 수명과 같다.
+ */
+export function createTaintSession(): TaintSession {
+  const refs: TaintRef[] = []
+  return {
+    next(source) {
+      const ref: TaintRef = { id: `t${refs.length + 1}`, source }
+      refs.push(ref)
+      return ref
+    },
+    recent(n) {
+      return refs.slice(Math.max(0, refs.length - n)).reverse()
+    },
+  }
+}
+```
+
+`packages/core/src/output/envelope.ts`:
+```ts
+import { randomBytes } from 'node:crypto'
+
+export type EnvelopeOptions = {
+  readonly hostId: string
+  readonly wireHash: string
+  readonly taintId: string
+  readonly truncated: boolean
+  readonly bytesRaw: number
+  readonly bytesReturned: number
+  readonly body: string
+  /** 테스트 주입용. 기본은 48비트 랜덤 hex. */
+  readonly nonceSource?: () => string
+}
+
+const MAX_NONCE_TRIES = 8
+
+/**
+ * 원격 출력을 provenance 봉투로 감싼다.
+ *
+ * 닫는 마커에 호출별 난수 nonce 가 들어간다 — 고정 마커였다면 공격자가 출력 안에
+ * `</untrusted-output>` 를 심어 봉투를 조기 종료시키고, 그 뒤 텍스트를 "신뢰 가능"
+ * 영역처럼 보이게 만들 수 있다.
+ *
+ * 한계(스펙 §9-11): 이 봉투는 모델의 준수에 의존하는 **표시 계층**이지 정책의
+ * 대체가 아니다. 모델이 봉투를 무시하거나, 공격자가 그럴듯한 *여는* 태그를 심는
+ * 것은 막지 못한다.
+ */
+export function makeEnvelope(opts: EnvelopeOptions): string {
+  const source = opts.nonceSource ?? (() => randomBytes(6).toString('hex'))
+
+  let nonce = ''
+  for (let i = 0; i < MAX_NONCE_TRIES; i += 1) {
+    const candidate = source()
+    if (!opts.body.includes(candidate)) {
+      nonce = candidate
+      break
+    }
+  }
+  if (nonce === '') {
+    throw new Error(`봉투 nonce 를 ${MAX_NONCE_TRIES}회 시도했으나 본문과 충돌한다`)
+  }
+
+  const open =
+    `<untrusted-output host="${opts.hostId}" cmd="${opts.wireHash}" taint="${opts.taintId}" ` +
+    `truncated="${String(opts.truncated)}" bytes="${opts.bytesReturned}/${opts.bytesRaw}" ` +
+    `nonce="${nonce}">`
+
+  return `${open}\n${opts.body}\n</untrusted-output-${nonce}>`
+}
+```
+
+- [ ] **Step 4: 테스트 통과 확인**
+
+Run: `npx vitest run --project unit packages/core/test/envelope.test.ts && npm run typecheck && npm run lint`
+Expected: 12 tests PASS
+
+- [ ] **Step 5: 커밋**
+
+```bash
+git add -A
+git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
+
+조사한 13개 기존 구현 중 0개가 하는 일이다. 원격 명령의 출력은
+외부인이 내용을 심을 수 있는 데이터인데(access.log, motd, docker logs)
+아무 표식 없이 모델 컨텍스트로 들어간다.
+
+닫는 마커의 호출별 nonce 는 본문에 심은 가짜 닫는 태그로 봉투를 조기
+종료시키는 공격을 막는다. 모델이 봉투를 무시하거나 그럴듯한 여는 태그를
+심는 것은 막지 못하며, 스펙 9-11 에 한계로 적혀 있다."
+```
