@@ -368,6 +368,56 @@ Task 13 착수 **전에** `.gitignore` 에 `test/docker/test_key` 를 넣는다.
 
 두 태스크 착수 시 체크리스트로 처리한다.
 
+### B-31 · `pathUnder` 규칙의 정규화 비대칭 — `PLANNED` · **Task 5 착수 전 필수**
+
+**출처** 3축 전수 검증 ACC-1(반증자 발견). **Task 5 의 주제 그 자체다.**
+
+계획의 `matchAllowRule` 은 **인자**에 대해 `path.posix.normalize(arg) !== arg` 면 거부하면서,
+**규칙**의 `pathUnder` 는 조용히 정규화한다. 그래서 규칙 한 줄이 auto-allow 를 통째로 넓힌다:
+
+```json
+{ "argv0": "cat", "args": [{ "pathUnder": "/srv/app/../.." }] }
+```
+
+prefix 가 `/` 로 정규화되어 **모든 절대 경로**가 auto-allow 가 된다. 부팅 스키마도 이것을
+통과시킨다(`z.string().startsWith('/')` 만 본다).
+
+**Task 5 착수 전에 결정한다**: (a) `ArgRuleSchema` 에서 `normalize(p) === p` 를 요구해 부팅
+시 거부하거나, (b) 규칙도 인자와 **같은 규칙**으로 다루거나. 미결이면 Task 5 가 fail-open 을
+그대로 구현한다.
+
+### B-30 · CI 가 없다 — `PLANNED` · 1-C
+
+**출처** 3축 전수 검증 메타비평. `.github/` 도 다른 CI 설정도 저장소에 **없다.** 그런데
+세 축 보고서와 스펙·계획이 "CI 에 박아두는 마찰" 을 반복해서 쓴다. **박을 CI 가 없다.**
+
+지금 모든 불변조건의 집행자는 `npm run check` 를 치는 사람이다. GOVERNANCE §6-1 이 CI 게이트를
+요구하고 로드맵이 CI 를 1-C 에 배정했지만, 그때까지 **"CI 에 박는다" 는 서술은 참이 아니다** —
+그 사실을 문서에 적거나 워크플로 파일 하나를 만들거나 둘 중 하나를 해야 한다.
+
+함께: 커버리지 프로바이더가 설치돼 있지 않아 커버리지를 한 번도 측정하지 않았다.
+`canonicalJson` 의 `.filter` 구멍은 커버리지 1회면 몇 초에 나왔을 것을 45개 mutant 로 찾았다.
+
+### B-29 · `@sentinel-ssh/core` 매니페스트가 없는 엔트리를 주장한다 — `PLANNED` · Task 11
+
+**출처** 5축 감사 HARN-6 (등재 누락) · Grok 라운드14 재확인. 실측:
+
+```
+packages/core/package.json  main/types/exports → ./dist/index.js
+실제                        src/index.ts 없음 · dist/index.js 없음
+import('@sentinel-ssh/core') → ERR_MODULE_NOT_FOUND
+```
+
+`index.ts` 는 계획상 Task 11 이므로 **아직 안 만든 것**이지만, 매니페스트는 지금 **거짓을
+주장**한다. 실패가 시끄럽다는 점(`ERR_MODULE_NOT_FOUND`)이 완화 요소다.
+
+Task 11 에서 `index.ts` 를 만들 때 함께 확인한다. 그때 스펙 §10-1 의 export 표면 규칙
+(`vet` 비export)도 같이 걸린다.
+
+> **등재가 늦은 이유를 적어 둔다.** 5축 감사가 이 항목을 냈는데 B-22~25 만 옮기고 이것을
+> 빠뜨렸다. 백로그가 막겠다던 "조용한 누락" 이 백로그로 옮기는 과정에서 일어났다.
+> B-16 의 기계 게이트는 이 형태도 잡아야 한다 — 리뷰 파일의 발견 수와 백로그 등재 수를 대조.
+
 ### B-28 · 리뷰 파일 존재를 게이트가 확인하지 않는다 — `PLANNED` · 1-C `test:meta`
 
 **출처** 세션 자체 점검. GOVERNANCE §7-2 는 검증 산출물을 `reviews/YYYY-MM-DD-<대상>.md` 에

@@ -64,6 +64,44 @@ describe('checkStatePermissions — POSIX', () => {
   })
 })
 
+describe('checkStatePermissions — win32 외 플랫폼 (3축 검증 P7)', () => {
+  // 테스트가 'linux' 와 'win32' 두 값만 썼다. `platform === 'darwin'` 조기 반환을
+  // 넣는 mutant 가 288개를 전부 통과했다 — macOS 에서 느슨한 mode 가 조용히 지나간다.
+  // **win32 가 아닌 모든 플랫폼은 POSIX 규칙을 받아야 한다.**
+  it.each(['darwin', 'freebsd', 'openbsd', 'aix', 'sunos', 'android'])(
+    '%s 에서도 느슨한 mode 를 경고한다',
+    (platform) => {
+      expect(
+        checkStatePermissions('/home/u/.sentinel-ssh/config.json', {
+          platform,
+          home: '/home/u',
+          mode: 0o100644,
+        })?.code,
+      ).toBe('WORLD_READABLE')
+    },
+  )
+
+  it.each(['darwin', 'freebsd'])('%s 에서 0600 은 지적하지 않는다', (platform) => {
+    expect(
+      checkStatePermissions('/home/u/.sentinel-ssh/config.json', {
+        platform,
+        home: '/home/u',
+        mode: 0o100600,
+      }),
+    ).toBeUndefined()
+  })
+
+  it('알 수 없는 플랫폼 문자열도 POSIX 규칙을 받는다 — 조용히 건너뛰지 않는다', () => {
+    expect(
+      checkStatePermissions('/home/u/x.json', {
+        platform: 'some-future-os',
+        home: '/home/u',
+        mode: 0o100666,
+      })?.code,
+    ).toBe('WORLD_READABLE')
+  })
+})
+
 describe('checkStatePermissions — Windows', () => {
   const win = (filePath: string) =>
     checkStatePermissions(filePath, { platform: 'win32', home: 'C:\\Users\\me' })

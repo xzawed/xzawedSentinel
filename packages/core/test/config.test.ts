@@ -256,6 +256,28 @@ describe('defaultTimeoutMs 상한 — 클라이언트 idle 미만 (스펙 §6-5)
   })
 })
 
+describe('canonicalJson — undefined 필드 처리 (3축 검증 L4)', () => {
+  // `.filter(val !== undefined)` 를 지워도 288개가 전부 초록이었다 — 어떤 테스트도 이
+  // 분기를 안 덮었다. 동작 차이는 실재한다: {a:undefined,b:1} 이 원본 {"b":1} vs
+  // mutant {"a":null,"b":1}. epochOf 의 입력이므로 epoch 가 갈린다.
+  it('undefined 필드를 생략한다 — null 로 바꾸지 않는다', () => {
+    expect(canonicalJson({ a: undefined, b: 1 })).toBe('{"b":1}')
+  })
+
+  it('undefined 필드가 있는 객체와 없는 객체가 같은 epoch 다', () => {
+    expect(epochOf({ a: undefined, b: 1 })).toBe(epochOf({ b: 1 }))
+  })
+
+  it('명시적 null 은 보존한다 — undefined 와 다르다', () => {
+    expect(canonicalJson({ a: null, b: 1 })).toBe('{"a":null,"b":1}')
+    expect(epochOf({ a: null, b: 1 })).not.toBe(epochOf({ b: 1 }))
+  })
+
+  it('중첩된 undefined 도 생략한다', () => {
+    expect(canonicalJson({ x: { a: undefined, b: 2 } })).toBe('{"x":{"b":2}}')
+  })
+})
+
 describe('canonicalJson / epochOf', () => {
   it('키 순서가 달라도 같은 결과', () => {
     expect(canonicalJson({ a: 1, b: 2 })).toBe(canonicalJson({ b: 2, a: 1 }))

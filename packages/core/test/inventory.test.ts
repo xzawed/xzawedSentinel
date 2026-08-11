@@ -154,10 +154,25 @@ describe('resolve — 테넌트 격리', () => {
     expect(err(other, 'web1').code).toBe(err(p, 'web1-nope').code)
   })
 
-  it('같은 이름이면 테넌트 불일치와 미등록의 메시지가 바이트 동일하다', () => {
-    // 'web1' 은 local 에 있고 other 에는 없다. 'ghost' 는 어디에도 없다.
-    // 두 경로가 같은 템플릿을 쓰는지 본다 — 다르면 "그 이름이 다른 테넌트에 있다" 가 샌다.
-    expect(err(other, 'web1').message).toBe(err(other, 'ghost').message.replace('ghost', 'web1'))
+  // ⚠ 이 테스트의 이전 판은 **같은 분기를 두 번 불렀다**:
+  //     err(other, 'web1').message === err(other, 'ghost').message.replace(...)
+  // 양쪽 주체가 `other` 라 둘 다 테넌트 불일치 분기에서 끝나고 미등록 분기에는 도달조차
+  // 하지 않는다. 증거: 'ghost' 를 **등록해도** other 로 물으면 여전히 던진다.
+  // 라운드11 M3(약한 오라클)를 닫겠다고 쓴 테스트가 그 자체로 같은 결함이었다
+  // — 그리고 바로 위 주석이 반대를 주장하고 있었다(3축 전수 검증 VAL-1).
+  it('같은 이름을 두 분기에 넣으면 메시지가 바이트 동일하다', () => {
+    const name = 'zzz-not-registered-anywhere'
+    const tenantBranch = err(other, name) // principal.tenantId !== cfg.tenantId
+    const notFoundBranch = err(p, name) // 테넌트는 맞고 이름이 없다
+    expect(tenantBranch.message).toBe(notFoundBranch.message)
+    expect(tenantBranch.code).toBe(notFoundBranch.code)
+  })
+
+  it('두 분기가 실제로 다른 분기임을 확인한다 (이 테스트의 전제)', () => {
+    // 전제가 거짓이면 위 단언이 같은 코드를 두 번 부르는 것이 된다.
+    // 등록된 이름은 local 로는 성공하고 other 로는 실패해야 한다.
+    expect(inv.resolve(p, 'web1').config.id).toBe('web1')
+    expect(() => inv.resolve(other, 'web1')).toThrow(SentinelError)
   })
 })
 
