@@ -66,7 +66,7 @@ sentinel-ssh는 원격 출력을 **신뢰 불가 입력으로 봉인**하고, �
 
 ## 3. 범위
 
-### 3-1. 슬라이스 1 툴 (6개)
+### 3-1. 슬라이스 1 툴 (5개)
 
 | 툴 | 종류 | 설명 |
 |---|---|---|
@@ -75,9 +75,24 @@ sentinel-ssh는 원격 출력을 **신뢰 불가 입력으로 봉인**하고, �
 | `ssh_exec_shell` | remote-effect | 원시 셸 스크립트. **항상 승인** |
 | `ssh_upload` | remote-effect | 단일 파일 SFTP 업로드 |
 | `ssh_download` | remote-effect | 단일 파일 SFTP 다운로드 |
-| `ssh_approve_host_key` | local-only | 호스트키 TOFU 등록. **사람 확인 전용** |
 
 `local-only` 툴은 원격 파이프라인을 타지 않는다 (§5-4).
+
+**호스트키 등록은 MCP 툴이 아니라 CLI 서브커맨드다.**
+
+```
+sentinel-ssh trust add <host> [--replace]   sentinel-ssh trust list   sentinel-ssh trust remove <host>
+```
+
+초안은 이것을 `ssh_approve_host_key`라는 local-only 툴로 두고 "사람 확인 전용"이라 규정했다.
+그런데 **확인시킬 사람이 툴 경로에는 없다** — 등록을 요청하는 것도 모델이고 인자를 채우는 것도
+모델이며, elicitation이 붙기 전까지 그 사이에 사람이 끼는 지점이 없다. 모델이 자기 자신에게
+확인시키는 것은 확인이 아니고, 그 상태의 툴은 **인자만으로 즉시 등록하는 자동 TOFU**와
+구별되지 않는다(불변조건 2 위반).
+
+그래서 등록은 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차로 되돌린다. CLI는 TTY가
+아니면 거부하므로 자동화가 사람 확인을 흉내낼 수 없다. **elicitation이 생겨도 자동 승격하지
+않는다** — 승격 여부는 그때 별도 판단이며, 승격한다면 §6-4의 표시 필수 필드가 그대로 적용된다.
 
 ### 3-2. 슬라이스 1이 하지 않는 것
 
@@ -231,7 +246,7 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
 | `AuditSink` | `tenantId` | 해시 체인 JSONL | SIEM 반출, 서명 |
 | `CredentialProvider` | `tenantId` | `SSH_AUTH_SOCK` + IdentityFile | 서버 보관 vault |
 | `HostKeyStore` | `tenantId` | **자체 신뢰 저장소** | 중앙 신뢰 저장소 |
-| `ConnectionPool` | `(tenantId, hostId, credFingerprint)` | in-flight 맵 + idle TTL | 테넌트 격리 풀 |
+| `ConnectionPool` | `(tenantId, hostId, credFingerprint)` | in-flight 맵 + idle TTL **(1-C 착지)** | 테넌트 격리 풀 |
 | `Transport` | — | stdio | Streamable HTTP + 인증 |
 
 `Principal`은 슬라이스 1에서 `{ tenantId: 'local', id: 'local', source: 'stdio-local' }`
@@ -455,10 +470,11 @@ OpenSSH known_hosts 임포트는 **별도 기능**으로 분리하며, 그때 �
 `hostVerifier`를 지정했으나 **모든 분기가 `return true`**였다(주석: *TODO: Implement proper
 fingerprint comparison*).
 
-`ssh_approve_host_key`의 승인 화면은 **`hostname:port` · 키 타입 · SHA-256 지문**을 반드시
-표시한다(표시 없이 승인 버튼만 있는 TOFU는 통제의 착시다). 등록된 키와 다른 키가 제시되는
-경우에는 `replace: true`를 명시해야 하며, 이때 승인 화면은 **기존 지문과 새 지문을 나란히**
-보여준다.
+호스트키 등록 화면(§3-1 CLI `trust add`)은 **`hostname:port` · 키 타입 · SHA-256 지문**을
+반드시 표시한다(표시 없이 승인 버튼만 있는 TOFU는 통제의 착시다). 등록된 키와 다른 키가
+제시되는 경우에는 `--replace`를 명시해야 하며, 이때 화면은 **기존 지문과 새 지문을 나란히**
+보여준다. 표시는 stdout이 아니라 **stderr**다(§8 stdout 청정). 이 필수 필드 규칙은 나중에
+등록 경로가 MCP 툴로 승격되더라도 그대로 적용된다.
 
 ### 6-5. 구현 상수 — 값 고정 (구현자 간 분기 제거)
 
@@ -583,7 +599,7 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 | assemble | NUL 바이트 · 잘못된 env 키 · 4096바이트 초과 경로 | `isError` + `audit.securityEvent`. 실행 안 함 |
 | vet · approve | Denied · 거부 · 타임아웃 · 승인자 부재 | `isError` + 사유. **감사 필수** |
 | audit.begin | 기록 실패 | **툴 거부.** 무감사 실행 금지 |
-| 호스트키 | 미등록 | 하드 실패 + `ssh_approve_host_key` 안내. **자동 TOFU 없음** |
+| 호스트키 | 미등록 | 하드 실패 + `sentinel-ssh trust add <host>` 안내. **자동 TOFU 없음** |
 | 호스트키 | 등록 키와 불일치 | 하드 실패. 자동 갱신 없음 |
 | execute | 연결·인증 실패 | `isError`. **재시도 없음** (멱등 보장 불가) |
 | execute | 타임아웃 초과 | abort → 채널 close → `isError` + `timedOut` |
@@ -638,12 +654,18 @@ timeout(30분)**. 취소가 안 올 수 있다고 가정한다(Claude Code #4400
 
 **T1. 인용기 왕복 퍼즈** — §4-1이 옮겨놓은 보안 경계를 직접 겨냥한다.
 ```
-argv = ['printf', '%s\0', ...무작위_바이트열]
+argv = ['printf', PRINTF_FMT, ...무작위_바이트열]   // PRINTF_FMT = '%s\\0'
   → assemble(Intent) → Operation.wire.text → 실제 Docker sshd
   → printf가 NUL 구분으로 되돌린 바이트 == 원본 argv 인가
 코퍼스: 개행 · ' · " · ` · $() · ; · | · * · ~ · 유니코드 · 제어문자 · 초장문
 셸 매트릭스: dash / bash / busybox ash
 ```
+
+> ⚠ **포맷 문자열은 `% s \ 0` 네 글자이지 NUL 바이트가 아니다.** JS 소스에 `'%s\0'`이라고
+> 쓰면 실제 NUL이 들어가고, §4-1대로 `assemble`이 `UNQUOTABLE_ARG`로 전부 거부해 T1이
+> 통째로 죽는다. 그때 "테스트를 통과시키려고" 인용기를 우회하는 어댑터 경로를 만드는 것이
+> 이 프로젝트에서 가장 하면 안 되는 수정이다. NUL 거부는 T1이 아니라 **별도 단위 테스트**가
+> 본다.
 
 **T1이 증명하지 못하는 것**(별도 테스트로 덮는다):
 - `cwd`/`env` 접두가 붙은 wire — argv-only 왕복은 `cd --`/대입 접두 조립 버그(레퍼런스 C2
@@ -678,9 +700,24 @@ localPath/remotePath 가 루트 밖   → 거부
 ```
 **이건 "구조적으로 불가능"이 아니라 CI에 박아두는 마찰이다.** grep/AST 검사는 동적 접근
 (`obj['run']`), 이름만 다른 복제 함수, `as unknown as` 이중 단언으로 우회할 수 있다. 우회
-표면을 줄이기 위해 등록 API를 `registerPipelineTool()` **한 함수**로 좁히고, `SshAdapter`는
-`packages/core` 밖으로 export하지 않는다. F2·F5에서 "컴파일 타임 불가능"이라는 과장을
-폐기한 것과 같은 정직함을 T4에도 적용한다.
+표면을 줄이기 위해 등록 API를 `registerPipelineTool()` **한 함수**로 좁힌다.
+F2·F5에서 "컴파일 타임 불가능"이라는 과장을 폐기한 것과 같은 정직함을 T4에도 적용한다.
+
+**export 표면 규칙 — 무엇을 막는지 정확히.** 초안은 "`SshAdapter`는 `packages/core` 밖으로
+export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `runPipeline`에 주입해야 하므로
+그대로는 성립하지 않는다. 실제로 우회를 막는 것은 어댑터를 숨기는 것이 아니라 **`Vetted`를
+밖에서 만들 수 없게 하는 것**이다:
+
+| export | 판정 | 이유 |
+|---|---|---|
+| `createSsh2Adapter` | **export한다** | 부팅 배선에 필요. `exec`가 `Vetted`를 요구하는데 밖에서 그 값을 만들 수 없으므로 우회 도구가 되지 않는다 |
+| `vet` (브랜드 생성자) | **export하지 않는다** | 이것이 진짜 열쇠다. `vet(evil, {decision:'allow'})` + `adapter.exec`면 정책·감사를 통째로 건너뛴다 |
+| `Vetted` 타입 | 타입만 export | 값 생성 불가. `as Vetted` 단언은 WeakMap 토큰이 없어 런타임에서 걸린다 |
+
+즉 불변조건은 **"`Vetted` 값은 `packages/core` 안에서만 생긴다"**이며, T4는 이것을 검사한다
+(`index.ts`가 `vet`을 재export하지 않음 + 핸들러 본문 `adapter.*` 직접 호출 0건).
+같은 패키지 안의 코드는 상대 경로로 `vet`을 부를 수 있다 — **패키지 내부는 신뢰 경계가
+아니다.** 이건 마찰이지 봉인이 아니라는 위 문단이 여기에도 그대로 적용된다.
 
 ### 10-2. 그 외
 
