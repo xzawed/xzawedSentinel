@@ -163,7 +163,7 @@ test/
 인용기가 이 설계의 보안 경계다(스펙 §4-1). 첫 테스트 사이클이 돌아가는 데 필요한 워크스페이스 설정을 이 태스크에 접는다.
 
 **Files:**
-- Create: `package.json`, `tsconfig.base.json`, `eslint.config.js`, `vitest.config.ts`, `.gitignore`, `.dockerignore`
+- Create: `package.json`, `tsconfig.json`(솔루션), `tsconfig.base.json`, `eslint.config.js`, `vitest.config.ts`, `.gitignore`, `.dockerignore`
 - Create: `packages/core/package.json`, `packages/core/tsconfig.json`
 - Create: `packages/core/src/errors.ts`, `packages/core/src/wire/quote.ts`
 - Test: `packages/core/test/quote.test.ts`
@@ -175,7 +175,7 @@ test/
   - `function posixQuote(s: string): string` — NUL 포함 시 `SentinelError('UNQUOTABLE_ARG')`
   - `function quoteArgv(argv: readonly string[]): string`
 
-- [ ] **Step 1: 워크스페이스 뼈대 생성**
+- [x] **Step 1: 워크스페이스 뼈대 생성**
 
 `package.json`:
 ```json
@@ -195,10 +195,29 @@ test/
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0",
-    "vitest": "^2.1.0",
+    "vitest": "^4.1.10",
     "eslint": "^9.17.0",
     "typescript-eslint": "^8.19.0"
   }
+}
+```
+
+> **착수 시 정정 — vitest 핀 `^2.1.0` → `^4.1.10`.** 두 가지가 동시에 걸렸다.
+> (1) 아래 `vitest.config.ts`의 `test.projects`는 **Vitest 3.2+ 문법**이다. 2.1.9에서는
+> 프로젝트가 정의되지 않아 `--project unit`이 `No test files found`로 죽는다 —
+> 기대한 RED(`Cannot find module`)와 다른 실패였고, GOVERNANCE §3 Step 2가 잡아야 할
+> 지점이 정확히 이것이다.
+> (2) `npm audit`이 2.1.9 체인에서 **critical 1**(Vitest UI 서버 리스닝 시 임의 파일
+> 읽기·실행) + **high 1**(vite 경로 순회 · Windows UNC NTLM 해시 노출)을 보고한다.
+> 개발 환경이 Windows이므로 후자는 실재 노출이다(R10).
+> `^4.1.10`으로 올리면 둘 다 사라진다(`found 0 vulnerabilities`).
+
+`tsconfig.json` (솔루션 — **없으면 `npm run typecheck`가 TS5057로 죽는다.** `tsc -b`는 인자
+없이 실행되면 cwd의 `tsconfig.json`을 찾는데, `tsconfig.base.json`은 그 이름이 아니다):
+```json
+{
+  "files": [],
+  "references": [{ "path": "packages/core" }]
 }
 ```
 
@@ -287,7 +306,13 @@ dist/
 *.log
 ```
 
-- [ ] **Step 2: 실패하는 테스트 작성**
+`.dockerignore` — sshd 이미지는 이 저장소의 소스를 전혀 필요로 하지 않는다. 컨텍스트에
+소스·문서·의존을 넣으면 빌드가 느려지고, 무엇보다 fixture 아닌 키가 이미지에 섞여 들어갈
+여지가 생긴다(R11). `.sentinel-ssh/`는 실키와 신뢰 저장소를 담으므로 반드시 제외한다.
+
+`npm install`은 **`--ignore-scripts`로 한다**(R10). `package-lock.json`은 커밋한다.
+
+- [x] **Step 2: 실패하는 테스트 작성**
 
 `packages/core/test/quote.test.ts`:
 ```ts
@@ -360,7 +385,7 @@ describe('quoteArgv', () => {
 })
 ```
 
-- [ ] **Step 3: 테스트가 실패하는지 확인**
+- [x] **Step 3: 테스트가 실패하는지 확인**
 
 ```bash
 npm install
@@ -368,7 +393,7 @@ npx vitest run --project unit packages/core/test/quote.test.ts
 ```
 Expected: FAIL — `Cannot find module '../src/wire/quote.js'`
 
-- [ ] **Step 4: 최소 구현**
+- [x] **Step 4: 최소 구현**
 
 `packages/core/src/errors.ts`:
 ```ts
@@ -431,7 +456,7 @@ export function quoteArgv(argv: readonly string[]): string {
 }
 ```
 
-- [ ] **Step 5: 테스트 통과 확인**
+- [x] **Step 5: 테스트 통과 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/quote.test.ts
@@ -439,7 +464,7 @@ npm run typecheck && npm run lint
 ```
 Expected: 13 tests PASS, typecheck/lint 0 에러
 
-- [ ] **Step 6: 커밋**
+- [x] **Step 6: 커밋**
 
 ```bash
 git add -A
