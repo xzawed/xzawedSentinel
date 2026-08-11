@@ -528,10 +528,10 @@ SSH exec 요청은 argv 벡터가 아니라 단일 문자열을 나르고(RFC 42
 
 **Files:**
 - Create: `packages/core/src/types.ts`, `packages/core/src/wire/assemble.ts`
-- Test: `packages/core/test/assemble.test.ts`
+- Test: `packages/core/test/assemble.test.ts`, `packages/core/test/helpers/shell-split.ts`(Task 1에서 이동)
 
 **Interfaces:**
-- Consumes: `posixQuote`, `quoteArgv`, `SentinelError` (Task 1)
+- Consumes: `posixQuote`, `quoteArgv`, **`assertWireEncodable`**, `SentinelError` (Task 1)
 - Produces:
   - `type ShellFamily = 'posix-sh'`
   - `type Intent` — **2-변형 유니온** (`exec` | `shell`). `upload`/`download`는 C단계 전송 태스크에서 추가한다
@@ -539,7 +539,7 @@ SSH exec 요청은 argv 벡터가 아니라 단일 문자열을 나르고(RFC 42
   - `type Operation = { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }`
   - `function assemble(intent: Intent, shellFamily: ShellFamily): Operation` — `hash`는 `sha256(wire.text)`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 `packages/core/test/assemble.test.ts`:
 ```ts
@@ -690,14 +690,14 @@ describe('assemble — 미지원 셸', () => {
 })
 ```
 
-- [ ] **Step 2: 테스트가 실패하는지 확인**
+- [x] **Step 2: 테스트가 실패하는지 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/assemble.test.ts
 ```
 Expected: FAIL — `Cannot find module '../src/wire/assemble.js'`
 
-- [ ] **Step 3: 타입 정의**
+- [x] **Step 3: 타입 정의**
 
 `packages/core/src/types.ts`:
 ```ts
@@ -732,7 +732,7 @@ export type WireCommand = {
 export type Operation = { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }
 ```
 
-- [ ] **Step 4: assemble 구현**
+- [x] **Step 4: assemble 구현**
 
 `packages/core/src/wire/assemble.ts`:
 ```ts
@@ -786,16 +786,16 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
       return wire(text, [...intent.argv])
     }
     case 'shell': {
-      if (intent.script.includes('\0')) {
-        throw new SentinelError('UNQUOTABLE_ARG', 'NUL 바이트를 포함한 스크립트는 전달할 수 없다')
-      }
+      // script 는 인용하지 않고 원문 그대로 싣는다(그래서 항상 승인 대상이다). 인용을
+      // 거치지 않으므로 posixQuote 의 정의역 검사도 타지 않는다 — 여기서 직접 부른다.
+      assertWireEncodable(intent.script, '스크립트')
       return wire(`${cdPrefix(intent.cwd)}${intent.script}`, [])
     }
   }
 }
 ```
 
-- [ ] **Step 5: 테스트 통과 확인**
+- [x] **Step 5: 테스트 통과 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/assemble.test.ts
@@ -803,7 +803,27 @@ npm run typecheck && npm run lint
 ```
 Expected: 17 tests PASS
 
-- [ ] **Step 6: 커밋**
+> **착수 후 정정 — 실제 58 tests.** 위 "17"은 첫 `describe` 블록만 센 수치다(exec 17 + shell 4
+> \+ 미지원 셸 1 = 22가 계획에 적힌 테스트의 실제 개수). 여기에 착수 중 발견한 두 묶음이
+> 더해져 58이 됐다:
+>
+> **(1) `shell` 분기가 UTF-8 정의역 밖이었다.** `exec` 경로는 `posixQuote`가 막지만 `script`는
+> **인용하지 않고 원문 그대로 싣기 때문에** 그 검사를 타지 않는다. NUL만 보고 있어서
+> 고립 서로게이트가 통과했다 — 스펙 §4-1에 방금 추가한 조건이 한쪽 경로에만 적용된
+> 상태였다. RED로 확인했더니 정확히 이 1건만 실패하고 argv·cwd·env 3건은 이미 통과했다.
+>
+> 수정은 **"와이어를 건널 수 없는 문자열"의 정의를 `assertWireEncodable`로 한 곳에 모으는
+> 것**이다. 인용 여부와 무관한 검사이므로 `posixQuote` 안이 아니라 밖에 둔다. 정의가 두
+> 군데로 갈라지면 한쪽만 고쳐지고, 그게 이 프로젝트가 반복해서 잡고 있는 결함 클래스다.
+>
+> **(2) 접두 조립을 셸 관점에서 검증한다.** Task 1의 독립 오라클 `shellSplit`을
+> `test/helpers/`로 빼서 재사용한다. `toBe(리터럴)`은 조립기가 만든 문자열이 계획 문서와
+> 같은지만 보지만, 여기서는 **셸이 그 문자열을 어떻게 토큰으로 가르는지**를 본다:
+> `cd -- '/tmp/a b' && 'ls' '-la'` → `['cd','--','/tmp/a b','&&','ls','-la']`.
+> **레퍼런스가 무너진 C2(cwd/env 접두 조립 버그)가 정확히 이 층이고**, 계획의 T1b가
+> Docker에서 하려는 검증의 유닛 몫이다. 공용 코퍼스 29개를 `cwd`에 그대로 태운다.
+
+- [x] **Step 6: 커밋**
 
 ```bash
 git add -A
