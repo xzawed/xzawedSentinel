@@ -328,6 +328,25 @@ Task 8 착수 시 `recommendedTypeChecked` + `parserOptions.projectService` 로 
 
 Task 13 착수 **전에** `.gitignore` 에 `test/docker/test_key` 를 넣는다.
 
+### B-26 · `Intent.cwd`(원본) 과 `wire.text`(정규화) 의 이원화 — `PLANNED` · Task 5
+
+**출처** Grok 라운드9 M2. `norm()` 도입이 만든 **설계 부채**다. 지금 깨진 것은 없다.
+
+| Intent | wire 피연산자 |
+|---|---|
+| `cwd: 'proj'` | `'./proj'` |
+| `cwd: '-'` | `'./-'` |
+
+실행·감사 해시·grant 는 `wire.text`/`Operation.hash` 를 보므로 정합하다. 문제는 **다른
+계층이 원본 `Intent.cwd` 를 보는 순간** 생긴다:
+
+- **Task 5 `pathUnder` 가 `cwd` 를 검사하게 되면**, 원본만 보고 allow/deny 하면 실행되는
+  피연산자와 다른 값으로 판정하게 된다 → 불변조건 8 클래스
+- **승인 화면**은 `wire` 쪽을 보여주는 것이 정직하다 (`-` 가 아니라 `./-` 가 실행된다)
+
+**Task 5 착수 시 계약으로 못 박을 것**: cwd 경로 검사는 `norm(Intent.cwd)` 또는 wire 에서
+뽑은 피연산자를 쓰고, **원본 `Intent.cwd` 단독 검사를 금지**한다.
+
 ### B-16 · 백로그에 기계 게이트가 없다 — `PLANNED` · 1-C `test:meta`
 
 **출처** 라운드5 M5-4 / C5 반증. 지금 이 파일의 강제력은 사람의 규율뿐이다. 1-C 메타테스트에

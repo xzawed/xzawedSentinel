@@ -51,14 +51,16 @@ function normalizeCwd(cwd: string): string {
 }
 
 /**
- * `CDPATH=` 는 원격 프로필의 `CDPATH` 를 무력화한다. 두 가지를 동시에 막는다:
+ * `CDPATH=` 는 원격 프로필의 `CDPATH` 를 무력화한다 — 상대 `cwd` 가 다른 디렉터리로
+ * 해석되는 것과, POSIX 가 요구하는 `cd` 의 stdout 출력(= 봉투 본문 오염)을 함께 막는다.
  *
- * 1. 상대 `cwd` 가 **다른 디렉터리로 해석**되는 것
- * 2. **`cd` 의 stdout 출력** — POSIX 는 `CDPATH` 로 디렉터리를 찾으면 `cd` 가 결과
- *    절대경로를 stdout 에 쓰도록 요구한다. 명령 출력이 곧 봉투 본문이므로 결과 오염이다.
+ * **지금 이 조립 결과에서는 이미 무관하다.** `normalizeCwd` 이후 피연산자는 항상 `/`·`./`·
+ * `../` 중 하나로 시작하고, POSIX 는 그럴 때 `CDPATH` 를 쓰지 않는다. 즉 이 가드가
+ * 실제로 무언가를 막는 경로는 **0개**다(Grok 라운드9 직답 3).
  *
- * 실측: `CDPATH=/tmp/elsewhere sh -c "cd -- 'proj' && pwd"` 는 `/tmp/elsewhere/proj` 를
- * 출력하고 그리로 간다. `CDPATH= ` 를 붙이면 둘 다 사라진다.
+ * 그럼에도 남기는 이유는 **회귀 대비 이중 방어** 하나뿐이다 — `normalizeCwd` 가 제거되거나
+ * 우회되는 경로가 생기면 같은 클래스를 다시 막는다. 비용이 8바이트라 남긴다.
+ * "지금도 이것이 CDPATH 를 막고 있다" 고 읽으면 틀린 서술이다.
  */
 const CDPATH_GUARD = 'CDPATH= '
 

@@ -238,6 +238,41 @@ describe('assemble — cwd 정규화 (5축 감사 치명)', () => {
     if (op.kind !== 'exec') throw new Error('unreachable')
     expect(op.wire.text).toBe("CDPATH= cd -- './it'\\''s' && 'ls'")
   })
+
+  /**
+   * 정규화 **규칙 자체**를 고정하는 표. 기대값을 손으로 적었고 구현의 어떤 함수도 부르지
+   * 않는다 — 이것이 이 describe 의 독립 오라클이다. 코퍼스 왕복(아래 C2 describe)은
+   * 편의 헬퍼로 기대값을 만들므로 규칙이 틀리면 같이 틀린다(Grok 라운드9 M1).
+   *
+   * `cd` 의 특수 피연산자는 POSIX 상 `-` 하나뿐이다. `--` 는 옵션 종료자이지 디렉터리
+   * 특수 의미가 아니므로 `./--` 로 안전하게 간다.
+   */
+  const NORM_TABLE: ReadonlyArray<readonly [string, string]> = [
+    ['/var/www', '/var/www'], // 절대경로 — 건드리지 않는다
+    ['//x', '//x'], // `/` 로 시작하므로 절대 취급
+    ['./proj', './proj'], // 이미 ./ — 중복 금지
+    ['../up', '../up'], // 이미 ../ — 중복 금지
+    ['.//x', './/x'], // ./ 로 시작 — 그대로
+    ['proj', './proj'], // 상대 — CDPATH 를 구조적으로 배제
+    ['-', './-'], // cd 의 유일한 특수 피연산자
+    ['-rf', './-rf'], // 옵션처럼 보이는 값
+    ['--', './--'], // 옵션 종료자처럼 보이는 값
+    ['.', './.'], // 동작 동등한 재작성
+    ['..', './..'], // 동작 동등한 재작성
+    ['~', './~'], // 홈이 아니다 — 인용되므로 원래도 홈이 아니었다
+    [' ', './ '], // 공백만 있는 이름
+    ["it's", "./it's"], // 정규화가 인용보다 먼저다
+  ]
+
+  it.each(NORM_TABLE.map(([i, o]) => [JSON.stringify(i), i, o] as const))(
+    '정규화 규칙: %s',
+    (_label, given, expected) => {
+      const op = exec(['ls'], { cwd: given })
+      if (op.kind !== 'exec') throw new Error('unreachable')
+      // 기대 피연산자를 셸 관점에서 확인한다 — 인용 축과 규칙 축을 함께 본다.
+      expect(shellSplit(op.wire.text)).toEqual(['CDPATH=', 'cd', '--', expected, '&&', 'ls'])
+    },
+  )
 })
 
 describe('assemble — sourceKind 와 해시 경계 (Grok 라운드7 치명 2)', () => {
@@ -326,8 +361,12 @@ describe('assemble — 접두 조립을 셸 관점에서 검증 (C2 재현 방�
   // 빈 문자열은 제외한다 — cwd 로는 거부되는 값이며, 그 거부는 sourceKind describe 가 단언한다.
   const CWD_CORPUS = CORPUS.filter((s) => s !== '')
 
-  /** 스펙 §4-3 의 norm(). 테스트가 기대값을 만들 때 쓴다. */
-  const norm = (s: string): string =>
+  // ⚠ 이 헬퍼는 구현의 `normalizeCwd` 와 **같은 로직을 다시 쓴 것**이다 — 그 자체로는
+  // 오라클 공모다(Grok 라운드9 M1). 규칙이 틀렸다면 구현과 이 헬퍼가 나란히 틀린다.
+  // 그래서 **규칙 자체는 아래 NORM_TABLE 이 손으로 적은 기대값으로 고정**하고, 이 헬퍼는
+  // 30개 코퍼스에 기대값을 공급하는 편의용으로만 쓴다. 코퍼스 왕복이 실제로 증명하는 것은
+  // **인용 축**(따옴표가 깨지지 않는가)이며, 정규화 규칙 축이 아니다.
+  const normForCorpus = (s: string): string =>
     s.startsWith('/') || s.startsWith('./') || s.startsWith('../') ? s : `./${s}`
 
   it.each(CWD_CORPUS.map((s) => [JSON.stringify(s), s] as const))(
@@ -335,7 +374,7 @@ describe('assemble — 접두 조립을 셸 관점에서 검증 (C2 재현 방�
     (_label, s) => {
       const op = exec(['ls'], { cwd: s })
       if (op.kind !== 'exec') throw new Error('unreachable')
-      expect(shellSplit(op.wire.text)).toEqual(['CDPATH=', 'cd', '--', norm(s), '&&', 'ls'])
+      expect(shellSplit(op.wire.text)).toEqual(['CDPATH=', 'cd', '--', normForCorpus(s), '&&', 'ls'])
     },
   )
 
@@ -354,7 +393,7 @@ describe('assemble — 접두 조립을 셸 관점에서 검증 (C2 재현 방�
       const tail = `\n${script}`
       expect(op.wire.text.endsWith(tail)).toBe(true)
       const cdLine = op.wire.text.slice(0, -tail.length)
-      expect(shellSplit(cdLine)).toEqual(['CDPATH=', 'cd', '--', norm(s), '||', 'exit', '$?'])
+      expect(shellSplit(cdLine)).toEqual(['CDPATH=', 'cd', '--', normForCorpus(s), '||', 'exit', '$?'])
     },
   )
 })
