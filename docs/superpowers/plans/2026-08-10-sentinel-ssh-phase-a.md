@@ -24,9 +24,10 @@ A단계에서는 **`NeedsApproval` ≡ `DENY`**로 동작한다. 승인이 붙�
 `DENY`로 귀결시키는 것은 파이프라인이지 정책 엔진이 아니다 — B단계에서 `Approver`를 주입하면
 정책 코드를 고치지 않고 승인이 켜진다.
 
-**같은 이유로 `ssh_approve_host_key`는 A단계에서 MCP 툴이 아니다.** 스펙은 이 툴을 "사람 확인
-전용"이라 규정하는데, A단계에는 사람에게 물을 경로(elicitation)가 없다. 모델이 자기 자신에게
-확인시키는 것은 확인이 아니다. 따라서 A단계의 호스트키 등록은 **CLI 서브커맨드**로만 제공한다:
+**같은 이유로 호스트키 등록은 MCP 툴이 아니다.** 스펙 초안은 이것을 `ssh_approve_host_key`라는
+"사람 확인 전용" 툴로 뒀는데, 툴 경로에는 확인시킬 사람이 없다 — 모델이 자기 자신에게
+확인시키는 것은 확인이 아니다. 이 절단은 스펙 §3-1에 역반영됐고, A단계 계획은 그것을 구현한다.
+호스트키 등록은 **CLI 서브커맨드**로만 제공한다:
 
 ```bash
 sentinel-ssh trust add web1     # 연결해 제시된 키를 받아 지문을 출력하고, 사람이 y 를 눌러야 저장
@@ -37,6 +38,13 @@ sentinel-ssh trust remove web1
 이건 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차이며, 진짜 사람이 터미널 앞에 있다.
 **A단계의 MCP 툴 표면은 `ssh_exec` · `ssh_list_hosts` 두 개**로 줄어든다 — 툴 개수는 그 자체가
 공격 표면이다. B단계에서 elicitation이 생기면 MCP 툴로 승격할지 그때 판단한다.
+
+**커넥션 풀도 A단계에 없다.** 스펙 §5-2 이음매표의 `ConnectionPool`(in-flight 맵 + idle TTL
+60초)과 §10-2 T7은 **1-C 착지**다. A단계는 `exec` 호출마다 `new Client()`로 연결하고
+`finally`에서 닫는다. 결과: 같은 호스트로 동시 호출이 오면 연결이 그 수만큼 열린다.
+A단계는 stdio 단일 클라이언트이므로 실사용에서 문제되지 않지만, **동작이 아니라 절단으로**
+적어 둔다 — 스펙 상수표에 idle TTL이 있는데 코드에 풀이 없는 것을 나중에 "빠뜨렸다"가 아니라
+"미뤘다"로 읽히게 하기 위해서다.
 
 ---
 
@@ -143,10 +151,12 @@ test/
 
 ## Task 1: 저장소 부트스트랩 + POSIX 인용기
 
+> **백로그**: [B-10](../backlog.md) `.dockerignore` 생성 — 태스크를 닫기 전에 백로그 상태를 갱신한다.
+
 인용기가 이 설계의 보안 경계다(스펙 §4-1). 첫 테스트 사이클이 돌아가는 데 필요한 워크스페이스 설정을 이 태스크에 접는다.
 
 **Files:**
-- Create: `package.json`, `tsconfig.base.json`, `eslint.config.js`, `vitest.config.ts`, `.gitignore`
+- Create: `package.json`, `tsconfig.base.json`, `eslint.config.js`, `vitest.config.ts`, `.gitignore`, `.dockerignore`
 - Create: `packages/core/package.json`, `packages/core/tsconfig.json`
 - Create: `packages/core/src/errors.ts`, `packages/core/src/wire/quote.ts`
 - Test: `packages/core/test/quote.test.ts`
@@ -1241,6 +1251,8 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 ## Task 5: allowlist 매칭 엔진
 
+> **백로그**: [B-6](../backlog.md) ReDoS 완화 — `DEFERRED` 판정의 근거(패턴을 쓰는 주체 = 운영자 자신)가 이 태스크 구현 중에도 유효한지 확인한다.
+
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
 
 **Files:**
@@ -1649,6 +1661,8 @@ Grok 2라운드 치명 3건 대응:
 
 ## Task 6: 정책 엔진 + `Vetted` 이중 경계
 
+> **백로그**: [B-5](../backlog.md) 테넌트 가드 — `evaluate`가 `principal`을 버리지 않게 한다.
+
 브랜디드 타입만으로는 `as` 캐스트로 위조된다(Grok 1라운드 F2). 타입 브랜드 + WeakMap 런타임 토큰의 이중 경계로 만든다.
 
 **Files:**
@@ -1883,6 +1897,8 @@ Approver 를 주입해도 바뀌지 않는다."
 ---
 
 ## Task 7: 자체 신뢰 저장소 + `hostVerifier`
+
+> **백로그**: [B-4](../backlog.md) 신뢰 저장소 원자적 쓰기(tmp+rename) — 쓰기 중 죽으면 등록 키가 통째로 사라진다.
 
 **ssh2는 `hostVerifier`를 지정하지 않으면 호스트 키를 무조건 수락한다.** 레퍼런스는 지정했으나 모든 분기가 `return true`였다. 여기가 그 대응이다.
 
@@ -2248,6 +2264,8 @@ fingerprint comparison).
 ---
 
 ## Task 8: SSH exec 어댑터
+
+> **백로그**: [B-1](../backlog.md) UTF-8 경계 절단 — 바이트 상한이 멀티바이트 문자를 반으로 자른다.
 
 **Files:**
 - Create: `packages/core/src/ssh/collect.ts`, `packages/core/src/ssh/exec.ts`
@@ -2717,6 +2735,8 @@ git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
 
 ## Task 9: 감사 해시 체인
 
+> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다.
+
 스펙의 보안 불변조건 1번이다 — `audit.begin` 기록 실패는 툴 거부다. 무감사 실행은 없다.
 
 **Files:**
@@ -3099,6 +3119,8 @@ git commit -m "feat(core): 감사 해시 체인 + 리댁션
 
 ## Task 10: 출력 봉투 + taint 세션
 
+> **백로그**: [B-2](../backlog.md) nonce 고갈이 bare `Error` — 원격은 이미 실행된 뒤라 `audit.end` 없는 레코드가 남는다.
+
 조사한 13개 구현 중 0개가 하는 일이다. 원격 출력을 신뢰 불가 입력으로 봉인한다.
 
 **Files:**
@@ -3339,6 +3361,8 @@ git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
 ---
 
 ## Task 11: 파이프라인 — 단일 진입점
+
+> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝).
 
 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()`를 호출하는 유일한 파일**이다.
 
@@ -3787,12 +3811,29 @@ export async function runPipeline(
 }
 ```
 
-`packages/core/src/index.ts`: 위 모듈들의 공개 재export. **`SshAdapter` 구현체(`createSsh2Adapter`)는 export하되 `vet`의 브랜드 생성자는 export하지 않는다.**
+`packages/core/src/index.ts`: 위 모듈들의 공개 재export. 스펙 §10-1 export 표면 규칙을 그대로 따른다:
+
+| 대상 | index.ts |
+|---|---|
+| `runPipeline` · `createFileInventory` · `createPolicyEngine` · `createFileTrustStore` · `createFileAuditSink` · `createTaintSession` · `createSsh2Adapter` · `parseConfig` · `configPath` · `localPrincipal` · `SentinelError` | export |
+| **`vet`** (브랜드 생성자) | **export 금지** |
+| `Vetted` · `Intent` · `Operation` · `ResolvedHost` 등 | `export type` 만 |
+
+`vet`을 export하면 `vet(evil, { decision: 'allow' })` + `adapter.exec` 로 정책·감사를 통째로 건너뛸 수 있다 — 어댑터를 숨기는 것이 아니라 **`Vetted` 값을 밖에서 만들 수 없게 하는 것**이 우회를 막는 지점이다. `pipeline.ts`는 같은 패키지이므로 상대 경로로 `vet`을 부른다.
+
+이 규칙의 회귀 테스트를 여기서 함께 쓴다 (C단계 T4 메타테스트를 기다리지 않는다 — 그때까지 우회 경로가 열려 있게 된다):
+
+```ts
+it('index 는 vet 을 export 하지 않는다', async () => {
+  const mod: Record<string, unknown> = await import('../src/index.js')
+  expect(Object.keys(mod)).not.toContain('vet')
+})
+```
 
 - [ ] **Step 4: 테스트 통과 확인**
 
 Run: `npx vitest run --project unit packages/core/test/pipeline.test.ts && npm run check`
-Expected: 13 tests PASS
+Expected: 14 tests PASS (파이프라인 13 + export 표면 1)
 
 - [ ] **Step 5: 커밋**
 
@@ -3813,6 +3854,8 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 ---
 
 ## Task 12: MCP 서버 배선
+
+> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정.
 
 **Files:**
 - Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
@@ -4020,6 +4063,8 @@ principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
 ---
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
+
+> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스).
 
 인용기가 보안 경계이므로(스펙 §4-1), **실제 sshd 왕복**으로 증명한다. 유닛 테스트만으로는 "우리가 만든 문자열"만 검증하고 "셸이 복원한 argv"는 검증하지 못한다.
 
