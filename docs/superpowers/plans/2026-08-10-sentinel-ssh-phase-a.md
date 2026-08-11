@@ -1256,7 +1256,7 @@ zod strict 로 알 수 없는 키를 거부해 오타가 조용히 기본값으�
   - `interface HostInventory { readonly epoch: string; resolve(principal: Principal, name: string): ResolvedHost; list(principal: Principal): readonly HostConfig[] }`
   - `function createFileInventory(cfg: SentinelConfig): HostInventory`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 `packages/core/test/inventory.test.ts`:
 ```ts
@@ -1328,14 +1328,14 @@ describe('list', () => {
 })
 ```
 
-- [ ] **Step 2: 테스트가 실패하는지 확인**
+- [x] **Step 2: 테스트가 실패하는지 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/inventory.test.ts
 ```
 Expected: FAIL — 모듈 없음
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
 
 `packages/core/src/principal.ts`:
 ```ts
@@ -1413,7 +1413,7 @@ export function createFileInventory(cfg: SentinelConfig): HostInventory {
 }
 ```
 
-- [ ] **Step 4: 테스트 통과 확인**
+- [x] **Step 4: 테스트 통과 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/inventory.test.ts
@@ -1421,7 +1421,28 @@ npm run typecheck && npm run lint
 ```
 Expected: 9 tests PASS
 
-- [ ] **Step 5: 커밋**
+> **착수 후 보강 — 29 tests.** 계획의 9개는 C1 의 *알려진* 형태(부분 문자열·hostname·
+> 대소문자)만 본다. 이 태스크에는 **세 개의 설계 선택이 하중을 받고 있는데** 그중 어느
+> 것도 테스트가 고정하지 않았다. 셋 다 mutation 으로 사멸을 확인했다.
+>
+> **(1) NFC 이지 NFKC 가 아니다** — NFKC 는 호환 분해라 전각·원문자·위첨자를 ASCII 로
+> 접는다: `'ｗｅｂ１'.normalize('NFKC') === 'web1'`. 그러면 서로 다른 문자열이 같은
+> 호스트로 해석되고 **그것이 정확히 C1 이 만든 결함 클래스**다. NFKC 로 바꾸면 2건 사멸.
+> 전제 테스트(전각이 NFKC 로 실제 `web1` 이 되는가)도 함께 뒀다.
+>
+> **(2) 색인은 Map 이어야 한다** — 평범한 객체면 `obj['__proto__']` 가 `Object.prototype`
+> 을 돌려주고 그 값이 `HostConfig` 인 척 파이프라인으로 흘러간다. 객체로 바꾸면 4건 사멸.
+>
+> **(3) `list()` 는 복사본을 준다** — 내부 배열을 그대로 넘기면 호출자가 인벤토리를 조용히
+> 변조한다. `readonly` 는 타입 표시일 뿐 런타임에서 막지 않으므로 테스트가 캐스트로 뚫고
+> 실제 변조를 시도한다. `cfg.hosts` 로 되돌리면 1건 사멸.
+>
+> 그 밖에: 영폭 문자·앞뒤 공백 거부 · 요청 경로가 `SentinelError` 외 예외를 던지지 않음
+> (빈 문자열·고립 서로게이트·NUL·초장문·`__proto__`·`constructor`·`toString` 9종) ·
+> **테넌트 불일치와 미등록 호스트가 같은 오류 코드**(다르면 다른 테넌트의 호스트 존재
+> 여부가 샌다).
+
+- [x] **Step 5: 커밋**
 
 ```bash
 git add -A
