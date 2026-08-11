@@ -21,6 +21,16 @@ import { describe, expect, it } from 'vitest'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC = path.resolve(HERE, '../src')
 
+/**
+ * **테스트 디렉터리도 훑는다.** `src` 만 보면 `test/helpers/` 에 부분 매칭 해석 헬퍼를
+ * 두는 것으로 가드가 통째로 우회된다(Grok 라운드13 M2). 테스트 헬퍼는 프로덕션이
+ * 아니지만, 거기서 만든 "편한 해석기" 가 나중에 `src` 로 옮겨 가는 것이 흔한 경로다.
+ *
+ * 이 파일 자신은 제외한다 — 금지 패턴을 문자열로 들고 있기 때문이다.
+ */
+const TEST_DIR = HERE
+const SELF = path.basename(fileURLToPath(import.meta.url))
+
 /** 호스트 이름 → 설정 매핑을 하는 **유일한** 파일. */
 const THE_RESOLVER = path.join('inventory', 'file-inventory.ts')
 
@@ -51,10 +61,31 @@ function stripComments(src: string): string {
 }
 
 describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
-  const files = tsFilesUnder(SRC).map((f) => ({
-    rel: path.relative(SRC, f),
-    text: stripComments(readFileSync(f, 'utf8')),
-  }))
+  const read = (rel: string, full: string) => ({
+    rel,
+    text: stripComments(readFileSync(full, 'utf8')),
+  })
+
+  /**
+   * **정규화 규칙은 `src` 에만 적용한다.** 테스트는 "NFKC 였다면 전각이 접힌다" 같은
+   * *사실*을 단언하는데, 그것은 우리가 원하는 문서다. 프로덕션이 무엇으로 정규화하는가와
+   * 테스트가 무엇을 단언하는가는 다른 질문이다.
+   */
+  const srcFiles = tsFilesUnder(SRC).map((f) => read(path.relative(SRC, f), f))
+
+  /**
+   * **해석기 모양(부분 매칭·대소문자 폴딩)은 테스트까지 본다.** `src` 만 보면
+   * `test/helpers/` 에 "편한 해석기" 를 두는 것으로 우회되고, 그렇게 만든 헬퍼가
+   * 나중에 `src` 로 옮겨 가는 것이 흔한 경로다(Grok 라운드13 M2).
+   */
+  const allFiles = [
+    ...srcFiles,
+    ...tsFilesUnder(TEST_DIR)
+      .filter((f) => path.basename(f) !== SELF)
+      .map((f) => read(`test/${path.relative(TEST_DIR, f)}`, f)),
+  ]
+
+  const files = srcFiles
 
   it('src 에 파일이 실제로 있다 (이 테스트가 공허하지 않다는 전제)', () => {
     expect(files.length).toBeGreaterThan(5)
@@ -68,22 +99,23 @@ describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
     expect(offenders).toEqual([])
   })
 
-  it('호스트 이름에 부분 일치를 쓰는 곳이 없다', () => {
+  it('호스트 이름에 부분 일치를 쓰는 곳이 없다 (src + test)', () => {
     // `includes`/`startsWith`/`endsWith`/`indexOf` 를 **호스트 이름 변수**에 쓰는 형태.
     // cwd·NUL 검사 같은 다른 용도는 잡지 않도록 식별자에 host/name 이 붙은 것만 본다.
     const pattern = /\b(host\w*|name)\s*\.\s*(includes|startsWith|endsWith|indexOf)\s*\(/i
-    const offenders = files.filter((f) => pattern.test(f.text)).map((f) => f.rel)
+    const offenders = allFiles.filter((f) => pattern.test(f.text)).map((f) => f.rel)
     expect(offenders).toEqual([])
   })
 
-  it('호스트 이름에 대소문자 폴딩을 쓰는 곳이 없다', () => {
+  it('호스트 이름에 대소문자 폴딩을 쓰는 곳이 없다 (src + test)', () => {
     const pattern = /\b(host\w*|name)\s*\.\s*(toLowerCase|toUpperCase|localeCompare)\s*\(/i
-    const offenders = files.filter((f) => pattern.test(f.text)).map((f) => f.rel)
+    const offenders = allFiles.filter((f) => pattern.test(f.text)).map((f) => f.rel)
     expect(offenders).toEqual([])
   })
 
-  it('NFKC 를 쓰는 곳이 없다 — 전각·원문자·합자가 접히면 C1 이 부활한다', () => {
-    const offenders = files
+  it('프로덕션 코드에 NFKC 가 없다 — 전각·원문자·합자가 접히면 C1 이 부활한다', () => {
+    // `srcFiles` 다. 테스트는 "NFKC 였다면 접힌다" 를 **단언**하는데 그건 원하는 문서다.
+    const offenders = srcFiles
       .filter((f) => /normalize\(\s*['"]NFK/.test(f.text))
       .map((f) => f.rel)
     expect(offenders).toEqual([])

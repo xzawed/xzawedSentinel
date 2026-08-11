@@ -32,7 +32,18 @@ const NAME_IN_MESSAGE_MAX = 64
  * `JSON.stringify` 가 따옴표 + 제어문자 이스케이프를 한 번에 한다.
  */
 function forMessage(name: string): string {
-  const clipped = name.length > NAME_IN_MESSAGE_MAX ? `${name.slice(0, NAME_IN_MESSAGE_MAX)}…` : name
+  // **코드포인트 단위로 자른다.** `String.prototype.slice` 는 UTF-16 코드유닛 단위라
+  // 서로게이트 쌍 한가운데를 자른다 — `'x' + '😀'.repeat(32)`(65 코드유닛)를 64 에서
+  // 자르면 반쪽 문자가 남는다. 라운드6 이 와이어에서 닫은 절단 클래스를 라운드11 의
+  // 이 함수가 메시지 경로에 다시 들여왔다(Grok 라운드13 M1).
+  //
+  // `[...name]` 은 코드포인트로 순회하므로 쌍이 쪼개지지 않는다. (결합 문자·이모지
+  // 시퀀스는 여전히 나뉠 수 있다 — 그건 표시 문제이지 문자열 손상이 아니다.)
+  const points = [...name]
+  const clipped =
+    points.length > NAME_IN_MESSAGE_MAX
+      ? `${points.slice(0, NAME_IN_MESSAGE_MAX).join('')}…`
+      : name
   return JSON.stringify(clipped)
 }
 
@@ -68,7 +79,10 @@ export function createFileInventory(cfg: SentinelConfig): HostInventory {
       if (host === undefined) {
         throw new SentinelError('HOST_NOT_FOUND', `호스트를 찾을 수 없다: ${forMessage(name)}`)
       }
-      return { config: host, tenantId: cfg.tenantId, inventoryEpoch: epoch }
+      // **봉투도 동결한다.** config 만 동결하고 봉투를 열어 두면, Task 6/11 이
+      // `resolved.inventoryEpoch === 현재 epoch` 로 신선도를 볼 때 호출자가 그 필드만
+      // 바꿔 검사를 통과시킬 수 있다 — 검사가 무의미해진다(Grok 라운드13 M3).
+      return Object.freeze({ config: host, tenantId: cfg.tenantId, inventoryEpoch: epoch })
     },
 
     list(principal: Principal) {

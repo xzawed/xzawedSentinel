@@ -245,6 +245,65 @@ describe('resolve — 오류 메시지가 모델 입력을 그대로 싣지 않�
   it('그래도 무엇을 못 찾았는지는 알 수 있다', () => {
     expect(msg('no-such-host')).toContain('no-such-host')
   })
+
+  // ⚠ 상한 절단이 **코드유닛 단위**면 서로게이트 쌍 한가운데를 자른다.
+  // 라운드6 이 와이어에서 닫은 절단 클래스를 라운드11 이 메시지 경로에 다시 들여왔다
+  // (Grok 라운드13 M1). 이모지 33개(66 CU)는 짝수 경계라 숨고, 홀수 접두가 붙으면 드러난다.
+  // `JSON.stringify` 가 고립 서로게이트를 `\ud83d` 라는 **여섯 글자 텍스트**로 이스케이프하기
+  // 때문에 메시지 문자열 자체는 언제나 well-formed 다 — 그래서 well-formed 를 단언하면
+  // 아무것도 잡지 못한다. 실제 증상은 **잘린 이름에 반쪽짜리 문자가 남는 것**이고,
+  // 그것은 메시지에 남은 고립 서로게이트 이스케이프로 관측된다.
+  const LONE_SURROGATE_ESCAPE = /\\u[dD][89abAB][0-9a-fA-F]{2}/
+
+  it.each([
+    ['이모지 33개 (66 코드유닛, 짝수 경계)', '😀'.repeat(33)],
+    ['x + 이모지 32개 (65 코드유닛, 홀수 경계)', `x${'😀'.repeat(32)}`],
+    ['한글 100자', '가'.repeat(100)],
+    ['이모지 + 한글 혼성', `${'😀'.repeat(20)}${'가'.repeat(40)}`],
+  ])('%s 를 잘라도 문자 한가운데를 자르지 않는다', (_label, name) => {
+    expect(msg(name)).not.toMatch(LONE_SURROGATE_ESCAPE)
+  })
+
+  it('탐지기가 실제로 문다 (자기 검사)', () => {
+    // 위 단언이 무딘 정규식이면 전부 공허하다.
+    expect(JSON.stringify('x😀'.slice(0, 2))).toMatch(LONE_SURROGATE_ESCAPE)
+  })
+})
+
+describe('resolve — 반환 봉투도 위조할 수 없다', () => {
+  // config 는 동결했는데 봉투(`ResolvedHost`)는 열어 뒀다(Grok 라운드13 M3).
+  // Task 6/11 이 `resolved.inventoryEpoch === 현재 epoch` 로 신선도를 보게 되는데,
+  // 호출자가 필드만 바꿔 그 검사를 통과시킬 수 있으면 검사가 무의미하다.
+  it('inventoryEpoch 을 바꿀 수 없다', () => {
+    const r = inv.resolve(p, 'web1')
+    try {
+      ;(r as { inventoryEpoch: string }).inventoryEpoch = 'deadbeef'
+    } catch {
+      /* frozen 이면 strict mode 에서 throw */
+    }
+    expect(r.inventoryEpoch).toBe(inv.epoch)
+  })
+
+  it('tenantId 를 바꿀 수 없다', () => {
+    const r = inv.resolve(p, 'web1')
+    try {
+      ;(r as { tenantId: string }).tenantId = 'other'
+    } catch {
+      /* frozen */
+    }
+    expect(r.tenantId).toBe('local')
+  })
+
+  it('config 를 다른 호스트로 갈아끼울 수 없다', () => {
+    const r = inv.resolve(p, 'web1')
+    const db = inv.resolve(p, 'db1').config
+    try {
+      ;(r as { config: typeof db }).config = db
+    } catch {
+      /* frozen */
+    }
+    expect(r.config.id).toBe('web1')
+  })
 })
 
 describe('list', () => {
