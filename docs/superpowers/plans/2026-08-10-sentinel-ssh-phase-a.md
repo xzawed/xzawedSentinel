@@ -35,16 +35,23 @@ sentinel-ssh trust list
 sentinel-ssh trust remove web1
 ```
 
-이건 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차이며, 진짜 사람이 터미널 앞에 있다.
-**A단계의 MCP 툴 표면은 `ssh_exec` · `ssh_list_hosts` 두 개**로 줄어든다 — 툴 개수는 그 자체가
-공격 표면이다. B단계에서 elicitation이 생기면 MCP 툴로 승격할지 그때 판단한다.
+이건 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차다. **A단계의 MCP 툴 표면은
+`ssh_exec` · `ssh_list_hosts` 두 개**로 줄어든다 — 툴 개수는 그 자체가 공격 표면이다.
+B단계에서 elicitation이 생기면 MCP 툴로 승격할지 그때 판단한다.
+
+TTY 검사가 사람을 증명하지는 못한다(PTY를 붙인 자동화는 통과한다 — 스펙 §9-16). 이 절단이
+실제로 없애는 것은 **모델의 인밴드 경로**이지 운영자의 자동화가 아니다.
 
 **커넥션 풀도 A단계에 없다.** 스펙 §5-2 이음매표의 `ConnectionPool`(in-flight 맵 + idle TTL
 60초)과 §10-2 T7은 **1-C 착지**다. A단계는 `exec` 호출마다 `new Client()`로 연결하고
 `finally`에서 닫는다. 결과: 같은 호스트로 동시 호출이 오면 연결이 그 수만큼 열린다.
-A단계는 stdio 단일 클라이언트이므로 실사용에서 문제되지 않지만, **동작이 아니라 절단으로**
-적어 둔다 — 스펙 상수표에 idle TTL이 있는데 코드에 풀이 없는 것을 나중에 "빠뜨렸다"가 아니라
-"미뤘다"로 읽히게 하기 위해서다.
+
+**"stdio 단일 클라이언트라 괜찮다"는 말은 하지 않는다** — 클라이언트가 하나라는 것과 툴 호출이
+직렬이라는 것은 다르다. 모델은 한 턴에 `ssh_exec` 여러 개를 병렬로 낼 수 있고 그러면 연결도
+그만큼 열린다. A단계에서 이것을 감수하는 이유는 안전해서가 아니라 **호출당 연결이 풀보다
+단순하고, 풀의 버그가 감사·호스트키 검증보다 늦게 와도 되기 때문**이다. 동작이 아니라
+**절단으로** 적어 두는 것은, 스펙 상수표에 idle TTL이 있는데 코드에 풀이 없는 것을 나중에
+"빠뜨렸다"가 아니라 "미뤘다"로 읽히게 하기 위해서다.
 
 ---
 
@@ -740,6 +747,8 @@ eval 은 절대 생성하지 않는다."
 
 ## Task 3: 설정 스키마 · 단일 소스 로더 · epoch
 
+> **백로그**: [B-12](../backlog.md) Windows 상태 파일 권한 경고 — `configPath()` 옆에 `warnIfWorldReadable(path)`를 두고 서버·CLI 양쪽이 부른다 (스펙 §6-3 · §9-8).
+
 **Files:**
 - Create: `packages/core/src/config/schema.ts`, `packages/core/src/config/load.ts`
 - Test: `packages/core/test/config.test.ts`
@@ -1251,7 +1260,7 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 ## Task 5: allowlist 매칭 엔진
 
-> **백로그**: [B-6](../backlog.md) ReDoS 완화 — `DEFERRED` 판정의 근거(패턴을 쓰는 주체 = 운영자 자신)가 이 태스크 구현 중에도 유효한지 확인한다.
+> **백로그**: [B-6](../backlog.md) ReDoS — `DEFERRED`의 **전제 조건**인 A단계 완화 두 가지(`argPattern` 스키마 주석 · 패턴 사용 규칙 수 부팅 경고)를 이 태스크에서 실제로 넣는다. 넣지 않으면 연기 근거가 성립하지 않는다.
 
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
 
@@ -4021,7 +4030,7 @@ export const execTool: ToolDef = {
 
 `packages/mcp-server/src/tools/list-hosts.ts` — `mode: 'local-only'`. 반환은 `id`/`hostname`/`port`/`user`/`auth.kind`/`trust: 'ok' | 'missing'`만. **비밀은 절대 싣지 않는다.**
 
-`packages/mcp-server/src/cli.ts` — **MCP 툴이 아니라 CLI 서브커맨드**다 (`sentinel-ssh trust add|list|remove`). 대상 호스트에 연결해 제시된 키를 받고 **`hostname:port` · 키 타입 · SHA-256 지문**을 stderr에 출력한 뒤, **stdin에서 `y`를 받아야** 신뢰 저장소에 저장한다. 기존 엔트리와 다른 키면 두 지문을 나란히 보여주고 `--replace` 를 요구한다. TTY가 아니면(파이프 입력) **거부한다** — 자동화가 사람 확인을 흉내낼 수 없어야 한다.
+`packages/mcp-server/src/cli.ts` — **MCP 툴이 아니라 CLI 서브커맨드**다 (`sentinel-ssh trust add|list|remove`). 대상 호스트에 연결해 제시된 키를 받고 **`hostname:port` · 키 타입 · SHA-256 지문**을 stderr에 출력한 뒤, **stdin에서 `y`를 받아야** 신뢰 저장소에 저장한다. 기존 엔트리와 다른 키면 두 지문을 나란히 보여주고 `--replace` 를 요구한다. TTY가 아니면(파이프 입력) **거부한다** — `echo y | sentinel-ssh trust add` 를 막는다. PTY를 씌운 자동화는 통과하며(스펙 §9-16) 그건 운영자가 자기 통제를 끄는 경우다.
 
 - [ ] **Step 4: `ALL_TOOLS` 채우고 서버 부팅 배선**
 

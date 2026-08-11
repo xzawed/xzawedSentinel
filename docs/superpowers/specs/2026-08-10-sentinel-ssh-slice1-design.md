@@ -90,9 +90,16 @@ sentinel-ssh trust add <host> [--replace]   sentinel-ssh trust list   sentinel-s
 확인시키는 것은 확인이 아니고, 그 상태의 툴은 **인자만으로 즉시 등록하는 자동 TOFU**와
 구별되지 않는다(불변조건 2 위반).
 
-그래서 등록은 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차로 되돌린다. CLI는 TTY가
-아니면 거부하므로 자동화가 사람 확인을 흉내낼 수 없다. **elicitation이 생겨도 자동 승격하지
-않는다** — 승격 여부는 그때 별도 판단이며, 승격한다면 §6-4의 표시 필수 필드가 그대로 적용된다.
+그래서 등록은 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차로 되돌린다.
+**elicitation이 생겨도 자동 승격하지 않는다** — 승격 여부는 그때 별도 판단이며, 승격한다면
+§6-4의 표시 필수 필드가 그대로 적용된다.
+
+> **TTY 검사가 무엇을 보장하는가 — 과장하지 않는다.** CLI는 stdin이 TTY가 아니면 거부하지만
+> `isTTY === true`는 **사람의 증명이 아니다.** `script`·`expect`·ConPTY로 PTY를 붙이면
+> 자동화도 통과한다. 이 통제가 실제로 막는 것은 두 가지다: (1) `echo y | sentinel-ssh trust
+> add` 같은 파이프 자동화, (2) **모델의 인밴드 경로 전체** — 모델은 MCP 툴만 부를 수 있고
+> 이 CLI는 MCP 툴이 아니다. (2)가 이 절단의 본론이다. PTY를 씌워 우회하는 것은 운영자가
+> 자기 통제를 스스로 끄는 행위이며, 그건 어떤 설계로도 막지 못한다.
 
 ### 3-2. 슬라이스 1이 하지 않는 것
 
@@ -260,7 +267,7 @@ packages/core/            ← @modelcontextprotocol/* 를 import 하지 않는�
   principal.ts
   inventory/  { types.ts, file-inventory.ts, epoch.ts }
   wire/       { quote.ts, assemble.ts }          ← 보안 경계. 퍼즈 대상
-  ssh/        { connection.ts, pool.ts, host-key.ts, trust-store.ts, exec.ts, sftp.ts }
+  ssh/        { connection.ts, pool.ts⁽ᶜ⁾, host-key.ts, trust-store.ts, exec.ts, sftp.ts⁽ᶜ⁾ }
   policy/     { types.ts, allowlist.ts, engine.ts, vet.ts }
   approve/    { types.ts, grant.ts }
   audit/      { chain.ts, redact.ts }
@@ -270,10 +277,15 @@ packages/core/            ← @modelcontextprotocol/* 를 import 하지 않는�
 
 packages/mcp-server/      ← 로직 없음. 배선만.
   tools/      { register.ts, list-hosts.ts, exec.ts, exec-shell.ts,
-                upload.ts, download.ts, approve-host-key.ts }
+                upload.ts⁽ᶜ⁾, download.ts⁽ᶜ⁾ }
+  cli.ts                                          ← sentinel-ssh trust add|list|remove (§3-1)
   approver/elicitation.ts
   server.ts
 ```
+
+⁽ᶜ⁾ = **1-C 착지.** A·B단계에는 이 파일이 없다. 커넥션 풀은 A에서 호출당 연결로 대체되고
+(§7-1 6단계 주석), SFTP 전송은 1-C다. 파일 목록이 곧 착수 지도이므로 단계 표식 없이 두면
+A단계 구현자가 없는 파일을 찾거나 필요 없는 파일을 만든다.
 
 `core`를 import해도 **아무것도 부팅되지 않는다.** 레퍼런스는 `src/index.js`를 import하면
 stdio 서버가 부팅되는 부작용 때문에 4,931줄 전체가 단위 테스트 불가능했다 (export 0개,
@@ -389,8 +401,12 @@ match(argv, rule):
    > 이 가드가 없으면 `{"argPattern": "/var/log/[A-Za-z0-9._/-]+"}` 가
    > `/var/log/../../etc/passwd`를 통과시킨다 — 문자 클래스에 `.`과 `/`가 있으므로 `..`가
    > 합법이다. 무승인 경로에서 `~/.ssh/id_rsa`가 읽힌다.
-2. **4096바이트를 넘는 인자는 auto-allow되지 않는다.** 정규식 매칭 입력을 유계로 만들어
-   ReDoS를 구조적으로 제한한다.
+2. **4096바이트를 넘는 인자는 auto-allow되지 않는다.** 정규식 매칭 **입력을 유계화**한다 —
+   지수 폭주의 밑변을 자를 뿐 **엔진이 선형이 되는 것은 아니다.** `(a+)+$` 같은 중첩 반복
+   패턴은 4096바이트 안에서도 백트래킹을 폭발시킬 수 있다. 그리고 **패턴을 쓰는 것은
+   운영자지만 매칭당하는 argv를 만드는 것은 모델**이므로, 운영자가 무심코 붙여 넣은 취약
+   패턴 하나가 모델이 트리거할 수 있는 가용성 결함이 된다. 근본 완화(선형 엔진 또는 패턴
+   문법 제한)는 §9-14 한계로 남긴다.
 3. `argv0`는 경로 없는 정확 일치. `/bin/df`는 `df`와 다르다. 대소문자 폴딩 없음.
 4. **`cwd` 또는 `env`가 지정되면 allowlist 매칭 자체를 건너뛰고 무조건 승인.** 이 둘을
    정책 문법으로 표현할 방법이 슬라이스 1에 없으므로, **표현 못 하는 것을 통과시키지 않는다.**
@@ -482,7 +498,7 @@ fingerprint comparison*).
 |---|---|---|
 | `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능. **클라이언트 idle(30분)보다 반드시 작게** |
-| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose |
+| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. **1-C 착지** — A·B는 호출당 연결이라 이 상수를 쓰지 않는다 |
 | Grant TTL | 300,000 ms, **단일 사용** | |
 | Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |
 | `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회 |
@@ -532,7 +548,9 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 5 audit.begin { ts, principal, tenantId, hostId, wireHash, wireText,
                 decision:"allow", policyEpoch, prevHash }
               ← 기록 실패 시 중단. 무감사 실행 없음
-6 execute     epoch 재확인 → pool[tenantId,hostId,credFp] → ssh2.exec(wire.text)
+6 execute     epoch 재확인 → 연결 획득 → ssh2.exec(wire.text)
+              ↑ A·B: 호출당 new Client() + finally end()
+                1-C: pool[tenantId,hostId,credFp] (in-flight 맵 + idle TTL)
               → { stdout, stderr, exitCode|exitSignal, coreDumped }
 7 truncate    maxOutputBytes 상한 → truncated:true
 8 taint       잘린 바이트에 봉투 + taintId 발급 → 세션 taint 집합
@@ -583,10 +601,11 @@ nonce가 본문에 등장하면 재생성한다. (레퍼런스의 `buildHeredoc`
 `taintId`는 **서버 프로세스 단위 단조 증가** 식별자(`t1`, `t2`, …)다. 사람이 승인 프롬프트에서
 읽어야 하므로 짧고 안정적인 편이 낫다. 세션 taint 집합은 MCP 연결 수명과 같다.
 
-`credFingerprint`(커넥션 풀 키의 세 번째 성분)는 실제로 사용된 자격증명의 식별자다 —
+`credFingerprint`(커넥션 풀 키의 세 번째 성분, **1-C**)는 실제로 사용된 자격증명의 식별자다 —
 agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이면 `identityFile`의 정규화된
 절대경로 해시. **동일 호스트라도 다른 자격증명으로 연결되면 다른 풀 엔트리**이며,
-이것이 나중에 테넌트 간 커넥션 재사용을 막는 지점이다.
+이것이 나중에 테넌트 간 커넥션 재사용을 막는 지점이다. A·B단계는 호출당 연결이라 풀 키
+자체가 없다 — 이 정의는 1-C가 소비한다.
 
 ---
 
@@ -645,6 +664,17 @@ timeout(30분)**. 취소가 안 올 수 있다고 가정한다(Claude Code #4400
 13. **Approver 부재 = 전면 DENY** — Codex처럼 elicitation을 지원하지 않는 클라이언트에서는
     allowlist 밖 작업이 **전부 불가능**하다. 설계 의도이지만 제품 절벽이며, out-of-band
     Approver가 다음 슬라이스의 우선순위인 이유다.
+14. **`argPattern`의 ReDoS** — 인자 4096바이트 상한은 완화이지 제거가 아니다(§6-2). 선형
+    엔진(RE2)이나 패턴 문법 제한은 각각 네이티브 의존 추가와 allowlist 표현력 축소를 요구해
+    슬라이스 1에서 하지 않는다. **취약 패턴을 등록하는 것은 운영자지만 그것을 발동시키는
+    긴 인자는 모델이 만든다** — 자해 경로라고 부르기에는 방아쇠가 밖에 있다.
+15. **감사 체인은 단일 writer를 가정한다** — 프로세스 2개가 같은 감사 파일에 동시에 append
+    하면 체인이 분기하고, 검증기는 그것을 변조와 구별하지 못한다. 슬라이스 1은 stdio 서버
+    한 프로세스가 전부라는 가정 위에 서 있으며 **파일 락을 걸지 않는다.** 다중 프로세스는
+    HTTP 전송(1-C 이후)에서 다시 본다. 정상 이중 기록이 `broken`으로 보일 수 있다는 뜻이다.
+16. **호스트키 등록의 TTY 검사는 사람의 증명이 아니다** — PTY를 붙인 자동화는 통과한다
+    (§3-1). 이 통제의 실효는 모델의 인밴드 경로를 없애는 데 있지 운영자 자동화를 막는 데
+    있지 않다.
 
 ---
 
@@ -710,14 +740,21 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
 
 | export | 판정 | 이유 |
 |---|---|---|
-| `createSsh2Adapter` | **export한다** | 부팅 배선에 필요. `exec`가 `Vetted`를 요구하는데 밖에서 그 값을 만들 수 없으므로 우회 도구가 되지 않는다 |
+| `createSsh2Adapter` | **export한다** | 부팅 배선에 필요. `exec`가 `Vetted`를 요구하므로, 공개 API만 가진 코드는 넘길 값을 만들지 못한다 |
 | `vet` (브랜드 생성자) | **export하지 않는다** | 이것이 진짜 열쇠다. `vet(evil, {decision:'allow'})` + `adapter.exec`면 정책·감사를 통째로 건너뛴다 |
 | `Vetted` 타입 | 타입만 export | 값 생성 불가. `as Vetted` 단언은 WeakMap 토큰이 없어 런타임에서 걸린다 |
 
-즉 불변조건은 **"`Vetted` 값은 `packages/core` 안에서만 생긴다"**이며, T4는 이것을 검사한다
-(`index.ts`가 `vet`을 재export하지 않음 + 핸들러 본문 `adapter.*` 직접 호출 0건).
-같은 패키지 안의 코드는 상대 경로로 `vet`을 부를 수 있다 — **패키지 내부는 신뢰 경계가
-아니다.** 이건 마찰이지 봉인이 아니라는 위 문단이 여기에도 그대로 적용된다.
+**이 규칙이 막는 것과 막지 못하는 것을 나눠 적는다.**
+
+| | |
+|---|---|
+| **막는다** | 공개 `index` 경유로 위조 `Vetted`를 만드는 것. `package.json`의 `exports`를 `"."` 하나로 봉인해 deep import(`@sentinel-ssh/core/dist/policy/vet.js`)도 함께 닫는다 |
+| **막지 못한다** | **감사 없는 실행.** 어댑터는 `vetRecordOf` 멤버십만 보고 `audit.begin` 증명을 요구하지 않는다. `packages/core` 안의 코드나 잘못된 배선이 `vet` → `adapter.exec`를 `audit.begin` 없이 부르는 것은 여전히 가능하다 |
+
+**패키지 내부는 신뢰 경계가 아니다.** 감사-실행 결합을 타입으로 강제하려면 `exec`가 일회성
+`AuditToken`을 요구해야 하는데, 그건 슬라이스 1 범위 밖이다. 그때까지 그 층을 지키는 것은
+파이프라인 단일 진입점 + T4(핸들러 본문 `adapter.*` 직접 호출 0건)이며, **둘 다 마찰이지
+봉인이 아니다** — 위 문단의 정직함이 여기에도 그대로 적용된다.
 
 ### 10-2. 그 외
 
@@ -725,7 +762,7 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
   별개 엔트리 / 저장 blob과 다른 키 타입 협상 시 동작.
 - **T6 감사 체인** — 중간 레코드 변조 → 검증 실패 탐지 / begin 실패 시 실행 안 됨 /
   end 실패 시 `auditIncomplete`.
-- **T7 커넥션 풀** — 동일 호스트 동시 호출 시 인스턴스 1개 (in-flight 맵) / abort 시 채널
+- **T7 커넥션 풀 (1-C)** — 동일 호스트 동시 호출 시 인스턴스 1개 (in-flight 맵) / abort 시 채널
   dispose / idle TTL 만료.
 - **T8 경로 대칭** — `localPath`가 허용 루트 밖이면 거부 / `remotePath` 심링크 탈출 거부
   (SFTP realpath 후 prefix 검사).

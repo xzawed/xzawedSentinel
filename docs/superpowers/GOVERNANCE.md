@@ -279,7 +279,7 @@ substitution을 일으킨다)는 POSIX 작은따옴표 조립 시 성립하지 �
 
 | 슬라이스 | 내용 | 상태 |
 |---|---|---|
-| **1-A** | 뼈대 + allowlist 전용 실행 (인용기·정책·호스트키·감사·파이프라인·`ssh_exec`) | 계획 확정 (Grok 4라운드 통과) · **A0 구현 착수** |
+| **1-A** | 뼈대 + allowlist 전용 실행 (인용기·정책·호스트키·감사·파이프라인·`ssh_exec`) | 문서 게이트 통과 (Grok 5라운드, 치명 0) · **A0 구현 착수** |
 | **1-B** | 승인 에스컬레이션 (Approver·Grant·elicitation·세션 taint·`ssh_exec_shell`) | 대기 |
 | **1-C** | 전송 + 운영 강화 (커넥션 풀·SFTP·메타테스트·CI) | 대기 |
 | 2 | out-of-band Approver (elicitation 단일 장애점 제거 — Codex 절벽 해소) | 백로그 |
