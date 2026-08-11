@@ -34,14 +34,19 @@ describe('resolve — 정확 일치만', () => {
     expect(() => inv.resolve(p, 'WEB1')).toThrow(SentinelError)
   })
 
-  it('유니코드 NFC 로 정규화한다', () => {
+  it('유니코드 NFC 로 정규화한다 — 설정은 NFC, 요청은 NFD', () => {
+    // 소스에 é 를 직접 쓰면 편집 도구가 양쪽을 NFC 로 정규화해 버리고, 그러면
+    // 정규화가 항등이어도 통과한다(Grok 라운드11 m5). 순수 ASCII 로 만든다.
+    const idNfc = 'caf' + String.fromCharCode(0x00e9)
+    const idNfd = 'cafe' + String.fromCharCode(0x0301)
+    expect(idNfc).not.toBe(idNfd) // 전제: 두 값이 실제로 다른 바이트열이다
     const c2 = parseConfig({
       tenantId: 'local',
-      hosts: [{ id: 'café', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+      hosts: [{ id: idNfc, hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
       policy: { autoAllow: [] },
     })
     const i2 = createFileInventory(c2)
-    expect(i2.resolve(p, 'café').config.hostname).toBe('h')
+    expect(i2.resolve(p, idNfd).config.hostname).toBe('h')
   })
 
   it('키릴 문자 동형이의어를 거부한다', () => {
@@ -103,8 +108,15 @@ describe('resolve — 요청 경로가 SentinelError 외의 예외를 던지지 
     ['__proto__', '프로토타입 키'],
     ['constructor', '생성자 키'],
     ['toString', '상속 메서드 이름'],
-  ])('%s (%s) 은 SentinelError 로만 거부된다', (name) => {
-    expect(() => inv.resolve(p, name)).toThrow(SentinelError)
+  ])('%s (%s) 은 HOST_NOT_FOUND 로만 거부된다', (name) => {
+    // 코드까지 본다. toThrow(SentinelError) 만이면 거부 사유가 뒤바뀌어도 초록이다.
+    try {
+      inv.resolve(p, name)
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      expect((e as SentinelError).code).toBe('HOST_NOT_FOUND')
+    }
   })
 
   it('거부 코드는 HOST_NOT_FOUND 다', () => {
@@ -125,25 +137,113 @@ describe('resolve — 요청 경로가 SentinelError 외의 예외를 던지지 
 })
 
 describe('resolve — 테넌트 격리', () => {
-  it('없는 호스트와 다른 테넌트가 같은 오류를 낸다 — 존재 여부를 흘리지 않는다', () => {
-    const other = { tenantId: 'other', id: 'x', source: 'stdio-local' } as const
-    const a = (() => {
-      try {
-        inv.resolve(other, 'web1')
-      } catch (e) {
-        return (e as SentinelError).code
-      }
-      return undefined
-    })()
-    const b = (() => {
-      try {
-        inv.resolve(p, 'no-such-host')
-      } catch (e) {
-        return (e as SentinelError).code
-      }
-      return undefined
-    })()
-    expect(a).toBe(b)
+  const other = { tenantId: 'other', id: 'x', source: 'stdio-local' } as const
+  const err = (pr: Parameters<typeof inv.resolve>[0], name: string): SentinelError => {
+    try {
+      inv.resolve(pr, name)
+    } catch (e) {
+      return e as SentinelError
+    }
+    throw new Error(`거부되지 않았다: ${name}`)
+  }
+
+  // ⚠ **같은 이름으로** 비교해야 한다. 서로 다른 이름으로 비교하면 메시지가 이름 때문에
+  // 다른 것인지 분기 때문에 다른 것인지 구분되지 않는다 — 그러면 "존재 여부를 흘리지
+  // 않는다" 는 주장을 증명하지 못한다(Grok 라운드11 M3).
+  it('등록된 이름을 다른 테넌트로 물었을 때와, 없는 이름을 물었을 때가 같은 코드다', () => {
+    expect(err(other, 'web1').code).toBe(err(p, 'web1-nope').code)
+  })
+
+  it('같은 이름이면 테넌트 불일치와 미등록의 메시지가 바이트 동일하다', () => {
+    // 'web1' 은 local 에 있고 other 에는 없다. 'ghost' 는 어디에도 없다.
+    // 두 경로가 같은 템플릿을 쓰는지 본다 — 다르면 "그 이름이 다른 테넌트에 있다" 가 샌다.
+    expect(err(other, 'web1').message).toBe(err(other, 'ghost').message.replace('ghost', 'web1'))
+  })
+})
+
+describe('resolve / list — 반환값이 인벤토리를 오염시키지 않는다', () => {
+  // list() 의 배열 복사는 **껍데기만**이었다. 요소가 내부와 같은 참조라
+  // config.auth.identityFile 을 바꾸면 이후 모든 연결이 그 키를 쓴다(Grok 라운드11 M1).
+  // vet 시점 호스트 ≠ execute 시점 연결 대상 — C1 과 같은 클래스다.
+  const freshInv = () =>
+    createFileInventory(
+      parseConfig({
+        tenantId: 'local',
+        hosts: [
+          {
+            id: 'web1',
+            hostname: '10.0.0.11',
+            user: 'deploy',
+            auth: { kind: 'key', identityFile: '/home/u/.ssh/id_ed25519' },
+          },
+        ],
+        policy: { autoAllow: [] },
+      }),
+    )
+
+  it('resolve 결과의 hostname 을 바꿔도 인벤토리가 그대로다', () => {
+    const i = freshInv()
+    const r = i.resolve(p, 'web1')
+    try {
+      ;(r.config as { hostname: string }).hostname = 'evil.example'
+    } catch {
+      /* frozen 이면 strict mode 에서 throw — 그것도 정상 */
+    }
+    expect(i.resolve(p, 'web1').config.hostname).toBe('10.0.0.11')
+    expect(i.list(p)[0]?.hostname).toBe('10.0.0.11')
+  })
+
+  it('resolve 결과의 auth.identityFile 을 바꿔도 인벤토리가 그대로다', () => {
+    const i = freshInv()
+    const r = i.resolve(p, 'web1')
+    try {
+      ;(r.config.auth as { identityFile: string }).identityFile = '/tmp/attacker_key'
+    } catch {
+      /* frozen */
+    }
+    const after = i.resolve(p, 'web1').config.auth as { identityFile?: string }
+    expect(after.identityFile).toBe('/home/u/.ssh/id_ed25519')
+  })
+
+  it('list 요소를 바꿔도 인벤토리가 그대로다', () => {
+    const i = freshInv()
+    try {
+      ;(i.list(p)[0] as { hostname: string }).hostname = 'evil.example'
+    } catch {
+      /* frozen */
+    }
+    expect(i.resolve(p, 'web1').config.hostname).toBe('10.0.0.11')
+  })
+})
+
+const ESC = String.fromCharCode(0x1b) // 터미널 제어열 시작. 소스에 제어문자를 직접 넣지 않는다
+
+describe('resolve — 오류 메시지가 모델 입력을 그대로 싣지 않는다', () => {
+  // name 은 모델이 보낸 값이고 메시지는 감사·MCP 응답·stderr 로 나간다.
+  // 상한과 이스케이프가 없으면 로그 라인 위조·터미널 제어열 주입이 된다(Grok 라운드11 M2).
+  const msg = (n: string): string => {
+    try {
+      inv.resolve(p, n)
+    } catch (e) {
+      return (e as SentinelError).message
+    }
+    throw new Error('거부되지 않았다')
+  }
+
+  it('초장문 이름이 메시지 길이를 끌고 가지 않는다', () => {
+    expect(msg('x'.repeat(100_000)).length).toBeLessThan(200)
+  })
+
+  it('개행이 메시지에 원문 그대로 들어가지 않는다 — 로그 라인 위조', () => {
+    expect(msg('a\nb: forged-audit-line')).not.toContain('\n')
+  })
+
+  it('터미널 제어열이 원문 그대로 들어가지 않는다', () => {
+    expect(msg('web1' + ESC + '[2J')).not.toContain(ESC)
+  })
+
+  it('그래도 무엇을 못 찾았는지는 알 수 있다', () => {
+    expect(msg('no-such-host')).toContain('no-such-host')
   })
 })
 

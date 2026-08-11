@@ -19,31 +19,64 @@ import type { HostInventory, ResolvedHost } from './types.js'
  * 설정 단계(Task 3)가 **NFC 기준 id 중복을 이미 거부**했으므로, 여기서 만드는 색인에는
  * 같은 키로 두 호스트가 들어올 수 없다 — 뒤 항목이 앞을 조용히 덮어쓰는 경로가 없다.
  */
+/** 오류 메시지에 실을 수 있는 이름의 최대 길이. */
+const NAME_IN_MESSAGE_MAX = 64
+
+/**
+ * 모델이 보낸 이름을 오류 메시지에 실을 수 있게 만든다.
+ *
+ * 메시지는 감사·MCP 응답·stderr 로 나간다. 원문을 그대로 넣으면
+ * **로그 라인 위조**(`"a\nb: 승인됨"`)와 **터미널 제어열 주입**(`\x1b[2J`)이 되고,
+ * 10만 자 이름이 그대로 로그를 채운다(Grok 라운드11 M2).
+ *
+ * `JSON.stringify` 가 따옴표 + 제어문자 이스케이프를 한 번에 한다.
+ */
+function forMessage(name: string): string {
+  const clipped = name.length > NAME_IN_MESSAGE_MAX ? `${name.slice(0, NAME_IN_MESSAGE_MAX)}…` : name
+  return JSON.stringify(clipped)
+}
+
 export function createFileInventory(cfg: SentinelConfig): HostInventory {
   const epoch = epochOf(cfg.hosts)
+
+  // **동결한 복사본을 만든다.** 원래는 `cfg.hosts` 의 객체를 그대로 넘겼는데, 그러면
+  // 호출자가 `resolve(...).config.auth.identityFile` 을 바꾸는 것만으로 인벤토리가
+  // 영구 오염되고 이후 모든 연결이 그 키를 쓴다(Grok 라운드11 M1). `list()` 가 배열을
+  // 복사해도 **요소가 같은 참조**라 소용이 없었다.
+  //
+  // vet 시점에 본 호스트와 execute 시점에 연결하는 호스트가 달라지는 것 — C1 과 같은
+  // 클래스다. 복사본을 쓰는 이유는 입력 `cfg` 를 건드리지 않기 위해서고, 동결하는 이유는
+  // 변조 시도가 strict mode 에서 **조용히 무시되지 않고 throw** 되게 하기 위해서다.
+  const hosts: readonly HostConfigLike[] = cfg.hosts.map((h) =>
+    Object.freeze({ ...h, auth: Object.freeze({ ...h.auth }) }),
+  )
+
   // **Map 이어야 한다.** 평범한 객체를 색인으로 쓰면 `obj['__proto__']` 가
   // `Object.prototype` 을 돌려주고, 그 값이 HostConfig 인 척 파이프라인으로 흘러간다.
-  const byId = new Map(cfg.hosts.map((h) => [h.id.normalize('NFC'), h]))
+  const byId = new Map(hosts.map((h) => [h.id.normalize('NFC'), h]))
 
   return {
     epoch,
 
     resolve(principal: Principal, name: string): ResolvedHost {
       // 테넌트 불일치와 미등록 호스트가 **같은 오류**를 내야 한다 — 다른 오류를 내면
-      // 다른 테넌트에 그 이름의 호스트가 있는지를 알려주게 된다.
+      // 다른 테넌트에 그 이름의 호스트가 있는지를 알려주게 된다. 같은 템플릿을 쓴다.
       if (principal.tenantId !== cfg.tenantId) {
-        throw new SentinelError('HOST_NOT_FOUND', `호스트를 찾을 수 없다: ${name}`)
+        throw new SentinelError('HOST_NOT_FOUND', `호스트를 찾을 수 없다: ${forMessage(name)}`)
       }
       const host = byId.get(name.normalize('NFC'))
       if (host === undefined) {
-        throw new SentinelError('HOST_NOT_FOUND', `호스트를 찾을 수 없다: ${name}`)
+        throw new SentinelError('HOST_NOT_FOUND', `호스트를 찾을 수 없다: ${forMessage(name)}`)
       }
       return { config: host, tenantId: cfg.tenantId, inventoryEpoch: epoch }
     },
 
     list(principal: Principal) {
-      // 복사본을 준다. 내부 배열을 그대로 넘기면 호출자가 인벤토리를 조용히 변조한다.
-      return principal.tenantId === cfg.tenantId ? [...cfg.hosts] : []
+      // 배열도 복사한다 — 요소는 이미 동결돼 있다.
+      return principal.tenantId === cfg.tenantId ? [...hosts] : []
     },
   }
 }
+
+/** `cfg.hosts` 의 원소 타입. zod 추론 타입을 그대로 쓰면 동결 후 `readonly` 가 어긋난다. */
+type HostConfigLike = SentinelConfig['hosts'][number]
