@@ -173,7 +173,8 @@ export type SftpOperation = {
 }
 
 export type Operation =
-  | { kind: 'exec'; wire: WireCommand; hash: string }   // hash = sha256(wire.text)
+  | { kind: 'exec'; sourceKind: 'exec' | 'shell'; wire: WireCommand; hash: string }
+    // hash = sha256(sourceKind + "\0" + wire.text)
   | { kind: 'sftp'; op: SftpOperation;  hash: string }   // hash = sha256(정규 직렬화)
 
 // (3) 브랜드 + 런타임 토큰. 브랜드만으로는 `as` 캐스트로 위조된다
@@ -183,7 +184,27 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 
 `exec`와 `shell` kind는 둘 다 `WireCommand`로 수렴한다 — `exec`는 argv를 POSIX 인용해 조립하고,
 `shell`은 스크립트 문자열을 그대로 싣는다. **차이는 조립 방식이지 실행 경로가 아니다.**
-그래서 감사·grant·정책이 보는 값이 두 경우 모두 동일하게 `wire.text`다.
+그래서 감사·grant·정책이 보는 **명령 바이트**는 두 경우 모두 동일하게 `wire.text`다.
+
+**그러나 바이트가 같다고 Intent가 같은 것은 아니다 — `sourceKind`가 필요한 이유.**
+`Operation.kind`는 *실행 채널*(exec/sftp)이지 *Intent 종류*가 아니다. 초안은 Intent 종류를
+`Operation`에 남기지 않았고 `hash`도 `wire.text`만 받았는데, 그러면 다음이 **완전히 같은
+`Operation`**이 된다:
+
+| Intent | `wire.text` | 정책 티어 |
+|---|---|---|
+| `{ kind:'exec', argv:['df','-h'] }` | `'df' '-h'` | allowlist 통과 시 **무승인** |
+| `{ kind:'shell', script:"'df' '-h'" }` | `'df' '-h'` | **항상 승인** |
+
+실행되는 바이트가 같으니 "다른 명령 재생"은 아니다. 깨지는 것은 **grant와 감사가 Intent를
+식별하는 능력**이다 — §7의 grant는 `wireHash`에 묶이는데, 승인 티어가 다른 두 요청이 같은
+`wireHash`를 가지면 감사 기록만으로 "무엇이 승인됐는가"를 복원할 수 없다.
+
+그래서 `sourceKind`를 `Operation`에 싣고 **해시 입력에도 넣는다**:
+`hash = sha256(sourceKind + "\0" + wire.text)`. 실행 바이트가 여전히 해시 입력에 있으므로
+"grant는 실제로 보낸 바이트에 묶인다"는 성질은 그대로다. 구분자로 NUL을 쓰는 이유는
+`sourceKind`가 `'exec'|'shell'` 폐쇄 유니온이고 `wire.text`에는 NUL이 올 수 없기 때문이다
+(§4-1) — 접합 모호성이 원천적으로 없다.
 
 `upload`/`download`는 셸을 전혀 거치지 않으므로 별도 `SftpOperation`이며, 경로는
 **SFTP `realpath` 결과**를 담는다 (심링크 탈출 방지, §10-2 T8).
@@ -204,12 +225,40 @@ quote(s) = "'" + s.replaceAll("'", "'\\''") + "'"
 | `exec` (cwd·env 없음) | `quote(argv[0]) ' ' quote(argv[1]) …` |
 | `exec` + `cwd` | `cd -- {quote(cwd)} && {quoted argv}` |
 | `exec` + `env` | `{K}={quote(V)} … {quoted argv}` (assign 접두, cd가 있으면 그 뒤) |
-| `shell` | `script` 원문 그대로. `cwd`가 있으면 `cd -- {quote(cwd)} && {script}` |
+| `shell` | `script` 원문 그대로 |
+| `shell` + `cwd` | `cd -- {quote(cwd)} \|\| exit $?` + **개행** + `script` |
 
 - `cd --`의 `--`는 `-`로 시작하는 cwd를 옵션으로 오인하지 않게 한다.
 - `env` 키는 `^[A-Za-z_][A-Za-z0-9_]*$`만 허용. 위반 시 assemble이 거부한다.
+- **빈 `env` 객체(`{}`)와 빈 `cwd`(`''`)는 assemble이 거부한다.** 둘 다 "지정했다"와
+  "지정하지 않았다"가 같은 wire를 만들어 §7 grant·감사에서 구분이 사라진다. 게다가
+  `cd -- ''`는 POSIX sh에서 `cd: null directory`로 **반드시 실패**하므로 의미 있는 요청이
+  아니다.
 - **`eval`을 절대 생성하지 않는다.**
-- NUL 바이트를 포함한 인자는 assemble이 거부한다 (§8).
+- NUL 바이트·고립 서로게이트를 포함한 인자는 assemble이 거부한다 (§4-1, §8).
+
+**`shell` + `cwd`가 `&&`가 아닌 이유 — chdir 실패 시 스크립트는 한 줄도 실행되지 않는다.**
+
+POSIX에서 `&&`와 `||`는 **같은 우선순위·좌결합**이다. 그래서 접두를 `&&`로 붙이면 스크립트
+본문의 최상위 `||`가 접두와 결합해 버린다:
+
+```sh
+cd -- '/no/such/dir' && echo SAFE || echo RAN_WITHOUT_CWD
+# 파싱: (cd … && echo SAFE) || echo RAN_WITHOUT_CWD
+# 실측: cd 실패 → RAN_WITHOUT_CWD 가 원래 디렉터리에서 실행됨
+```
+
+승인자는 "이 스크립트를 `/var/www`에서 실행"을 승인했는데 chdir이 실패하면 일부가 홈
+디렉터리에서 실행된다 — **불변조건 8(검사한 값 = 실행된 값)이 깨진다.** 그래서 `shell`은
+`|| exit $?` 로 **셸 자체를 죽인 뒤** 스크립트를 다음 줄에 붙인다. 종료 코드도 `cd`의 것이
+그대로 나간다.
+
+**스크립트를 `{ … }`나 `( … )`로 감싸지 않는다.** 감싸는 순간 사용자의 스크립트가 조립기의
+구문 안에 들어가고, here-doc·끝나는 주석·불균형 중괄호가 조립을 깨뜨린다. `|| exit $?`는
+스크립트를 **한 글자도 건드리지 않는다**.
+
+`exec` + `cwd`는 `&&`를 유지한다 — 뒤따르는 것이 전부 인용된 **단일 단순 명령**이라
+최상위 연산자가 존재할 수 없고, 결합이 일어날 대상이 없다.
 
 **SSH `env` 채널 요청(RFC 4254 §6.4)을 쓰지 않는 이유**: 서버의 `AcceptEnv` 설정에 따라
 **조용히 무시**될 수 있어, "우리가 보낸 것 = 실행된 환경"이 깨진다. 대입 접두는 wire 문자열
@@ -548,9 +597,10 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
               → ResolvedHost { id, tenantId:"local", shellFamily:"posix-sh",
                                inventoryEpoch:7 }
 3 assemble    Intent → Operation
-              → { kind:"exec", wire:{ text:"df -h", argvCanonical:["df","-h"],
-                                      quoteStyle:"posix-sh" },
-                  hash:"sha256:a1b2…" }
+              → { kind:"exec", sourceKind:"exec",
+                  wire:{ text:"df -h", argvCanonical:["df","-h"],
+                         quoteStyle:"posix-sh" },
+                  hash:"sha256:a1b2…" }   ← sha256("exec\0" + wire.text)
 4 vet         allowlist 매칭 → Allow
               vettedTokens.set(op, { policyEpoch:3, inventoryEpoch:7 })
 5 audit.begin { ts, principal, tenantId, hostId, wireHash, wireText,
@@ -590,7 +640,9 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 7~9 동일
 ```
 
-Grant가 `wireHash`에 묶여 있어 **같은 grant로 다른 명령을 재생할 수 없다.**
+Grant가 `wireHash`에 묶여 있어 **같은 grant로 다른 명령을 재생할 수 없다.** `wireHash`의 입력에
+`sourceKind`가 들어가므로(§4-2) **승인 티어가 다른 두 Intent가 같은 grant를 공유하는 일도
+없다** — 같은 바이트를 `shell`로 승인받아 `exec` 무승인 경로에 재사용하는 것이 막힌다.
 
 ### 7-3. 출력 봉투
 
