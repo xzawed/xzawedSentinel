@@ -223,12 +223,26 @@ quote(s) = "'" + s.replaceAll("'", "'\\''") + "'"
 | Intent | `wire.text` |
 |---|---|
 | `exec` (cwd·env 없음) | `quote(argv[0]) ' ' quote(argv[1]) …` |
-| `exec` + `cwd` | `cd -- {quote(cwd)} && {quoted argv}` |
+| `exec` + `cwd` | `CDPATH= cd -- {quote(cwd)} && {quoted argv}` |
 | `exec` + `env` | `{K}={quote(V)} … {quoted argv}` (assign 접두, cd가 있으면 그 뒤) |
 | `shell` | `script` 원문 그대로 |
-| `shell` + `cwd` | `cd -- {quote(cwd)} \|\| exit $?` + **개행** + `script` |
+| `shell` + `cwd` | `CDPATH= cd -- {quote(cwd)} \|\| exit $?` + **개행** + `script` |
 
 - `cd --`의 `--`는 `-`로 시작하는 cwd를 옵션으로 오인하지 않게 한다.
+- **`CDPATH=` 접두**는 원격 프로필의 `CDPATH`를 무력화한다. 두 가지를 동시에 막는다:
+  (1) 상대 `cwd`가 **다른 디렉터리로 해석**되는 것, (2) POSIX가 요구하는 **`cd`의 stdout
+  출력** — `CDPATH`로 디렉터리를 찾으면 `cd`는 결과 절대경로를 stdout에 쓴다. 실측:
+
+  ```sh
+  $ CDPATH=/tmp/elsewhere sh -c "cd -- 'proj' && pwd"
+  /tmp/elsewhere/proj      ← cd 가 stdout 에 출력
+  /tmp/elsewhere/proj      ← 여기로 갔다. 요청한 ./proj 가 아니다
+  $ CDPATH=/tmp/elsewhere sh -c "CDPATH= cd -- 'proj' && pwd"
+  /tmp/here/proj           ← 올바름. cd 의 출력도 없다
+  ```
+
+  (2)는 명령 출력이 곧 봉투 본문이므로 **결과 오염**이다. `cd`는 특수 빌트인이라 앞선 대입이
+  셸에 남는데, 스크립트 안의 후속 `cd`도 같이 보호되므로 의도한 방향이다.
 - `env` 키는 `^[A-Za-z_][A-Za-z0-9_]*$`만 허용. 위반 시 assemble이 거부한다.
 - **빈 `env` 객체(`{}`)와 빈 `cwd`(`''`)는 assemble이 거부한다.** 둘 다 "지정했다"와
   "지정하지 않았다"가 같은 wire를 만들어 §7 grant·감사에서 구분이 사라진다. 게다가

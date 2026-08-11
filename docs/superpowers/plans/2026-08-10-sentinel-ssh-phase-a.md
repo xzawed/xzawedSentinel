@@ -536,8 +536,8 @@ SSH exec 요청은 argv 벡터가 아니라 단일 문자열을 나르고(RFC 42
   - `type ShellFamily = 'posix-sh'`
   - `type Intent` — **2-변형 유니온** (`exec` | `shell`). `upload`/`download`는 C단계 전송 태스크에서 추가한다
   - `type WireCommand = { readonly text: string; readonly argvCanonical: readonly string[]; readonly quoteStyle: ShellFamily }`
-  - `type Operation = { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }`
-  - `function assemble(intent: Intent, shellFamily: ShellFamily): Operation` — `hash`는 `sha256(wire.text)`
+  - `type Operation = { readonly kind: 'exec'; readonly sourceKind: 'exec' | 'shell'; readonly wire: WireCommand; readonly hash: string }`
+  - `function assemble(intent: Intent, shellFamily: ShellFamily): Operation` — `hash`는 `sha256(sourceKind + NUL + wire.text)` (Grok 라운드7 치명 2)
 
 - [x] **Step 1: 실패하는 테스트 작성**
 
@@ -729,7 +729,12 @@ export type WireCommand = {
  * hash 는 `sha256(wire.text)` 다 — 즉 **원격에 실제로 보낸 바이트**의 해시.
  * `timeoutMs` 는 wire 에 들어가지 않으므로 해시에도 들어가지 않는다(스펙 §4-2 정합).
  */
-export type Operation = { readonly kind: 'exec'; readonly wire: WireCommand; readonly hash: string }
+export type Operation = {
+  readonly kind: 'exec'                   // 실행 채널 (나중에 sftp 가 추가된다)
+  readonly sourceKind: 'exec' | 'shell'   // Intent 종류 — Grok 라운드7 치명 2
+  readonly wire: WireCommand
+  readonly hash: string                   // sha256(sourceKind + NUL + wire.text)
+}
 ```
 
 - [x] **Step 4: assemble 구현**
@@ -747,25 +752,58 @@ function sha256(s: string): string {
   return `sha256:${createHash('sha256').update(s, 'utf8').digest('hex')}`
 }
 
-function cdPrefix(cwd: string | undefined): string {
-  return cwd === undefined ? '' : `cd -- ${posixQuote(cwd)} && `
+// 원격 프로필의 CDPATH 를 무력화한다 — 상대 cwd 가 다른 디렉터리로 해석되는 것과,
+// POSIX 가 요구하는 cd 의 stdout 출력(= 명령 출력 오염)을 함께 막는다. Grok 라운드7 M2.
+const CDPATH_GUARD = 'CDPATH= '
+
+/** exec 용. 뒤가 인용된 단일 단순 명령이라 && 로 충분하다. */
+function cdPrefixExec(cwd: string | undefined): string {
+  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} && `
+}
+
+/**
+ * shell 용. **&& 를 쓰면 안 된다** — POSIX 에서 && 와 || 는 같은 우선순위·좌결합이라
+ * 스크립트 본문의 최상위 || 가 접두와 결합해, cd 가 실패해도 || 뒤가 원래 디렉터리에서
+ * 실행된다(Grok 라운드7 치명 1, 실제 sh 로 실측). 스크립트를 { } 나 ( ) 로 감싸지도
+ * 않는다 — 감싸면 here-doc·끝나는 주석·불균형 중괄호가 조립을 깨뜨린다.
+ */
+function cdPrefixShell(cwd: string | undefined): string {
+  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} || exit $?\n`
+}
+
+/** 빈 cwd 는 거부한다. `cd -- ''` 는 POSIX sh 에서 반드시 실패하고(실측), 무엇보다 "지정했다"와 "생략했다"의 구분을 흐린다. */
+function assertCwd(cwd: string | undefined): void {
+  if (cwd === '') {
+    throw new SentinelError('UNQUOTABLE_ARG', 'cwd 가 빈 문자열이다 — 지정하지 않으려면 필드를 생략하라')
+  }
 }
 
 function envPrefix(env: Readonly<Record<string, string>> | undefined): string {
   if (env === undefined) return ''
+  // 기본 sort() 는 UTF-16 코드 유닛 순서이며 locale 비의존이라 해시가 재현된다.
+  // **localeCompare 로 바꾸지 말 것** — 같은 Intent 가 서버마다 다른 wireHash 를 갖게 된다.
   const keys = Object.keys(env).sort()
+  // 빈 객체 거부: 통과시키면 env:{} 와 env 생략이 같은 wire·같은 해시가 되어
+  // "env 를 지정했으므로 에스컬레이션"(불변조건 5)이 감사에서 복원되지 않는다.
+  if (keys.length === 0) {
+    throw new SentinelError('INVALID_ENV_KEY', 'env 가 빈 객체다 — 지정하지 않으려면 필드를 생략하라')
+  }
   for (const k of keys) {
     if (!ENV_KEY.test(k)) {
       throw new SentinelError('INVALID_ENV_KEY', `환경변수 키가 규칙에 맞지 않는다: ${JSON.stringify(k)}`)
     }
   }
-  if (keys.length === 0) return ''
   return `${keys.map((k) => `${k}=${posixQuote(env[k] as string)}`).join(' ')} `
 }
 
-function wire(text: string, argvCanonical: readonly string[]): Operation {
+function wire(
+  sourceKind: 'exec' | 'shell',
+  text: string,
+  argvCanonical: readonly string[],
+): Operation {
   const w: WireCommand = { text, argvCanonical, quoteStyle: 'posix-sh' }
-  return { kind: 'exec', wire: w, hash: sha256(text) }
+  // 구분자 NUL 은 wire.text 에 올 수 없으므로(§4-1) 접합 모호성이 없다.
+  return { kind: 'exec', sourceKind, wire: w, hash: sha256(`${sourceKind}\0${text}`) }
 }
 
 /**
@@ -782,14 +820,16 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
       if (intent.argv.length === 0) {
         throw new SentinelError('UNQUOTABLE_ARG', 'argv 가 비어 있다')
       }
-      const text = `${cdPrefix(intent.cwd)}${envPrefix(intent.env)}${quoteArgv(intent.argv)}`
-      return wire(text, [...intent.argv])
+      assertCwd(intent.cwd)
+      const text = `${cdPrefixExec(intent.cwd)}${envPrefix(intent.env)}${quoteArgv(intent.argv)}`
+      return wire('exec', text, [...intent.argv])
     }
     case 'shell': {
       // script 는 인용하지 않고 원문 그대로 싣는다(그래서 항상 승인 대상이다). 인용을
       // 거치지 않으므로 posixQuote 의 정의역 검사도 타지 않는다 — 여기서 직접 부른다.
       assertWireEncodable(intent.script, '스크립트')
-      return wire(`${cdPrefix(intent.cwd)}${intent.script}`, [])
+      assertCwd(intent.cwd)
+      return wire('shell', `${cdPrefixShell(intent.cwd)}${intent.script}`, [])
     }
   }
 }

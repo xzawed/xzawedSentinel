@@ -9,25 +9,80 @@ function sha256(s: string): string {
   return `sha256:${createHash('sha256').update(s, 'utf8').digest('hex')}`
 }
 
-function cdPrefix(cwd: string | undefined): string {
-  return cwd === undefined ? '' : `cd -- ${posixQuote(cwd)} && `
+/**
+ * 빈 `cwd` 는 거부한다. `cd -- ''` 는 POSIX sh 에서 `cd: null directory` 로 **반드시**
+ * 실패하므로 의미 있는 요청이 아니고, 무엇보다 "지정했다"와 "지정하지 않았다"가 서로
+ * 다른 결과를 내야 하는데 빈 문자열은 그 구분을 흐린다(스펙 §4-3).
+ */
+function assertCwd(cwd: string | undefined): void {
+  if (cwd === '') {
+    throw new SentinelError('UNQUOTABLE_ARG', 'cwd 가 빈 문자열이다 — 지정하지 않으려면 필드를 생략하라')
+  }
+}
+
+/**
+ * `CDPATH=` 는 원격 프로필의 `CDPATH` 를 무력화한다. 두 가지를 동시에 막는다:
+ *
+ * 1. 상대 `cwd` 가 **다른 디렉터리로 해석**되는 것
+ * 2. **`cd` 의 stdout 출력** — POSIX 는 `CDPATH` 로 디렉터리를 찾으면 `cd` 가 결과
+ *    절대경로를 stdout 에 쓰도록 요구한다. 명령 출력이 곧 봉투 본문이므로 결과 오염이다.
+ *
+ * 실측: `CDPATH=/tmp/elsewhere sh -c "cd -- 'proj' && pwd"` 는 `/tmp/elsewhere/proj` 를
+ * 출력하고 그리로 간다. `CDPATH= ` 를 붙이면 둘 다 사라진다.
+ */
+const CDPATH_GUARD = 'CDPATH= '
+
+/** `exec` 용 접두. 뒤따르는 것이 인용된 단일 단순 명령이라 `&&` 로 충분하다. */
+function cdPrefixExec(cwd: string | undefined): string {
+  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} && `
+}
+
+/**
+ * `shell` 용 접두. **`&&` 를 쓰면 안 된다.**
+ *
+ * POSIX 에서 `&&` 와 `||` 는 같은 우선순위·좌결합이라, 접두를 `&&` 로 붙이면 스크립트
+ * 본문의 최상위 `||` 가 접두와 결합한다:
+ *
+ *     cd -- '/no/such/dir' && echo SAFE || echo LEAK
+ *     → (cd … && echo SAFE) || echo LEAK
+ *     → cd 실패 시 LEAK 가 **원래 디렉터리에서** 실행된다
+ *
+ * 승인자가 승인한 것과 실행되는 것이 달라진다(불변조건 8). `|| exit $?` 로 셸 자체를
+ * 죽이고 스크립트를 다음 줄에 붙인다 — 스크립트를 `{ }` 나 `( )` 로 감싸지 않는 이유는
+ * 감싸는 순간 사용자 스크립트가 조립기 구문 안에 들어가 here-doc·끝나는 주석·불균형
+ * 중괄호가 조립을 깨뜨리기 때문이다.
+ */
+function cdPrefixShell(cwd: string | undefined): string {
+  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} || exit $?\n`
 }
 
 function envPrefix(env: Readonly<Record<string, string>> | undefined): string {
   if (env === undefined) return ''
+  // 기본 sort() 는 UTF-16 코드 유닛 순서이며 locale 에 의존하지 않는다 — 그래서 해시가
+  // 머신·Node 버전에 걸쳐 재현된다. **localeCompare 로 바꾸지 말 것.** 정렬 결과가
+  // 로케일에 따라 달라지면 같은 Intent 가 서버마다 다른 wireHash 를 갖게 된다.
   const keys = Object.keys(env).sort()
+  // 빈 객체는 거부한다. 통과시키면 `env:{}` 와 `env` 생략이 같은 wire·같은 해시가 되어
+  // "env 를 지정했으므로 에스컬레이션"(불변조건 5)이 감사에서 복원되지 않는다.
+  if (keys.length === 0) {
+    throw new SentinelError('INVALID_ENV_KEY', 'env 가 빈 객체다 — 지정하지 않으려면 필드를 생략하라')
+  }
   for (const k of keys) {
     if (!ENV_KEY.test(k)) {
       throw new SentinelError('INVALID_ENV_KEY', `환경변수 키가 규칙에 맞지 않는다: ${JSON.stringify(k)}`)
     }
   }
-  if (keys.length === 0) return ''
   return `${keys.map((k) => `${k}=${posixQuote(env[k] as string)}`).join(' ')} `
 }
 
-function wire(text: string, argvCanonical: readonly string[]): Operation {
+function wire(
+  sourceKind: 'exec' | 'shell',
+  text: string,
+  argvCanonical: readonly string[],
+): Operation {
   const w: WireCommand = { text, argvCanonical, quoteStyle: 'posix-sh' }
-  return { kind: 'exec', wire: w, hash: sha256(text) }
+  // 구분자 NUL 은 wire.text 에 올 수 없으므로(§4-1) 접합 모호성이 없다.
+  return { kind: 'exec', sourceKind, wire: w, hash: sha256(`${sourceKind}\0${text}`) }
 }
 
 /**
@@ -44,14 +99,16 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
       if (intent.argv.length === 0) {
         throw new SentinelError('UNQUOTABLE_ARG', 'argv 가 비어 있다')
       }
-      const text = `${cdPrefix(intent.cwd)}${envPrefix(intent.env)}${quoteArgv(intent.argv)}`
-      return wire(text, [...intent.argv])
+      assertCwd(intent.cwd)
+      const text = `${cdPrefixExec(intent.cwd)}${envPrefix(intent.env)}${quoteArgv(intent.argv)}`
+      return wire('exec', text, [...intent.argv])
     }
     case 'shell': {
       // script 는 인용하지 않고 원문 그대로 싣는다(그래서 항상 승인 대상이다). 인용을
       // 거치지 않으므로 posixQuote 의 정의역 검사도 타지 않는다 — 여기서 직접 부른다.
       assertWireEncodable(intent.script, '스크립트')
-      return wire(`${cdPrefix(intent.cwd)}${intent.script}`, [])
+      assertCwd(intent.cwd)
+      return wire('shell', `${cdPrefixShell(intent.cwd)}${intent.script}`, [])
     }
   }
 }
