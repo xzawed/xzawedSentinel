@@ -289,6 +289,45 @@ Task 13에서 하네스를 쓸 때 "이 ignore는 sshd 픽스처 전용" 주석�
 확인할 것: 상대 `cwd`가 `CDPATH` 경로로 새지 않는가 · `cd`의 stdout 출력이 봉투 본문에
 섞이지 않는가.
 
+### B-22 · `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 — `PLANNED` · Task 13
+
+**출처** 5축 감사 M-5. `include` 가 `packages/*/test/**` 뿐이라, 계획이 만들 `test/integration/`
+과 `test/docker/harness.ts` 가 **어느 tsconfig 에도 들어가지 않는다.** 라운드6 M3 가 고친
+결함이 그 디렉터리에 그대로 남아 있고, 하필 거기가 **불변조건 8을 증명할 와이어 스냅샷
+테스트(T2)의 자리**다. Task 13 착수 시 `include` 에 `test/**/*.ts` 를 추가한다.
+
+### B-23 · lint 에 타입 인지 룰이 하나도 없다 — `PLANNED` · Task 8
+
+**출처** 5축 감사 M-5(`--print-config` 로 확인). `tseslint.configs.recommended` 는 타입
+인지가 아니라 `no-floating-promises`·`no-misused-promises` 가 없다. **ssh2 가 들어오는
+Task 8 이 전부 비동기 콜백**이라 부동 프로미스가 게이트를 그대로 통과한다.
+
+Task 8 착수 시 `recommendedTypeChecked` + `parserOptions.projectService` 로 올린다. 지금
+올리지 않는 이유: 타입 인지 lint 는 전체 프로그램을 컴파일하므로 느려지고, 지금은 잡을
+비동기 코드가 0줄이다.
+
+### B-24 · `timeoutMs` 에 상한이 없다 — `PLANNED` · Task 12
+
+**출처** 5축 감사 M-6. **8라운드 동안 아무도 이 축으로 읽지 않았다.**
+
+- 계획 Task 12 의 스키마가 `z.number().int().positive().optional()` — 상한 없음
+- 스펙 §6-5 의 "클라이언트 idle(30분)보다 반드시 작게" 는 **설정 기본값**에만 걸려 있고
+  **툴 인자**에는 걸려 있지 않다
+- 그리고 `timeoutMs` 는 해시 밖이므로(의도) **승인된 grant 를 임의 timeout 으로 재생**할 수 있다
+
+처리: 스키마에 `.max()` 를 걸고 상한을 `min(host.defaultTimeoutMs, 클라이언트 idle 하한)`
+으로 고정. grant 재생 문제는 B단계 grant 설계에서 `timeoutMs` 를 grant 바인딩에 넣을지
+결정한다 — 지금은 실행 한도라 보안 경계가 아니지만, 채널을 오래 붙잡는 것 자체가 자원이다.
+
+### B-25 · 픽스처 SSH 개인키가 `.gitignore` 에 없다 — `PLANNED` · Task 13
+
+**출처** 5축 감사 M-5 / R11. 계획 Task 13 의 Dockerfile 이 `COPY test_key.pub` 를 하는데
+그 키쌍을 만드는 절차도, `test/docker/test_key`(개인키)를 `.gitignore` 에 넣는 항목도 없다.
+**그리고 계획의 커밋 명령 13개가 전부 `git add -A` 다.** 픽스처 키라도 저장소에 개인키가
+들어가는 것은 R11 이 금지하는 형태이며, 무엇보다 나중에 실키로 바뀌었을 때 아무도 못 잡는다.
+
+Task 13 착수 **전에** `.gitignore` 에 `test/docker/test_key` 를 넣는다.
+
 ### B-16 · 백로그에 기계 게이트가 없다 — `PLANNED` · 1-C `test:meta`
 
 **출처** 라운드5 M5-4 / C5 반증. 지금 이 파일의 강제력은 사람의 규율뿐이다. 1-C 메타테스트에
@@ -322,3 +361,9 @@ Task 13에서 하네스를 쓸 때 "이 ignore는 sshd 픽스처 전용" 주석�
 | 2026-08-11 | B-18 | 라운드7이 이 항목의 값을 증명 — 필수 케이스 2건 추가 |
 | 2026-08-11 | (라운드8 M2) | 코퍼스 NFC/NFD 가 실제로는 둘 다 NFC 였다 — 이스케이프 + 자기검사, `DONE` |
 | 2026-08-11 | (라운드8 반박) | `cd` 는 POSIX 특수 빌트인이 아니다. 스펙의 `CDPATH=` 범위 서술 정정, `DONE` |
+| 2026-08-11 | (5축 치명) | `cwd:'-'` 가 dash·ash 에서 fail-open — `norm()` 정규화로 수정 (사용자 결정), `DONE` |
+| 2026-08-11 | (5축 M-1) | shell 분기 cwd 가 적대 코퍼스를 안 탔다 — 코퍼스 왕복 추가, mutant 사멸 확인, `DONE` |
+| 2026-08-11 | (5축 M-2) | 거짓 "(실측)" 정정 + "어느 셸로 쟀는지 함께 적는다" 규칙 신설, `DONE` |
+| 2026-08-11 | (5축 M-3) | 원격 셸 함수 하이재킹을 스펙 §9-17 + §4-1 조건표에 등재, `DONE` |
+| 2026-08-11 | (5축 M-4) | 계획 Task 2 Step 1 이 라운드7 치명 2건을 고정하던 것 동기화, `DONE` |
+| 2026-08-11 | B-22~25 | 5축 감사 잔여(tsconfig 범위 · 타입인지 lint · timeoutMs 상한 · 픽스처 키) 등재 |

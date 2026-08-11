@@ -564,13 +564,13 @@ describe('assemble — exec', () => {
   it('cwd 는 cd -- 접두로 인코딩한다', () => {
     const op = exec(['ls'], { cwd: '/var/www' })
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).toBe("cd -- '/var/www' && 'ls'")
+    expect(op.wire.text).toBe("CDPATH= cd -- '/var/www' && 'ls'")
   })
 
   it('- 로 시작하는 cwd 도 안전하다', () => {
     const op = exec(['ls'], { cwd: '-rf' })
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).toBe("cd -- '-rf' && 'ls'")
+    expect(op.wire.text).toBe("CDPATH= cd -- './-rf' && 'ls'")
   })
 
   it('env 는 대입 접두로 인코딩한다', () => {
@@ -582,7 +582,7 @@ describe('assemble — exec', () => {
   it('cwd 와 env 가 함께면 cd 가 먼저다', () => {
     const op = exec(['x'], { cwd: '/tmp', env: { A: '1' } })
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).toBe("cd -- '/tmp' && A='1' 'x'")
+    expect(op.wire.text).toBe("CDPATH= cd -- '/tmp' && A='1' 'x'")
   })
 
   it('env 키가 여러 개면 사전순으로 안정 정렬한다', () => {
@@ -603,7 +603,7 @@ describe('assemble — exec', () => {
     const op = exec(['x'], { cwd: '/tmp', env: { A: '1' } })
     if (op.kind !== 'exec') throw new Error('unreachable')
     const prefix = op.wire.text.slice(0, op.wire.text.indexOf("'x'"))
-    expect(prefix).toBe("cd -- '/tmp' && A='1' ")
+    expect(prefix).toBe("CDPATH= cd -- '/tmp' && A='1' ")
     expect(prefix).not.toMatch(/\beval\b/)
   })
 
@@ -620,7 +620,7 @@ describe('assemble — exec', () => {
   it('공백·개행을 포함한 cwd 를 인용한다', () => {
     const op = exec(['x'], { cwd: '/tmp/a b\nc' })
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).toBe("cd -- '/tmp/a b\nc' && 'x'")
+    expect(op.wire.text).toBe("CDPATH= cd -- '/tmp/a b\nc' && 'x'")
   })
 
   it('timeoutMs 는 wire 와 hash 에 영향을 주지 않는다', () => {
@@ -631,11 +631,18 @@ describe('assemble — exec', () => {
     expect(a.hash).toBe(b.hash)
   })
 
-  it('hash 는 wire.text 만의 sha256 이다', () => {
+  it('hash 는 sourceKind + NUL + wire.text 의 sha256 이다', () => {
     const op = exec(['df', '-h'])
     if (op.kind !== 'exec') throw new Error('unreachable')
-    const expected = createHash('sha256').update(op.wire.text, 'utf8').digest('hex')
+    const expected = createHash('sha256').update(`exec\0${op.wire.text}`, 'utf8').digest('hex')
     expect(op.hash).toBe(`sha256:${expected}`)
+  })
+
+  it('hash 는 wire.text 만의 sha256 이 아니다 (라운드7 치명 2 회귀 가드)', () => {
+    const op = exec(['df', '-h'])
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    const bare = createHash('sha256').update(op.wire.text, 'utf8').digest('hex')
+    expect(op.hash).not.toBe(`sha256:${bare}`)
   })
 
   it('빈 argv 를 거부한다', () => {
@@ -666,7 +673,7 @@ describe('assemble — shell', () => {
   it('cwd 가 있으면 cd 접두를 붙인다', () => {
     const op = assemble({ kind: 'shell', script: 'ls', cwd: '/tmp' }, 'posix-sh')
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).toBe("cd -- '/tmp' && ls")
+    expect(op.wire.text).toBe("CDPATH= cd -- '/tmp' || exit $?\nls")
   })
 
   it('스크립트는 인용하지 않는다 — 그래서 항상 승인 대상이다', () => {
@@ -771,7 +778,11 @@ function cdPrefixShell(cwd: string | undefined): string {
   return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} || exit $?\n`
 }
 
-/** 빈 cwd 는 거부한다. `cd -- ''` 는 POSIX sh 에서 반드시 실패하고(실측), 무엇보다 "지정했다"와 "생략했다"의 구분을 흐린다. */
+/**
+ * 빈 cwd 는 거부한다. "지정했다"와 "생략했다"의 구분을 흐리고, **실패를 기대할 수 없다** —
+ * POSIX 는 빈 피연산자를 미명세로 두고 dash 는 rc=0 으로 성공하며 chdir 하지 않는다(실측).
+ * 초안이 "POSIX sh 에서 반드시 실패한다" 고 적은 것은 bash 하나로 재고 일반화한 오류다.
+ */
 function assertCwd(cwd: string | undefined): void {
   if (cwd === '') {
     throw new SentinelError('UNQUOTABLE_ARG', 'cwd 가 빈 문자열이다 — 지정하지 않으려면 필드를 생략하라')
@@ -843,6 +854,12 @@ npm run typecheck && npm run lint
 ```
 Expected: 17 tests PASS
 
+> ⚠ **이 Step 1 블록은 실물과 동기화된 상태다 — 함부로 되돌리지 마라.** 5축 감사(M-4)가
+> 잡았듯 한동안 이 블록이 라운드7 치명 2건(`cd … &&` · `sha256(wire.text)`)을 "정상 동작"
+> 으로 고정하고 있었다. **계획을 재실행하면 그 테스트를 쓰고 구현을 버그로 되돌린다** —
+> GOVERNANCE §3이 지목한 실패 모드가 계획 문서 안에 있었던 셈이다. 실물은
+> `packages/core/test/assemble.test.ts` 이며 그쪽이 진실원이다.
+
 > **착수 후 정정 — 실제 58 tests.** 위 "17"은 첫 `describe` 블록만 센 수치다(exec 17 + shell 4
 > \+ 미지원 셸 1 = 22가 계획에 적힌 테스트의 실제 개수). 여기에 착수 중 발견한 두 묶음이
 > 더해져 58이 됐다:
@@ -859,7 +876,7 @@ Expected: 17 tests PASS
 > **(2) 접두 조립을 셸 관점에서 검증한다.** Task 1의 독립 오라클 `shellSplit`을
 > `test/helpers/`로 빼서 재사용한다. `toBe(리터럴)`은 조립기가 만든 문자열이 계획 문서와
 > 같은지만 보지만, 여기서는 **셸이 그 문자열을 어떻게 토큰으로 가르는지**를 본다:
-> `cd -- '/tmp/a b' && 'ls' '-la'` → `['cd','--','/tmp/a b','&&','ls','-la']`.
+> `CDPATH= cd -- './tmp/a b' && 'ls' '-la'` → `['CDPATH=','cd','--','./tmp/a b','&&','ls','-la']`.
 > **레퍼런스가 무너진 C2(cwd/env 접두 조립 버그)가 정확히 이 층이고**, 계획의 T1b가
 > Docker에서 하려는 검증의 유닛 몫이다. 공용 코퍼스 29개를 `cwd`에 그대로 태운다.
 

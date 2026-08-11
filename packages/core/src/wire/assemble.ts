@@ -10,14 +10,44 @@ function sha256(s: string): string {
 }
 
 /**
- * 빈 `cwd` 는 거부한다. `cd -- ''` 는 POSIX sh 에서 `cd: null directory` 로 **반드시**
- * 실패하므로 의미 있는 요청이 아니고, 무엇보다 "지정했다"와 "지정하지 않았다"가 서로
- * 다른 결과를 내야 하는데 빈 문자열은 그 구분을 흐린다(스펙 §4-3).
+ * 빈 `cwd` 는 거부한다.
+ *
+ * "지정했다"와 "지정하지 않았다"가 서로 다른 결과를 내야 하는데 빈 문자열은 그 구분을
+ * 흐린다(스펙 §4-3). 그리고 **실패를 기대할 수 없다** — 초안 주석은 "`cd -- ''` 는
+ * POSIX sh 에서 반드시 실패한다"고 적었으나 틀렸다. POSIX 는 빈 피연산자를 미명세로 두고
+ * **dash 는 rc=0 으로 성공하며 chdir 하지 않는다**(실측). 즉 `&&` 뒤가 로그인 디렉터리에서
+ * 실행된다. bash 만 실패한다.
  */
 function assertCwd(cwd: string | undefined): void {
   if (cwd === '') {
     throw new SentinelError('UNQUOTABLE_ARG', 'cwd 가 빈 문자열이다 — 지정하지 않으려면 필드를 생략하라')
   }
+}
+
+/**
+ * `cwd` 를 `cd` 의 피연산자로 안전한 형태로 정규화한다 (스펙 §4-3 `norm`).
+ *
+ * **`cd --` 의 `--` 는 옵션만 종료시킨다.** 그래서 `-rf` 처럼 `-` 로 *시작하는* 값은
+ * 막지만 **`-` 자신은 막지 못한다** — POSIX 에서 `-` 는 옵션이 아니라
+ * `cd "$OLDPWD" && pwd` 를 뜻하는 **특수 피연산자**다. 실측:
+ *
+ *     env -u OLDPWD dash -c "CDPATH= cd -- '-' && cat WHICH"
+ *       → /tmp/hy/login   (cd 가 stdout 에 경로를 찍는다)
+ *       → IN_LOGIN        ('-' 디렉터리가 아니라 로그인 디렉터리에서 실행) · rc=0
+ *
+ * dash·busybox ash 에서 **rc=0 으로 성공**하므로 `&&` 와 `|| exit $?` 가 **둘 다 발동하지
+ * 않고**, `CDPATH=` 가드도 이 stdout 출력은 막지 못한다. 승인된 디렉터리와 실행 디렉터리가
+ * 달라진다 — 불변조건 8. dash 는 데비안·우분투의 기본 `/bin/sh` 다.
+ *
+ * 부수 효과로 **`CDPATH` 가 구조적으로 무관해진다**: POSIX 는 피연산자가 `/`·`./`·`../` 로
+ * 시작하면 `CDPATH` 를 쓰지 않는다. 그래서 `CDPATH_GUARD` 는 이제 이중 방어다.
+ *
+ * 이것은 **의미 선택**이다. `CDPATH` 가 설정된 원격에서 `cwd: "proj"` 는 POSIX 상
+ * "`CDPATH` 를 뒤져라"일 수 있는데, 이 설계는 항상 "현재 디렉터리의 proj" 로 고정한다.
+ */
+function normalizeCwd(cwd: string): string {
+  if (cwd.startsWith('/') || cwd.startsWith('./') || cwd.startsWith('../')) return cwd
+  return `./${cwd}`
 }
 
 /**
@@ -34,7 +64,7 @@ const CDPATH_GUARD = 'CDPATH= '
 
 /** `exec` 용 접두. 뒤따르는 것이 인용된 단일 단순 명령이라 `&&` 로 충분하다. */
 function cdPrefixExec(cwd: string | undefined): string {
-  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} && `
+  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(normalizeCwd(cwd))} && `
 }
 
 /**
@@ -53,7 +83,7 @@ function cdPrefixExec(cwd: string | undefined): string {
  * 중괄호가 조립을 깨뜨리기 때문이다.
  */
 function cdPrefixShell(cwd: string | undefined): string {
-  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(cwd)} || exit $?\n`
+  return cwd === undefined ? '' : `${CDPATH_GUARD}cd -- ${posixQuote(normalizeCwd(cwd))} || exit $?\n`
 }
 
 function envPrefix(env: Readonly<Record<string, string>> | undefined): string {

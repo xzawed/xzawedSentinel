@@ -104,6 +104,7 @@ export const CORPUS: readonly string[] = [
   '',
   '--',
   '-rf',
+  '-', // cd 의 특수 피연산자. '-rf' 가 있다고 이것이 덮이지 않는다 — 5축 감사 치명
   '\\',
   '"큰따옴표"',
   '!history',

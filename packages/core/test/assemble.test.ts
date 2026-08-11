@@ -24,9 +24,10 @@ describe('assemble — exec', () => {
   })
 
   it('- 로 시작하는 cwd 도 안전하다', () => {
+    // 정규화 이후로는 `--` 가 아니라 `./` 가 이것을 막는다 (스펙 §4-3 norm).
     const op = exec(['ls'], { cwd: '-rf' })
     if (op.kind !== 'exec') throw new Error('unreachable')
-    expect(op.wire.text).toBe("CDPATH= cd -- '-rf' && 'ls'")
+    expect(op.wire.text).toBe("CDPATH= cd -- './-rf' && 'ls'")
   })
 
   it('env 는 대입 접두로 인코딩한다', () => {
@@ -188,6 +189,57 @@ describe('assemble — chdir 실패 시맨틱 (Grok 라운드7 치명 1)', () =>
   })
 })
 
+describe('assemble — cwd 정규화 (5축 감사 치명)', () => {
+  // `cd --` 의 `--` 는 **옵션**만 종료시킨다. POSIX 에서 `-` 는 옵션이 아니라
+  // `cd "$OLDPWD" && pwd` 를 뜻하는 **특수 피연산자**라 `--` 가 막지 못한다.
+  //   env -u OLDPWD dash -c "CDPATH= cd -- '-' && cat WHICH"
+  //     → /tmp/hy/login (stdout 오염) + IN_LOGIN (로그인 디렉터리에서 실행) + rc=0
+  // dash·busybox ash 가 rc=0 으로 성공하므로 && 도 `|| exit $?` 도 발동하지 않는다.
+  // bash 만 fail-closed 라 Git Bash 로만 재던 검증에서는 보이지 않았다.
+  it('cwd 가 "-" 면 ./- 로 정규화한다 — cd 의 OLDPWD 특수 의미를 없앤다', () => {
+    const op = exec(['cat', 'WHICH'], { cwd: '-' })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("CDPATH= cd -- './-' && 'cat' 'WHICH'")
+  })
+
+  it('shell 분기도 같은 정규화를 받는다', () => {
+    const op = assemble({ kind: 'shell', script: 'cat WHICH', cwd: '-' }, 'posix-sh')
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("CDPATH= cd -- './-' || exit $?\ncat WHICH")
+  })
+
+  it('절대경로는 건드리지 않는다', () => {
+    const op = exec(['ls'], { cwd: '/var/www' })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("CDPATH= cd -- '/var/www' && 'ls'")
+  })
+
+  it('이미 ./ 나 ../ 로 시작하면 중복해서 붙이지 않는다', () => {
+    for (const [given, expected] of [
+      ['./proj', './proj'],
+      ['../up', '../up'],
+    ] as const) {
+      const op = exec(['ls'], { cwd: given })
+      if (op.kind !== 'exec') throw new Error('unreachable')
+      expect(op.wire.text).toBe(`CDPATH= cd -- '${expected}' && 'ls'`)
+    }
+  })
+
+  it('상대경로에 ./ 를 붙여 CDPATH 를 구조적으로 무관하게 만든다', () => {
+    // POSIX: 피연산자가 / ./ ../ 로 시작하면 CDPATH 를 쓰지 않는다.
+    // 실측: CDPATH=/tmp/elsewhere sh -c "cd -- ./proj && pwd" → 로컬 proj (elsewhere 아님)
+    const op = exec(['ls'], { cwd: 'proj' })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("CDPATH= cd -- './proj' && 'ls'")
+  })
+
+  it('정규화는 인용 앞에 온다 — 따옴표가 든 상대경로도 안전하다', () => {
+    const op = exec(['ls'], { cwd: "it's" })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("CDPATH= cd -- './it'\\''s' && 'ls'")
+  })
+})
+
 describe('assemble — sourceKind 와 해시 경계 (Grok 라운드7 치명 2)', () => {
   it('exec 와 shell 이 같은 wire.text 여도 다른 해시를 준다', () => {
     // 실행되는 바이트는 같지만 정책 티어가 다르다 — exec 는 allowlist 통과 시 무승인,
@@ -272,12 +324,37 @@ describe('assemble — 접두 조립을 셸 관점에서 검증 (C2 재현 방�
   })
 
   // 빈 문자열은 제외한다 — cwd 로는 거부되는 값이며, 그 거부는 sourceKind describe 가 단언한다.
-  it.each(CORPUS.filter((s) => s !== '').map((s) => [JSON.stringify(s), s] as const))(
-    'cwd 가 %s 여도 셸이 정확히 그 경로 하나로 되돌린다',
+  const CWD_CORPUS = CORPUS.filter((s) => s !== '')
+
+  /** 스펙 §4-3 의 norm(). 테스트가 기대값을 만들 때 쓴다. */
+  const norm = (s: string): string =>
+    s.startsWith('/') || s.startsWith('./') || s.startsWith('../') ? s : `./${s}`
+
+  it.each(CWD_CORPUS.map((s) => [JSON.stringify(s), s] as const))(
+    'exec: cwd 가 %s 여도 셸이 정확히 그 경로 하나로 되돌린다',
     (_label, s) => {
       const op = exec(['ls'], { cwd: s })
       if (op.kind !== 'exec') throw new Error('unreachable')
-      expect(shellSplit(op.wire.text)).toEqual(['CDPATH=', 'cd', '--', s, '&&', 'ls'])
+      expect(shellSplit(op.wire.text)).toEqual(['CDPATH=', 'cd', '--', norm(s), '&&', 'ls'])
+    },
+  )
+
+  // **shell 분기도 같은 코퍼스를 태운다.** 이것이 없어서 이스케이프만 빠뜨린 mutant 가
+  // 119개를 전부 통과했고, 그 와이어를 실제 sh 에 먹이면 명령 주입이 성립했다
+  // (5축 감사 M-1). exec 분기만 적대적 입력을 받고 shell 분기는 '/tmp'·'/var/www'
+  // 두 리터럴만 받는 상태였다 — 같은 함수가 두 개인데 한쪽만 검사한 셈이다.
+  it.each(CWD_CORPUS.map((s) => [JSON.stringify(s), s] as const))(
+    'shell: cwd 가 %s 여도 cd 절이 정확히 그 경로 하나로 되돌린다',
+    (_label, s) => {
+      const script = 'echo BODY'
+      const op = assemble({ kind: 'shell', script, cwd: s }, 'posix-sh')
+      if (op.kind !== 'exec') throw new Error('unreachable')
+      // cd 절을 `split('\n')[0]` 으로 자르면 **cwd 에 개행이 있을 때 틀린다** — 인용된
+      // 경로 안의 개행이 먼저 걸린다. 스크립트는 우리가 정한 값이므로 뒤에서 자른다.
+      const tail = `\n${script}`
+      expect(op.wire.text.endsWith(tail)).toBe(true)
+      const cdLine = op.wire.text.slice(0, -tail.length)
+      expect(shellSplit(cdLine)).toEqual(['CDPATH=', 'cd', '--', norm(s), '||', 'exit', '$?'])
     },
   )
 })
