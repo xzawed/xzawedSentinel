@@ -190,14 +190,23 @@ File Structure에는 있는데 어느 태스크도 만들지 않았다. Task 1 �
 `riskyArgv0Warnings` 출력과 설정 로드 실패 시 `process.exit(1)`이 계획 서술에만 있고 테스트가
 없다. 둘 다 **fail-closed 동작**이라 회귀하면 조용히 열린다.
 
-### B-12 · Windows 상태 파일 권한 경고 — `PLANNED` · Task 3
+### B-12 · Windows 상태 파일 권한 경고 — `DONE` (Task 3, 배선은 Task 12)
 
 스펙 §6-3과 §9-8이 "0600 상당 ACL을 강제하지 않고 경고까지만 한다"고 하는데 A단계에 해당
 태스크가 없었다. 개발 환경이 Windows(win32)이므로 **실제로 지금 걸리는 경로다.**
 
 **소유 태스크 = Task 3 (설정 로더).** 경고를 낼 자연스러운 지점이 설정 경로를 처음 해석하는
-곳이고, Task 12(부팅)에 두면 CLI(`trust add`)가 같은 경고를 놓친다. `configPath()` 옆에
-`warnIfWorldReadable(path)`를 두고 서버·CLI 양쪽이 부른다.
+곳이고, Task 12(부팅)에 두면 CLI(`trust add`)가 같은 경고를 놓친다.
+
+**착지 형태** — `config/permissions.ts` 의 `checkStatePermissions(filePath, {platform, home, mode?})`.
+이름이 `warnIfWorldReadable` 이 아닌 이유는 **순수 판정 함수**로 만들었기 때문이다: `stat` 을
+부르지 않고 `mode` 를 인자로 받는다. 그래야 파일시스템 없이, 그리고 테스트가 도는 플랫폼과
+무관하게 두 플랫폼 규칙을 모두 검사할 수 있다(win32 에서만 도는 테스트를 쓰면 CI 가 리눅스일 때
+조용히 안 돈다). **`stat` 과 stderr 출력 배선은 Task 12(서버)·CLI 몫으로 남는다.**
+
+착수 중 발견: 홈 포함 판정에 `path` 를 그냥 쓰면 *이 코드가 도는 플랫폼*의 규칙이 적용된다.
+리눅스에서 `C:\Users\me\x` 는 백슬래시가 구분자가 아니라 **통째로 한 세그먼트**가 되고 판정이
+뒤집힌다 — 홈 안의 파일을 `OUTSIDE_HOME` 으로 오탐한다(실측 확인). `path.win32` 를 명시한다.
 
 > 초판은 이 항목을 `OPEN · 태스크 미정`으로 뒀는데, 그건 이 파일이 막겠다는 증발 경로를
 > 그대로 재현한 것이다(Grok 라운드5 M5-4). `OPEN` + 태스크 미정 조합은 이제 금지다.

@@ -899,8 +899,8 @@ eval 은 절대 생성하지 않는다."
 > **백로그**: [B-12](../backlog.md) Windows 상태 파일 권한 경고 — `configPath()` 옆에 `warnIfWorldReadable(path)`를 두고 서버·CLI 양쪽이 부른다 (스펙 §6-3 · §9-8).
 
 **Files:**
-- Create: `packages/core/src/config/schema.ts`, `packages/core/src/config/load.ts`
-- Test: `packages/core/test/config.test.ts`
+- Create: `packages/core/src/config/schema.ts`, `packages/core/src/config/load.ts`, `packages/core/src/config/permissions.ts`
+- Test: `packages/core/test/config.test.ts`, `packages/core/test/permissions.test.ts`
 
 **Interfaces:**
 - Consumes: `SentinelError` (Task 1)
@@ -912,8 +912,10 @@ eval 은 절대 생성하지 않는다."
   - `function epochOf(v: unknown): string`
   - `function parseConfig(raw: unknown): SentinelConfig` — 실패 시 `SentinelError('CONFIG_INVALID')`
   - `function configPath(env: NodeJS.ProcessEnv, home: string): string`
+  - `type PermissionWarning = { code: 'WORLD_READABLE' | 'OUTSIDE_HOME'; message: string }`
+  - `function checkStatePermissions(filePath: string, opts: { platform: string; home: string; mode?: number }): PermissionWarning | undefined` — B-12
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 `packages/core/test/config.test.ts`:
 ```ts
@@ -1052,20 +1054,20 @@ describe('canonicalJson / epochOf', () => {
 })
 ```
 
-- [ ] **Step 2: 테스트가 실패하는지 확인**
+- [x] **Step 2: 테스트가 실패하는지 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/config.test.ts
 ```
 Expected: FAIL — 모듈 없음
 
-- [ ] **Step 3: zod 의존성 추가**
+- [x] **Step 3: zod 의존성 추가**
 
 ```bash
 npm install -w @sentinel-ssh/core zod@^4.2.0
 ```
 
-- [ ] **Step 4: 스키마 구현**
+- [x] **Step 4: 스키마 구현**
 
 `packages/core/src/config/schema.ts`:
 ```ts
@@ -1192,7 +1194,7 @@ export function epochOf(v: unknown): string {
 }
 ```
 
-- [ ] **Step 5: 테스트 통과 확인**
+- [x] **Step 5: 테스트 통과 확인**
 
 ```bash
 npx vitest run --project unit packages/core/test/config.test.ts
@@ -1200,7 +1202,29 @@ npm run typecheck && npm run lint
 ```
 Expected: 13 tests PASS
 
-- [ ] **Step 6: 커밋**
+> **착수 후 정정 — 실제 41 tests (config 25 + permissions 16).** 계획의 "13"은 첫 describe만
+> 센 수치다. 착수 중 세 가지가 더 붙었다.
+>
+> **(1) NFC/NFD 픽스처를 이스케이프로 쓴다.** 위 Step 1 원문은 소스에 `'café'` 를 두 번 적고
+> 하나에 `// NFD` 주석을 달았는데, 두 글자가 눈으로 구분되지 않아 **둘 다 NFC 여도 아무도
+> 모른다** — 그러면 이 테스트는 "평범한 중복"만 검증하고 통과한다. 코퍼스에서 정확히 그
+> 일이 있었다(Grok 라운드8 M2). 지금은 `String.fromCharCode(0x00e9)` / `(0x0301)` 로 써서
+> **소스에 정규화될 문자가 아예 없고**, 두 값이 실제로 다른 정규화 형태인지 단언하는
+> 전제 테스트를 앞에 뒀다. (이 세션에서 편집 도구가 실제로 두 번 정규화해 버렸고, 그때마다
+> 전제 테스트가 잡았다.)
+>
+> **(2) `configPath` 기대값은 구분자 무관하게 쓴다.** 반환값은 로컬 파일 경로이므로
+> 구분자는 **플랫폼 네이티브가 맞다**(Windows 에서 `C:\Users\x\...`). 리터럴로 박으면
+> POSIX 에서만 통과한다.
+>
+> **(3) B-12 `checkStatePermissions` 를 여기서 만든다.** 스펙 §6-3 · §9-8. **순수 함수**로
+> 두고 `stat` 은 호출자가 한다 — 그래야 파일시스템 없이, 그리고 테스트가 도는 플랫폼과
+> 무관하게 두 플랫폼 규칙을 모두 검사할 수 있다. 홈 포함 판정은 **`path.win32` 를 명시**해야
+> 한다: 그냥 `path` 를 쓰면 *이 코드가 도는 플랫폼*의 규칙이 적용돼 리눅스 CI 에서
+> `C:\Users\me\x` 가 통째로 한 세그먼트가 되고 판정이 뒤집힌다(실측 확인).
+> 서버·CLI 배선은 Task 12 다.
+
+- [x] **Step 6: 커밋**
 
 ```bash
 git add -A
