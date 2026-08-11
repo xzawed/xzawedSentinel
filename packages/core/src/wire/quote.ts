@@ -11,9 +11,28 @@ import { SentinelError } from '../errors.js'
  * 단일 문자열을 나르고(RFC 4254 §6.5), 원격 sshd 는 그것을 로그인 셸의 -c 로
  * 실행한다. argv 의미 보존은 이 인용의 정확성에만 의존한다.
  */
+/**
+ * 고립 서로게이트 탐지.
+ *
+ * `u` 플래그 정규식은 코드포인트 단위로 동작한다. 올바르게 짝지어진 서로게이트 쌍은
+ * 하나의 astral 코드포인트로 합쳐져 범주가 `Cs`가 아니므로 매칭되지 않고, 짝 없는
+ * 서로게이트만 `\p{Surrogate}`에 걸린다. (`String.prototype.isWellFormed`는 ES2024라
+ * `lib: ES2023`에서 타입이 없다 — 같은 판정을 lib 의존 없이 한다.)
+ */
+const LONE_SURROGATE = /\p{Surrogate}/u
+
 export function posixQuote(s: string): string {
   if (s.includes('\0')) {
     throw new SentinelError('UNQUOTABLE_ARG', 'NUL 바이트를 포함한 인자는 셸로 전달할 수 없다')
+  }
+  // JS 문자열은 UTF-16 이고 고립 서로게이트는 UTF-8 로 왕복하지 못한다 — Buffer 인코딩이
+  // U+FFFD 로 조용히 바꿔 버린다. 그러면 정책·감사·grant 가 본 문자열과 원격이 받은
+  // 바이트가 달라진다(보안 불변조건 8, 스펙 §4-1). 조용한 변조 대신 여기서 거부한다.
+  if (LONE_SURROGATE.test(s)) {
+    throw new SentinelError(
+      'UNQUOTABLE_ARG',
+      '고립 서로게이트를 포함한 인자는 UTF-8 로 왕복할 수 없다 — 원격에 도달하는 바이트가 검사한 값과 달라진다',
+    )
   }
   return `'${s.replaceAll("'", "'\\''")}'`
 }

@@ -1,0 +1,12 @@
+{
+  "//": "테스트·설정 파일 타입체크 전용. packages/*/tsconfig.json 은 include:['src'] 라 테스트가 tsc -b 밖에 있었고, typescript-eslint recommended 는 타입 인지 룰이 아니라 lint 도 잡지 못했다 — npm run check 가 초록인데 테스트의 타입 오류는 아무도 안 보는 상태였다 (Grok 라운드6 M3).",
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "sourceMap": false,
+    "types": ["node"]
+  },
+  "include": ["packages/*/test/**/*.ts", "vitest.config.ts"]
+}

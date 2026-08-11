@@ -163,7 +163,7 @@ test/
 인용기가 이 설계의 보안 경계다(스펙 §4-1). 첫 테스트 사이클이 돌아가는 데 필요한 워크스페이스 설정을 이 태스크에 접는다.
 
 **Files:**
-- Create: `package.json`, `tsconfig.json`(솔루션), `tsconfig.base.json`, `eslint.config.js`, `vitest.config.ts`, `.gitignore`, `.dockerignore`
+- Create: `package.json`, `tsconfig.json`(솔루션), `tsconfig.base.json`, `tsconfig.test.json`, `eslint.config.js`, `vitest.config.ts`, `.gitignore`, `.dockerignore`
 - Create: `packages/core/package.json`, `packages/core/tsconfig.json`
 - Create: `packages/core/src/errors.ts`, `packages/core/src/wire/quote.ts`
 - Test: `packages/core/test/quote.test.ts`
@@ -172,7 +172,7 @@ test/
 - Produces:
   - `class SentinelError extends Error { readonly code: SentinelErrorCode; readonly detail?: Record<string, unknown> }`
   - `type SentinelErrorCode` — 유니온 (아래 Step 3 전체 목록)
-  - `function posixQuote(s: string): string` — NUL 포함 시 `SentinelError('UNQUOTABLE_ARG')`
+  - `function posixQuote(s: string): string` — **NUL 또는 고립 서로게이트** 포함 시 `SentinelError('UNQUOTABLE_ARG')`
   - `function quoteArgv(argv: readonly string[]): string`
 
 - [x] **Step 1: 워크스페이스 뼈대 생성**
@@ -220,6 +220,23 @@ test/
   "references": [{ "path": "packages/core" }]
 }
 ```
+
+`tsconfig.test.json` — **테스트 파일은 `tsc -b` 밖에 있다.** `packages/*/tsconfig.json`이
+`include: ["src"]`라 테스트가 컴파일 대상이 아니고, `typescript-eslint` recommended는 타입
+인지 룰이 아니라 lint도 못 잡는다. 즉 이것이 없으면 `npm run check`가 초록인데 테스트의
+타입 오류는 **아무도 보지 않는다**(Grok 라운드6 M3 — `const x: number = posixQuote('x')`가
+통과하는 것을 실증했다):
+```json
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true, "composite": false, "declaration": false, "sourceMap": false,
+    "types": ["node"]
+  },
+  "include": ["packages/*/test/**/*.ts", "vitest.config.ts"]
+}
+```
+그리고 `typecheck` 스크립트를 두 단계로: `tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false`
 
 `tsconfig.base.json`:
 ```json
@@ -444,9 +461,25 @@ import { SentinelError } from '../errors.js'
  * 단일 문자열을 나르고(RFC 4254 §6.5), 원격 sshd 는 그것을 로그인 셸의 -c 로
  * 실행한다. argv 의미 보존은 이 인용의 정확성에만 의존한다.
  */
+/**
+ * 고립 서로게이트 탐지. `u` 플래그 정규식은 코드포인트 단위로 동작하므로 올바른 쌍은
+ * astral 코드포인트로 합쳐져 `Cs`가 아니고, 짝 없는 것만 걸린다.
+ * (`String.prototype.isWellFormed`는 ES2024라 `lib: ES2023`에 타입이 없다.)
+ */
+const LONE_SURROGATE = /\p{Surrogate}/u
+
 export function posixQuote(s: string): string {
   if (s.includes('\0')) {
     throw new SentinelError('UNQUOTABLE_ARG', 'NUL 바이트를 포함한 인자는 셸로 전달할 수 없다')
+  }
+  // JS 문자열은 UTF-16 이고 고립 서로게이트는 UTF-8 로 왕복하지 못한다 — Buffer 인코딩이
+  // U+FFFD 로 조용히 바꾼다. 그러면 정책·감사·grant 가 본 문자열과 원격이 받은 바이트가
+  // 달라진다(불변조건 8, 스펙 §4-1). 조용한 변조 대신 여기서 거부한다.
+  if (LONE_SURROGATE.test(s)) {
+    throw new SentinelError(
+      'UNQUOTABLE_ARG',
+      '고립 서로게이트를 포함한 인자는 UTF-8 로 왕복할 수 없다 — 원격에 도달하는 바이트가 검사한 값과 달라진다',
+    )
   }
   return `'${s.replaceAll("'", "'\\''")}'`
 }
@@ -463,6 +496,20 @@ npx vitest run --project unit packages/core/test/quote.test.ts
 npm run typecheck && npm run lint
 ```
 Expected: 13 tests PASS, typecheck/lint 0 에러
+
+> **착수 후 보강 — 최종 53 tests.** 위 13개는 전부 `toBe(리터럴)`이라 "함수가 이 계획 문서에
+> 박힌 문자열과 같은가"만 본다. 구현과 기대값을 같은 문단에서 가져왔으므로 알고리즘 이해가
+> 틀렸다면 **둘이 나란히 틀린다**(Grok 라운드6 M1 — 오라클 공모). 그래서 테스트에
+> **인용기를 다시 구현하지 않고 셸의 복원 규칙을 구현한 독립 오라클** `shellSplit`을 두고
+> 29개 코퍼스를 왕복시킨다. 오라클 자체가 무디지 않은지도 한 줄로 단언한다 — 큰따옴표
+> 구현은 이 왕복을 통과하지 못한다. 여기에 UTF-8 정의역 6건(고립 서로게이트 거부 · 정상
+> 이모지 통과 · 코퍼스 전체의 UTF-8 왕복 바이트 동일)과 NUL 경계 3건이 더해져 53개다.
+>
+> GOVERNANCE §11 필수 코퍼스의 "유니코드" 칸이 원래 0건이었다(라운드6 M4). 지금은 한글·
+> 이모지·NFC/NFD가 코퍼스에 있다.
+>
+> **유닛이 증명하지 못하는 것**: 실제 dash/bash/ash 가 이 모델과 같은가. 그건 T1(Task 13)이며
+> 유닛으로는 증명할 수 없다 — [B-18](../backlog.md)로 추적한다.
 
 - [x] **Step 6: 커밋**
 
