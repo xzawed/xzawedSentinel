@@ -60,6 +60,27 @@ export function shellSplit(line: string): string[] {
   return words
 }
 
+/**
+ * 유니코드 정규화 쌍. **반드시 이스케이프로 쓴다.**
+ *
+ * 원래는 소스에 `'café'` 를 두 번 적고 하나에 `// NFD` 주석을 달았는데, 두 글자가 눈으로
+ * 구분되지 않아 **둘 다 NFC 인 채로 아무도 모른 상태**였다(Grok 라운드8 M2). 테스트는
+ * 같은 문자열을 두 번 왕복시키며 초록이었고, "정규화 형태를 바꾸지 않는다"는 주장은
+ * 검증된 적이 없었다. GOVERNANCE §3 "오라클을 의심한다"가 겨냥하는 바로 그 상태다.
+ *
+ * 아래 자기 검사는 주석이 사실인지를 **코드가** 지키게 한다.
+ */
+const CAFE_NFC: string = 'café' // c a f é(U+00E9) — 4 코드포인트
+const CAFE_NFD: string = 'café' // c a f e ´(U+0301) — 5 코드포인트
+
+if (
+  CAFE_NFC === CAFE_NFD ||
+  CAFE_NFC.normalize('NFD') !== CAFE_NFD ||
+  CAFE_NFD.normalize('NFC') !== CAFE_NFC
+) {
+  throw new Error('코퍼스의 NFC/NFD 항목이 실제로 다른 정규화 형태가 아니다')
+}
+
 /** 인용기·조립기가 함께 통과해야 하는 공용 코퍼스. */
 export const CORPUS: readonly string[] = [
   'hello',
@@ -88,7 +109,7 @@ export const CORPUS: readonly string[] = [
   '!history',
   '한글',
   '😀',
-  'café',        // NFC
-  'café',  // NFD — 위와 다른 바이트열이며 그대로 보존돼야 한다
+  CAFE_NFC,
+  CAFE_NFD,
   'x'.repeat(3000),
 ]
