@@ -574,6 +574,22 @@ argv allowlist보다 훨씬 틀리기 쉽고, 전송은 빈도가 낮아 승인 
 ~/.sentinel-ssh/audit/<tenantId>.jsonl   감사 체인 (0600, O_APPEND)
 ```
 
+**`tenantId` 는 파일명 조각이므로 문법을 제한한다**: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
+제한이 없으면 설정이 상태 디렉터리 밖에 쓰인다 — 실측:
+
+```
+tenantId="../evil"               → ~/.sentinel-ssh/evil.json          (trust 밖)
+tenantId="foo/../../etc/passwd"  → ~/.sentinel-ssh/etc/passwd.json    (두 단계 위)
+```
+
+`tenantId` 는 운영자가 쓰는 값이라 외부 공격 경로는 아니지만, **설정 게이트는 이 설계가
+fail-closed 라고 약속한 유일한 지점**이다(불변조건 9). 첫 글자를 영숫자로 강제해 `..` 과
+`.hidden` 을 함께 막고, ASCII 로 좁혀 NFC/NFD 파일명 충돌도 없앤다. 슬라이스 1에 유니코드
+테넌트 id 가 필요한 이유는 없다.
+
+**소비하는 쪽도 방어한다**: 상태 파일 경로를 만들 때 `path.basename(tenantId)` 로 고정하고
+결과가 상태 디렉터리 아래인지 확인한다. 스키마 하나에 의존하지 않는다.
+
 패키지 설치 디렉터리에는 **아무것도 쓰지 않는다** (레퍼런스는 썼다).
 
 **권한**: POSIX에서는 `0600`으로 생성한다. Windows에는 대응하는 모드 비트가 없으므로
@@ -613,7 +629,8 @@ fingerprint comparison*).
 | 항목 | 값 | 비고 |
 |---|---|---|
 | `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
-| `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능. **클라이언트 idle(30분)보다 반드시 작게** |
+| `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능 |
+| `defaultTimeoutMs` 상한 | **1,740,000 (29분)** | 클라이언트 idle(30분) **미만**. 여유 60초는 서버가 먼저 타임아웃해 제대로 된 오류를 돌려주기 위한 것이다 — 클라이언트가 먼저 포기하면 감사에 결말이 남지 않는다 |
 | 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. **1-C 착지** — A·B는 호출당 연결이라 이 상수를 쓰지 않는다 |
 | Grant TTL | 300,000 ms, **단일 사용** | |
 | Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |

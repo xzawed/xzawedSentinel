@@ -1,5 +1,32 @@
 import { z } from 'zod'
 
+/**
+ * `tenantId` 는 상태 파일명의 조각이 된다 — `trust/<tenantId>.json` ·
+ * `audit/<tenantId>.jsonl` (스펙 §6-3). 제한하지 않으면 상태 파일이 의도한 디렉터리
+ * 밖에 쓰인다. 실측:
+ *
+ *     "../evil"               → ~/.sentinel-ssh/evil.json          (trust 밖)
+ *     "foo/../../etc/passwd"  → ~/.sentinel-ssh/etc/passwd.json    (두 단계 위)
+ *
+ * 운영자가 쓰는 값이라 외부 공격 경로는 아니지만, **설정 게이트는 이 설계가 fail-closed
+ * 라고 약속한 유일한 지점**이다(불변조건 9).
+ *
+ * 첫 글자를 영숫자로 강제해 `..` 과 `.hidden` 을 함께 막는다. ASCII 로 좁혀 NFC/NFD
+ * 파일명 충돌도 없앤다 — 슬라이스 1에 유니코드 테넌트 id 가 필요한 이유가 없다.
+ * **소비하는 쪽도 `path.basename` + 디렉터리 포함 검사를 한다** — 스키마 하나에 기대지 않는다.
+ */
+const TENANT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+/**
+ * 클라이언트 idle 타임아웃(30분)과 서버 실행 한도의 관계 (스펙 §6-5).
+ *
+ * 상한이 idle 과 **같으면 안 된다**. 서버가 먼저 타임아웃해야 제대로 된 오류를 돌려주고
+ * 감사에 결말이 남는다 — 클라이언트가 먼저 포기하면 `audit.end` 없이 끊긴다.
+ * 여유 60초가 그 차이다.
+ */
+const CLIENT_IDLE_MS = 1_800_000
+const MAX_TIMEOUT_MS = CLIENT_IDLE_MS - 60_000 // 1,740,000 (29분)
+
 export const AuthSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent') }).strict(),
   z.object({ kind: z.literal('key'), identityFile: z.string().min(1) }).strict(),
@@ -13,7 +40,7 @@ export const HostSchema = z
     user: z.string().min(1),
     auth: AuthSchema,
     shellFamily: z.literal('posix-sh').default('posix-sh'),
-    defaultTimeoutMs: z.number().int().min(1_000).max(1_800_000).default(120_000),
+    defaultTimeoutMs: z.number().int().min(1_000).max(MAX_TIMEOUT_MS).default(120_000),
     maxOutputBytes: z.number().int().min(1_024).max(10_485_760).default(102_400),
   })
   .strict()
@@ -35,7 +62,7 @@ export const TransferSchema = z
 
 export const ConfigSchema = z
   .object({
-    tenantId: z.string().min(1).default('local'),
+    tenantId: z.string().regex(TENANT_ID, 'tenantId 는 영숫자로 시작하는 1~64자 [A-Za-z0-9._-] 여야 한다 — 상태 파일명이 되기 때문이다').default('local'),
     hosts: z.array(HostSchema).min(1),
     policy: z.object({ autoAllow: z.array(AllowRuleSchema) }).strict(),
     transfer: TransferSchema.optional(),

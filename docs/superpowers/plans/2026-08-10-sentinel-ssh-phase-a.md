@@ -1086,7 +1086,9 @@ export const HostSchema = z
     user: z.string().min(1),
     auth: AuthSchema,
     shellFamily: z.literal('posix-sh').default('posix-sh'),
-    defaultTimeoutMs: z.number().int().min(1_000).max(1_800_000).default(120_000),
+    // 상한은 클라이언트 idle(30분) **미만**이어야 한다 — 서버가 먼저 타임아웃해야
+    // 감사에 결말이 남는다. MAX_TIMEOUT_MS = 1_800_000 - 60_000 (Grok 라운드10 M2).
+    defaultTimeoutMs: z.number().int().min(1_000).max(MAX_TIMEOUT_MS).default(120_000),
     maxOutputBytes: z.number().int().min(1_024).max(10_485_760).default(102_400),
   })
   .strict()
@@ -1108,7 +1110,9 @@ export const TransferSchema = z
 
 export const ConfigSchema = z
   .object({
-    tenantId: z.string().min(1).default('local'),
+    // tenantId 는 trust/<tenantId>.json · audit/<tenantId>.jsonl 의 조각이 된다(스펙 §6-3).
+    // 제한이 없으면 "../evil" 이 상태 디렉터리 밖에 쓰인다 — Grok 라운드10 M1.
+    tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, '…').default('local'),
     hosts: z.array(HostSchema).min(1),
     policy: z.object({ autoAllow: z.array(AllowRuleSchema) }).strict(),
     transfer: TransferSchema.optional(),

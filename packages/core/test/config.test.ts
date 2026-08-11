@@ -165,6 +165,95 @@ describe('parseConfig', () => {
       expect((e as SentinelError).code).toBe('CONFIG_INVALID')
     }
   })
+
+  /**
+   * 거부 **사유**까지 본다.
+   *
+   * 위 거부 테스트들은 전부 `toThrow(SentinelError)` 라 통과 조건이 "어떤 SentinelError 든
+   * 던진다" 이다. 그러면 **거부 이유가 뒤바뀌어도 초록**이다 — 예컨대 스키마가 실수로
+   * `pathUnder` 를 전부 거부하게 되어도 "절대 경로여야 한다" 테스트는 여전히 통과한다
+   * (Grok 라운드10 m2). `issues` 경로를 단언해 그 스왑을 잡는다.
+   */
+  const issuesOf = (raw: unknown): string[] => {
+    try {
+      parseConfig(raw)
+      return []
+    } catch (e) {
+      const d = (e as SentinelError).detail as { issues?: string[] } | undefined
+      return d?.issues ?? []
+    }
+  }
+
+  it('거부 사유가 실제로 그 필드를 가리킨다', () => {
+    expect(issuesOf({ ...minimal, polciy: {} }).join('\n')).toMatch(/polciy/)
+    expect(
+      issuesOf({ ...minimal, hosts: [{ ...minimal.hosts[0], extra: 1 }] }).join('\n'),
+    ).toMatch(/extra/)
+    expect(
+      issuesOf({
+        ...minimal,
+        policy: { autoAllow: [{ argv0: 'tail', args: [{ pathUnder: 'var/log' }] }] },
+      }).join('\n'),
+    ).toMatch(/policy\.autoAllow\.0\.args\.0/)
+    expect(
+      issuesOf({
+        ...minimal,
+        hosts: [
+          { ...minimal.hosts[0], id: ID_NFC },
+          { ...minimal.hosts[0], id: ID_NFD },
+        ],
+      }).join('\n'),
+    ).toMatch(/중복/)
+  })
+})
+
+describe('tenantId — 파일명이 되는 값이다 (스펙 §6-3)', () => {
+  // trust/<tenantId>.json · audit/<tenantId>.jsonl 의 조각이 된다. 제한이 없으면
+  // 상태 파일이 의도한 디렉터리 밖에 쓰인다. 실측:
+  //   "../evil"              → ~/.sentinel-ssh/evil.json        (trust 밖)
+  //   "foo/../../etc/passwd" → ~/.sentinel-ssh/etc/passwd.json  (두 단계 위)
+  it.each([
+    ['../evil', '상위 디렉터리 탈출'],
+    ['foo/../../etc/passwd', '두 단계 탈출'],
+    ['a/b', '경로 구분자'],
+    ['a\\b', '역슬래시'],
+    ['..', '점 둘'],
+    ['.', '점 하나'],
+    ['.hidden', '점으로 시작'],
+    ['-lead', '하이픈으로 시작'],
+    ['a'.repeat(65), '길이 초과'],
+    ['tenant id', '공백'],
+    ['café', '비ASCII — NFC/NFD 파일명 충돌 방지'],
+    ['', '빈 문자열'],
+  ])('%s 를 거부한다 (%s)', (bad) => {
+    expect(() => parseConfig({ ...minimal, tenantId: bad })).toThrow(SentinelError)
+  })
+
+  it.each(['local', 'team-a', 'Team_A.1', 'a', 'a'.repeat(64)])('%s 는 받는다', (ok) => {
+    expect(parseConfig({ ...minimal, tenantId: ok }).tenantId).toBe(ok)
+  })
+
+  it('생략하면 local 이다', () => {
+    const noTenant = { hosts: minimal.hosts, policy: minimal.policy }
+    expect(parseConfig(noTenant).tenantId).toBe('local')
+  })
+})
+
+describe('defaultTimeoutMs 상한 — 클라이언트 idle 미만 (스펙 §6-5)', () => {
+  const withTimeout = (ms: number) =>
+    parseConfig({ ...minimal, hosts: [{ ...minimal.hosts[0], defaultTimeoutMs: ms }] })
+
+  it('29분(1,740,000)은 받는다', () => {
+    expect(withTimeout(1_740_000).hosts[0]?.defaultTimeoutMs).toBe(1_740_000)
+  })
+
+  it('30분(1,800,000)은 거부한다 — 클라이언트 idle 과 동치라 서버가 먼저 못 끝낸다', () => {
+    expect(() => withTimeout(1_800_000)).toThrow(SentinelError)
+  })
+
+  it('29분 + 1ms 도 거부한다 (경계)', () => {
+    expect(() => withTimeout(1_740_001)).toThrow(SentinelError)
+  })
 })
 
 describe('canonicalJson / epochOf', () => {

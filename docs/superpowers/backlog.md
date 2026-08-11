@@ -356,6 +356,18 @@ Task 13 착수 **전에** `.gitignore` 에 `test/docker/test_key` 를 넣는다.
 **Task 5 착수 시 계약으로 못 박을 것**: cwd 경로 검사는 `norm(Intent.cwd)` 또는 wire 에서
 뽑은 피연산자를 쓰고, **원본 `Intent.cwd` 단독 검사를 금지**한다.
 
+### B-27 · 상태 파일 경로를 만드는 쪽도 방어한다 — `PLANNED` · Task 7 · Task 9
+
+**출처** Grok 라운드10 M1. Task 3 이 `tenantId` 문법을 제한해 스키마 쪽은 닫았지만,
+**스키마 하나에 기대지 않는다**(스펙 §6-3). 신뢰 저장소(Task 7)와 감사 체인(Task 9)이
+`<tenantId>` 로 경로를 만들 때:
+
+- [ ] `path.basename(tenantId)` 로 조각을 고정
+- [ ] 만들어진 경로가 상태 디렉터리 **아래**인지 확인 (`checkStatePermissions` 의
+      `isUnderWin32` 와 같은 방식 — 문자열 `startsWith` 는 형제 디렉터리에 뚫린다)
+
+두 태스크 착수 시 체크리스트로 처리한다.
+
 ### B-16 · 백로그에 기계 게이트가 없다 — `PLANNED` · 1-C `test:meta`
 
 **출처** 라운드5 M5-4 / C5 반증. 지금 이 파일의 강제력은 사람의 규율뿐이다. 1-C 메타테스트에
@@ -395,3 +407,8 @@ Task 13 착수 **전에** `.gitignore` 에 `test/docker/test_key` 를 넣는다.
 | 2026-08-11 | (5축 M-3) | 원격 셸 함수 하이재킹을 스펙 §9-17 + §4-1 조건표에 등재, `DONE` |
 | 2026-08-11 | (5축 M-4) | 계획 Task 2 Step 1 이 라운드7 치명 2건을 고정하던 것 동기화, `DONE` |
 | 2026-08-11 | B-22~25 | 5축 감사 잔여(tsconfig 범위 · 타입인지 lint · timeoutMs 상한 · 픽스처 키) 등재 |
+| 2026-08-11 | B-12 | Task 3 에서 `checkStatePermissions` 착지 (배선은 Task 12), `DONE` |
+| 2026-08-11 | (라운드10 M1) | `tenantId` 경로 탈출 — 스키마 문법 제한, `DONE`. 소비 측 방어는 B-27 |
+| 2026-08-11 | (라운드10 M2) | `defaultTimeoutMs` 상한이 클라이언트 idle 과 동치였다 → 29분, `DONE` |
+| 2026-08-11 | (라운드10 m2) | 거부 테스트가 사유에 둔감했다 — `issues` 경로 단언 추가, `DONE` |
+| 2026-08-11 | B-27 | 상태 파일 경로 생성 측 방어(basename + 디렉터리 포함) 등재 |
