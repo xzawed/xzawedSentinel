@@ -1505,32 +1505,45 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 > **착수 체크리스트** (3축 전수 검증 + Grok 라운드15·16에서 확정)
 >
-> - [ ] **`pathUnder` 규칙을 매칭 시점에 정규화하지 않는다** (B-31). 부팅 게이트가
+> - [x] **`pathUnder` 규칙을 매칭 시점에 정규화하지 않는다** (B-31). 부팅 게이트가
 >       정규형을 강제하므로 정규화할 일이 없다. 실물은 `packages/core/src/config/schema.ts`
 >       의 `pathUnderIssue` 이며 **계획 문서에는 이 함수를 만드는 단계가 없다** — 그쪽이
 >       진실원이다. 게이트를 우회한 규칙이 들어오면 **정규화 대신 `false`** — fail-closed.
-> - [ ] **`cwd` 값으로 경로 판정을 하지 않는다** (B-26). A단계 계약은 `intent.cwd !==
+> - [x] **`cwd` 값으로 경로 판정을 하지 않는다** (B-26). A단계 계약은 `intent.cwd !==
 >       undefined` 로 **존재만** 보고 전량 에스컬레이션이다. 값 판정이 필요해지면
 >       `normalizeCwd()` 결과를 쓴다 — 원본 `Intent.cwd` 단독 판정 금지. 실물은
 >       `packages/core/src/wire/assemble.ts` 의 export 이며 **계획 문서에는 정의 블록이 없다.**
-> - [ ] **`argPattern` 은 "bare 선컴파일 → `^(?:p)$` 앵커" 순서로 만든다** (B-32, 스펙 §6-2).
+> - [x] **`argPattern` 은 "bare 선컴파일 → `^(?:p)$` 앵커" 순서로 만든다** (B-32, 스펙 §6-2).
 >       두 줄의 역할이 다르고 둘 다 필요하다 — `(?:)` 감싸기만으로는 그룹 탈출을 못 막고,
 >       앵커 없이 `exec` 길이로 흉내 내면 `nginx|nginx-full` 규칙이 조용히 죽는다.
 >       **판별 케이스 6건(교대 3 + 부팅 거부 3) + `.source` 단언 1건이 아래 Step 1 에
 >       `it` 블록 3개로 있다. 지우지 마라 — 그것이 없어서 이 결함이 네 번 발견되고
 >       세 번 증발했다.**
-> - [ ] **4096바이트 초과 인자는 거부가 아니라 에스컬레이션이다** (B-34). 스펙 §8 표가
+> - [x] **4096바이트 초과 인자는 거부가 아니라 에스컬레이션이다** (B-34). 스펙 §8 표가
 >       한동안 `assemble` 거부로 적고 있었다. `assemble` 에 길이 검사를 넣지 않는다.
-> - [ ] **거부 테스트는 코드까지 단언한다.** `toThrow(SentinelError)` 만으로는 거부 사유가
+> - [x] **거부 테스트는 코드까지 단언한다.** `toThrow(SentinelError)` 만으로는 거부 사유가
 >       뒤바뀌어도 초록이다(3축 검증 M-α).
 > - [x] **B-43 종결됨 (2026-08-13)** — `compiled` 3번째 인자를 **지웠다.** 사전 컴파일이
 >       아끼는 것은 요청당 0.118 ms(SSH 왕복의 0.1%)이고, bare 가 통과하는데 wrap 이
 >       던지는 패턴은 0/10 이었다. **`schema.ts` 의 부팅 컴파일이 유일한 방어다** —
 >       중복으로 오해해 지우지 말 것.
 >       (B-6 완화 2건도 2026-08-13 에 `schema.ts`·`load.ts` 로 착지했다 — 여기서 할 일 없음)
-> - [ ] **부팅을 통과한 `argPattern` 이 안전하다고 가정하지 않는다.** 부팅 게이트는
+> - [x] **부팅을 통과한 `argPattern` 이 안전하다고 가정하지 않는다.** 부팅 게이트는
 >       중첩 수량자만 거부한다. 교대 중복(`(a|aa)+`)은 통과하며 실측상 지수다
 >       (인자 40바이트에서 20초 초과). 매칭 코드에 그 사실을 주석으로 남긴다.
+
+> ⚠⚠ **착지 완료 2026-08-13 — 실물이 진실원이다.**
+> `packages/core/src/policy/{rules,allowlist}.ts` 와 `test/allowlist.test.ts` 가 실물이며,
+> 아래 스니펫은 **그 이후 반영된 20건을 담고 있지 않다.** 그대로 옮기면 되돌아간다:
+>
+> - Grok 사전 검증 12건(T5-01~12) — 끝 슬래시 · RISKY 목록 · `Object.hasOwn` ·
+>   전역 가드를 `matchArgRule` 안으로 · argv0 가드 · 4096 주석
+> - Grok 라운드20 8건(R20-01~08) — **정의역 밖 입력이 크래시했다**(`matchArgRule({}, '/etc/x')`
+>   → TypeError) · `{anyOne:false}` 가 와일드카드였다 · 배포본 바이너리 14종이 경고를
+>   빠져나갔다 · 죽은 규칙이 부팅을 통과했다
+>
+> 검증 기록: [reviews/2026-08-13-grok-round20-task5-code.md](../reviews/2026-08-13-grok-round20-task5-code.md).
+> mutation 22종 전부 사멸 확인.
 
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
 
@@ -1551,7 +1564,7 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
   - `function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): boolean`
   - `function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string[]`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 `packages/core/test/allowlist.test.ts`:
 ```ts
@@ -1831,12 +1844,12 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
 })
 ```
 
-- [ ] **Step 2: 테스트가 실패하는지 확인**
+- [x] **Step 2: 테스트가 실패하는지 확인**
 
 Run: `npx vitest run --project unit packages/core/test/allowlist.test.ts`
 Expected: FAIL — `Cannot find module '../src/policy/allowlist.js'`
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
 
 `packages/core/src/policy/rules.ts`:
 ```ts
@@ -1979,12 +1992,12 @@ export function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string
 }
 ```
 
-- [ ] **Step 4: 테스트 통과 확인**
+- [x] **Step 4: 테스트 통과 확인**
 
 Run: `npx vitest run --project unit packages/core/test/allowlist.test.ts && npm run typecheck && npm run lint`
 Expected: 31 tests PASS, typecheck/lint 0 에러
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add -A

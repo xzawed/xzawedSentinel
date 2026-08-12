@@ -1,19 +1,12 @@
 import path from 'node:path'
 import type { AllowRule, ArgRule } from '../config/schema.js'
 import type { Intent } from '../types.js'
-import { MAX_AUTO_ALLOW_ARG_BYTES, isRiskyArgv0, RISKY_ARGV0 } from './rules.js'
-
-/**
- * 세그먼트로서의 `..` 만 본다. `a..b` 나 `foo..bar` 는 평범한 파일명이다.
- *
- * `/g` 를 붙이지 않는다 — `lastIndex` 를 들고 다니면 같은 정규식의 두 번째 호출이
- * 달라져 **같은 인자가 호출 순서에 따라 통과했다 막혔다** 한다.
- */
-const DOT_DOT_SEGMENT = /(^|\/)\.\.(\/|$)/
-
-export function hasDotDotSegment(s: string): boolean {
-  return DOT_DOT_SEGMENT.test(s)
-}
+import {
+  MAX_AUTO_ALLOW_ARG_BYTES,
+  hasDotDotSegment,
+  isRiskyArgv0,
+  RISKY_ARGV0,
+} from './rules.js'
 
 /**
  * `argPattern` 을 매칭용 정규식으로 만든다 (B-32 계약).
@@ -62,17 +55,39 @@ function violatesGlobalGuard(arg: string): boolean {
 export function matchArgRule(rule: ArgRule, arg: string): boolean {
   if (violatesGlobalGuard(arg)) return false
 
-  // `in` 이 아니라 `Object.hasOwn` 이다. `in` 은 프로토타입 체인을 걷는다 —
-  // `Object.prototype.anyOne` 이 오염되면 **모든 pathUnder·argPattern 규칙이
-  // anyOne 으로 승격**한다(T5-03, 실측 재현). 설정은 JSON.parse 로 오므로 오염을
-  // 스스로 만들지는 못하지만, 보안 판정에서 프로토타입을 걷는 것 자체가 계약 위반이다.
-  if (Object.hasOwn(rule, 'arg')) return (rule as { arg: string }).arg === arg
-  if (Object.hasOwn(rule, 'anyOne')) return true
-  if (Object.hasOwn(rule, 'argPattern')) {
-    return compilePattern((rule as { argPattern: string }).argPattern).test(arg)
+  /**
+   * 종류 판별에는 세 가지 규율이 있다. 셋 다 라운드에서 실측으로 얻은 것이다.
+   *
+   * 1. **`in` 이 아니라 `Object.hasOwn`** — `in` 은 프로토타입 체인을 걷는다.
+   *    `Object.prototype.anyOne` 이 오염되면 **모든 pathUnder·argPattern 규칙이
+   *    anyOne 으로 승격**한다(T5-03, 실측).
+   * 2. **키의 존재만이 아니라 값의 타입도 본다** — `hasOwn('anyOne')` 만 보고 통과시키면
+   *    `{anyOne:false}` 가 와일드카드가 되고, `{argPattern:undefined}` 는
+   *    `^(?:undefined)$` 로 컴파일되어 문자열 `"undefined"` 에 매칭된다(R20-06, 실측).
+   * 3. **네 종류를 다 놓치면 `false`** — 예전에는 `rule as {pathUnder:string}` 로 떨어져
+   *    `path.posix.normalize(undefined)` 가 TypeError 를 던졌다(R20-05, 실측).
+   *    그것도 **인자가 절대 경로일 때만** 던져서, 인자에 따라 크래시 여부가 갈렸다.
+   *
+   * 스키마가 이 셋을 부팅에서 이미 거부한다. 그래도 여기서 막는 이유는 **부팅을 타지
+   * 않는 호출자**(B단계 동적 정책 · 승인 화면 미리보기 · 직접 호출) 때문이며,
+   * 전역 가드를 이 함수 안으로 옮긴 이유와 같다. 그 호출자에게 크래시를 주는 것은
+   * 이 함수가 내세우는 fail-closed 와 정반대다.
+   */
+  if (Object.hasOwn(rule, 'arg')) {
+    const { arg: expected } = rule as { arg: unknown }
+    return typeof expected === 'string' && expected === arg
   }
+  if (Object.hasOwn(rule, 'anyOne')) {
+    return (rule as { anyOne: unknown }).anyOne === true
+  }
+  if (Object.hasOwn(rule, 'argPattern')) {
+    const { argPattern } = rule as { argPattern: unknown }
+    return typeof argPattern === 'string' && compilePattern(argPattern).test(arg)
+  }
+  if (!Object.hasOwn(rule, 'pathUnder')) return false
 
-  const { pathUnder } = rule as { pathUnder: string }
+  const { pathUnder } = rule as { pathUnder: unknown }
+  if (typeof pathUnder !== 'string') return false
 
   // ── 인자 쪽 계약 ──
   if (!arg.startsWith('/')) return false
@@ -154,4 +169,4 @@ export function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string
     )
 }
 
-export { MAX_AUTO_ALLOW_ARG_BYTES, RISKY_ARGV0 }
+export { MAX_AUTO_ALLOW_ARG_BYTES, RISKY_ARGV0, hasDotDotSegment }

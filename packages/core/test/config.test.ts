@@ -279,6 +279,57 @@ describe('parseConfig', () => {
     expect(argPatternRuleCount(parseConfig(minimal))).toBe(0)
   })
 
+  /**
+   * **절대 발동할 수 없는 규칙은 부팅에서 거부한다 (R20-01, 라운드20).**
+   *
+   * `matchArgRule` 의 전역 가드는 규칙 종류와 무관하게 `..` 세그먼트와 4096바이트 초과를
+   * 먼저 거부한다. 그래서 운영자가 `{"arg": ".."}` 나 4097바이트짜리 `arg` 를 쓰면
+   * **그 규칙은 영원히 매칭되지 않는다.** 부팅은 통과하고, 경고도 없고, 매칭만 조용히
+   * 실패한다 — 운영자는 자기 규칙이 죽은 줄 모른다.
+   *
+   * B-31 이 `pathUnder` 에서 세운 원칙이 그대로 적용된다:
+   * **조용히 죽은 규칙보다 부팅 오류가 낫다.**
+   *
+   * `argv0` 도 같다 — `matchAllowRule` 이 argv0 에도 전역 가드를 걸므로(T5-12)
+   * `../evil` 같은 argv0 은 등록해도 발동하지 않는다.
+   */
+  const withArgRule = (rule: unknown) =>
+    parseConfig({ ...minimal, policy: { autoAllow: [{ argv0: 'cat', args: [rule] }] } })
+
+  it.each([
+    ['..', '세그먼트 .. — 전역 가드가 먼저 거부한다'],
+    ['../etc/passwd', '앞의 ..'],
+    ['/var/log/../../etc/passwd', '중간의 ..'],
+  ])('영원히 매칭되지 않는 arg %s 를 부팅에서 거부한다 (%s)', (dead) => {
+    expect(() => withArgRule({ arg: dead })).toThrow(SentinelError)
+  })
+
+  it('4096바이트를 넘는 exact arg 를 부팅에서 거부한다', () => {
+    expect(() => withArgRule({ arg: 'x'.repeat(4097) })).toThrow(SentinelError)
+  })
+
+  it('4096바이트 이하의 exact arg 는 받는다 — 경계에서 뒤집히지 않는다', () => {
+    expect(withArgRule({ arg: 'x'.repeat(4096) }).policy.autoAllow).toHaveLength(1)
+  })
+
+  it('평범한 .. 은 거부하지 않는다 — 세그먼트가 아닌 것은 파일명이다', () => {
+    expect(withArgRule({ arg: 'foo..bar' }).policy.autoAllow).toHaveLength(1)
+  })
+
+  it.each(['../evil', '/var/../bin/sh'])('영원히 매칭되지 않는 argv0 %s 를 거부한다', (dead) => {
+    expect(() =>
+      parseConfig({ ...minimal, policy: { autoAllow: [{ argv0: dead, args: [] }] } }),
+    ).toThrow(SentinelError)
+  })
+
+  it('거부 사유가 죽은 규칙임을 말한다', () => {
+    const msg = issuesOf({
+      ...minimal,
+      policy: { autoAllow: [{ argv0: 'cat', args: [{ arg: '..' }] }] },
+    }).join('\n')
+    expect(msg).toMatch(/매칭되지 않는|죽은/)
+  })
+
   it('알 수 없는 최상위 키를 거부한다 (오타 강등 방지)', () => {
     expect(() => parseConfig({ ...minimal, polciy: {} })).toThrow(SentinelError)
   })

@@ -387,6 +387,107 @@ describe('규칙 종류 판별 — 프로토타입 오염 내성', () => {
   })
 })
 
+/**
+ * Grok 라운드20 — **구현된 코드**에 대한 적대 검증에서 나온 것들.
+ *
+ * 사전 검증(T5-nn)은 스니펫을 봤고 이쪽은 실물을 봤다. 셋 다 실측 재현했다.
+ */
+describe('규칙 종류 판별 — 정의역 밖 입력 (라운드20)', () => {
+  /**
+   * R20-05 — **알 수 없는 규칙 종류는 거부이지 크래시가 아니다.**
+   *
+   * 네 종류를 전부 놓치면 `const { pathUnder } = rule as {...}` 로 떨어져
+   * `path.posix.normalize(undefined)` 가 TypeError 를 던진다(실측):
+   *
+   *     matchArgRule({}, '/etc/x') → TypeError: The "path" argument must be of type string
+   *
+   * 상대 경로 인자면 `startsWith('/')` 에서 먼저 false 가 나와 **인자에 따라 크래시
+   * 여부가 갈린다.** 스키마가 `{}` 를 부팅에서 거부하므로 A단계에서는 도달하지 않지만,
+   * 가드를 판정 함수 안으로 옮긴 이유가 바로 **부팅을 타지 않는 호출자**였다.
+   * 그 호출자에게 크래시를 주는 것은 fail-closed 주석과 정반대다.
+   */
+  it.each<[string, unknown]>([
+    ['빈 객체', {}],
+    ['알 수 없는 키', { foo: 1 }],
+    ['pathUnder 가 undefined', { pathUnder: undefined }],
+    ['pathUnder 가 문자열이 아님', { pathUnder: 123 }],
+  ])('알 수 없는 규칙(%s)은 절대 경로 인자에도 던지지 않고 거부한다', (_label, bad) => {
+    expect(() => matchArgRule(bad as never, '/etc/shadow')).not.toThrow()
+    expect(matchArgRule(bad as never, '/etc/shadow')).toBe(false)
+  })
+
+  it('알 수 없는 규칙은 상대 경로 인자에도 동일하게 거부한다 — 인자에 따라 갈리지 않는다', () => {
+    expect(matchArgRule({} as never, 'foo')).toBe(false)
+  })
+
+  it('matchAllowRule 을 통해서도 던지지 않는다', () => {
+    expect(() =>
+      matchAllowRule({ argv0: 'cat', args: [{} as never] }, ['cat', '/etc/passwd']),
+    ).not.toThrow()
+    expect(matchAllowRule({ argv0: 'cat', args: [{} as never] }, ['cat', '/etc/passwd'])).toBe(false)
+  })
+
+  /**
+   * R20-06 — **키의 존재만 보고 값을 무시하면 안 된다.**
+   *
+   * `Object.hasOwn(rule,'anyOne')` 만 보고 `return true` 하면 `{anyOne:false}` 가
+   * **와일드카드**가 된다(실측 true). `{argPattern: undefined}` 는
+   * `^(?:undefined)$` 로 컴파일되어 문자열 `"undefined"` 에 매칭된다(실측 true).
+   */
+  it('anyOne 은 값이 true 일 때만 통과시킨다', () => {
+    expect(matchArgRule({ anyOne: false } as never, '; rm -rf /')).toBe(false)
+    expect(matchArgRule({ anyOne: true }, '; rm -rf /')).toBe(true)
+  })
+
+  it('argPattern 이 문자열이 아니면 거부한다 — "undefined" 를 패턴으로 만들지 않는다', () => {
+    expect(matchArgRule({ argPattern: undefined } as never, 'undefined')).toBe(false)
+  })
+
+  it('arg 가 문자열이 아니면 거부한다', () => {
+    expect(matchArgRule({ arg: undefined } as never, 'undefined')).toBe(false)
+  })
+
+  /**
+   * R20-07 — **희소 배열·명시적 undefined 는 거부이지 크래시가 아니다.**
+   *
+   * `matchAllowRule` 의 `head === undefined` / `arg === undefined` 분기는 조밀한
+   * `string[]` 에서 도달하지 않는다. 그래서 지워도 117건이 전부 초록이었고,
+   * 지우면 `Buffer.byteLength(undefined)` 가 던진다. 여기서 못 박는다.
+   */
+  it('희소 argv 는 던지지 않고 거부한다', () => {
+    const sparse: string[] = []
+    sparse.length = 2
+    expect(() => matchAllowRule({ argv0: 'cat', args: [{ anyOne: true }] }, sparse)).not.toThrow()
+    expect(matchAllowRule({ argv0: 'cat', args: [{ anyOne: true }] }, sparse)).toBe(false)
+  })
+
+  it('규칙 배열에 구멍이 있어도 던지지 않고 거부한다', () => {
+    const holes: { anyOne: true }[] = []
+    holes.length = 1
+    expect(() => matchAllowRule({ argv0: 'cat', args: holes }, ['cat', 'x'])).not.toThrow()
+    expect(matchAllowRule({ argv0: 'cat', args: holes }, ['cat', 'x'])).toBe(false)
+  })
+
+  /**
+   * R20-08 — **전역 가드는 규칙 종류를 가리지 않는다.**
+   *
+   * 길이 테스트가 `anyOne` 만 써서, 가드를 쪼개 exact `{arg}` 만 4096 검사를
+   * 건너뛰게 만들어도 전부 초록이었다.
+   */
+  it('exact arg 규칙도 길이 상한을 받는다', () => {
+    const long = 'x'.repeat(4097)
+    expect(matchArgRule({ arg: long }, long)).toBe(false)
+  })
+
+  it('규칙 종류 판별 순서가 고정돼 있다 — arg 가 anyOne 을 이긴다', () => {
+    // 다중 키 객체는 스키마가 거부하지만(strict union), 판별 순서가 바뀌면
+    // 부팅을 타지 않는 호출자에게 의미가 달라진다. 순서를 못 박는다.
+    const multi = { arg: 'exact', anyOne: true } as never
+    expect(matchArgRule(multi, 'exact')).toBe(true)
+    expect(matchArgRule(multi, 'other')).toBe(false)
+  })
+})
+
 describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
   it('래퍼·인터프리터를 경고한다', () => {
     const w = riskyArgv0Warnings([
@@ -448,4 +549,43 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
     expect(w[0]).toContain('awk')
     expect(w[0]).toMatch(/래퍼|인터프리터|임의/)
   })
+
+  /**
+   * R20-02 · R20-03 (라운드20) — **실제 배포본 바이너리 이름이 경고를 빠져나갔다.**
+   *
+   * 초판 `isRiskyArgv0` 은 basename 이 직접 일치하거나 **끝의 버전 숫자만** 떼서
+   * 재검사했다. 그래서 ABI 접미(`python3.13t`)·하이픈 버전(`gawk-5.3.0`)·
+   * 변종 이름(`pypy3`·`rbash`)이 전부 침묵했다(실측 14종).
+   *
+   * 매칭은 그대로 발동하므로 **가장 위험한 형태에서 경고만 조용해진다.**
+   */
+  it.each([
+    ['python3.13t', 'free-threaded ABI 접미'],
+    ['python3.12d', 'debug ABI 접미'],
+    ['python3.8m', 'pymalloc ABI 접미'],
+    ['php8.2-cgi', '하이픈 변종'],
+    ['gawk-5.3.0', '하이픈 버전'],
+    ['bash-static', '하이픈 변종'],
+    ['pypy3', '변종 인터프리터'],
+    ['pypy3.10', '변종 + 버전'],
+    ['lua5.4', '버전 접미'],
+    ['ipython3', '변종'],
+    ['csh', '셸'],
+    ['tcsh', '셸'],
+    ['mksh', '셸'],
+    ['rbash', '셸'],
+  ])('%s 도 경고한다 (%s)', (argv0) => {
+    expect(riskyArgv0Warnings([{ argv0, args: [] }])).toHaveLength(1)
+  })
+
+  /**
+   * 오탐 가드. 경고 범위를 넓히면 **모든 규칙이 경고**되어 경고가 무의미해진다.
+   * 아래는 위험 이름을 접두로 갖지만 별개 프로그램이거나, 숫자로 끝나지만 무해한 것들이다.
+   */
+  it.each(['cmake3', 'bzip2', 'base64', 'gzip', 'unzip', 'findmnt', 'envsubst', 'sshd', 'zipinfo', 'makeinfo'])(
+    '%s 는 경고하지 않는다 — 넓히다 모든 규칙을 경고하면 경고가 죽는다',
+    (argv0) => {
+      expect(riskyArgv0Warnings([{ argv0, args: [] }])).toHaveLength(0)
+    },
+  )
 })

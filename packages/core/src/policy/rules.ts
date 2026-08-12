@@ -1,4 +1,22 @@
 /**
+ * 세그먼트로서의 `..` 만 본다. `a..b` 나 `foo..bar` 는 평범한 파일명이다.
+ *
+ * `/g` 를 붙이지 않는다 — `lastIndex` 를 들고 다니면 같은 정규식의 두 번째 호출이
+ * 달라져 **같은 인자가 호출 순서에 따라 통과했다 막혔다** 한다.
+ *
+ * 이 함수가 `allowlist.ts` 가 아니라 여기 있는 이유: **부팅 게이트(`config/schema.ts`)와
+ * 매칭(`allowlist.ts`)이 같은 정의를 써야** 하기 때문이다. 부팅이 "이 규칙은 영원히
+ * 매칭되지 않는다" 고 판정하는 근거와 매칭이 실제로 거부하는 근거가 갈리면, 한쪽만
+ * 고쳐졌을 때 죽은 규칙이 조용히 살아나거나 산 규칙이 조용히 죽는다.
+ * `rules.ts` 는 아무것도 import 하지 않는 잎 모듈이라 순환이 생기지 않는다.
+ */
+const DOT_DOT_SEGMENT = /(^|\/)\.\.(\/|$)/
+
+export function hasDotDotSegment(s: string): boolean {
+  return DOT_DOT_SEGMENT.test(s)
+}
+
+/**
  * 위험 `argv0` — **argv0 검사가 의미를 잃는 이름들.**
  *
  * 이 설계의 auto-allow 는 "argv0 이 정확히 이것이고 인자가 정확히 이 모양" 을 본다.
@@ -18,7 +36,7 @@
  */
 export const RISKY_ARGV0: readonly string[] = [
   // 셸 — 인자가 곧 스크립트다
-  'sh', 'bash', 'dash', 'ash', 'zsh', 'ksh', 'fish',
+  'sh', 'bash', 'dash', 'ash', 'zsh', 'ksh', 'fish', 'csh', 'tcsh', 'mksh', 'rbash',
   // 실행 래퍼 — 뒤따르는 argv 를 그대로 exec 한다
   'env', 'xargs', 'timeout', 'nice', 'ionice', 'chrt', 'stdbuf', 'nohup', 'setsid', 'unshare',
   // 권한·세션 전환
@@ -26,7 +44,7 @@ export const RISKY_ARGV0: readonly string[] = [
   // 다목적 바이너리 — 서브커맨드가 곧 다른 프로그램이다
   'busybox', 'find', 'eval',
   // 인터프리터 — 한 줄 인자로 임의 코드
-  'python', 'python3', 'perl', 'ruby', 'node', 'nodejs', 'php',
+  'python', 'python3', 'pypy', 'ipython', 'perl', 'ruby', 'node', 'nodejs', 'php', 'lua',
   'awk', 'gawk', 'mawk', 'sed',
   // 컨테이너·원격 — 실행 위치를 바꾼다
   'docker', 'podman', 'nsenter', 'ssh', 'scp', 'rsync',
@@ -64,7 +82,27 @@ export const MAX_AUTO_ALLOW_ARG_BYTES = 4096
 export function isRiskyArgv0(argv0: string): boolean {
   const base = argv0.slice(argv0.lastIndexOf('/') + 1)
   if (RISKY_ARGV0.includes(base)) return true
-  // 배포본 실제 바이너리 이름: python3.12 · php8.2 · ruby3.1 · nodejs20
-  const unversioned = base.replace(/\d+(?:\.\d+)*$/, '')
-  return unversioned !== base && RISKY_ARGV0.includes(unversioned)
+
+  /**
+   * **선행 알파벳 접두**로 한 번 더 본다.
+   *
+   * 초판은 "끝의 버전 숫자만" 떼어 재검사했다(`base.replace(/\d+(?:\.\d+)*$/,'')`).
+   * 그래서 숫자 뒤에 무엇이든 붙으면 전부 침묵했다 — 라운드20 이 실제 배포본 이름
+   * 14종으로 실측했다:
+   *
+   *     python3.13t (free-threaded) · python3.12d (debug) · python3.8m (pymalloc)
+   *     php8.2-cgi · gawk-5.3.0 · bash-static · pypy3.10 · lua5.4 · ipython3
+   *
+   * 알파벳이 아닌 문자(숫자 · `.` · `-`)가 나오는 순간 자르면 위 전부가 걸린다.
+   *
+   * **오탐이 늘지 않는 이유**: 이름 전체가 알파벳이면 접두 = 원본이므로 새로 걸리는
+   * 것이 없다. `envsubst` · `sshd` · `findmnt` · `zipinfo` · `makeinfo` 는 전부
+   * 알파벳뿐이라 접두가 자기 자신이고 목록에 없다(실측 확인). 새로 걸리는 것은
+   * **숫자나 구분자로 이어지는 이름**뿐이며, 그것이 정확히 배포본 변종의 형태다.
+   *
+   * 이 정규화는 **경고에만** 쓴다. `matchAllowRule` 은 여전히 `argv0` 을 경로 포함
+   * 정확 일치로 다룬다 — 매칭 의미를 바꾸면 auto-allow 범위가 넓어진다.
+   */
+  const alphaPrefix = /^[A-Za-z]+/.exec(base)?.[0]
+  return alphaPrefix !== undefined && alphaPrefix !== base && RISKY_ARGV0.includes(alphaPrefix)
 }

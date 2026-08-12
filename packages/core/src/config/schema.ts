@@ -1,5 +1,31 @@
 import path from 'node:path'
 import { z } from 'zod'
+import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
+
+/**
+ * **영원히 매칭되지 않는 규칙을 부팅에서 거부한다 (R20-01, 라운드20).**
+ *
+ * `matchArgRule` 의 전역 가드는 규칙 종류와 무관하게 `..` 세그먼트와 4096바이트 초과를
+ * 먼저 거부한다. 그래서 `{"arg": ".."}` 나 4097바이트짜리 `arg` 로 쓴 규칙은 등록은
+ * 되는데 **절대 발동하지 않는다** — 부팅도 통과하고 경고도 없다. 운영자는 자기 규칙이
+ * 죽은 줄 모른 채 "왜 승인을 물어보지" 라고 생각하게 된다.
+ *
+ * B-31 이 `pathUnder` 의 NUL·고립 서로게이트에서 세운 원칙 그대로다:
+ * **조용히 죽은 규칙보다 부팅 오류가 낫다.**
+ *
+ * 판정 근거를 `policy/rules.js` 에서 가져오는 것이 핵심이다 — 부팅이 "죽었다" 고
+ * 판정하는 기준과 매칭이 실제로 거부하는 기준이 **같은 함수**여야 한다. 갈리면
+ * 한쪽만 고쳐졌을 때 죽은 규칙이 조용히 살아나거나 산 규칙이 조용히 죽는다.
+ */
+function deadRuleIssue(s: string): string | undefined {
+  if (hasDotDotSegment(s)) {
+    return '".." 세그먼트를 포함한다 — 전역 가드가 매칭 전에 거부하므로 이 규칙은 영원히 매칭되지 않는다'
+  }
+  if (Buffer.byteLength(s, 'utf8') > MAX_AUTO_ALLOW_ARG_BYTES) {
+    return `${MAX_AUTO_ALLOW_ARG_BYTES}바이트를 넘는다 — 길이 상한을 넘는 인자는 auto-allow 되지 않으므로 이 규칙은 영원히 매칭되지 않는다`
+  }
+  return undefined
+}
 
 /**
  * `pathUnder` 규칙은 **정규형 절대경로만** 받는다 (스펙 §6-2 전역 가드 1).
@@ -257,7 +283,28 @@ export const ConfigSchema = z
     // 요청 경로에서 SyntaxError 를 던져 툴이 감사도 없이 터진다. 설정 검증 실패는
     // 프로세스 종료라는 원칙(스펙 §6-1)과도 일관되게 만든다.
     for (const [ri, rule] of cfg.policy.autoAllow.entries()) {
+      // argv0 에도 전역 가드가 걸리므로(matchAllowRule) 같은 판정을 받는다.
+      const argv0Issue = deadRuleIssue(rule.argv0)
+      if (argv0Issue !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `argv0: ${argv0Issue}`,
+          path: ['policy', 'autoAllow', ri, 'argv0'],
+        })
+      }
+
       for (const [ai, a] of rule.args.entries()) {
+        if ('arg' in a) {
+          const issue = deadRuleIssue(a.arg)
+          if (issue !== undefined) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `arg: ${issue}`,
+              path: ['policy', 'autoAllow', ri, 'args', ai],
+            })
+          }
+          continue
+        }
         if ('argPattern' in a) {
           try {
             new RegExp(a.argPattern, 'u')
