@@ -1803,8 +1803,17 @@ export function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boo
   // 정규화 후 통과시키면 "설정 작성자가 본 문자열"과 "검사한 문자열"이 달라진다.
   if (!arg.startsWith('/')) return false
   if (path.posix.normalize(arg) !== arg) return false
-  const prefix = path.posix.normalize(rule.pathUnder)
-  return arg.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
+  // **규칙을 정규화하지 않는다.** 초안은 여기서 `path.posix.normalize(rule.pathUnder)` 를
+  // 불렀는데, 그러면 위 두 줄이 인자에 적용하는 계약을 규칙에는 적용하지 않는 비대칭이
+  // 생긴다 — 규칙 `"/srv/app/../.."` 가 조용히 `/` 가 되어 **모든 절대 경로**를 연다
+  // (3축 전수 검증 ACC-1, 실측). 정규형 요구는 Task 3 의 `pathUnderIssue` 가 부팅에서
+  // 강제하므로 여기서는 정규화할 일이 없다.
+  //
+  // 부팅 게이트를 우회한 규칙(테스트가 직접 호출 · B단계의 동적 정책)이 들어오면
+  // **정규화해서 통과시키지 않고 false 를 반환한다** — fail-closed (Grok 라운드15).
+  if (path.posix.normalize(rule.pathUnder) !== rule.pathUnder) return false
+  if (rule.pathUnder === '/' || rule.pathUnder.endsWith('/')) return false
+  return arg.startsWith(`${rule.pathUnder}/`)
 }
 
 /**
