@@ -104,8 +104,9 @@ packages/core/
     principal.ts                   Principal, localPrincipal()
     types.ts                       Intent(exec·shell) · WireCommand · Operation
     config/
-      schema.ts                    zod 스키마 (SentinelConfig)
+      schema.ts                    zod 스키마 (SentinelConfig) + pathUnderIssue 부팅 게이트
       load.ts                      단일 소스 로더 + canonicalJson + epochOf
+      permissions.ts               상태 파일 권한 검사 (checkStatePermissions)
     inventory/
       types.ts                     HostConfig · ResolvedHost · HostInventory
       file-inventory.ts            설정 기반 구현 (NFC 정규화, 정확 일치)
@@ -137,10 +138,12 @@ packages/mcp-server/
   tsconfig.json
   src/
     register.ts                    registerPipelineTool / registerLocalTool
+                                   + PipelineResult → structuredContent·isError 변환 (B-35)
     tools/
       exec.ts                      ssh_exec
       list-hosts.ts                ssh_list_hosts
-
+    cli.ts                         sentinel-ssh trust add|list|remove (§3-1)
+                                   호스트키 등록의 **유일한** 경로 — MCP 툴이 아니다
     server.ts                      부팅 + serveStdio
 test/
   docker/
@@ -745,6 +748,20 @@ export type Operation = {
 ```
 
 - [x] **Step 4: assemble 구현**
+
+> ⚠⚠ **이 코드 블록은 실물과 동기화돼 있지 않다 — 그대로 옮기면 이 프로젝트의 첫 치명을
+> 되살린다.** 아래 `cdPrefixExec`/`cdPrefixShell` 은 `posixQuote(cwd)` 를 그대로 부르는데,
+> 실물은 **`posixQuote(normalizeCwd(cwd))`** 다. `normalizeCwd` 는 이 계획 문서에 **정의하는
+> 블록이 없다**(교차검증 C1-01).
+>
+> 빠뜨리면: `cwd:'-'` → `CDPATH= cd -- '-' && 'ls'` → `cd -` 는 `$OLDPWD` 로 가고,
+> OLDPWD 가 없으면 **dash·busybox ash 가 rc=0 으로 성공하며 chdir 하지 않는다.** `&&` 도
+> `|| exit $?` 도 발동하지 않아 승인된 디렉터리와 실행 디렉터리가 갈린다(불변조건 8).
+> dash 는 데비안·우분투의 기본 `/bin/sh` 다.
+>
+> **실물 `packages/core/src/wire/assemble.ts` 가 진실원이다.** 같은 태스크 Step 1 기대값
+> (`"CDPATH= cd -- './-rf' && 'ls'"`)은 이미 정규화된 형태이므로, 아래 블록을 그대로 쓰면
+> 그 자리에서 RED 가 뜬다 — 그것이 유일한 안전망이다. 스펙 §4-3 `norm` · 백로그 B-26.
 
 `packages/core/src/wire/assemble.ts`:
 ```ts
@@ -1458,18 +1475,31 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 ## Task 5: allowlist 매칭 엔진
 
-> **백로그**: [B-6](../backlog.md) ReDoS — `DEFERRED`의 **전제 조건**인 A단계 완화 두 가지(`argPattern` 스키마 주석 · 패턴 사용 규칙 수 부팅 경고)를 이 태스크에서 실제로 넣는다. 넣지 않으면 연기 근거가 성립하지 않는다.
+> **백로그**: [B-6](../backlog.md) ReDoS — `DEFERRED`의 **전제 조건**인 A단계 완화 두 가지(`argPattern` 스키마 주석 · 패턴 사용 규칙 수 부팅 경고)를 이 태스크에서 실제로 넣는다. 넣지 않으면 연기 근거가 성립하지 않는다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 2건 중 B-6 쪽 · [B-43](../backlog.md) `matchArgRule` 의 `compiled` 인자를 아무도 안 넘긴다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
 
 > **착수 체크리스트** (3축 전수 검증 + Grok 라운드15·16에서 확정)
 >
-> - [ ] **`pathUnder` 규칙을 매칭 시점에 정규화하지 않는다** (B-31). 부팅 게이트
->       (`config/schema.ts`의 `pathUnderIssue`)가 정규형을 강제하므로 정규화할 일이 없다.
->       게이트를 우회한 규칙이 들어오면 **정규화 대신 `false`** — fail-closed.
+> - [ ] **`pathUnder` 규칙을 매칭 시점에 정규화하지 않는다** (B-31). 부팅 게이트가
+>       정규형을 강제하므로 정규화할 일이 없다. 실물은 `packages/core/src/config/schema.ts`
+>       의 `pathUnderIssue` 이며 **계획 문서에는 이 함수를 만드는 단계가 없다** — 그쪽이
+>       진실원이다. 게이트를 우회한 규칙이 들어오면 **정규화 대신 `false`** — fail-closed.
 > - [ ] **`cwd` 값으로 경로 판정을 하지 않는다** (B-26). A단계 계약은 `intent.cwd !==
 >       undefined` 로 **존재만** 보고 전량 에스컬레이션이다. 값 판정이 필요해지면
->       `normalizeCwd()` 결과를 쓴다 — 원본 `Intent.cwd` 단독 판정 금지.
+>       `normalizeCwd()` 결과를 쓴다 — 원본 `Intent.cwd` 단독 판정 금지. 실물은
+>       `packages/core/src/wire/assemble.ts` 의 export 이며 **계획 문서에는 정의 블록이 없다.**
+> - [ ] **`argPattern` 은 "bare 선컴파일 → `^(?:p)$` 앵커" 순서로 만든다** (B-32, 스펙 §6-2).
+>       두 줄의 역할이 다르고 둘 다 필요하다 — `(?:)` 감싸기만으로는 그룹 탈출을 못 막고,
+>       앵커 없이 `exec` 길이로 흉내 내면 `nginx|nginx-full` 규칙이 조용히 죽는다.
+>       **판별 케이스 6건(교대 3 + 부팅 거부 3) + `.source` 단언 1건이 아래 Step 1 에
+>       `it` 블록 3개로 있다. 지우지 마라 — 그것이 없어서 이 결함이 네 번 발견되고
+>       세 번 증발했다.**
+> - [ ] **4096바이트 초과 인자는 거부가 아니라 에스컬레이션이다** (B-34). 스펙 §8 표가
+>       한동안 `assemble` 거부로 적고 있었다. `assemble` 에 길이 검사를 넣지 않는다.
 > - [ ] **거부 테스트는 코드까지 단언한다.** `toThrow(SentinelError)` 만으로는 거부 사유가
 >       뒤바뀌어도 초록이다(3축 검증 M-α).
+> - [ ] **B-42 · B-43 을 이 태스크에서 함께 닫는다** — B-6 완화(스키마 주석 · 패턴 규칙 수
+>       부팅 경고)를 `Files` 에 실제로 넣고, `matchArgRule` 의 `compiled` 3번째 인자를
+>       실제로 넘기거나 주석을 사실로 고친다.
 
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
 
@@ -1483,7 +1513,9 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
   - `const RISKY_ARGV0: readonly string[]`
   - `const MAX_AUTO_ALLOW_ARG_BYTES = 4096`
   - `function hasDotDotSegment(s: string): boolean`
-  - `function matchArgRule(rule: ArgRule, arg: string): boolean`
+  - `function compilePattern(pattern: string): RegExp` — bare 선컴파일 → `^(?:p)$` (B-32)
+  - `function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boolean`
+    — 3번째 인자는 B-43 에서 실배선하거나 지운다. **선언과 스니펫이 갈리면 안 된다.**
   - `function matchAllowRule(rule: AllowRule, argv: readonly string[]): boolean`
   - `function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): boolean`
   - `function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string[]`
@@ -1556,8 +1588,8 @@ describe('argPattern — 자동 앵커링', () => {
   })
 
   it('개행을 넣어 앵커를 우회할 수 없다', () => {
-    // ^…$ 를 그냥 붙이면 JS 정규식에서 m 플래그 없이도 $ 가 끝 개행을 허용하는
-    // 언어가 있다. 여기서는 (?:…) 로 감싸 전체 일치를 강제한다.
+    // JS 는 m 플래그 없으면 $ 가 끝 개행을 허용하지 않는다(실측: /^(?:[a-z]+)$/u.test('nginx\n')
+    // === false). 다른 언어와 갈리는 지점이라 계약으로 고정한다.
     expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx\nrm'])).toBe(false)
     expect(matchAllowRule(rule, ['systemctl', 'status', 'nginx\n'])).toBe(false)
   })
@@ -1574,12 +1606,40 @@ describe('argPattern — 자동 앵커링', () => {
     expect(matchAllowRule(r, ['x', 'ac'])).toBe(false)
   })
 
-  it('그룹 탈출로 앵커를 무력화할 수 없다 (Grok 4라운드 치명 1)', () => {
-    // ^(?:${p})$ 로 감싸는 구현이면 p = "x)|(.*)|(?:y" 가
-    // ^(?:x)|(.*)|(?:y)$ 가 되어 두 번째 대안이 임의 인자에 매칭된다.
-    // 패턴을 그대로 컴파일하면 괄호가 닫히지 않아 컴파일 자체가 실패한다.
-    const escaped = 'x)|(.*)|(?:y'
-    expect(() => compilePattern(escaped)).toThrow()
+  // ────────────────────────────────────────────────────────────────────────
+  // 판별 테스트 (B-32). **지우지 마라.**
+  //
+  // 이 블록이 없으면 두 구현이 모두 초록이다:
+  //   (A) new RegExp(p,'u') + exec 결과의 index===0 && length===arg.length
+  //   (C) new RegExp(p,'u') 로 검증 후 new RegExp(`^(?:${p})$`,'u')
+  // 위 테스트 전부가 A·C 를 함께 통과시킨다 — 오라클 공모다. 계약은 C 이고,
+  // 아래 3건이 A 를 죽이는 유일한 자리다.
+  //
+  // A 가 틀리는 이유: JS 교대는 좌측 우선이고 외부 길이 조건을 만족시키려고
+  // 백트래킹하지 않는다. `/a|ab/u.exec('ab')[0] === 'a'` 이므로 길이 검사가 false 를
+  // 낸다 — 운영자가 쓴 규칙이 조용히 영원히 발동하지 않는 규칙이 된다.
+  // ────────────────────────────────────────────────────────────────────────
+  it('좌측 대안이 우측의 접두여도 전체 일치한다 — 길이 검사 방식은 여기서 죽는다', () => {
+    const r = (p: string): AllowRule => ({ argv0: 'x', args: [{ argPattern: p }] })
+    expect(matchAllowRule(r('a|ab'), ['x', 'ab'])).toBe(true)
+    expect(matchAllowRule(r('nginx|nginx-full'), ['x', 'nginx-full'])).toBe(true)
+    expect(matchAllowRule(r('[a-z]|[a-z]+'), ['x', 'ab'])).toBe(true)
+  })
+
+  it('그룹 탈출은 부팅에서 죽는다 — 감싸기가 아니라 bare 선컴파일이 막는다', () => {
+    // (?:) 로 감싸는 것 자체는 막지 못한다(실측):
+    //   new RegExp('^(?:' + 'x)|(.*)|(?:y' + ')$','u')  → 컴파일 성공.
+    //   source = ^(?:x)|(.*)|(?:y)$ · .test('rm -rf /') === true
+    // compilePattern 이 먼저 new RegExp(p,'u') 를 부르기 때문에 셋 다 여기서 죽는다.
+    expect(() => compilePattern('x)|(.*)|(?:y')).toThrow()
+    expect(() => compilePattern(')(')).toThrow()        // 감싸면 ^(?:)()$ 로 컴파일된다
+    expect(() => compilePattern('a)|(b')).toThrow()     // 감싸면 ^(?:a)|(b)$ 로 컴파일된다
+  })
+
+  it('컴파일 결과가 실제로 앵커돼 있다 — 계약을 소스로 못 박는다', () => {
+    // 구현이 조용히 A 로 바뀌는 것을 막는 마지막 못. 이 단언이 과하다고 느껴지면
+    // 위 세 건이 이미 그 역할을 한다 — 그때는 이 것만 지운다.
+    expect(compilePattern('a|ab').source).toBe('^(?:a|ab)$')
   })
 
   it('부분 일치 패턴은 전체 일치를 요구한다', () => {
@@ -1784,22 +1844,29 @@ function withinLengthLimit(s: string): boolean {
 }
 
 /**
- * 사용자 패턴을 **문자열 연결로 감싸지 않는다.**
+ * **검증 먼저, 앵커 나중.** 두 줄의 역할이 다르고 둘 다 필요하다 (스펙 §6-2 · B-32).
  *
- * `new RegExp('^(?:' + p + ')$')` 방식은 그룹 탈출에 뚫린다:
- *   p = "x)|(.*)|(?:y"  →  ^(?:x)|(.*)|(?:y)$
- *   두 번째 대안 (.*) 이 임의의 인자 전체에 매칭된다.
+ * ① `new RegExp(pattern,'u')` — 정의역 검증. **그룹 탈출을 막는 것은 이 줄이다.**
+ *    `(?:…)` 로 감싸는 것 자체는 막지 못한다(실측):
+ *      p = "x)|(.*)|(?:y"  →  ^(?:x)|(.*)|(?:y)$  로 정상 컴파일 · 임의 인자에 매칭
+ *      p = ")("            →  ^(?:)()$            로 정상 컴파일
+ *      p = "a)|(b"         →  ^(?:a)|(b)$         로 정상 컴파일
+ *    bare 컴파일은 셋 다 `SyntaxError: Unmatched ')'` 로 죽인다. 부팅에서 죽는다.
  *
- * 대신 패턴을 **그대로** 컴파일하고, 전체 일치를 exec 결과로 검사한다.
- * 닫히지 않은 괄호는 컴파일 자체가 실패하므로 탈출할 그룹이 없다.
+ * ② `^(?:pattern)$` — 앵커. 스펙이 약속한 "자동 `^…$`" 를 실제로 준다. 이걸 빼고
+ *    `exec` 결과의 index·length 로 전체 일치를 흉내 내면 **틀린 답이 나온다**:
+ *      /a|ab/u.exec('ab')[0] === 'a'  →  길이 검사 false
+ *    JS 교대는 좌측 우선이고 외부 길이 조건을 만족시키려 백트래킹하지 않기 때문이다.
+ *    그러면 운영자가 쓴 `nginx|nginx-full` 이 **조용히 영원히 발동하지 않는 규칙**이
+ *    된다 — 같은 형태를 `pathUnder` 에서 이미 부팅 오류로 처리하기로 했다(B-31).
+ *    fail-closed 방향이라는 것은 규칙을 죽여도 된다는 근거가 아니다.
+ *
+ * ①이 막는 것은 비균형 괄호뿐이다. 균형 잡힌 `x|(.*)|y` 는 컴파일되고 임의 인자에
+ * 매칭된다 — 그건 탈출이 아니라 운영자가 쓴 광범위 규칙이고 §9-10 의 정직 가정 안이다.
  */
 export function compilePattern(pattern: string): RegExp {
-  return new RegExp(pattern, 'u')
-}
-
-function fullMatch(re: RegExp, arg: string): boolean {
-  const m = re.exec(arg)
-  return m !== null && m.index === 0 && m[0].length === arg.length
+  new RegExp(pattern, 'u')                      // ① 던지면 여기서 부팅이 죽는다
+  return new RegExp(`^(?:${pattern})$`, 'u')    // ② 앵커된 매칭용
 }
 
 export function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boolean {
@@ -1808,7 +1875,14 @@ export function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boo
   if ('argPattern' in rule) {
     // compiled 는 부팅 시 미리 컴파일된 것을 넘긴다. 요청 경로에서
     // new RegExp 가 SyntaxError 를 던지면 툴이 감사도 없이 터진다.
-    return fullMatch(compiled ?? compilePattern(rule.argPattern), arg)
+    //
+    // ⚠ B-43 — **지금 이 3번째 인자를 넘기는 호출부가 하나도 없다.** 아래 matchAllowRule
+    // 도, Task 6 의 engine 도 2인자로 부른다. 실제 안전성은 config/schema.ts 의 부팅
+    // 컴파일이 제공하고 있으며, 이 주석은 존재하지 않는 두 번째 방어를 암시한다.
+    // Task 5 에서 (a) 부팅 컴파일 결과를 실제로 여기까지 배선하거나
+    //          (b) 인자를 지우고 "부팅 컴파일이 유일한 방어" 라고 적거나 — 하나를 고른다.
+    // 어느 쪽이든 schema.ts 의 부팅 컴파일을 "중복" 으로 오해해 지우지 말 것.
+    return (compiled ?? compilePattern(rule.argPattern)).test(arg)
   }
   // pathUnder — 정규화 결과가 원본과 다르면 거부한다.
   // 정규화 후 통과시키면 "설정 작성자가 본 문자열"과 "검사한 문자열"이 달라진다.
@@ -1888,7 +1962,7 @@ Grok 2라운드 치명 3건 대응:
 
 ## Task 6: 정책 엔진 + `Vetted` 이중 경계
 
-> **백로그**: [B-5](../backlog.md) 테넌트 가드 — `evaluate`가 `principal`을 버리지 않게 한다.
+> **백로그**: [B-5](../backlog.md) 테넌트 가드 — `evaluate`가 `principal`을 버리지 않게 한다. · [B-39](../backlog.md) 승인 화면 위생 규칙 — 렌더링 계층이 없는 지금 규칙을 적는다 · [B-33](../backlog.md) 승인 화면이 `wireText` 로 비밀을 보여준다 (감사와 같은 뿌리) · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 2건 중 B-5 쪽
 
 브랜디드 타입만으로는 `as` 캐스트로 위조된다(Grok 1라운드 F2). 타입 브랜드 + WeakMap 런타임 토큰의 이중 경계로 만든다.
 
@@ -2125,7 +2199,7 @@ Approver 를 주입해도 바뀌지 않는다."
 
 ## Task 7: 자체 신뢰 저장소 + `hostVerifier`
 
-> **백로그**: [B-4](../backlog.md) 신뢰 저장소 원자적 쓰기(tmp+rename) — 쓰기 중 죽으면 등록 키가 통째로 사라진다.
+> **백로그**: [B-4](../backlog.md) 신뢰 저장소 원자적 쓰기(tmp+rename) — 쓰기 중 죽으면 등록 키가 통째로 사라진다. · [B-27](../backlog.md) 상태 파일 경로를 만드는 쪽도 방어한다 (Task 9 와 짝)
 
 **ssh2는 `hostVerifier`를 지정하지 않으면 호스트 키를 무조건 수락한다.** 레퍼런스는 지정했으나 모든 분기가 `return true`였다. 여기가 그 대응이다.
 
@@ -2492,7 +2566,7 @@ fingerprint comparison).
 
 ## Task 8: SSH exec 어댑터
 
-> **백로그**: [B-1](../backlog.md) UTF-8 경계 절단 — 바이트 상한이 멀티바이트 문자를 반으로 자른다.
+> **백로그**: [B-1](../backlog.md) UTF-8 경계 절단 — 바이트 상한이 멀티바이트 문자를 반으로 자른다. · [B-23](../backlog.md) lint 에 타입 인지 룰이 하나도 없다
 
 **Files:**
 - Create: `packages/core/src/ssh/collect.ts`, `packages/core/src/ssh/exec.ts`
@@ -2962,7 +3036,7 @@ git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
 
 ## Task 9: 감사 해시 체인
 
-> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다.
+> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다. · [B-33](../backlog.md) `env` 비밀이 `wireText` 로 감사에 평문 착지 — **이 태스크의 핵심 결함** · [B-27](../backlog.md) 상태 파일 경로 방어 (Task 7 과 짝)
 
 스펙의 보안 불변조건 1번이다 — `audit.begin` 기록 실패는 툴 거부다. 무감사 실행은 없다.
 
@@ -3102,7 +3176,9 @@ describe('해시 체인', () => {
     expect(b.prevHash).toBe('0'.repeat(64))
   })
 
-  it('기록되는 wireText 는 리댁션을 거친다', () => {
+  // 제목이 본문을 넘어서지 않게 한다 — 이 테스트는 `detail.password` 키 하나만 본다.
+  // `wireText` 는 애초에 이 walk 가 닿지 못하는 곳이다(바로 아래 테스트).
+  it('detail 안의 비밀 키는 값이 마스킹된다', () => {
     const sink = createMemoryAuditSink(clock)
     const r = sink.append('local', {
       type: 'security',
@@ -3112,6 +3188,46 @@ describe('해시 체인', () => {
       detail: { password: 'hunter2' },
     })
     expect(JSON.stringify(r)).not.toContain('hunter2')
+  })
+
+  // ────────────────────────────────────────────────────────────────────────
+  // B-33 — **이 태스크의 핵심 결함이다. 이 테스트가 RED 인 채로 태스크를 닫지 마라.**
+  //
+  // `redact` 는 **객체 키 이름**을 보고 값을 마스킹하는 walk 다. 비객체를 만나면 즉시
+  // 반환하므로 **문자열 안쪽에는 구조적으로 닿지 못한다.** 그런데 `env` 는 모델이
+  // 채우는 툴 인자이고, assemble 이 그것을 `wire.text` 의 대입 접두로 넣는다:
+  //
+  //   assemble({kind:'exec', argv:['psql'], env:{PGPASSWORD:'hunter2'}})
+  //     → wire.text = "PGPASSWORD='hunter2' 'psql'"      (실측)
+  //     → redact 후에도 그대로 남는다                      (실측)
+  //
+  // 레퍼런스 결함 M3(로거가 비밀 포함 명령 원문을 저장)와 같은 클래스다. 감사 로그는
+  // append-only 영구 매체이므로 한 번 들어가면 회수 경로가 없다.
+  //
+  // 수정 방향(둘 중 하나를 고르고 그 결정을 스펙 §7-1 에 적는다):
+  //   (a) 감사·승인이 `wire.text` 대신 argvCanonical + envKeys(키만) + wireHash 를 받는다
+  //   (b) assemble 이 `wire.redactedText`(env 값 자리를 `***`)를 함께 내고 그것만 나간다
+  // 어느 쪽이든 불변조건 8("정책·감사·grant 가 본 것 = 실행된 것")은 `wireHash` 로 유지된다.
+  // ────────────────────────────────────────────────────────────────────────
+  it('env 값은 감사 레코드 어디에도 남지 않는다 (B-33)', () => {
+    const sink = createMemoryAuditSink(clock)
+    const op = assemble({ kind: 'exec', argv: ['psql'], env: { PGPASSWORD: 'hunter2' } }, 'posix-sh')
+    const r = sink.append('local', {
+      type: 'begin',
+      principalId: 'local',
+      tenantId: 'local',
+      hostId: 'web1',
+      wireHash: op.hash,
+      wireText: op.wire.text,
+      decision: 'approved',
+      policyEpoch: 1,
+      inventoryEpoch: 'e1',
+    })
+    expect(JSON.stringify(r)).not.toContain('hunter2')
+    // 값이 없는 것만 단언한다. **키 이름을 `toContain` 으로 요구하지 않는다** —
+    // 그러면 "허용" 이 "필수" 가 되어 올바른 수정안 일부를 빨강으로 만든다(Grok 라운드19).
+    // `envKeys` 로 키만 남기든, 키까지 해시하든, env 메타를 안 남기든 전부 이 테스트를
+    // 통과해야 한다. 무엇을 남길지는 위 (a)/(b) 결정에 딸린 별개 테스트로 고정한다.
   })
 })
 
@@ -3589,7 +3705,7 @@ git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
 
 ## Task 11: 파이프라인 — 단일 진입점
 
-> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝).
+> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝). · [B-35](../backlog.md) MCP 응답 변환 지점이 계획 어디에도 없다 · [B-29](../backlog.md) `@sentinel-ssh/core` 매니페스트가 없는 엔트리를 주장한다 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다
 
 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()`를 호출하는 유일한 파일**이다.
 
@@ -3605,6 +3721,23 @@ git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
   - `type PipelineDeps = { inventory; policy; adapter; audit; taint; approver?: Approver }`
   - `type PipelineResult = { structured: StructuredResult; text: string }`
   - `function runPipeline(deps, principal, hostRef, intent, signal): Promise<PipelineResult>`
+
+> ⚠ **착수 전 결정 — MCP 응답 변환 지점이 계획 어디에도 없다 (B-35).** 스펙은 세 곳에서
+> `structuredContent` · `isError` · `outputSchema` 를 규정하는데 **이 계획 전체에 그 세
+> 식별자가 0회** 등장한다. 이 태스크는 `PipelineResult` 로 끝나고, Task 12 는 핸들러를
+> "`runPipeline` 한 줄" 로 규정한다 — `{structured, text}` 를 MCP 응답으로 바꾸는 코드를
+> 아무도 쓰지 않는다.
+>
+> 착수 전에 두 가지를 확정하고 이 자리에 적는다:
+>
+> 1. **어디서 변환하는가** — `core` 는 MCP 를 모른다는 §5-3 계약이 있으므로
+>    `packages/mcp-server/src/register.ts` 의 `registerPipelineTool` 안이 자연스럽다.
+>    `PipelineResult` → `{ structuredContent, content:[{type:'text', text}], isError }`.
+> 2. **`StructuredResult` 의 필드가 몇 개인가** — 스펙 §6-5 는 12필드, §7-1 예시는 5필드다.
+>    **스펙 내부가 갈려 있다.** 하나로 정하고 `outputSchema` 를 그 정의에서 파생시킨다.
+>
+> `isError` 는 특히 주의 — 스펙 §8 은 대부분의 실패를 `isError` 로 배정하는데, `exit ≠ 0`
+> 은 **성공한 툴 호출**이다. 그 구분이 변환기 안에 있어야 하고, 지금은 그 변환기가 없다.
 
 - [ ] **Step 1: 실패하는 테스트 작성**
 
@@ -3929,6 +4062,9 @@ export async function runPipeline(
         ),
       )
     }
+    // ⚠ B-33 싱크 ①/② — `op.wire.text` 는 `env` 대입 접두를 포함한다. 여기서는 사람이
+    // 보는 승인 화면과 모델 컨텍스트로, 아래 audit.begin 에서는 영구 저장 매체로 나간다.
+    // **두 지점을 함께 고쳐야 한다** — 하나만 고치면 절반만 닫힌다. Task 9 참조.
     const answer = await deps.approver.request({
       principal,
       hostId: host.config.id,
@@ -3964,6 +4100,7 @@ export async function runPipeline(
   }
 
   // 5. audit.begin — 실패하면 실행하지 않는다 (보안 불변조건 1)
+  //    ⚠ B-33 싱크 ② — 위 approve 와 짝이다. `redact` 는 이 문자열 안에 닿지 못한다.
   deps.audit.append(principal.tenantId, {
     type: 'begin',
     principalId: principal.id,
@@ -4082,7 +4219,7 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 
 ## Task 12: MCP 서버 배선
 
-> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정.
+> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정. · [B-19](../backlog.md) `no-restricted-properties` 는 stdout 오염의 일부만 막는다 · [B-24](../backlog.md) `timeoutMs` 에 상한이 없다 · [B-37](../backlog.md) 설정 오류 메시지가 값을 되싣고 길이 상한이 없다 · [B-41](../backlog.md) C1 구조 가드 열거 범위를 워크스페이스 전체로 넓힌다 · [B-36](../backlog.md) 툴 description 에 `env` 프로세스 목록 노출 경고
 
 **Files:**
 - Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
@@ -4093,8 +4230,15 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 - Consumes: `runPipeline`, `Intent`, `HostInventory`, `HostKeyStore` (core)
 - Produces:
   - `type PolicyMeta = { mode: 'pipeline'; extract: (args: unknown) => Intent } | { mode: 'local-only' }`
-  - `type ToolDef = { name: string; description: string; inputSchema: ZodRawShape; policy: PolicyMeta; handler: ... }`
-  - `function registerPipelineTool(server, def, ctx): void`
+  - `type ToolDef = { name: string; description: string; inputSchema: ZodRawShape; outputSchema: ZodRawShape; policy: PolicyMeta; handler: ... }`
+  - `function registerPipelineTool(server, def, ctx): void` — **`PipelineResult` → MCP 응답
+    변환은 여기서 한다** (B-35). `core` 는 MCP 를 모르므로(§5-3) 이 경계가 유일한 자리다.
+    `{ structuredContent, content:[{type:'text',text}], isError }`. `exit ≠ 0` 은
+    `isError:false` 다 — 명령 실패는 정상 결과다(§8).
+
+> **툴 description 에 `env` 경고를 넣는다 (B-36 · §9-18).** `env` 로 넘긴 값은 원격 셸에
+> 따라 그 머신의 프로세스 목록에 노출된다(debian dash 에서 재현). **비밀을 `env` 로 넘기지
+> 않는다** 를 description 본문에 적는다 — 모델이 읽는 유일한 계약 문서다.
 
 > **버전 민감 — RED에서 확인할 것.** `@modelcontextprotocol/server@2.0.0`의 정확한
 > `registerTool`/`serveStdio` 시그니처와 zod 4 연동은 문서 기준이며 실측하지 않았다.
@@ -4291,7 +4435,7 @@ principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스).
+> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다
 
 인용기가 보안 경계이므로(스펙 §4-1), **실제 sshd 왕복**으로 증명한다. 유닛 테스트만으로는 "우리가 만든 문자열"만 검증하고 "셸이 복원한 argv"는 검증하지 못한다.
 

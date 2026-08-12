@@ -301,7 +301,10 @@ describe('assemble — sourceKind 와 해시 경계 (Grok 라운드7 치명 2)',
     expect(() => exec(['ls'], { env: {} })).toThrow(SentinelError)
   })
 
-  it('빈 cwd 를 거부한다 — cd -- "" 는 POSIX sh 에서 반드시 실패한다', () => {
+  // 제목에 "반드시 실패한다" 고 적지 않는다 — dash 는 rc=0 으로 성공하며 chdir 하지
+  // 않는다(스펙 §4-3 정정 · assemble.ts assertCwd). 거부하는 이유는 실패를 **기대할 수
+  // 없기** 때문이다.
+  it('빈 cwd 를 거부한다 — cd -- "" 의 결과를 셸에 걸쳐 기대할 수 없다', () => {
     expect(() => exec(['ls'], { cwd: '' })).toThrow(SentinelError)
     expect(() => assemble({ kind: 'shell', script: 'ls', cwd: '' }, 'posix-sh')).toThrow(SentinelError)
   })

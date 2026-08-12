@@ -16,6 +16,13 @@ import { describe, expect, it } from 'vitest'
  *
  * **이건 봉인이 아니라 마찰이다.** 동적 접근이나 이름만 다른 복제 함수는 이 grep 을
  * 우회한다. 우회하면 리뷰에서 잡는다 — 과장하지 않는 것이 이 프로젝트의 서술 규칙이다.
+ *
+ * **범위 한계 — 이 가드는 `packages/core` 만 본다.** 열거 대상이 `../src` 와 이 디렉터리로
+ * 하드코딩돼 있다. Task 12 가 `packages/mcp-server/` 를 만드는 순간 그 안의 제2 해석기는
+ * **파일 열거 단계에서** 보이지 않고, 아래 공허성 전제(`files.length > 5`)도 core 만 세므로
+ * 새 패키지가 통째로 빠져도 초록이다. 스펙 §5-3 이 `pipeline.ts` 에 `resolve()` 유일 호출
+ * 권한을 두므로 그 패키지가 생길 때 열거 범위를 워크스페이스 전체로 넓혀야 한다
+ * (백로그 B-41).
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))

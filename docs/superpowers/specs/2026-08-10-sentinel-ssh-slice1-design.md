@@ -140,7 +140,7 @@ OpenSSH `sshd`는 그 문자열을 `argv[0]=shell, argv[1]="-c", argv[2]=command
 |---|---|---|
 | 인용기가 정확 | 인용기 = 보안 경계 | 퍼즈 테스트 T1 (§8) |
 | **인자가 UTF-8로 인코딩 가능** | 정책이 본 문자열 ≠ 원격에 도달한 바이트 → **불변조건 8 붕괴** | `posixQuote`가 NUL과 **고립 서로게이트**를 `UNQUOTABLE_ARG`로 거부 |
-| 원격 로그인 셸이 POSIX sh 계열 | csh/fish/PowerShell은 인용 규칙이 달라 계약 무효 | `shellFamily` 미지원 시 **resolve에서 거부** |
+| 원격 로그인 셸이 POSIX sh 계열 | csh/fish/PowerShell은 인용 규칙이 달라 계약 무효 | 설정 스키마가 `posix-sh` 리터럴만 받아 **부팅에서 거부**한다. 원격 셸을 프로브하지 않으므로 운영자가 잘못 적은 경우는 막지 못한다 — **알려진 한계 (§9-10)** |
 | **원격 셸이 `argv[0]`·`cd`를 함수로 재정의하지 않음** | 인용은 정확한데 실행이 다르다. `cd` 함수는 `CDPATH=`와 `\|\| exit $?`를 동시에 무력화 | 통제 불가 — **알려진 한계 (§9-17)** |
 | `ForceCommand`/`authorized_keys command=` 없음 | 보낸 것 ≠ 실행된 것 → 감사가 거짓 | 알려진 한계로 문서화 (§9-2) |
 
@@ -408,8 +408,10 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
 
 ```
 packages/core/            ← @modelcontextprotocol/* 를 import 하지 않는다 (메타테스트로 강제)
+  types.ts                                        ← Intent · Operation · WireCommand
   principal.ts
-  inventory/  { types.ts, file-inventory.ts, epoch.ts }
+  config/     { schema.ts, load.ts, permissions.ts }   ← 부팅 게이트. 실패 = 프로세스 종료
+  inventory/  { types.ts, file-inventory.ts }    ← epoch 는 file-inventory 안에서 계산한다
   wire/       { quote.ts, assemble.ts }          ← 보안 경계. 퍼즈 대상
   ssh/        { connection.ts, pool.ts⁽ᶜ⁾, host-key.ts, trust-store.ts, exec.ts, sftp.ts⁽ᶜ⁾ }
   policy/     { types.ts, allowlist.ts, engine.ts, vet.ts }
@@ -456,7 +458,11 @@ type PolicyMeta =
 - 이름 정규화: **Unicode NFC + 바이트 정확 일치**. 대소문자 폴딩 없음.
 - 부분 문자열 매칭 **없음**. 호스트 substring 매칭 **없음**.
 - `ResolvedHost`는 `inventoryEpoch`를 들고 있으며, `execute` 직전 epoch 불일치 시 하드 실패.
-- `shellFamily !== 'posix-sh'` → 거부.
+- `shellFamily !== 'posix-sh'` → resolve 단계에서 거부(`SHELL_FAMILY_UNSUPPORTED`).
+  **오늘 이 분기는 도달 불가다** — 설정 스키마가 `posix-sh` 리터럴만 받아 다른 값은 부팅에서
+  `CONFIG_INVALID` 로 죽는다. 유니온이 넓어질 때를 대비한 이중 방어로 남기며, "지금 이것이
+  비POSIX 셸을 막고 있다" 고 읽으면 틀린 서술이다. 실제 위험(운영자가 fish 호스트에
+  `posix-sh` 라고 적음)은 §9-10 이 한계로 공개한다.
 
 레퍼런스 C1의 본질은 해석 함수가 둘이고 규칙이 갈린 것이었다. 단일 함수는 그 형태를 막지만
 캐시·정규화·제2 호출 사이트는 별도 불변조건으로 고정해야 한다.
@@ -533,7 +539,7 @@ SENTINEL_SSH_CONFIG 환경변수 → 없으면 ~/.sentinel-ssh/config.json
 | 규칙 | 의미 |
 |---|---|
 | `{ "arg": "status" }` | 인자 1개, 바이트 정확 일치 |
-| `{ "argPattern": "[a-z]+" }` | 인자 1개, **자동 `^…$` 앵커** 정규식 (`u` 플래그) |
+| `{ "argPattern": "[a-z]+" }` | 인자 1개, **자동 `^…$` 앵커** 정규식 (`u` 플래그). 조립 순서가 계약이다 — 아래 |
 | `{ "pathUnder": "/var/log" }` | 인자 1개, 해당 접두 **아래**. 규칙·인자 **둘 다 정규형만** (아래 참조) |
 | `{ "anyOne": true }` | 인자 1개, 값 무관 |
 
@@ -585,6 +591,36 @@ match(argv, rule):
    > 이 가드가 없으면 `{"argPattern": "/var/log/[A-Za-z0-9._/-]+"}` 가
    > `/var/log/../../etc/passwd`를 통과시킨다 — 문자 클래스에 `.`과 `/`가 있으므로 `..`가
    > 합법이다. 무승인 경로에서 `~/.ssh/id_rsa`가 읽힌다.
+   **`argPattern` 의 조립 순서가 계약이다 — 검증 먼저, 앵커 나중.**
+
+   ```ts
+   function compilePattern(pattern: string): RegExp {
+     new RegExp(pattern, 'u')                     // ① 정의역 검증 — 여기가 탈출을 막는다
+     return new RegExp(`^(?:${pattern})$`, 'u')   // ② 앵커 — "자동 ^…$" 를 실제로 준다
+   }
+   ```
+
+   두 줄의 역할이 다르고 **둘 다 필요하다.** 실측(node, `u` 플래그):
+
+   | 패턴 | ① bare 컴파일 | ②만 했을 때 |
+   |---|---|---|
+   | `x)\|(.*)\|(?:y` | **THROWS** `Unmatched ')'` | `^(?:x)\|(.*)\|(?:y)$` 로 컴파일 → **임의 인자에 매칭** |
+   | `)(` | **THROWS** | `^(?:)()$` 로 컴파일 → 빈 문자열에 매칭 |
+   | `a)\|(b` | **THROWS** | `^(?:a)\|(b)$` 로 컴파일 → `ab` 에 매칭 |
+
+   > **`(?:…)` 로 감싸는 것 자체는 그룹 탈출을 막지 못한다.** 여는 `(?:` 가 사용자의 `)` 에
+   > 먼저 닫히면 `|` 대안이 앵커 밖으로 나간다. 막는 것은 **①의 bare 선컴파일**이다.
+   > "`(?:)` 를 쓰니까 안전하다" 는 서술은 방어를 잘못 귀속시킨 것이다.
+
+   > **②를 빼고 `exec` 결과의 길이로 전체 일치를 흉내 내지 않는다.** JS 교대는 좌측 우선이고
+   > 외부 길이 조건을 만족시키려 백트래킹하지 않는다. 실측 갈림:
+   > `nginx|nginx-full` × `nginx-full` → 길이 검사 방식 = **false**, `^(?:p)$` = true.
+   > 그러면 운영자가 쓴 규칙이 **조용히 영원히 발동하지 않는 규칙**이 된다 — 같은 형태를
+   > 위 `pathUnder` 표에서 이미 부팅 오류로 처리하기로 했다. 방향이 fail-closed 라는 것은
+   > 그 규칙을 죽여도 된다는 근거가 아니다.
+
+   ①이 막는 것은 **비균형 괄호**뿐이다. 균형 잡힌 `x|(.*)|y` 는 컴파일되고 임의 인자에
+   매칭된다 — 그것은 탈출이 아니라 운영자가 쓴 광범위 규칙이고 §9-10 의 정직 가정 안에 있다.
 2. **4096바이트를 넘는 인자는 auto-allow되지 않는다.** 정규식 매칭 **입력을 유계화**한다 —
    지수 폭주의 밑변을 자를 뿐 **엔진이 선형이 되는 것은 아니다.** `(a+)+$` 같은 중첩 반복
    패턴은 4096바이트 안에서도 백트래킹을 폭발시킬 수 있다. 그리고 **패턴을 쓰는 것은
@@ -655,8 +691,13 @@ fail-closed 라고 약속한 유일한 지점**이다(불변조건 9). 첫 글�
 `.hidden` 을 함께 막고, ASCII 로 좁혀 NFC/NFD 파일명 충돌도 없앤다. 슬라이스 1에 유니코드
 테넌트 id 가 필요한 이유는 없다.
 
-**소비하는 쪽도 방어한다**: 상태 파일 경로를 만들 때 `path.basename(tenantId)` 로 고정하고
+**소비하는 쪽도 방어한다** — 상태 파일 경로를 만들 때 `path.basename(tenantId)` 로 고정하고
 결과가 상태 디렉터리 아래인지 확인한다. 스키마 하나에 의존하지 않는다.
+
+> **아직 그렇지 않다.** 위 문단은 목표이며 오늘의 상태가 아니다 — 상태 경로를 조립하는
+> 코드 자체가 아직 없고, `path.basename` 호출은 저장소 전체에 0건이다. **오늘 기대고 있는
+> 것은 위 정규식 하나다**(구멍은 없다 — `..` 과 경로 구분자를 이미 막는다). 이중 방어는
+> 백로그 B-27(Task 7 · Task 9)에서 그 코드와 함께 들어간다.
 
 패키지 설치 디렉터리에는 **아무것도 쓰지 않는다** (레퍼런스는 썼다).
 
@@ -739,17 +780,20 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 1 extract     PolicyMeta.extract(args) → Intent { kind:"exec", argv:["df","-h"] }
 2 resolve     "web1" → NFC → inventory
               → ResolvedHost { id, tenantId:"local", shellFamily:"posix-sh",
-                               inventoryEpoch:7 }
+                               inventoryEpoch:"9f3c…" }   ← 16진 문자열
 3 assemble    Intent → Operation
               → { kind:"exec", sourceKind:"exec",
-                  wire:{ text:"df -h", argvCanonical:["df","-h"],
+                  wire:{ text:"'df' '-h'", argvCanonical:["df","-h"],
                          quoteStyle:"posix-sh" },
                   hash:"sha256:a1b2…" }   ← sha256("exec\0" + wire.text)
+                  ↑ 모든 인자가 인용된다. 인용하지 않는 경로는 shell 의 script 뿐이다
 4 vet         allowlist 매칭 → Allow
-              vettedTokens.set(op, { policyEpoch:3, inventoryEpoch:7 })
+              vettedTokens.set(op, { policyEpoch:3, inventoryEpoch:"9f3c…" })
 5 audit.begin { ts, principal, tenantId, hostId, wireHash, wireText,
                 decision:"allow", policyEpoch, prevHash }
               ← 기록 실패 시 중단. 무감사 실행 없음
+              ⚠ `wireText` 는 `env` 대입 접두를 포함한다 — 비밀이 평문으로 착지한다.
+                키 이름을 보는 `redact` 로는 문자열 *안*을 못 막는다. **백로그 B-33**
 6 execute     epoch 재확인 → 연결 획득 → ssh2.exec(wire.text)
               ↑ A·B: 호출당 new Client() + finally end()
                 1-C: pool[tenantId,hostId,credFp] (in-flight 맵 + idle TTL)
@@ -767,7 +811,7 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 ```
 … 1~3 동일 (argv: ["rm","-rf","/tmp/build"])
 4 vet      allowlist 미매칭 → NeedsApproval { tier:"unlisted" }
-5 approve  Approver.request({ principal, host, wireText,
+5 approve  Approver.request({ principal, host, wireText,   ← ⚠ 두 번째 싱크. B-33
                               recentTaints:[{ id:"t7",
                                 source:"web1$ 'cat' '/var/log/nginx/access.log'" }],
                               deadlineMs })
@@ -819,7 +863,8 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 |---|---|---|
 | 부팅 | config zod 실패 / 인벤토리 없음 | **프로세스 종료** |
 | resolve | 미등록 호스트 · `shellFamily` 미지원 · epoch 불일치 | `isError` + `audit.securityEvent` (best-effort 한 줄, 체인 밖. 아무것도 실행되지 않았으므로 기록 실패가 툴을 막지 않는다) |
-| assemble | NUL 바이트 · 잘못된 env 키 · 4096바이트 초과 경로 | `isError` + `audit.securityEvent`. 실행 안 함 |
+| assemble | NUL 바이트 · 고립 서로게이트 · 잘못된 env 키 · 빈 `cwd`/`env` | `isError` + `audit.securityEvent`. 실행 안 함 |
+| vet | **4096바이트 초과 인자** | **auto-allow 안 함 = 에스컬레이션.** 거부가 아니다 — 승인되면 실행된다 (§6-2 가드 2) |
 | vet · approve | Denied · 거부 · 타임아웃 · 승인자 부재 | `isError` + 사유. **감사 필수** |
 | audit.begin | 기록 실패 | **툴 거부.** 무감사 실행 금지 |
 | 호스트키 | 미등록 | 하드 실패 + `sentinel-ssh trust add <host>` 안내. **자동 TOFU 없음** |
@@ -893,6 +938,18 @@ timeout(30분)**. 취소가 안 올 수 있다고 가정한다(Claude Code #4400
     **`cd` 함수는 `CDPATH=` 가드와 `|| exit $?`를 동시에 무력화한다.** §9-2
     (`ForceCommand`)와 같은 클래스 — 원격 계정 소유자가 자기 셸에 무엇을 두었는지는
     이 서버가 통제할 수 없다. 감사의 "무엇이 실행되었는가"에는 이 상한이 있다.
+18. **`env` 값은 원격 머신의 프로세스 목록에 노출될 수 있다** (CWE-522). `exec` + `env` 는
+    와이어에 `VAR='값' cmd` 형태의 대입 접두를 만드는데(§4-3), 원격 셸이 그것을 어떻게
+    실행하느냐에 따라 `/proc/*/cmdline`·`ps` 에 남는다. **셸 의존이다** — debian dash 에서
+    재현되고 bash 는 `exec` 최적화로 argv 에서 사라진다(실측).
+
+    대안이 없어서 남긴다. SSH `env` 채널(RFC 4254 §6.4)은 서버 `AcceptEnv` 에 따라 **조용히
+    무시**되므로 §4-3 이 이미 기각했고, 임시 파일이나 here-doc 은 더 큰 표면을 연다.
+    **`env` 로 비밀을 넘기지 않는 것이 유일한 완화**이며 툴 description 에 그렇게 적는다.
+    §9-2·§9-17 과 같은 클래스 — 원격 머신 안에서 일어나는 일은 이 서버가 통제하지 못한다.
+
+    > 우리 저장소 쪽 노출(감사 로그·승인 화면에 평문 착지)은 **한계가 아니라 결함**이다.
+    > 백로그 B-33 에서 Task 6·9 가 닫는다. 이 항목과 혼동하지 말 것.
 
 ---
 
