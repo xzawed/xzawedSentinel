@@ -115,6 +115,65 @@ describe('assemble — exec', () => {
   })
 })
 
+/**
+ * **`Operation` 은 동결된다 (SC-1 · T6-02).**
+ *
+ * 이 프로젝트의 불변조건 8은 "정책·감사·grant 가 본 것 = `ssh2.exec` 로 가는 것" 이다.
+ * `vet()` 은 `Operation` 을 **객체 동일성**으로 표시하고 같은 객체를 돌려준다. 그래서
+ * 동결하지 않으면 검증 이후에 바이트를 갈아끼울 수 있고, **해시는 옛날 값 그대로 남는다**:
+ *
+ *     op = assemble(['df','-h'])          → text "'df' '-h'"  hash f17264d4…
+ *     vet(op, rec)                        → 정책·감사가 이것을 본다
+ *     op.wire.text = "'rm' '-rf' '/'"     → 통과 (실측)
+ *     vetRecordOf(op)                     → 여전히 성공 (실측)
+ *     hash                                → f17264d4… 그대로 (실측)
+ *
+ * 어댑터는 `vetted.wire.text` 를 그대로 보내므로 감사에 남은 것과 실행된 것이 갈린다.
+ *
+ * **동결의 주인은 여기다.** Task 6 에서 동결하면 "만든 뒤 vet 전에 바꾸는" 창이 남는다.
+ * `assemble` 이 "유일한 진실" 이라고 스스로 선언한 자리에서 닫는 것이 맞다 —
+ * `ResolvedHost` 는 이미 라운드11·13 에서 2단 동결됐는데 실제 와이어를 나르는
+ * `Operation` 만 안 돼 있었다.
+ */
+describe('assemble — 동결 (불변조건 8)', () => {
+  const op = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
+
+  it('Operation · wire · argvCanonical 이 모두 동결돼 있다', () => {
+    const o = op()
+    expect(Object.isFrozen(o)).toBe(true)
+    expect(Object.isFrozen(o.wire)).toBe(true)
+    expect(Object.isFrozen(o.wire.argvCanonical)).toBe(true)
+  })
+
+  it('wire.text 를 바꾸려 하면 던진다 — 검증 이후 바이트 교체를 막는다', () => {
+    const o = op()
+    expect(() => {
+      ;(o.wire as { text: string }).text = "'rm' '-rf' '/'"
+    }).toThrow(TypeError)
+    expect(o.wire.text).toBe("'df' '-h'")
+  })
+
+  it('hash 를 바꾸려 하면 던진다', () => {
+    const o = op()
+    expect(() => {
+      ;(o as { hash: string }).hash = 'sha256:0'
+    }).toThrow(TypeError)
+  })
+
+  it('argvCanonical 에 push 할 수 없다 — 배열 동결이 빠지면 여기서 걸린다', () => {
+    const o = op()
+    expect(() => (o.wire.argvCanonical as string[]).push('--evil')).toThrow(TypeError)
+    expect(o.wire.argvCanonical).toEqual(['df', '-h'])
+  })
+
+  it('shell 분기도 같다 — argvCanonical 이 빈 배열이어도 동결된다', () => {
+    const o = assemble({ kind: 'shell', script: 'df -h' }, 'posix-sh')
+    expect(Object.isFrozen(o)).toBe(true)
+    expect(Object.isFrozen(o.wire)).toBe(true)
+    expect(Object.isFrozen(o.wire.argvCanonical)).toBe(true)
+  })
+})
+
 describe('assemble — shell', () => {
   it('스크립트를 원문 그대로 싣는다', () => {
     const op = assemble({ kind: 'shell', script: "df -h | awk '{print $5}'" }, 'posix-sh')

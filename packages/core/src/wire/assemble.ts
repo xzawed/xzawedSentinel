@@ -129,9 +129,38 @@ function wire(
   text: string,
   argvCanonical: readonly string[],
 ): Operation {
-  const w: WireCommand = { text, argvCanonical, quoteStyle: 'posix-sh' }
+  /**
+   * **3단 동결. 불변조건 8의 자리다 (SC-1 · T6-02).**
+   *
+   * `vet()` 은 `Operation` 을 **객체 동일성**으로 표시하고 같은 객체를 돌려준다.
+   * 동결하지 않으면 검증 이후에 바이트를 갈아끼울 수 있고, `hash` 는 만들 때 한 번
+   * 계산되므로 **옛날 값 그대로 남는다** — 감사에 남은 것과 실행된 것이 갈린다:
+   *
+   *     op.wire.text = "'rm' '-rf' '/'"   ← 동결 전에는 통과했다(실측)
+   *     op.hash                            ← f17264d4… 그대로
+   *     vetRecordOf(op)                    ← 여전히 성공
+   *
+   * 세 단계가 다 필요하다. `readonly` 는 타입 마찰일 뿐 런타임에 아무것도 막지 않고,
+   * 얕은 동결은 `wire` 를 못 지키며, `wire` 만 동결하면 `argvCanonical.push` 가 통과한다
+   * (셋 다 실측으로 확인하고 각각 테스트로 잠갔다).
+   *
+   * **동결의 주인이 여기인 이유**: Task 6 에서 동결하면 "만든 뒤 vet 전에 바꾸는" 창이
+   * 남는다. `assemble` 이 스스로 "이후 정책·감사·grant·실행의 유일한 진실" 이라고
+   * 선언한 자리에서 닫는 것이 맞다. `ResolvedHost` 는 이미 라운드11·13 에서 2단
+   * 동결됐는데 정작 와이어를 나르는 `Operation` 만 안 돼 있었다.
+   */
+  const w: WireCommand = Object.freeze({
+    text,
+    argvCanonical: Object.freeze([...argvCanonical]),
+    quoteStyle: 'posix-sh',
+  })
   // 구분자 NUL 은 wire.text 에 올 수 없으므로(§4-1) 접합 모호성이 없다.
-  return { kind: 'exec', sourceKind, wire: w, hash: sha256(`${sourceKind}\0${text}`) }
+  return Object.freeze({
+    kind: 'exec',
+    sourceKind,
+    wire: w,
+    hash: sha256(`${sourceKind}\0${text}`),
+  })
 }
 
 /**
