@@ -2069,6 +2069,25 @@ describe('PolicyEngine.evaluate', () => {
     )
     expect(other.epoch).not.toBe(engine.epoch)
   })
+
+  /**
+   * B-5 — **다른 테넌트의 principal 은 auto-allow 규칙과 무관하게 거부된다.**
+   *
+   * A단계에서는 도달 불가능한 분기다(principal 은 언제나 `localPrincipal(cfg.tenantId)`).
+   * 그래도 테스트를 두는 이유: 이 단언이 없으면 `evaluate` 가 `principal` 을 다시 버려도
+   * 나머지 5건이 전부 초록이다. **인자를 받고 버리는 회귀는 조용하다.**
+   *
+   * `argv` 를 일부러 auto-allow 되는 `['df','-h']` 로 둔다. 그래야 "테넌트 검사가
+   * allowlist 보다 먼저" 를 증명한다 — 순서가 뒤집히면 allow 가 나온다.
+   */
+  it('다른 테넌트의 principal 은 auto-allow 되는 명령이어도 거부한다', () => {
+    const intruder = localPrincipal('other-tenant')
+    const d = engine.evaluate(intruder, host, { kind: 'exec', argv: ['df', '-h'] })
+    expect(d.kind).toBe('denied')
+    // 사유까지 단언한다 — needs-approval 로 바뀌어도 kind 만 보면 잡히지 않는다.
+    if (d.kind !== 'denied') throw new Error('unreachable')
+    expect(d.reason).toMatch(/테넌트/)
+  })
 })
 
 describe('Vetted — 이중 경계', () => {
@@ -2188,7 +2207,19 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
   const epoch = epochOf(cfg.policy)
   return {
     epoch,
-    evaluate(_principal, _host, intent): Decision {
+    evaluate(principal, _host, intent): Decision {
+      // B-5. 이 분기는 A단계에서 **절대 발생하지 않는다** — principal 은 항상
+      // localPrincipal(cfg.tenantId) 이다. 그래도 두는 이유는, 인자를 받고 버리는 것과
+      // "발생하면 거부한다는 사실이 코드에 있는 것" 이 다르기 때문이다. 멀티테넌트가
+      // 오는 날 "타입은 맞는데 격리는 없는" 코드가 조용히 통과하는 것을 막는다.
+      //
+      // 도달 불가능한 분기를 테스트하는 법: PolicyEngine 은 cfg 만 받으므로 다른
+      // tenantId 를 가진 principal 을 직접 만들어 넣으면 된다(Step 1 참조).
+      if (principal.tenantId !== cfg.tenantId) {
+        return { kind: 'denied', reason: '테넌트가 일치하지 않는다' }
+      }
+      // `host` 인자는 B/C 단계 예고다 — 호스트별 정책이 생기면 여기서 쓴다.
+      // 지금 쓰지 않는 것을 `_host` 로 명시해 "받고 버린다" 와 구별한다.
       if (isAutoAllowed(cfg.policy.autoAllow, intent)) return { kind: 'allow' }
       // 매칭 실패는 거부가 아니라 에스컬레이션이다. A단계에는 Approver 가 없어
       // 파이프라인이 이것을 DENY 로 귀결시키지만, 그 판단은 정책 엔진이 하지 않는다.
@@ -2476,19 +2507,59 @@ export function createMemoryTrustStore(): HostKeyStore {
 
 /** `<dir>/<tenantId>.json` 에 배열로 저장한다. 파일 모드 0600 (POSIX 한정). */
 export function createFileTrustStore(dir: string): HostKeyStore {
-  const file = (t: string) => path.join(dir, `${t}.json`)
+  // B-27. 스키마가 이미 tenantId 문법을 제한하지만 **스키마 하나에 기대지 않는다**
+  // (스펙 §6-3). basename 으로 조각을 고정하고, 만들어진 경로가 dir 아래인지 확인한다.
+  // 문자열 startsWith 는 형제 디렉터리(`/state-evil` 가 `/state` 를 통과)에 뚫리므로
+  // path.relative 로 판정한다.
+  const file = (t: string): string => {
+    const full = path.resolve(dir, `${path.basename(t)}.json`)
+    const rel = path.relative(path.resolve(dir), full)
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new SentinelError('CONFIG_INVALID', `tenantId 가 상태 디렉터리를 벗어난다: ${forMessage(t)}`)
+    }
+    return full
+  }
 
   const read = (t: string): TrustEntry[] => {
+    // B-47 과 같은 클래스를 여기서도 피한다: **파일이 없는 것**과 **읽을 수 없는 것**은
+    // 다르다. 전자만 빈 배열이다. 후자를 빈 배열로 삼으면 아래 put 이 기존 등록 키를
+    // 통째로 덮어써 지운다 — 다음 실행이 HOST_KEY_UNKNOWN 하드 실패가 되고 운영자가
+    // 다시 등록해야 한다. fail-closed 방향이지만 조용한 소실이다.
+    let raw: string
     try {
-      return JSON.parse(fs.readFileSync(file(t), 'utf8')) as TrustEntry[]
-    } catch {
-      return []
+      raw = fs.readFileSync(file(t), 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new SentinelError('HOST_KEY_UNKNOWN', `신뢰 저장소를 읽을 수 없다: ${String(e)}`)
+    }
+    try {
+      return JSON.parse(raw) as TrustEntry[]
+    } catch (e) {
+      throw new SentinelError('HOST_KEY_UNKNOWN', `신뢰 저장소가 손상됐다: ${String(e)}`)
     }
   }
 
+  // B-4. tmp 파일에 쓰고 rename 으로 원자 교체한다. 제자리 writeFileSync 는 쓰는 도중
+  // 프로세스가 죽으면 **파일이 잘린 채 남아 등록된 키가 통째로 사라진다.**
+  // tmp 를 같은 디렉터리에 두는 것이 조건이다 — 다른 파일시스템이면 rename 이 원자가 아니다.
   const write = (t: string, entries: readonly TrustEntry[]): void => {
     fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(file(t), `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 })
+    const target = file(t)
+    const tmp = `${target}.${process.pid}.tmp`
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 })
+      // mode 는 **새로 만들 때만** 적용된다. 이미 0644 로 존재하던 tmp 라면 그대로이므로
+      // 명시적으로 한 번 더 조인다(B-3 이 감사 싱크에서 지적한 것과 같은 함정).
+      fs.chmodSync(tmp, 0o600)
+      fs.renameSync(tmp, target)
+    } catch (e) {
+      try {
+        fs.unlinkSync(tmp)
+      } catch {
+        // tmp 정리 실패는 원래 오류를 가리지 않는다.
+      }
+      throw e
+    }
   }
 
   return {
@@ -2710,6 +2781,60 @@ describe('collectChannel', () => {
     expect(r.bytesRawStdout).toBe(400)
   })
 
+  /**
+   * B-45 (Grok 라운드19 R19-02) — **예산은 두 스트림이 나눠 쓴다.**
+   *
+   * 초판은 `new Cap(opts.maxBytes)` 를 stdout·stderr 에 하나씩 줬다. 그러면 설정에
+   * 102,400 을 적은 운영자가 최대 204,800 을 받는다. 이 단언이 없으면 `Budget` 을
+   * 지우고 Cap 마다 상한을 줘도 위 테스트들이 전부 초록이다 — 각 스트림만 보기 때문이다.
+   */
+  it('stdout 과 stderr 가 예산을 나눠 쓴다 — 합이 maxBytes 를 넘지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 100 }))
+    ch.out('a'.repeat(80))
+    ch.err('b'.repeat(80))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.length + r.stderr.length).toBeLessThanOrEqual(100)
+    // 초판(스트림당 전액)이면 160 이다. 그 값을 명시적으로 배제한다.
+    expect(r.stdout.length + r.stderr.length).not.toBe(160)
+    expect(r.truncated).toBe(true)
+  })
+
+  /**
+   * B-1 — **UTF-8 코드포인트 경계에서 자른다.**
+   *
+   * '한' 은 UTF-8 3바이트다. 상한을 4로 두면 두 번째 글자가 1바이트만 들어와 바이트
+   * `subarray` 는 그 자리를 반으로 끊고, `toString('utf8')` 이 U+FFFD 를 만든다.
+   * **`bytesReturned` 숫자는 맞으므로 길이만 보는 테스트는 이것을 놓친다** — 그래서
+   * U+FFFD 개수를 직접 센다.
+   */
+  it.each([4, 5])('멀티바이트 문자를 반으로 자르지 않는다 (maxBytes=%i)', async (maxBytes) => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes }))
+    ch.out(Buffer.from('한글', 'utf8'))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    const s = r.stdout.toString('utf8')
+    expect([...s].filter((c) => c === '�')).toHaveLength(0)
+    expect(s).toBe('한')
+    expect(r.truncated).toBe(true)
+  })
+
+  it('상한에 걸리지 않으면 마지막 글자를 자르지 않는다', async () => {
+    // 후퇴 로직이 무조건 돌면 정상 출력의 끝 글자가 사라진다 — 그 회귀를 잠근다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 1024 }))
+    ch.out(Buffer.from('한글abc', 'utf8'))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString('utf8')).toBe('한글abc')
+    expect(r.truncated).toBe(false)
+  })
+
   it('타임아웃이면 timedOut 을 세우고 채널을 닫는다', async () => {
     const ch = fakeChannel()
     let closed = false
@@ -2818,20 +2943,42 @@ type CollectOptions = {
   readonly signal: AbortSignal
 }
 
+/**
+ * 두 스트림이 나눠 쓰는 **공유 예산** (B-45 · Grok 라운드19 R19-02).
+ *
+ * 초판은 `new Cap(opts.maxBytes)` 를 stdout·stderr 에 하나씩 줬다. 그러면 설정에
+ * `maxOutputBytes: 102400` 을 적은 운영자가 **최대 204,800 바이트**를 받는다 —
+ * 스펙 §6-5 는 상수를 하나로 규정하는데 구현이 둘로 늘렸다. 적대적 원격은 두 스트림을
+ * 모두 채워 이를 확정적으로 유발할 수 있고, `bytesReturned`(= stdout+stderr)가
+ * 설정 상한을 넘는 숫자로 감사에 남는다.
+ */
+class Budget {
+  private remaining: number
+  constructor(max: number) {
+    this.remaining = max
+  }
+  /** 이번 청크에 내줄 수 있는 바이트. 음수가 되지 않는다. */
+  take(want: number): number {
+    const give = Math.min(want, this.remaining)
+    this.remaining -= give
+    return give
+  }
+}
+
 /** 상한을 넘어도 총 바이트는 계속 센다 — 감사·봉투가 원래 크기를 보고해야 하기 때문. */
 class Cap {
   private readonly parts: Buffer[] = []
   private kept = 0
   total = 0
 
-  constructor(private readonly max: number) {}
+  constructor(private readonly budget: Budget) {}
 
   push(chunk: Buffer | string): void {
     // encoding 이 켜지면 ssh2 는 string 을 낸다. Buffer 로 정규화하지 않으면
     // subarray 가 없어 던지고, 바이트 상한이 문자 길이로 바뀐다.
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
     this.total += buf.length
-    const room = this.max - this.kept
+    const room = this.budget.take(buf.length)
     if (room <= 0) return
     const slice = buf.length <= room ? buf : buf.subarray(0, room)
     this.parts.push(slice)
@@ -2842,15 +2989,45 @@ class Cap {
     return this.total > this.kept
   }
 
+  /**
+   * B-1 — **UTF-8 코드포인트 경계까지 후퇴시킨 뒤 돌려준다.**
+   *
+   * 바이트 `subarray` 는 멀티바이트 문자 중간에서 끊는다. 그 상태로 `toString('utf8')`
+   * 하면 U+FFFD 가 생겨 **봉투 본문의 마지막 글자가 원본과 다른 바이트**가 된다.
+   * `bytesReturned` 숫자는 맞으므로 길이만 보는 테스트는 이것을 놓친다.
+   *
+   * 후퇴로 버린 바이트는 `truncated: true` 에 이미 포함되므로 새 필드는 없다.
+   * 상한에 걸리지 않았으면(`truncated === false`) 후퇴하지 않는다 — 정상 출력의
+   * 마지막 글자를 잘라내면 안 된다.
+   */
   buffer(): Buffer {
-    return Buffer.concat(this.parts, this.kept)
+    const b = Buffer.concat(this.parts, this.kept)
+    return this.truncated ? b.subarray(0, utf8BoundaryBefore(b, b.length)) : b
   }
+}
+
+/**
+ * `buf` 의 `end` 위치가 UTF-8 문자 경계가 되도록 뒤로 물린 인덱스.
+ *
+ * UTF-8 연속 바이트는 `10xxxxxx`(0x80~0xBF)다. 선두 바이트를 만날 때까지 물린 뒤,
+ * 그 문자가 통째로 들어와 있으면 그대로 두고 아니면 그 문자를 통째로 버린다.
+ * 최대 3바이트만 물리므로 유계다.
+ */
+function utf8BoundaryBefore(buf: Buffer, end: number): number {
+  let i = end
+  while (i > 0 && (buf[i - 1] & 0xc0) === 0x80) i--
+  if (i === 0) return end === 0 ? 0 : 0
+  const lead = buf[i - 1] ?? 0
+  const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+  return i - 1 + need <= end ? end : i - 1
 }
 
 export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<RawResult> {
   return new Promise<RawResult>((resolve) => {
-    const out = new Cap(opts.maxBytes)
-    const err = new Cap(opts.maxBytes)
+    // B-45. 예산은 **하나**다. 두 Cap 이 각자 maxBytes 를 들면 총량이 2배가 된다.
+    const budget = new Budget(opts.maxBytes)
+    const out = new Cap(budget)
+    const err = new Cap(budget)
     let exitCode: number | null = null
     let exitSignal: string | null = null
     let coreDumped = false
@@ -3084,7 +3261,8 @@ git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
   - `interface AuditSink { append(tenantId: string, event: AuditEvent): AuditRecord; read(tenantId: string): readonly AuditRecord[] }`
   - `function createMemoryAuditSink(clock: Clock): AuditSink`
   - `function createFileAuditSink(dir: string, clock: Clock): AuditSink`
-  - `function verifyChain(records: readonly AuditRecord[]): { ok: boolean; brokenAt?: number }`
+  - `function verifyChain(records: readonly AuditRecord[], anchor?: { seq: number; hash: string }): { ok: boolean; brokenAt?: number; reason?: string }`
+    — `anchor` 없이 부르면 **꼬리 절단과 파일 통째 삭제를 탐지하지 못한다**(B-46).
 
 - [ ] **Step 1: 실패하는 테스트 작성**
 
@@ -3368,6 +3546,14 @@ export type AuditEvent =
       readonly truncated: boolean
       readonly timedOut: boolean
       readonly taintId: string | null
+      /**
+       * 실행 이후 예외로 결말을 모른 채 닫힌 레코드 (B-2 · 라운드19 R19-01).
+       * 정상 경로에서는 생략된다 — `exitCode: null` 만으로는 "신호로 죽었다" 와
+       * 구별되지 않으므로 별도 필드가 필요하다.
+       */
+      readonly auditIncomplete?: true
+      /** `auditIncomplete` 일 때의 `SentinelErrorCode` 또는 `'UNKNOWN'`. */
+      readonly error?: string
     }
   | {
       readonly type: 'security'
@@ -3422,46 +3608,129 @@ export function createMemoryAuditSink(clock: Clock): AuditSink {
 }
 
 export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
-  const file = (t: string) => path.join(dir, `${t}.jsonl`)
-
-  const read = (t: string): AuditRecord[] => {
-    try {
-      return fs
-        .readFileSync(file(t), 'utf8')
-        .split('\n')
-        .filter((l) => l.trim() !== '')
-        .map((l) => JSON.parse(l) as AuditRecord)
-    } catch {
-      return []
+  // B-27. 신뢰 저장소와 같은 방어다 — 스키마 하나에 기대지 않는다(스펙 §6-3).
+  const file = (t: string): string => {
+    const full = path.resolve(dir, `${path.basename(t)}.jsonl`)
+    const rel = path.relative(path.resolve(dir), full)
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new SentinelError('AUDIT_WRITE_FAILED', `tenantId 가 상태 디렉터리를 벗어난다: ${forMessage(t)}`)
     }
+    return full
+  }
+
+  /**
+   * B-47 — **읽기 실패를 빈 체인으로 삼지 않는다.**
+   *
+   * 초판은 `catch { return [] }` 였다. JSON 한 줄이 깨지거나 일시적 권한 오류가 나면
+   * 빈 배열이 돌아오고, `append` 가 그 결과로 `prevHash = GENESIS` 를 골라 **같은 파일에
+   * 새 GENESIS 를 이어붙인다.** 이전 줄은 파일에 남아 있으므로 이후 `verifyChain` 은
+   * 깨지는데 서버는 "정상 감사 중" 으로 계속 돈다 — **무결성에 대해 fail-open** 이다.
+   *
+   * 파일이 **없는 것**과 **읽을 수 없는 것**은 다르다. 전자만 빈 체인이다.
+   */
+  const read = (t: string): AuditRecord[] => {
+    let raw: string
+    try {
+      raw = fs.readFileSync(file(t), 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 파일을 읽을 수 없다: ${String(e)}`)
+    }
+    return raw
+      .split('\n')
+      .filter((l) => l.trim() !== '')
+      .map((l, i) => {
+        try {
+          return JSON.parse(l) as AuditRecord
+        } catch {
+          // 손상된 줄을 건너뛰면 그 뒤 전부가 조용히 새 체인이 된다. 실행 전 경로에서
+          // 거부하는 편이 낫다 — 불변조건 1은 "감사 없이 실행하지 않는다" 이지
+          // "감사가 깨져도 실행한다" 가 아니다.
+          throw new SentinelError('AUDIT_WRITE_FAILED', `감사 체인 ${i + 1}행이 손상됐다`)
+        }
+      })
+  }
+
+  /**
+   * B-3 — **tail 캐시.** 매 이벤트마다 전체를 읽으면 O(n²) 이고, `audit.begin` 은
+   * **실행 전 경로**라 성능 실패가 곧 실행 거부로 증폭된다. 프로세스 시작 시 1회
+   * 전체 검증 후 마지막 `hash`·`seq` 만 들고 간다.
+   *
+   * 단일 writer 가정 위에서만 성립한다(스펙 §9-15). 다중 writer 는 1-C.
+   */
+  const tail = new Map<string, { hash: string; seq: number }>()
+  const tailOf = (t: string): { hash: string; seq: number } => {
+    const cached = tail.get(t)
+    if (cached !== undefined) return cached
+    const rows = read(t)
+    const v = verifyChain(rows)
+    if (!v.ok) {
+      throw new SentinelError('AUDIT_WRITE_FAILED', `기존 감사 체인이 깨져 있다 (${v.brokenAt}행)`)
+    }
+    const last = rows[rows.length - 1]
+    const fresh = { hash: last?.hash ?? GENESIS, seq: rows.length }
+    tail.set(t, fresh)
+    return fresh
   }
 
   return {
     append(tenantId, event) {
-      const rows = read(tenantId)
-      const prev = rows[rows.length - 1]
-      const rec = build(event, rows.length + 1, prev?.hash ?? GENESIS, clock)
+      const t = tailOf(tenantId)
+      const rec = build(event, t.seq + 1, t.hash, clock)
       try {
         fs.mkdirSync(dir, { recursive: true })
-        fs.appendFileSync(file(tenantId), `${JSON.stringify(rec)}\n`, { mode: 0o600 })
+        const target = file(tenantId)
+        // `mode` 는 **파일을 새로 만들 때만** 적용된다. 0644 로 이미 존재하면 그대로다.
+        const existed = fs.existsSync(target)
+        fs.appendFileSync(target, `${JSON.stringify(rec)}\n`, { mode: 0o600 })
+        if (!existed) fs.chmodSync(target, 0o600)
       } catch (e) {
+        // 캐시를 무효화한다 — 쓰기가 부분 성공했을 수 있으므로 다음 append 가
+        // 파일을 다시 읽어 진실을 확인하게 한다.
+        tail.delete(tenantId)
         throw new SentinelError('AUDIT_WRITE_FAILED', `감사 기록에 실패했다: ${String(e)}`)
       }
+      tail.set(tenantId, { hash: rec.hash, seq: rec.seq })
       return rec
     },
     read,
   }
 }
 
-export function verifyChain(records: readonly AuditRecord[]): { ok: boolean; brokenAt?: number } {
+/**
+ * B-46 — **연결만으로는 꼬리 절단과 파일 통째 삭제를 탐지하지 못한다.**
+ *
+ * `prevHash` 연결은 **남아 있는 것들끼리 일관된가**만 본다. 마지막 N개를 잘라내거나
+ * 파일을 지우고 새로 시작하면 남은 것은 완벽하게 일관되므로 초록이 나온다. 기존
+ * 테스트 제목 "레코드를 삭제하면 탐지한다" 는 **중간** 삭제 하나만 덮는다 —
+ * 중간을 지우면 `seq` 가 어긋나서 걸리는 것이지 연결이 잡는 것이 아니다.
+ *
+ * 그래서 **체인 밖의 앵커**를 받는다. 호출자가 마지막으로 알고 있는 `{seq, hash}` 를
+ * 넘기면 그보다 짧거나 다른 꼬리를 가진 체인을 거부한다. 앵커를 어디에 둘지는
+ * Task 12 의 결정이다(상태 파일이 자연스럽다) — 여기서는 **받을 수 있게만** 해 둔다.
+ * 앵커 없이 부르면 초판과 같은 의미이며, 그때 무엇을 증명하지 못하는지가 위에 적혀 있다.
+ */
+export function verifyChain(
+  records: readonly AuditRecord[],
+  anchor?: { readonly seq: number; readonly hash: string },
+): { ok: boolean; brokenAt?: number; reason?: string } {
   let prev = GENESIS
   for (let i = 0; i < records.length; i += 1) {
     const r = records[i] as AuditRecord
     const { hash, ...rest } = r
     if (r.prevHash !== prev || r.seq !== i + 1 || hashOf(rest) !== hash) {
-      return { ok: false, brokenAt: i + 1 }
+      return { ok: false, brokenAt: i + 1, reason: '연결·순번·해시 불일치' }
     }
     prev = hash
+  }
+  if (anchor !== undefined) {
+    if (records.length < anchor.seq) {
+      return { ok: false, brokenAt: records.length, reason: '꼬리가 잘렸다 — 앵커보다 짧다' }
+    }
+    const at = records[anchor.seq - 1]
+    if (at === undefined || at.hash !== anchor.hash) {
+      return { ok: false, brokenAt: anchor.seq, reason: '앵커 위치의 해시가 다르다 — 재작성됐다' }
+    }
   }
   return { ok: true }
 }
@@ -3698,7 +3967,19 @@ export function makeEnvelope(opts: EnvelopeOptions): string {
     }
   }
   if (nonce === '') {
-    throw new Error(`봉투 nonce 를 ${MAX_NONCE_TRIES}회 시도했으나 본문과 충돌한다`)
+    // B-2. bare Error 는 코드가 없어 파이프라인의 SentinelError 매핑과 감사
+    // securityEvent(e.code) 가 둘 다 깨진다. 그리고 **이 예외는 execute 이후에 던져진다** —
+    // 원격 명령은 이미 실행됐는데 audit.begin 만 있고 end 가 없는 레코드가 남는다.
+    // 그 두 번째 절반은 Task 11 파이프라인의 try/finally 가 받는다.
+    //
+    // ⚠ **착수 시 먼저 할 것**: `'INTERNAL'` 은 현재 `SentinelErrorCode` 유니온에 **없다**
+    // (실측: errors.ts 18개 중 미포함). 이 태스크에서 유니온에 추가하고,
+    // `error-codes.test.ts` 의 상황→코드 표에 한 줄을 더한다 — 그 표에 없는 코드를
+    // 던지는 것은 이 저장소의 계약 위반이다.
+    throw new SentinelError(
+      'INTERNAL',
+      `봉투 nonce 를 ${MAX_NONCE_TRIES}회 시도했으나 본문과 충돌한다`,
+    )
   }
 
   const open =
@@ -3970,6 +4251,7 @@ import { makeEnvelope } from './output/envelope.js'
 import type { PolicyEngine } from './policy/engine.js'
 import { vet, vetRecordOf } from './policy/vet.js'
 import type { Principal } from './principal.js'
+import type { RawResult } from './ssh/collect.js'
 import type { SshAdapter } from './ssh/exec.js'
 import type { TaintSession } from './taint/session.js'
 import type { Intent } from './types.js'
@@ -4148,25 +4430,70 @@ export async function runPipeline(
     intent.kind === 'exec' || intent.kind === 'shell'
       ? (intent.timeoutMs ?? host.config.defaultTimeoutMs)
       : host.config.defaultTimeoutMs
-  const raw = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
+  /**
+   * **6~8 은 통째로 try 안에 있다 (B-2 · 라운드19 R19-01).**
+   *
+   * 초판은 `try` 가 `audit.end` 한 블록만 감쌌다. 그러면 `adapter.exec` 자체가 던지거나
+   * (연결 실패 · 인증 실패 · 호스트키 불일치 · `identityFile` 읽기 실패 · 세션 중단),
+   * `makeEnvelope` 가 던지면(nonce 고갈) **감사에 `begin` 만 남는다.** 원격이 실행됐는지
+   * 아닌지를 사후에 알 방법이 없다 — 불변조건 1 이 요구하는 것은 "실행 전 begin" 만이
+   * 아니라 **모든 실행에 결말이 남는 것**이다.
+   *
+   * 호스트키 불일치와 연결 실패는 **드문 경로가 아니라 기대되는 경로**다. 즉 이 구멍은
+   * 예외적 상황이 아니라 평소에 열린다.
+   *
+   * `finally` 가 아니라 `catch` 인 이유: 정상 경로의 `end` 는 실제 결과 필드를 실어야
+   * 하고 실패 경로의 `end` 는 그것을 모른다. 두 레코드의 모양이 다르므로 분기한다.
+   */
+  let raw: RawResult
+  let taintRef: { id: string }
+  let text: string
+  let auditIncomplete = false
+  try {
+    raw = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
 
-  // 7. taint — 잘린 바이트에 대해 발급한다.
-  //    provenance source 는 **실행한 명령**이다. 어떤 파일이 읽혔는지는 서버가 알 수 없다
-  //    (셸이 해석하므로). 승인 프롬프트에는 "이 명령을 실행한 뒤" 로 표시된다.
-  const body = Buffer.concat([raw.stdout, raw.stderr]).toString('utf8')
-  const taintRef = deps.taint.next(`${host.config.id}$ ${op.wire.text}`)
-  const text = makeEnvelope({
-    hostId: host.config.id,
-    wireHash: op.hash,
-    taintId: taintRef.id,
-    truncated: raw.truncated,
-    bytesRaw: raw.bytesRawStdout + raw.bytesRawStderr,
-    bytesReturned: raw.stdout.length + raw.stderr.length,
-    body,
-  })
+    // 7. taint — 잘린 바이트에 대해 발급한다.
+    //    provenance source 는 **실행한 명령**이다. 어떤 파일이 읽혔는지는 서버가 알 수 없다
+    //    (셸이 해석하므로). 승인 프롬프트에는 "이 명령을 실행한 뒤" 로 표시된다.
+    //    ⚠ B-33 싱크 ③ — `op.wire.text` 는 env 대입 접두를 포함한다. 승인 화면과
+    //    감사만 고쳐도 **여기로 비밀이 새고, taint 는 요청 경계를 넘어 지속한다**
+    //    (`taint.recent(3)` 이 다음 요청의 승인 화면에 다시 실린다 — 라운드19 LK-5).
+    //    세 싱크를 **함께** 고쳐야 한다.
+    const body = Buffer.concat([raw.stdout, raw.stderr]).toString('utf8')
+    taintRef = deps.taint.next(`${host.config.id}$ ${op.wire.text}`)
+    text = makeEnvelope({
+      hostId: host.config.id,
+      wireHash: op.hash,
+      taintId: taintRef.id,
+      truncated: raw.truncated,
+      bytesRaw: raw.bytesRawStdout + raw.bytesRawStderr,
+      bytesReturned: raw.stdout.length + raw.stderr.length,
+      body,
+    })
+  } catch (e) {
+    // 실행됐을 수도, 안 됐을 수도 있다. **모른다는 사실 자체를 기록한다.**
+    // best-effort 다 — 이 append 가 또 실패해도 원래 예외를 가리지 않는다.
+    try {
+      deps.audit.append(principal.tenantId, {
+        type: 'end',
+        wireHash: op.hash,
+        exitCode: null,
+        exitSignal: null,
+        bytesRaw: 0,
+        bytesReturned: 0,
+        truncated: false,
+        timedOut: false,
+        taintId: null,
+        auditIncomplete: true,
+        error: e instanceof SentinelError ? e.code : 'UNKNOWN',
+      })
+    } catch (inner) {
+      console.error(`[sentinel-ssh] 실행 실패 후 audit.end 도 실패했다: ${String(inner)}`)
+    }
+    throw e
+  }
 
   // 8. audit.end — 원격은 이미 실행됐다. 실패해도 결과는 돌려주되 정직하게 표시한다.
-  let auditIncomplete = false
   try {
     deps.audit.append(principal.tenantId, {
       type: 'end',
@@ -4259,11 +4586,17 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 - Consumes: `runPipeline`, `Intent`, `HostInventory`, `HostKeyStore` (core)
 - Produces:
   - `type PolicyMeta = { mode: 'pipeline'; extract: (args: unknown) => Intent } | { mode: 'local-only' }`
-  - `type ToolDef = { name: string; description: string; inputSchema: ZodRawShape; outputSchema: ZodRawShape; policy: PolicyMeta; handler: ... }`
-  - `function registerPipelineTool(server, def, ctx): void` — **`PipelineResult` → MCP 응답
-    변환은 여기서 한다** (B-35). `core` 는 MCP 를 모르므로(§5-3) 이 경계가 유일한 자리다.
+  - `type ToolDef = { name: string; description: string; inputSchema: ZodRawShape; policy: PolicyMeta }`
+    — **4필드다.** 초판은 여기에 `outputSchema` 와 `handler` 를 적었는데 Step 3 스니펫에는
+    없었다(라운드19 P3-08). 출력 모양은 파이프라인 툴 전부가 같으므로 툴별 필드가 아니라
+    **하나의 `PipelineOutputSchema`** 에서 파생시킨다. `handler` 는 `policy` 로부터
+    `registerPipelineTool` 이 만든다 — 툴이 직접 들고 있으면 게이트를 우회할 자리가 생긴다.
+  - `const PipelineOutputSchema: ZodRawShape` · `function toMcpResult(r): {…}` ·
+    `function errorToMcpResult(e): {…}` — **`PipelineResult` → MCP 응답 변환의 실체**(B-35).
+    `core` 는 MCP 를 모르므로(§5-3) 이 경계가 유일한 자리다.
+  - `function registerPipelineTool(server, def, ctx): void` — 핸들러를 만들어 등록한다.
     `{ structuredContent, content:[{type:'text',text}], isError }`. `exit ≠ 0` 은
-    `isError:false` 다 — 명령 실패는 정상 결과다(§8).
+    `isError:false` 다 — 명령 실패는 정상 결과다(§8). `timedOut` 만 `isError:true`.
 
 > **툴 description 에 `env` 경고를 넣는다 (B-36 · §9-18).** `env` 로 넘긴 값은 원격 셸에
 > 따라 그 머신의 프로세스 목록에 노출된다(debian dash 에서 재현). **비밀을 `env` 로 넘기지
@@ -4378,6 +4711,62 @@ export type ToolDef = {
 }
 
 export const ALL_TOOLS: readonly ToolDef[] = []  // Step 4에서 채운다
+
+/**
+ * **B-35 — `PipelineResult` → MCP 응답 변환. 이 함수가 그 "어디에도 없던" 변환 지점이다.**
+ *
+ * 라운드19 P3-08 이 실측했다: 계획의 Interfaces 는 `ToolDef` 를 6필드(`outputSchema` ·
+ * `handler` 포함)로 선언하는데 실제 스니펫은 4필드였고, `isError` 를 세우는 코드는
+ * **산문에만** 있었다. 스펙 §6-5(12필드)와 §7-1 예시(5필드)도 갈려 있다.
+ *
+ * `outputSchema` 를 `ToolDef` 에 두지 않는 이유: 파이프라인 툴의 출력 모양은 **전부 같다**
+ * (`PipelineResult`). 툴마다 다른 것은 입력뿐이다. 툴별 필드를 두면 12필드 스펙과
+ * 5필드 예시가 갈린 것과 같은 이원화가 다시 생긴다 — 하나로 파생시킨다.
+ *
+ * **`isError` 규칙 (스펙 §8).** 헷갈리기 쉬운 자리라 표로 고정한다:
+ *
+ * | 상황 | isError | 이유 |
+ * |---|---|---|
+ * | `exitCode !== 0` | **false** | 명령 실패는 **정상 결과**다. `grep` 이 못 찾은 것은 오류가 아니다 |
+ * | `timedOut` | **true** | 결과가 불완전하다 — 모델이 성공으로 읽으면 안 된다 |
+ * | 연결·호스트키·정책 거부 (예외) | **true** | 아래 catch 에서 만든다 |
+ * | `auditIncomplete` | false | 결과 자체는 유효하다. 구조화 필드로만 알린다 |
+ */
+export const PipelineOutputSchema = {
+  hostId: z.string(),
+  wireHash: z.string(),
+  decision: z.string(),
+  exitCode: z.number().nullable(),
+  exitSignal: z.string().nullable(),
+  coreDumped: z.boolean(),
+  truncated: z.boolean(),
+  bytesRaw: z.number(),
+  bytesReturned: z.number(),
+  taintId: z.string().nullable(),
+  timedOut: z.boolean(),
+  auditIncomplete: z.boolean(),
+}
+
+export function toMcpResult(r: PipelineResult): {
+  structuredContent: PipelineResult['structured']
+  content: { type: 'text'; text: string }[]
+  isError: boolean
+} {
+  return {
+    structuredContent: r.structured,
+    content: [{ type: 'text', text: r.text }],
+    isError: r.structured.timedOut,
+  }
+}
+
+/** 예외 → MCP 오류 응답. 코드가 없는 예외는 감사·라우팅이 깨지므로 그대로 드러낸다. */
+export function errorToMcpResult(e: unknown): {
+  content: { type: 'text'; text: string }[]
+  isError: true
+} {
+  const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
+  return { content: [{ type: 'text', text: `[${code}] ${String(e)}` }], isError: true }
+}
 ```
 
 `packages/mcp-server/src/tools/exec.ts`:
@@ -4390,13 +4779,26 @@ export const execTool: ToolDef = {
   name: 'ssh_exec',
   description:
     '원격 호스트에서 명령을 실행한다. argv 배열로 받으며 셸 메타문자는 해석되지 않는다. ' +
-    'allowlist 에 등재된 명령만 승인 없이 실행된다.',
+    'allowlist 에 등재된 명령만 승인 없이 실행된다. ' +
+    // B-36 · 스펙 §9-18. description 은 **모델이 읽는 유일한 계약 문서**다.
+    // 지시문이 계획 산문에만 있으면 복사되는 코드에는 안 들어간다(라운드19 R19-03).
+    'env 로 넘긴 값은 원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다 ' +
+    '(debian dash 에서 재현). 비밀번호·토큰·키를 env 로 넘기지 마라.',
   inputSchema: {
     host: z.string().describe('설정에 등재된 호스트 id (정확 일치)'),
     argv: z.array(z.string()).min(1).describe('실행할 명령. 각 원소가 하나의 인자가 된다'),
     cwd: z.string().optional().describe('작업 디렉터리. 지정하면 항상 승인이 필요하다'),
-    env: z.record(z.string(), z.string()).optional().describe('환경변수. 지정하면 항상 승인이 필요하다'),
-    timeoutMs: z.number().int().positive().optional(),
+    env: z.record(z.string(), z.string()).optional().describe('환경변수. 지정하면 항상 승인이 필요하다. 비밀을 넣지 마라 — 원격 프로세스 목록에 노출된다'),
+    // B-24 · 라운드19 P3-07. 상한이 없으면 두 가지가 깨진다.
+    //  (1) `timeoutMs` 는 해시 밖이므로 승인된 grant 를 임의 timeout 으로 재생할 수 있고,
+    //      채널을 오래 붙잡는 것 자체가 자원이다.
+    //  (2) **32비트를 넘기면 Node `setTimeout` 이 즉시 발화한다** — 실측: zod 는
+    //      2147483648 을 통과시키고 setTimeout 은 TimeoutOverflowWarning 과 함께 1ms 로
+    //      접는다. 그러면 **모든 명령이 1ms 만에 timedOut** 이 된다. 거대한 값을 넣으면
+    //      타임아웃이 길어지는 게 아니라 사라진다 — 정반대로 동작한다.
+    // 상한은 호스트 기본값이 이미 쓰는 MAX_TIMEOUT_MS(클라이언트 idle − 60초)와 같다.
+    timeoutMs: z.number().int().min(1_000).max(1_740_000).optional()
+      .describe('실행 상한(ms). 1,000 ~ 1,740,000'),
   },
   policy: {
     mode: 'pipeline',
@@ -4438,7 +4840,18 @@ export const ALL_TOOLS: readonly ToolDef[] = [execTool, listHostsTool]
 2. `riskyArgv0Warnings(cfg.policy.autoAllow)`를 `console.error`로 출력
 3. `createFileInventory` / `createPolicyEngine` / `createFileTrustStore` / `createFileAuditSink` / `createTaintSession` / `createSsh2Adapter` 조립
 4. `localPrincipal(cfg.tenantId)` 생성 — **툴 인자에서 principal 을 받지 않는다**
-5. 각 `ToolDef`를 SDK에 등록. `mode: 'pipeline'`이면 핸들러는 `runPipeline(deps, principal, args.host, extract(args), ctx.signal)` **한 줄**이다 — 핸들러는 `SshAdapter`를 주입받지 못한다(DI 경계)
+5. 각 `ToolDef`를 SDK에 등록. `mode: 'pipeline'`이면 핸들러는 아래 **세 줄**이다 — 핸들러는 `SshAdapter`를 주입받지 못한다(DI 경계).
+
+   ```ts
+   try {
+     return toMcpResult(await runPipeline(deps, principal, args.host, def.policy.extract(args), ctx.signal))
+   } catch (e) {
+     return errorToMcpResult(e)   // ← 이것이 없으면 SDK 가 예외를 자기 형식으로 감싸
+   }                              //    코드가 사라지고 감사·라우팅이 갈린다 (B-35)
+   ```
+
+   초판은 이것을 "`runPipeline` **한 줄**" 로 규정했다. 그 서술이 **변환 지점을 없앤 원인**이다
+   (라운드19 P3-08) — 한 줄이면 `structuredContent` 도 `isError` 도 만들 자리가 없다.
 6. `serveStdio`
 
 - [ ] **Step 5: 테스트 통과 + 타입체크**
