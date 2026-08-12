@@ -46,6 +46,28 @@ function filesWithRawNul(files: readonly string[]): string[] {
   return files.filter((f) => readFileSync(f).includes(0))
 }
 
+/**
+ * 금지 바이트 = **C0 제어문자에서 탭·개행·CR 만 뺀 것** + DEL.
+ *
+ * NUL 은 이 집합의 부분이다. `filesWithRawNul` 을 지우지 않고 남기는 이유는 그쪽이
+ * 막는 것이 **git·grep 실명**이라는 서로 다른 근거를 갖기 때문이다 — 같은 바이트를
+ * 두 이유로 막고 있고, 어느 한쪽 근거가 사라져도 다른 쪽이 남는다.
+ *
+ * UTF-8 에서 0x00–0x7F 바이트는 그 코드포인트로만 나타나므로 바이트 단위 검사가 안전하다.
+ */
+const FORBIDDEN_CONTROL_BYTES: ReadonlySet<number> = new Set([
+  ...Array.from({ length: 0x09 }, (_, i) => i), // 00-08
+  0x0b, // VT
+  0x0c, // FF
+  ...Array.from({ length: 0x12 }, (_, i) => 0x0e + i), // 0E-1F (ESC 0x1B 포함)
+  0x7f, // DEL
+])
+
+/** C0 제어문자를 가진 파일만 남긴다. */
+function filesWithRawControlChars(files: readonly string[]): string[] {
+  return files.filter((f) => readFileSync(f).some((b) => FORBIDDEN_CONTROL_BYTES.has(b)))
+}
+
 describe('저장소 위생 — 원시 NUL 바이트', () => {
   const files = walk(REPO_ROOT)
 
@@ -72,5 +94,48 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  /**
+   * **NUL 만 보는 것은 사례를 막고 클래스를 놓친 것이다 (R19-A).**
+   *
+   * 라운드19 의 검증 부록을 커밋 트리에 넣자 이 파일의 NUL 검사가 걸렸다 — 에이전트들이
+   * 해시 입력(`sourceKind + NUL + wire.text`)을 실측하며 증거에 리터럴 NUL 을 실었기
+   * 때문이다. 게이트가 제 값을 했다. **그런데 같은 파일에 있던 ESC(U+001B) 2개는 통과했다.**
+   *
+   * ESC 는 ANSI 시퀀스의 시작 문자다. 이 저장소는 **B-39(승인 화면 위조 — 개행·ANSI·마크업)**
+   * 를 이미 등재해 두었다. 문서 위생 게이트와 승인 화면 위생 규칙이 같은 위협을 보면서
+   * 서로를 모르는 상태였다. 정의가 두 군데로 갈리면 한쪽만 고쳐진다 — 이 저장소가 반복해서
+   * 잡고 있는 결함 클래스다.
+   *
+   * 탭(U+0009)·개행(U+000A)·CR(U+000D)은 통과시킨다. 그 셋을 막으면 모든 소스가 걸려
+   * 게이트가 죽는다.
+   */
+  it('탐지기가 ESC 도 문다 — ANSI 위조는 승인 화면을 노린다 (B-39)', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-c0-'))
+    const probe = path.join(dir, 'probe.ts')
+    try {
+      writeFileSync(probe, `export const x = 'a${String.fromCharCode(27)}[31mb'\n`)
+      expect(filesWithRawControlChars([probe])).toEqual([probe])
+      writeFileSync(probe, "export const x = 'a\\u001b[31mb'\n")
+      expect(filesWithRawControlChars([probe])).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('탭·개행·CR 은 통과시킨다 — 그 셋을 막으면 모든 소스가 걸려 게이트가 죽는다', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-ws-'))
+    const probe = path.join(dir, 'probe.ts')
+    try {
+      writeFileSync(probe, "const a = 1\r\n\tconst b = 2\n")
+      expect(filesWithRawControlChars([probe])).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('텍스트 소스에 C0 제어문자가 없다 — 저장소 전체', () => {
+    expect(filesWithRawControlChars(files).map((f) => path.relative(REPO_ROOT, f))).toEqual([])
   })
 })

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { canonicalJson, configPath, epochOf, parseConfig } from '../src/config/load.js'
+import {
+  argPatternRuleCount,
+  canonicalJson,
+  configPath,
+  epochOf,
+  parseConfig,
+} from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 
 const minimal = {
@@ -179,6 +185,98 @@ describe('parseConfig', () => {
       policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: '(unclosed' }] }] },
     }
     expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  /**
+   * **중첩 수량자를 부팅에서 거부한다 (B-6 재판정, 라운드19).**
+   *
+   * `argPattern` 은 운영자가 쓰지만 **매칭당하는 argv 는 모델이 만든다** — 방아쇠가 신뢰
+   * 경계 밖이다. B-6 은 이것을 `DEFERRED` 로 두고 근거를 "인자 길이 상한 4096 이 지수를
+   * 줄인다" 로 적었는데, 실측하면 그 서술이 규모를 100배 이상 과소 서술한다:
+   *
+   *     (a+)+$  인자 29B → 1,741 ms · 31B → 7,921 ms · 32B → 15,040 ms   (1바이트당 2배)
+   *
+   * **폭발 지점이 31바이트다.** 4096 은 그보다 132배 위라 실질 완화가 0이다.
+   *
+   * 게이트 규칙은 "수량자가 걸린 그룹 안에 또 수량자" 하나뿐이다. 실측으로 고른 경계다
+   * (node v24.14.1, 인자 24바이트):
+   *
+   *     거부 대상                     허용 대상
+   *     (a+)+$      1,043.9 ms       a+$               0.0 ms
+   *     (a*)*$      1,771.9 ms       (a+)$             0.0 ms
+   *     ([a-z]+)*$    871.9 ms       (abc|def)+$       0.0 ms
+   *     (a|a?)+$    6,761.2 ms       [a-z]+\.log$      0.0 ms
+   *     (a{1,3})+$    157.6 ms       nginx|nginx-full  0.0 ms
+   *
+   * **이 게이트가 막지 못하는 것 — 교대 중복.** `(a|aa)+$` 는 중첩 수량자가 없어 통과하지만
+   * 실측상 지수다(24B 11.5ms · 32B 582.7ms · 36B 3,904.7ms · 40B >20,000ms). 12바이트쯤
+   * 뒤로 밀렸을 뿐이다. 교대의 겹침 판정은 정적으로 어렵고, 잡으려면 `(abc|def)+` 같은
+   * 정상 규칙까지 거부해야 한다. **그래서 B-6 은 닫히지 않고 잔여로 남는다.**
+   */
+  const withArgPattern = (p: string) =>
+    parseConfig({
+      ...minimal,
+      policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: p }] }] },
+    })
+
+  it.each([
+    ['(a+)+', '수량자가 걸린 그룹 안에 또 수량자'],
+    ['(a*)*', '같은 형태 — *'],
+    ['([a-z]+)*', '문자 클래스도 같다'],
+    ['(\\d+)+', '이스케이프 클래스도 같다'],
+    ['(a|a?)+', '교대 안의 ? 도 수량자다'],
+    ['(a{1,3})+', '{n,m} 도 수량자다'],
+    ['(?:a+)+', '비캡처 그룹도 같다'],
+    ['(a+)*$', '안쪽 + 바깥쪽 * 조합'],
+  ])('중첩 수량자 %s 를 부팅에서 거부한다 (%s)', (bad) => {
+    expect(() => withArgPattern(bad)).toThrow(SentinelError)
+  })
+
+  it.each(['a+', '[a-z]+\\.log', '(a+)', '(abc|def)+', 'nginx|nginx-full', '[0-9]{1,5}', 'a\\+\\+'])(
+    '%s 는 받는다 — 중첩이 아니다',
+    (ok) => {
+      expect(withArgPattern(ok).policy.autoAllow[0]?.args).toHaveLength(1)
+    },
+  )
+
+  it('거부 사유가 중첩 수량자를 가리킨다', () => {
+    // toThrow(SentinelError) 만으로는 거부 사유가 뒤바뀌어도 초록이다(3축 검증 M-α).
+    // 길이 상한이나 컴파일 실패로 거부돼도 통과하는 테스트는 이 게이트를 잠그지 못한다.
+    const msg = issuesOf({
+      ...minimal,
+      policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: '(a+)+' }] }] },
+    }).join('\n')
+    expect(msg).toMatch(/중첩 수량자/)
+    expect(msg).toMatch(/policy\.autoAllow\.0\.args\.0/)
+  })
+
+  /**
+   * B-6 이 약속한 두 번째 완화 — **패턴 규칙 수를 부팅에서 알린다.**
+   *
+   * 부팅 거부가 중첩 수량자를 없앤 뒤에도 교대 중복 잔여가 남는다(위 주석 참조). 그래서
+   * "정규식 규칙이 몇 개인가" 는 여전히 운영자가 알아야 할 위험도 입력이다(스펙 §11).
+   *
+   * `checkStatePermissions` 와 같은 형태로 **순수 판정 함수**로 둔다 — `console.error`
+   * 배선은 서버·CLI 몫(Task 12)이다. 순수 함수여야 부팅 없이 테스트할 수 있다.
+   */
+  it('argPattern 을 쓰는 규칙 수를 센다', () => {
+    const cfg = parseConfig({
+      ...minimal,
+      policy: {
+        autoAllow: [
+          { argv0: 'tail', args: [{ argPattern: '[0-9]{1,5}' }] },
+          { argv0: 'cat', args: [{ pathUnder: '/var/log' }] },
+          { argv0: 'ls', args: [{ argPattern: 'a+' }, { argPattern: 'b+' }] },
+        ],
+      },
+    })
+    // 규칙(=AllowRule) 단위로 센다. 세 번째 규칙은 패턴이 둘이지만 규칙은 하나다 —
+    // 운영자가 보는 단위가 규칙이기 때문이다.
+    expect(argPatternRuleCount(cfg)).toBe(2)
+  })
+
+  it('argPattern 이 하나도 없으면 0 이다 — 경고를 낼 이유가 없다', () => {
+    expect(argPatternRuleCount(parseConfig(minimal))).toBe(0)
   })
 
   it('알 수 없는 최상위 키를 거부한다 (오타 강등 방지)', () => {

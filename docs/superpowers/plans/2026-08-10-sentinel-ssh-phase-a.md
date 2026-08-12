@@ -1086,6 +1086,19 @@ npm install -w @sentinel-ssh/core zod@^4.2.0
 
 - [x] **Step 4: 스키마 구현**
 
+> ⚠⚠ **이 블록은 실물과 동기화돼 있지 않다 — 그대로 옮기면 부팅 게이트 둘이 사라진다**
+> (라운드19 P1-03). 실물 `packages/core/src/config/schema.ts` 가 진실원이다.
+>
+> 아래 블록에 **없는 것**:
+> - `pathUnderIssue()` — `pathUnder` 규칙의 다섯 조건 부팅 게이트(B-31 `DONE`).
+>   빠뜨리면 `{"pathUnder": "/srv/app/../.."}` 한 줄이 정규화되어 **모든 절대 경로를
+>   auto-allow** 로 만든다. 이 블록은 `z.string().startsWith('/')` 만 보므로 통과시킨다.
+> - `nestedQuantifierIssue()` — 중첩 수량자 부팅 거부(B-6 재판정, 라운드19).
+>   빠뜨리면 `(a+)+` 규칙이 등록되고 모델이 보낸 **32바이트 인자로 15초**가 걸린다(실측).
+>
+> Task 2 Step 4 와 달리 이 블록에는 오랫동안 경고가 없었다. 그래서 계획을 재실행하면
+> 아무 저항 없이 두 게이트가 지워진다 — **5축 감사 M-4 가 지목한 실패 모드 그대로다.**
+
 `packages/core/src/config/schema.ts`:
 ```ts
 import { z } from 'zod'
@@ -1354,6 +1367,19 @@ Expected: FAIL — 모듈 없음
 
 - [x] **Step 3: 구현**
 
+> ⚠⚠ **이 블록은 실물과 동기화돼 있지 않다 — 라운드11·13 이 고친 4건이 전부 되돌아간다**
+> (라운드19 P1-01). 실물 `packages/core/src/inventory/file-inventory.ts` 가 진실원이다.
+>
+> | 아래 블록 | 실물 | 되돌리면 |
+> |---|---|---|
+> | `return { config: host, … }` | `Object.freeze({ … })` | 해석 결과 봉투를 호출자가 바꿀 수 있다 |
+> | (없음) | `Object.freeze({ ...h, auth: Object.freeze({ ...h.auth }) })` | 호스트 요소·`auth` 가 가변이다 |
+> | `? cfg.hosts : []` | `? [...hosts] : []` | **내부 배열을 그대로 넘겨** 호출자가 인벤토리를 변조한다 |
+> | `${name}` (원문) | `${forMessage(name)}` | 모델이 만든 제어문자·초장문이 오류 메시지·감사·stderr 로 그대로 나간다 |
+>
+> 마지막 줄은 특히 조용하다 — `cfg.hosts` 와 `[...hosts]` 는 눈으로 같아 보이고 타입도
+> 같으며 테스트도 대부분 통과한다. **이 블록의 `- [x]` 완료 표시가 그 착시를 굳힌다.**
+
 `packages/core/src/principal.ts`:
 ```ts
 /**
@@ -1475,7 +1501,7 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 ## Task 5: allowlist 매칭 엔진
 
-> **백로그**: [B-6](../backlog.md) ReDoS — `DEFERRED`의 **전제 조건**인 A단계 완화 두 가지(`argPattern` 스키마 주석 · 패턴 사용 규칙 수 부팅 경고)를 이 태스크에서 실제로 넣는다. 넣지 않으면 연기 근거가 성립하지 않는다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 2건 중 B-6 쪽 · [B-43](../backlog.md) `matchArgRule` 의 `compiled` 인자를 아무도 안 넘긴다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
+> **백로그**: [B-6](../backlog.md) ReDoS — **연기는 2026-08-13 에 철회됐다.** 중첩 수량자 부팅 거부(`nestedQuantifierIssue`)와 완화 2건이 이미 착지했으므로 **이 태스크가 할 일은 없다.** 다만 매칭 코드를 쓸 때 **잔여(교대 중복 `(a|aa)+`, 실측상 지수)** 를 안다는 전제로 쓴다 — 부팅을 통과한 패턴이 안전하다는 뜻이 아니다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 **24건** 중 이 태스크 몫 · [B-43](../backlog.md) `matchArgRule` 의 `compiled` 인자를 아무도 안 넘긴다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
 
 > **착수 체크리스트** (3축 전수 검증 + Grok 라운드15·16에서 확정)
 >
@@ -1497,9 +1523,12 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 >       한동안 `assemble` 거부로 적고 있었다. `assemble` 에 길이 검사를 넣지 않는다.
 > - [ ] **거부 테스트는 코드까지 단언한다.** `toThrow(SentinelError)` 만으로는 거부 사유가
 >       뒤바뀌어도 초록이다(3축 검증 M-α).
-> - [ ] **B-42 · B-43 을 이 태스크에서 함께 닫는다** — B-6 완화(스키마 주석 · 패턴 규칙 수
->       부팅 경고)를 `Files` 에 실제로 넣고, `matchArgRule` 의 `compiled` 3번째 인자를
->       실제로 넘기거나 주석을 사실로 고친다.
+> - [ ] **B-43 을 이 태스크에서 닫는다** — `matchArgRule` 의 `compiled` 3번째 인자를
+>       실제로 넘기거나 주석을 사실로 고친다. **선언과 스니펫이 갈리면 안 된다.**
+>       (B-6 완화 2건은 2026-08-13 에 `schema.ts`·`load.ts` 로 착지했다 — 여기서 할 일 없음)
+> - [ ] **부팅을 통과한 `argPattern` 이 안전하다고 가정하지 않는다.** 부팅 게이트는
+>       중첩 수량자만 거부한다. 교대 중복(`(a|aa)+`)은 통과하며 실측상 지수다
+>       (인자 40바이트에서 20초 초과). 매칭 코드에 그 사실을 주석으로 남긴다.
 
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
 
@@ -4435,7 +4464,12 @@ principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다
+> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다
+
+> **B-18 이 이 줄에 없었다 (라운드19 TR-3, 확정).** 저장소 전체에서 계획 안의 B-18 히트는
+> Task 1 Step 5 각주 한 곳뿐이었고, 그 태스크는 `[x]` 로 닫혀 있어 아무도 다시 읽지 않는다.
+> GOVERNANCE §5-2 는 **포인터 줄을 백로그 상태 갱신의 유일한 경로**로 정의하므로, 포인터가
+> 없는 항목은 그 기계에 진입할 방법이 자체가 없다 — `PLANNED` 인 채로 증발 중이었다.
 
 인용기가 보안 경계이므로(스펙 §4-1), **실제 sshd 왕복**으로 증명한다. 유닛 테스트만으로는 "우리가 만든 문자열"만 검증하고 "셸이 복원한 argv"는 검증하지 못한다.
 

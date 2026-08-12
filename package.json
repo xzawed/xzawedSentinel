@@ -12,7 +12,7 @@
     "typecheck": "tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run --project unit",
-    "test:integration": "vitest run --project integration --passWithNoTests",
+    "test:integration": "vitest run --project integration",
     "check": "npm run typecheck && npm run lint && npm run test"
   },
   "devDependencies": {

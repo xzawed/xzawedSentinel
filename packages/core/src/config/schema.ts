@@ -45,6 +45,122 @@ function pathUnderIssue(p: string): string | undefined {
 }
 
 /**
+ * **중첩 수량자를 부팅에서 거부한다 (B-6 재판정, 라운드19).**
+ *
+ * `argPattern` 은 운영자가 쓰지만 **매칭당하는 argv 는 모델이 만든다** — 방아쇠가 신뢰
+ * 경계 밖이다. B-6 은 이것을 `DEFERRED` 로 두고 근거를 "인자 길이 상한 4096 이 지수를
+ * 줄인다" 로 적었는데, 실측이 그 서술을 무너뜨린다 (node v24.14.1):
+ *
+ *     (a+)+$   인자 29B → 1,741 ms · 31B → 7,921 ms · 32B → 15,040 ms   (1바이트당 2배)
+ *
+ * **폭발 지점이 31바이트다.** 4096 은 그보다 132배 위이므로 길이 상한이 주는 실질 완화는
+ * 0이다. 그래서 완화가 아니라 **부팅 거부**로 간다 — B-31 이 `pathUnder` 에서 세운
+ * "조용히 죽은 규칙보다 부팅 오류가 낫다" 와 같은 원칙이다.
+ *
+ * 규칙은 하나뿐이다: **수량자가 걸린 그룹 안에 또 수량자가 있으면 거부.** 실측으로 고른
+ * 경계이며(인자 24바이트 기준) 정상 규칙에 오탐이 없다:
+ *
+ *     거부                          허용
+ *     (a+)+$      1,043.9 ms       a+$               0.0 ms
+ *     (a*)*$      1,771.9 ms       (a+)$             0.0 ms
+ *     ([a-z]+)*$    871.9 ms       (abc|def)+$       0.0 ms
+ *     (a|a?)+$    6,761.2 ms       [a-z]+\.log$      0.0 ms
+ *     (a{1,3})+$    157.6 ms       nginx|nginx-full  0.0 ms
+ *
+ * **이 게이트가 막지 못하는 것 — 교대 중복.** `(a|aa)+$` 는 중첩 수량자가 없어 통과하지만
+ * 실측상 지수다(24B 11.5ms · 32B 582.7ms · 36B 3,904.7ms · 40B >20,000ms). 12바이트쯤
+ * 뒤로 밀렸을 뿐 없어지지 않는다. 교대의 겹침 판정은 정적으로 어렵고, 잡으려면
+ * `(abc|def)+` 같은 정상 규칙까지 거부해야 한다. **그래서 B-6 은 닫히지 않고 잔여로 남는다** —
+ * 근본 해결은 선형 엔진(RE2)이거나 매칭 시간 예산이며 둘 다 A단계 밖이다.
+ */
+function nestedQuantifierIssue(p: string): string | undefined {
+  // 수량자 길이를 돌려준다(0 이면 수량자가 아니다). `{` 는 `{n}`·`{n,}`·`{n,m}` 만 센다 —
+  // 그 밖의 `{` 는 u 플래그에서 컴파일 오류이고 그건 위 컴파일 검사가 이미 잡는다.
+  const quantifierLength = (k: number): number => {
+    const c = p[k]
+    if (c === '*' || c === '+' || c === '?') return 1
+    if (c === '{') {
+      const m = /^\{\d+(?:,\d*)?\}/.exec(p.slice(k))
+      return m === null ? 0 : m[0].length
+    }
+    return 0
+  }
+
+  // 그룹마다 "안에 수량자가 있었나" 를 들고 다닌다. 닫을 때 뒤에 수량자가 붙어 있으면
+  // 그것이 중첩이다. 그룹이 수량자 없이 닫히면 안쪽 사실을 바깥으로 올린다 — `((a+))+`
+  // 처럼 한 겹 더 감싸도 같은 판정이 나와야 한다.
+  const stack: { hasQuantifier: boolean }[] = [{ hasQuantifier: false }]
+  const markTop = (): void => {
+    const top = stack[stack.length - 1]
+    if (top !== undefined) top.hasQuantifier = true
+  }
+
+  let i = 0
+  while (i < p.length) {
+    const c = p[i]
+
+    // 이스케이프된 것은 리터럴이다. `a\+\+` 의 `+` 는 수량자가 아니다.
+    if (c === '\\') {
+      i += 2
+      continue
+    }
+
+    // 문자 클래스 안에서는 `+`·`*` 가 리터럴이다. `[a-z+]` 를 수량자로 세면 오탐이 난다.
+    if (c === '[') {
+      i++
+      while (i < p.length && p[i] !== ']') {
+        if (p[i] === '\\') i++
+        i++
+      }
+      i++
+      const q = quantifierLength(i)
+      if (q > 0) {
+        markTop()
+        i += q
+      }
+      continue
+    }
+
+    if (c === '(') {
+      i++
+      // `(?:` · `(?=` · `(?!` · `(?<=` · `(?<!` · `(?<name>` 의 `?` 는 수량자가 아니다.
+      const m = /^\?(?::|=|!|<=|<!|<[A-Za-z_$][\w$]*>)/.exec(p.slice(i))
+      if (m !== null) i += m[0].length
+      stack.push({ hasQuantifier: false })
+      continue
+    }
+
+    if (c === ')') {
+      i++
+      const frame = stack.pop()
+      const parent = stack[stack.length - 1]
+      // 불균형 괄호는 여기서 판정하지 않는다 — 위의 bare 컴파일이 이미 거부했다(B-32).
+      if (frame === undefined || parent === undefined) return undefined
+      const q = quantifierLength(i)
+      if (q > 0) {
+        if (frame.hasQuantifier) {
+          return '중첩 수량자를 포함한다 — 수량자가 걸린 그룹 안에 또 수량자가 있으면 백트래킹이 지수로 폭발한다. 인자는 모델이 만들며 31바이트에 7.9초가 걸린다(실측). 예: (a+)+ → a+'
+        }
+        parent.hasQuantifier = true
+        i += q
+      } else if (frame.hasQuantifier) {
+        parent.hasQuantifier = true
+      }
+      continue
+    }
+
+    const q = quantifierLength(i)
+    if (q > 0) {
+      markTop()
+      i += q
+      continue
+    }
+    i++
+  }
+  return undefined
+}
+
+/**
  * `tenantId` 는 상태 파일명의 조각이 된다 — `trust/<tenantId>.json` ·
  * `audit/<tenantId>.jsonl` (스펙 §6-3). 제한하지 않으면 상태 파일이 의도한 디렉터리
  * 밖에 쓰인다. 실측:
@@ -94,6 +210,15 @@ export const HostSchema = z
 
 export const ArgRuleSchema = z.union([
   z.object({ arg: z.string() }).strict(),
+  /**
+   * ⚠ **이 패턴은 모델이 보낸 인자에 대해 실행된다** — 운영자 정직 가정 밖이다(B-6).
+   *
+   * 중첩 반복(`(a+)+`)은 `nestedQuantifierIssue` 가 부팅에서 거부한다. 그래도 정규식을
+   * 쓸 때는 백트래킹을 생각하라 — 게이트가 막지 못하는 교대 중복(`(a|aa)+`)이 남아 있고,
+   * 실측상 인자 40바이트에서 20초를 넘는다. 가능하면 `arg`(정확 일치)나 `pathUnder` 를 쓰라.
+   *
+   * 200자 상한은 ReDoS 완화가 아니라 오류 메시지 크기 통제다 — 폭발은 6자 패턴으로 난다.
+   */
   z.object({ argPattern: z.string().min(1).max(200) }).strict(),
   z.object({ pathUnder: z.string().startsWith('/') }).strict(),
   z.object({ anyOne: z.literal(true) }).strict(),
@@ -140,6 +265,17 @@ export const ConfigSchema = z
             ctx.addIssue({
               code: 'custom',
               message: `argPattern 을 컴파일할 수 없다: ${String(e)}`,
+              path: ['policy', 'autoAllow', ri, 'args', ai],
+            })
+            // 컴파일되지 않는 패턴은 아래 중첩 검사를 태우지 않는다 — 괄호가 불균형이면
+            // 스택 판정이 의미를 잃고, 오류 두 줄이 같은 원인을 서로 다르게 설명한다.
+            continue
+          }
+          const redos = nestedQuantifierIssue(a.argPattern)
+          if (redos !== undefined) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `argPattern: ${redos}`,
               path: ['policy', 'autoAllow', ri, 'args', ai],
             })
           }
