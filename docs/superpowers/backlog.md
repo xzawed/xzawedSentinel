@@ -978,6 +978,55 @@ B-31 이 `pathUnder` 에서 세운 원칙 그대로다 — 조용히 죽은 규�
 > **경고의 눈만 넓혔다.** `matchAllowRule` 은 여전히 `argv0` 을 경로 포함 정확 일치로
 > 다룬다 — 매칭 의미를 바꾸면 auto-allow 범위가 넓어진다.
 
+### B-52 · `Operation` 이 동결되지 않아 검증 이후 바이트를 갈아끼울 수 있었다 — `DONE` (라운드21)
+
+**출처** 라운드19 SC-1(등재 없이 남아 있던 것) → Grok Task 6 사전 검증 T6-02(CRITICAL).
+
+`vet()` 은 `Operation` 을 **객체 동일성**으로 표시하고 같은 객체를 돌려준다. 동결하지
+않으면 정책·감사가 본 뒤에 바이트를 바꿀 수 있고 **`hash` 는 만들 때 계산되므로 옛날
+값 그대로 남는다**(실측):
+
+```
+vet(op, rec)                      ← 정책·감사가 "'df' '-h'" 를 본다
+op.wire.text = "'rm' '-rf' '/'"   ← 통과
+vetRecordOf(op)                   ← 여전히 성공, hash 는 f17264d4… 그대로
+```
+
+**착지** `assemble` 이 3단 동결(`Operation`·`wire`·`argvCanonical`). **동결의 주인이
+Task 2 인 이유**: Task 6 에서 동결하면 "만든 뒤 vet 전에 바꾸는" 창이 남는다.
+`ResolvedHost` 는 이미 라운드11·13 에서 2단 동결됐는데 정작 와이어를 나르는
+`Operation` 만 안 돼 있었다.
+
+### B-53 · `vet` 의 동결 확인이 getter 로 우회됐다 — `DONE` (라운드21)
+
+**출처** Grok 라운드21 R21-01·R21-02.
+
+동결된 객체도 **접근자 프로퍼티**를 가질 수 있다. `get wire()` 가 호출마다 다른 객체를
+돌려주면 `vet` 은 정상 wire 를 검사하고 어댑터는 악성 wire 를 읽는다(실측). 그리고
+`Object.isFrozen(undefined) === true` 라서 `{wire: undefined}` 도 통과했다.
+
+**착지** `Object.isFrozen` 이 아니라 **`assemble` 이 내보내는 모양**을 요구한다 —
+`wire`·`text`·`argvCanonical` 이 전부 **데이터 프로퍼티**이고 3단 다 동결이어야 한다.
+
+### B-54 · `vetRecordOf` 결합이 이름만 봐서 위조 봉투가 통과했다 — `DONE` (라운드21)
+
+**출처** Grok 라운드21 R21-03. 라운드19 P2-01 의 연장.
+
+`hostId`·`tenantId`·`inventoryEpoch` 은 전부 문자열이다. 호출자가 **A의 epoch 에 B의
+config 를 끼운 `ResolvedHost` 봉투**를 만들면 통과한다(실측):
+
+```
+위조 봉투 → 통과. 기록상 web1, 실제 접속 evil.example root:2222 key=/tmp/stolen
+```
+
+`inventoryEpoch` 은 인벤토리 **버전**이지 호스트 **정체성**이 아니다.
+
+**착지** `hostIdentity = epochOf(host.config)` 를 vet 시점에 저장하고 조회 때 재계산 대조.
+그리고 **API 를 바꿨다** — `vet(op, host, input)` 이 호스트 결합 필드를 `host` 에서
+파생하고, `vetRecordOf(op, host)` 는 1인자 오버로드가 없다.
+**호출자가 검사를 건너뛸 방법 자체를 없애는 것**이 결론이다 — 편의 오버로드가 있으면
+어댑터는 그것을 쓰고 결합 검사는 죽은 코드가 된다(P2-01 이 실측한 형태).
+
 ---
 
 ## 처리 이력

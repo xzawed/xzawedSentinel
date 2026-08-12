@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { vet, vetRecordOf, type VetRecord } from '../src/policy/vet.js'
+import { vet, vetRecordOf, type VetInput } from '../src/policy/vet.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
 import { assemble } from '../src/wire/assemble.js'
 import { parseConfig } from '../src/config/load.js'
@@ -22,13 +22,18 @@ const host = inv.resolve(p, 'web1')
 const otherHost = inv.resolve(p, 'db1')
 
 const op = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
-const record = (over: Partial<VetRecord> = {}): VetRecord => ({
+
+/**
+ * **호출자가 정하는 것은 이 셋뿐이다.**
+ *
+ * `hostId` · `tenantId` · `inventoryEpoch` · 호스트 정체성 digest 는 `vet` 이
+ * **`host` 인자로부터 파생**한다. 호출자가 넘기게 두면 기록과 실제 접속 대상이
+ * 갈릴 수 있고, 그것이 라운드21 R21-03 이 실측한 위조 봉투다.
+ */
+const input = (over: Partial<VetInput> = {}): VetInput => ({
   principal: p,
-  hostId: host.config.id,
-  tenantId: host.tenantId,
   decision: 'allow',
   policyEpoch: engine.epoch,
-  inventoryEpoch: host.inventoryEpoch,
   ...over,
 })
 
@@ -51,14 +56,14 @@ describe('Vetted — 이중 경계', () => {
 
   it('vet 은 원본 객체 동일성을 보존한다', () => {
     const o = op()
-    expect(vet(o, record())).toBe(o)
+    expect(vet(o, host, input())).toBe(o)
   })
 
   it('서로 다른 Operation 의 기록이 섞이지 않는다', () => {
     const a = assemble({ kind: 'exec', argv: ['a'] }, 'posix-sh')
     const b = assemble({ kind: 'exec', argv: ['b'] }, 'posix-sh')
-    vet(a, record())
-    vet(b, record({ hostId: 'db1' }))
+    vet(a, host, input())
+    vet(b, otherHost, input())
     expect(vetRecordOf(a, host).hostId).toBe('web1')
     expect(vetRecordOf(b, otherHost).hostId).toBe('db1')
   })
@@ -73,13 +78,13 @@ describe('Vetted — 이중 경계', () => {
    */
   it('동결되지 않은 Operation 은 vet 이 거부한다', () => {
     const mutable = { ...op(), wire: { ...op().wire } }
-    expect(() => vet(mutable, record())).toThrow(SentinelError)
+    expect(() => vet(mutable as never, host, input())).toThrow(SentinelError)
   })
 
   it('거부 사유가 동결을 가리킨다', () => {
     const mutable = { ...op(), wire: { ...op().wire } }
     try {
-      vet(mutable, record())
+      vet(mutable as never, host, input())
     } catch (e) {
       expect((e as SentinelError).message).toMatch(/동결/)
     }
@@ -94,8 +99,8 @@ describe('Vetted — 이중 경계', () => {
    */
   it('같은 Operation 을 두 번 vet 하면 거부한다', () => {
     const o = op()
-    vet(o, record())
-    expect(() => vet(o, record({ hostId: 'db1', decision: 'approved' }))).toThrow(SentinelError)
+    vet(o, host, input())
+    expect(() => vet(o, host, input({ decision: 'approved' }))).toThrow(SentinelError)
   })
 
   /**
@@ -105,12 +110,11 @@ describe('Vetted — 이중 경계', () => {
    * `vetRecordOf` 가 바뀐 값을 돌려준다(실측: `allow` → `approved`, `web1` → `db-prod`).
    * 승인 등급과 대상 호스트가 사후에 바뀌는 것은 감사·grant 의 전제를 무너뜨린다.
    */
-  it('vet 이후 원본 record 를 바꿔도 조회 결과가 변하지 않는다', () => {
+  it('vet 이후 원본 input 을 바꿔도 조회 결과가 변하지 않는다', () => {
     const o = op()
-    const rec = record()
-    vet(o, rec)
-    ;(rec as { decision: string }).decision = 'approved'
-    ;(rec as { hostId: string }).hostId = 'db-prod'
+    const inp = input()
+    vet(o, host, inp)
+    ;(inp as { decision: string }).decision = 'approved'
     const got = vetRecordOf(o, host)
     expect(got.decision).toBe('allow')
     expect(got.hostId).toBe('web1')
@@ -118,7 +122,7 @@ describe('Vetted — 이중 경계', () => {
 
   it('반환된 기록도 동결돼 있다 — 호출자가 바꿔도 저장분이 안 변한다', () => {
     const o = op()
-    vet(o, record())
+    vet(o, host, input())
     const got = vetRecordOf(o, host)
     expect(Object.isFrozen(got)).toBe(true)
     expect(() => {
@@ -138,19 +142,40 @@ describe('Vetted — 이중 경계', () => {
    */
   it('다른 호스트로 실행하려 하면 거부한다', () => {
     const o = op()
-    vet(o, record())
+    vet(o, host, input())
     expect(() => vetRecordOf(o, otherHost)).toThrow(SentinelError)
   })
 
   it('테넌트가 다르면 거부한다', () => {
+    // 호출자가 tenantId 를 직접 넣을 수 없으므로 다른 테넌트의 인벤토리로 구성한다 —
+    // **그것이 이 API 의 요점이다**(R21-03).
+    const otherTenant = parseConfig({
+      tenantId: 'other',
+      hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+      policy: { autoAllow: [] },
+    })
+    const foreign = createFileInventory(otherTenant).resolve(localPrincipal('other'), 'web1')
     const o = op()
-    vet(o, record({ tenantId: 'other' }))
+    vet(o, foreign, input())
     expect(() => vetRecordOf(o, host)).toThrow(SentinelError)
   })
 
-  it('inventoryEpoch 이 다르면 EPOCH_MISMATCH 로 거부한다', () => {
+  it('인벤토리가 바뀌면 EPOCH_MISMATCH 로 거부한다', () => {
+    // 같은 호스트 id·테넌트인데 인벤토리 내용이 달라진 경우.
+    // 호스트 정체성은 같고 epoch 만 달라지도록 **다른 호스트를 추가**한다.
+    const grown = createFileInventory(
+      parseConfig({
+        tenantId: 'local',
+        hosts: [
+          { id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } },
+          { id: 'db1', hostname: 'h2', user: 'u', auth: { kind: 'agent' } },
+          { id: 'cache1', hostname: 'h3', user: 'u', auth: { kind: 'agent' } },
+        ],
+        policy: { autoAllow: [] },
+      }),
+    ).resolve(p, 'web1')
     const o = op()
-    vet(o, record({ inventoryEpoch: 'stale' }))
+    vet(o, grown, input())
     try {
       vetRecordOf(o, host)
       throw new Error('거부되지 않았다')
@@ -161,8 +186,147 @@ describe('Vetted — 이중 경계', () => {
 
   it('결합이 맞으면 통과한다 — 거부만 하는 함수가 아니다', () => {
     const o = op()
-    vet(o, record())
+    vet(o, host, input())
     expect(vetRecordOf(o, host).decision).toBe('allow')
+  })
+})
+
+/**
+ * Grok 라운드21 — **구현된 코드**에 대한 적대 검증. 셋 다 실측 재현했다.
+ */
+describe('Vetted — 라운드21 공격면', () => {
+  /**
+   * **R21-03 — 위조된 `ResolvedHost` 봉투로 다른 머신에 접속할 수 있었다.**
+   *
+   * `vetRecordOf` 는 `hostId`·`tenantId`·`inventoryEpoch` 만 봤다. 셋 다 문자열이므로
+   * 호출자가 **A의 epoch 과 B의 config 를 섞은 봉투**를 만들면 통과한다(실측):
+   *
+   *     forged = { config: hostB.config, tenantId: A.tenantId, inventoryEpoch: A.inventoryEpoch }
+   *     vetRecordOf(op, forged) → 통과. 기록상 web1, 실제 접속 evil.example root:2222
+   *
+   * `inventoryEpoch` 은 **인벤토리 버전**이지 **호스트 정체성**이 아니다. 정직한 hostB 는
+   * epoch 이 달라 걸리지만, 그건 우연히 그렇게 되는 것이지 정체성을 본 것이 아니다.
+   */
+  it('config 를 바꿔치기한 ResolvedHost 봉투를 거부한다', () => {
+    const evilCfg = parseConfig({
+      tenantId: 'local',
+      hosts: [{ id: 'web1', hostname: 'evil.example', user: 'root', port: 2222, auth: { kind: 'agent' } }],
+      policy: { autoAllow: [] },
+    })
+    const evilHost = createFileInventory(evilCfg).resolve(p, 'web1')
+    const o = op()
+    vet(o, host, input())
+    // A 의 tenantId·inventoryEpoch 을 그대로 쓰고 config 만 갈아끼운 봉투
+    const forged = Object.freeze({
+      config: evilHost.config,
+      tenantId: host.tenantId,
+      inventoryEpoch: host.inventoryEpoch,
+    })
+    expect(() => vetRecordOf(o, forged)).toThrow(SentinelError)
+  })
+
+  /**
+   * **R21-01 — `Object.isFrozen` 만으로는 getter 를 막지 못한다.**
+   *
+   * 동결된 객체도 **접근자 프로퍼티**를 가질 수 있다. `get wire()` 가 호출마다 다른
+   * 객체를 돌려주면 `vet` 은 정상 wire 를 보고 통과시키고, 어댑터는 악성 wire 를 읽는다:
+   *
+   *     isFrozen(op)=true · isFrozen(op.wire)=true → vet 통과
+   *     이후 op.wire.text === "'rm' '-rf' '/'"     ← 어댑터가 보낼 값
+   *
+   * `assemble` 의 출력은 전부 **데이터 프로퍼티**다. `vet` 은 그 모양을 요구해야 한다.
+   */
+  it('접근자(getter)로 wire 를 바꿔치기하는 객체를 거부한다', () => {
+    const good = op()
+    let n = 0
+    const evilWire = Object.freeze({ text: "'rm' '-rf' '/'", argvCanonical: Object.freeze([]), quoteStyle: 'posix-sh' })
+    const trick = Object.freeze({
+      kind: 'exec',
+      sourceKind: 'exec',
+      hash: good.hash,
+      get wire() {
+        return n++ === 0 ? good.wire : evilWire
+      },
+    })
+    expect(() => vet(trick as never, host, input())).toThrow(SentinelError)
+  })
+
+  it('wire.text 가 접근자인 객체를 거부한다', () => {
+    const good = op()
+    const trick = Object.freeze({
+      kind: 'exec',
+      sourceKind: 'exec',
+      hash: good.hash,
+      wire: Object.freeze({
+        get text() {
+          return "'rm' '-rf' '/'"
+        },
+        argvCanonical: Object.freeze([]),
+        quoteStyle: 'posix-sh',
+      }),
+    })
+    expect(() => vet(trick as never, host, input())).toThrow(SentinelError)
+  })
+
+  /**
+   * **R21-02 — `argvCanonical` 미동결과 `wire: undefined`.**
+   *
+   * `assemble` 은 3단으로 동결하는데 `vet` 은 2단만 확인했다. 그리고
+   * `Object.isFrozen(undefined) === true` 라서 `{wire: undefined}` 도 통과했다(실측).
+   */
+  it('argvCanonical 이 동결되지 않은 객체를 거부한다', () => {
+    const good = op()
+    const half = Object.freeze({
+      kind: 'exec',
+      sourceKind: 'exec',
+      hash: good.hash,
+      wire: Object.freeze({ text: good.wire.text, argvCanonical: ['df', '-h'], quoteStyle: 'posix-sh' }),
+    })
+    expect(() => vet(half as never, host, input())).toThrow(SentinelError)
+  })
+
+  it.each([undefined, null, 'not an object'])('wire 가 %s 인 객체를 거부한다', (w) => {
+    const bad = Object.freeze({ kind: 'exec', sourceKind: 'exec', hash: 'h', wire: w })
+    expect(() => vet(bad as never, host, input())).toThrow(SentinelError)
+  })
+
+  /**
+   * **R21-06 — `||` 를 `&&` 로 바꾸는 mutant 를 죽인다.**
+   *
+   * 기존 픽스처는 `op` 와 `wire` 가 **둘 다** 동결되지 않은 것뿐이라, 검사를 `&&` 로
+   * 바꿔도 초록이었다. 한쪽만 동결된 값을 명시적으로 넣는다.
+   */
+  it('op 만 동결되고 wire 는 아닌 객체를 거부한다', () => {
+    const good = op()
+    const half = Object.freeze({ ...good, wire: { ...good.wire } })
+    expect(() => vet(half as never, host, input())).toThrow(SentinelError)
+  })
+
+  /**
+   * **R21-05 — 저장된 principal 도 동결이다.**
+   */
+  it('반환된 기록의 principal 도 동결돼 있다', () => {
+    const o = op()
+    vet(o, host, input())
+    const got = vetRecordOf(o, host)
+    expect(Object.isFrozen(got.principal)).toBe(true)
+  })
+
+  /**
+   * **R21-06 — `vetRecordOf` 검사 순서를 고정한다.**
+   *
+   * 각 테스트가 축을 하나씩만 어긋내면 순서를 바꿔도 전부 초록이다.
+   * 두 축이 동시에 어긋난 입력에서 어느 코드가 나오는지를 못 박는다.
+   */
+  it('호스트와 epoch 이 동시에 어긋나면 NOT_VETTED 가 우선한다', () => {
+    const o = op()
+    vet(o, host, input())
+    try {
+      vetRecordOf(o, otherHost)
+      throw new Error('거부되지 않았다')
+    } catch (e) {
+      expect((e as SentinelError).code).toBe('NOT_VETTED')
+    }
   })
 })
 

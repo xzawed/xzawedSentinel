@@ -2018,6 +2018,22 @@ Grok 2라운드 치명 3건 대응:
 
 > **백로그**: [B-5](../backlog.md) 테넌트 가드 — `evaluate`가 `principal`을 버리지 않게 한다. · [B-39](../backlog.md) 승인 화면 위생 규칙 — 렌더링 계층이 없는 지금 규칙을 적는다 · [B-33](../backlog.md) 승인 화면이 `wireText` 로 비밀을 보여준다 (감사와 같은 뿌리) · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 2건 중 B-5 쪽
 
+> ⚠⚠ **착지 완료 2026-08-13 — 실물이 진실원이다.**
+> `packages/core/src/policy/{vet,engine}.ts` 와 `test/vet.test.ts` 가 실물이며,
+> 아래 스니펫은 **그 이후 반영된 12건을 담고 있지 않다.** 특히 **API 가 바뀌었다**:
+>
+> ```ts
+> vet(op, host: ResolvedHost, input: VetInput)   // 이전: vet(op, rec)
+> vetRecordOf(op, host: ResolvedHost)            // 이전: vetRecordOf(op) — 1인자 없음
+> ```
+>
+> Grok 이 **착수 전과 구현 후 두 번 다 "이중 경계는 거짓(NO)"** 을 냈다. 무너진 이유:
+> `Operation` 미동결(T6-02) → 고친 뒤에도 `Object.isFrozen` 이 **getter 로 우회**(R21-01) ·
+> 결합 검사가 이름만 봐서 **위조 봉투 통과**(R21-03, 기록상 web1 / 실제 evil.example root:2222).
+>
+> 검증 기록: [reviews/2026-08-13-grok-round21-task6-vetted.md](../reviews/2026-08-13-grok-round21-task6-vetted.md).
+> 수정 후 6개 공격 전부 차단 · mutation 12/13 사멸.
+
 브랜디드 타입만으로는 `as` 캐스트로 위조된다(Grok 1라운드 F2). 타입 브랜드 + WeakMap 런타임 토큰의 이중 경계로 만든다.
 
 **Files:**
@@ -2035,7 +2051,7 @@ Grok 2라운드 치명 3건 대응:
   - `interface PolicyEngine { readonly epoch: string; evaluate(principal, host, intent): Decision }`
   - `function createPolicyEngine(cfg: SentinelConfig): PolicyEngine`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 `packages/core/test/vet.test.ts`:
 ```ts
@@ -2163,12 +2179,12 @@ describe('Vetted — 이중 경계', () => {
 })
 ```
 
-- [ ] **Step 2: 테스트가 실패하는지 확인**
+- [x] **Step 2: 테스트가 실패하는지 확인**
 
 Run: `npx vitest run --project unit packages/core/test/vet.test.ts`
 Expected: FAIL — 모듈 없음
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
 
 `packages/core/src/policy/vet.ts`:
 ```ts
@@ -2260,12 +2276,12 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
 }
 ```
 
-- [ ] **Step 4: 테스트 통과 확인**
+- [x] **Step 4: 테스트 통과 확인**
 
 Run: `npx vitest run --project unit packages/core/test/vet.test.ts && npm run typecheck && npm run lint`
 Expected: 12 tests PASS
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add -A

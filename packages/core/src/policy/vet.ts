@@ -1,15 +1,22 @@
+import { epochOf } from '../config/load.js'
 import { SentinelError } from '../errors.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { Principal } from '../principal.js'
 import type { Operation } from '../types.js'
 
-export type VetRecord = {
+/** 호출자가 정하는 부분. 호스트 결합 필드는 여기 없다 — `vet` 이 `host` 에서 파생한다. */
+export type VetInput = {
   readonly principal: Principal
-  readonly hostId: string
-  readonly tenantId: string
   readonly decision: 'allow' | 'approved'
   readonly policyEpoch: string
+}
+
+export type VetRecord = VetInput & {
+  readonly hostId: string
+  readonly tenantId: string
   readonly inventoryEpoch: string
+  /** 호스트 **정체성**의 해시. `inventoryEpoch`(버전)과 다른 축이다 — 아래 참조. */
+  readonly hostIdentity: string
 }
 
 declare const VettedBrand: unique symbol
@@ -21,36 +28,77 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
  *
  * 패키지 **밖**에서 `vet` 에 닿는 것을 막는 것은 `package.json` 의 `exports` 가
  * `"."` 하나뿐이라는 사실이다 — "index.ts 에서 re-export 하지 않는다" 만으로는
- * `@sentinel-ssh/core/dist/policy/vet.js` 를 막지 못한다(T6-01). 그 필드에
- * `"./dist/*"` 를 추가하는 순간 조용히 열린다. 회귀 테스트가 `vet.test.ts` 에 있다.
- *
- * 패키지 **안**에서는 누구나 `import { vet }` 할 수 있다 — 그건 신뢰 코드 영역이고,
- * 스펙 §9 도 패키지 내부를 신뢰 경계로 주장하지 않는다.
+ * `@sentinel-ssh/core/dist/policy/vet.js` 를 막지 못한다(T6-01). 회귀 테스트가 있다.
  */
 const vetted = new WeakMap<Operation, VetRecord>()
 
 /**
+ * 호스트 **정체성** digest.
+ *
+ * `inventoryEpoch` 은 인벤토리 **전체의 버전**이지 이 호스트가 누구인지가 아니다.
+ * 그래서 호출자가 A의 `tenantId`·`inventoryEpoch` 에 B의 `config` 를 끼운 봉투를
+ * 만들면 결합 검사를 통과했다(R21-03, 실측):
+ *
+ *     forged = { config: hostB.config, tenantId: A.tenantId, inventoryEpoch: A.inventoryEpoch }
+ *     vetRecordOf(op, forged) → 통과. 기록상 web1, 실제 접속 evil.example root:2222
+ *
+ * `config` 전체를 해싱하므로 hostname · port · user · auth · shellFamily · 상한이
+ * 하나라도 다르면 걸린다. **두 축이 각자 다른 것을 잡는다** — 정체성(이 digest)과
+ * 버전(`inventoryEpoch`).
+ */
+function hostIdentityOf(host: ResolvedHost): string {
+  return epochOf(host.config)
+}
+
+/**
+ * `assemble` 이 내보내는 **모양**을 요구한다 — `Object.isFrozen` 만으로는 부족하다.
+ *
+ * 동결된 객체도 **접근자 프로퍼티**를 가질 수 있다. `get wire()` 가 호출마다 다른
+ * 객체를 돌려주면 `vet` 은 정상 wire 를 보고 통과시키고 어댑터는 악성 wire 를 읽는다
+ * (R21-01, 실측). 그리고 `Object.isFrozen(undefined) === true` 라서 `{wire: undefined}`
+ * 도 통과했다(R21-02).
+ *
+ * 그래서 세 가지를 본다: **데이터 프로퍼티일 것** · **객체일 것** · **3단 다 동결일 것**.
+ */
+function isDataProp(o: object, key: string): boolean {
+  const d = Object.getOwnPropertyDescriptor(o, key)
+  return d !== undefined && 'value' in d
+}
+
+function frozenShapeIssue(op: Operation): string | undefined {
+  if (!Object.isFrozen(op)) return 'Operation 이 동결되지 않았다'
+  if (!isDataProp(op, 'wire')) return 'wire 가 데이터 프로퍼티가 아니다 — 접근자는 호출마다 다른 값을 줄 수 있다'
+  const w: unknown = op.wire
+  if (typeof w !== 'object' || w === null) return 'wire 가 객체가 아니다'
+  if (!Object.isFrozen(w)) return 'wire 가 동결되지 않았다'
+  if (!isDataProp(w, 'text')) return 'wire.text 가 데이터 프로퍼티가 아니다'
+  if (!isDataProp(w, 'argvCanonical')) return 'wire.argvCanonical 이 데이터 프로퍼티가 아니다'
+  if (!Object.isFrozen(op.wire.argvCanonical)) return 'wire.argvCanonical 이 동결되지 않았다'
+  return undefined
+}
+
+/**
  * `Vetted` 를 만드는 유일한 함수. **다른 생성 경로를 추가하지 말 것.**
  *
- * 두 가지를 강제한다. 둘 다 Grok 사전 검증(T6-02 · T6-04)이 실측으로 잡은 것이다.
+ * 호스트 결합 필드(`hostId`·`tenantId`·`inventoryEpoch`·`hostIdentity`)는 **`host`
+ * 인자에서 파생**한다. 호출자가 넘기게 두면 기록과 실제 접속 대상이 갈릴 수 있다.
  *
- * 1. **동결 확인.** 토큰이 객체 동일성이므로, 바이트가 고정되지 않은 값을 받으면
- *    이중 경계 전체가 무의미해진다 — vet 이후 `op.wire.text` 를 갈아끼워도 멤버십이
- *    유지되고 `hash` 는 옛날 값 그대로다(실측). 동결의 주인은 `assemble` 이지만,
- *    다른 경로로 만든 `Operation` 유사 객체가 들어오는 것은 여기서 막는다.
- * 2. **재-vet 금지.** `WeakMap.set` 은 덮어쓴다. 같은 객체를 `'allow'` 로 vet 한 뒤
- *    다른 `hostId`·`'approved'` 로 다시 vet 하면 마지막이 이긴다(실측). 파이프라인은
- *    승인 후 한 번만 vet 하므로 A단계에서 발현하지 않지만, 공유된 `op` · 재시도 ·
- *    테스트 헬퍼에서 열린다. **한 Operation 은 한 번만 검증된다.**
+ * 세 가지를 강제한다:
  *
- * 기록은 **동결한 사본**으로 저장한다. 참조를 그대로 들고 있으면 호출자가 나중에
- * `rec.decision` 을 `'approved'` 로 바꾸는 것이 조회 결과에 반영된다(실측).
+ * 1. **모양 확인** — 토큰이 객체 동일성이므로, 바이트가 고정되지 않은 값을 받으면
+ *    이중 경계 전체가 무의미해진다. 동결의 주인은 `assemble` 이지만 다른 경로로 만든
+ *    `Operation` 유사 객체가 들어오는 것은 여기서 막는다(R21-01·R21-02).
+ * 2. **재-vet 금지** — `WeakMap.set` 은 덮어쓴다. 같은 객체를 다시 vet 하면 마지막이
+ *    이겨서 승인 등급과 대상 호스트가 사후에 바뀐다(T6-04, 실측).
+ * 3. **기록은 동결 사본** — 참조를 저장하면 호출자가 나중에 `decision` 을 바꾸는 것이
+ *    조회 결과에 반영된다(실측).
  */
-export function vet(op: Operation, rec: VetRecord): Vetted {
-  if (!Object.isFrozen(op) || !Object.isFrozen(op.wire)) {
+export function vet(op: Operation, host: ResolvedHost, input: VetInput): Vetted {
+  const issue = frozenShapeIssue(op)
+  if (issue !== undefined) {
     throw new SentinelError(
       'NOT_VETTED',
-      '동결되지 않은 Operation 은 검증할 수 없다 — 검증 이후 바이트가 바뀌면 정책·감사가 본 것과 실행되는 것이 갈린다',
+      `동결된 Operation 만 검증할 수 있다 (${issue}) — 검증 이후 바이트가 바뀌면 정책·감사가 본 것과 실행되는 것이 갈린다`,
     )
   }
   if (vetted.has(op)) {
@@ -59,7 +107,18 @@ export function vet(op: Operation, rec: VetRecord): Vetted {
       '이미 검증된 Operation 을 다시 검증하려 했다 — 덮어쓰면 승인 등급과 대상 호스트가 사후에 바뀐다',
     )
   }
-  vetted.set(op, Object.freeze({ ...rec, principal: Object.freeze({ ...rec.principal }) }))
+  vetted.set(
+    op,
+    Object.freeze({
+      principal: Object.freeze({ ...input.principal }),
+      decision: input.decision,
+      policyEpoch: input.policyEpoch,
+      hostId: host.config.id,
+      tenantId: host.tenantId,
+      inventoryEpoch: host.inventoryEpoch,
+      hostIdentity: hostIdentityOf(host),
+    }),
+  )
   return op as Vetted
 }
 
@@ -68,11 +127,11 @@ export function vet(op: Operation, rec: VetRecord): Vetted {
  *
  * 1인자 오버로드를 두지 않는 것이 이 API 의 요점이다. 초판은 존재 확인만 했고,
  * 라운드19 P2-01 이 실측했듯 Task 8 어댑터는 반환값을 버렸다 — `VetRecord` 의
- * 범위 필드 3개(`hostId`·`tenantId`·`decision`)가 **설계상 죽은 필드**였다.
- * `host` 를 필수 인자로 받으면 **호출자가 검사를 건너뛸 방법 자체가 없다.**
+ * 범위 필드가 **설계상 죽은 필드**였다. `host` 를 필수 인자로 받으면 **호출자가
+ * 검사를 건너뛸 방법 자체가 없다.**
  *
+ * 검사 순서는 계약이다(테스트가 잠근다): 이름 결합 → 정체성 → 버전.
  * `policyEpoch` 은 여기서 보지 않는다 — 파이프라인이 자기 엔진의 epoch 과 대조한다.
- * 여기서 볼 수 있는 것은 `host` 로부터 오는 것뿐이다.
  */
 export function vetRecordOf(op: Operation, host: ResolvedHost): VetRecord {
   const rec = vetted.get(op)
@@ -84,6 +143,12 @@ export function vetRecordOf(op: Operation, host: ResolvedHost): VetRecord {
       vettedFor: `${rec.tenantId}/${rec.hostId}`,
       executingOn: `${host.tenantId}/${host.config.id}`,
     })
+  }
+  if (rec.hostIdentity !== hostIdentityOf(host)) {
+    throw new SentinelError(
+      'NOT_VETTED',
+      '검증 시점과 접속 대상의 호스트 정체성이 다르다 — id 는 같지만 hostname·user·port·auth 중 무언가가 바뀌었다',
+    )
   }
   if (rec.inventoryEpoch !== host.inventoryEpoch) {
     throw new SentinelError(
