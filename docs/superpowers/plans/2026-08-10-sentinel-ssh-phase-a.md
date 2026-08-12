@@ -1460,6 +1460,17 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 > **백로그**: [B-6](../backlog.md) ReDoS — `DEFERRED`의 **전제 조건**인 A단계 완화 두 가지(`argPattern` 스키마 주석 · 패턴 사용 규칙 수 부팅 경고)를 이 태스크에서 실제로 넣는다. 넣지 않으면 연기 근거가 성립하지 않는다.
 
+> **착수 체크리스트** (3축 전수 검증 + Grok 라운드15·16에서 확정)
+>
+> - [ ] **`pathUnder` 규칙을 매칭 시점에 정규화하지 않는다** (B-31). 부팅 게이트
+>       (`config/schema.ts`의 `pathUnderIssue`)가 정규형을 강제하므로 정규화할 일이 없다.
+>       게이트를 우회한 규칙이 들어오면 **정규화 대신 `false`** — fail-closed.
+> - [ ] **`cwd` 값으로 경로 판정을 하지 않는다** (B-26). A단계 계약은 `intent.cwd !==
+>       undefined` 로 **존재만** 보고 전량 에스컬레이션이다. 값 판정이 필요해지면
+>       `normalizeCwd()` 결과를 쓴다 — 원본 `Intent.cwd` 단독 판정 금지.
+> - [ ] **거부 테스트는 코드까지 단언한다.** `toThrow(SentinelError)` 만으로는 거부 사유가
+>       뒤바뀌어도 초록이다(3축 검증 M-α).
+
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
 
 **Files:**

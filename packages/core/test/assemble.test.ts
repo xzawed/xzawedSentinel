@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { assemble } from '../src/wire/assemble.js'
+import { assemble, normalizeCwd } from '../src/wire/assemble.js'
 import { SentinelError } from '../src/errors.js'
 import { CORPUS, shellSplit } from './helpers/shell-split.js'
 
@@ -306,6 +306,49 @@ describe('assemble — sourceKind 와 해시 경계 (Grok 라운드7 치명 2)',
     expect(() => assemble({ kind: 'shell', script: 'ls', cwd: '' }, 'posix-sh')).toThrow(SentinelError)
   })
 })
+
+describe('normalizeCwd — B-26 계약 (스펙 §4-3)', () => {
+  // 이 함수 때문에 Intent.cwd 원본과 실행되는 피연산자가 갈린다. A단계에서는 발현하지
+  // 않는다 — allowlist 가 `intent.cwd !== undefined` 로 존재만 보기 때문이다. 그러나
+  // cwd 값으로 경로 판정을 하는 코드가 생기면 그 코드는 **이 함수를 써야** 한다.
+  // 정의가 둘이 되면 "정책이 본 값 ≠ 실행된 값"(불변조건 8)이 다시 열린다.
+
+  it('export 돼 있다 — 소비자가 같은 정의를 부를 수 있다', () => {
+    expect(typeof normalizeCwd).toBe('function')
+  })
+
+  it('assemble 이 실제로 쓰는 값과 같다', () => {
+    // 함수를 export 만 하고 assemble 이 다른 계산을 하면 계약이 공허하다.
+    for (const cwd of ['proj', '-', '-rf', '/var/www', './x', '../up', '.', "it's"]) {
+      const op = exec(['ls'], { cwd })
+      if (op.kind !== 'exec') throw new Error('unreachable')
+      const expected = posixQuoteLike(normalizeCwd(cwd))
+      expect(op.wire.text).toContain(`cd -- ${expected} `)
+    }
+  })
+
+  it('멱등이다 — 나중에 파이프라인 초입으로 옮겨도 이중 적용이 안전하다', () => {
+    for (const cwd of ['proj', '-', '/a', './b', '../c', '.', '..', 'a b']) {
+      expect(normalizeCwd(normalizeCwd(cwd))).toBe(normalizeCwd(cwd))
+    }
+  })
+
+  it('절대경로·./·../ 는 건드리지 않는다', () => {
+    expect(normalizeCwd('/var/www')).toBe('/var/www')
+    expect(normalizeCwd('./x')).toBe('./x')
+    expect(normalizeCwd('../up')).toBe('../up')
+  })
+
+  it('나머지는 ./ 를 붙인다', () => {
+    expect(normalizeCwd('proj')).toBe('./proj')
+    expect(normalizeCwd('-')).toBe('./-')
+  })
+})
+
+/** 테스트가 기대 문자열을 만들 때 쓰는 최소 인용기. 구현의 posixQuote 를 부르지 않는다. */
+function posixQuoteLike(s: string): string {
+  return `'${s.split("'").join("'\\''")}'`
+}
 
 describe('assemble — UTF-8 정의역 (스펙 §4-1 두 번째 조건)', () => {
   // exec 경로는 posixQuote 가 막는다. 그런데 shell 분기는 script 를 인용하지 않고

@@ -44,8 +44,25 @@ function assertCwd(cwd: string | undefined): void {
  *
  * 이것은 **의미 선택**이다. `CDPATH` 가 설정된 원격에서 `cwd: "proj"` 는 POSIX 상
  * "`CDPATH` 를 뒤져라"일 수 있는데, 이 설계는 항상 "현재 디렉터리의 proj" 로 고정한다.
+ *
+ * ---
+ *
+ * **export 하는 이유 — B-26 계약 (스펙 §4-3).**
+ *
+ * 이 함수 때문에 `Intent.cwd` 원본과 실제 실행되는 피연산자가 갈린다
+ * (`'proj'` → `'./proj'` · `'-'` → `'./-'`). A단계에서는 발현하지 않는다 — allowlist 가
+ * `intent.cwd !== undefined` 로 **존재만** 보고 값을 비교하지 않기 때문이다.
+ *
+ * **cwd 값으로 경로 판정을 하는 코드가 생기는 날**, 그 코드는 반드시 이 함수의 결과
+ * (또는 wire 의 `cd` 피연산자)를 써야 한다 — 원본 `Intent.cwd` 단독 판정은 금지다.
+ * 그래야 "정책이 본 값 = 실행된 값"(불변조건 8)이 유지된다. 그 코드가 **같은 함수를
+ * 부르도록** 정의를 하나로 둔다.
+ *
+ * 멱등이다: `normalizeCwd(normalizeCwd(x)) === normalizeCwd(x)`. 그래서 나중에 파이프라인
+ * 초입에서 Intent 를 정규화하더라도 `assemble` 안의 이 호출을 제거할 필요가 없다 —
+ * 이중 적용이 안전하므로 방어를 남긴 채로 옮길 수 있다.
  */
-function normalizeCwd(cwd: string): string {
+export function normalizeCwd(cwd: string): string {
   if (cwd.startsWith('/') || cwd.startsWith('./') || cwd.startsWith('../')) return cwd
   return `./${cwd}`
 }

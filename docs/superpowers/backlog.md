@@ -337,7 +337,26 @@ Task 8 착수 시 `recommendedTypeChecked` + `parserOptions.projectService` 로 
 
 Task 13 착수 **전에** `.gitignore` 에 `test/docker/test_key` 를 넣는다.
 
-### B-26 · `Intent.cwd`(원본) 과 `wire.text`(정규화) 의 이원화 — `PLANNED` · Task 5
+### B-26 · `Intent.cwd`(원본) 과 `wire.text`(정규화) 의 이원화 — `DONE` (계약 + 단일 정의)
+
+**결정 (Grok 라운드16)**: `normalizeCwd` 를 **export 해 정의를 하나로 두고**, A단계는
+존재만 보는 현행 계약을 유지한다. 값 판정이 생기는 날 그 코드가 **같은 함수**를 부른다.
+스펙 §4-3 · 계획 Task 5 착수 체크리스트 · 테스트 5건(멱등 포함)에 착지.
+
+**"Task 5 착수를 막는다" 는 내 판단이 틀렸다.** A단계 `isAutoAllowed` 는
+`intent.cwd !== undefined` 로 **존재만** 보고 값을 비교하지 않는다(계획 1842행) — 그래서
+이원화가 A단계에서 발현할 수 없다. B-26 은 착수 게이트가 아니라 **cwd 값을 경로 정책에
+넣는 날의 전제**다. 라운드14 의 "차단 없음 + 착수 시 계약" 이 정확했다.
+
+> **기각된 내 안 — `WireCommand.cwdCanonical` 필드.** "구조로 막는다" 고 제안했는데
+> Grok 이 정확히 반박했다: 정책 API 가 `Intent` 를 받으므로(`isAutoAllowed(rules, intent)`)
+> 필드를 추가해도 **타입이 `intent.cwd` 읽기를 막지 못한다** — "구조로 막는다" 가 광고
+> 과잉이었다. `argvCanonical` 과의 대칭도 과장이다: 그쪽은 `text` 에서 복원하려면 셸
+> 역파싱이 필요하고 `shell` 에서 `[]` 인 것 자체가 정책 신호지만, cwd 는 접두 문법에서
+> 복원 가능하고 A단계에 소비자가 없다. **소비자 없는 파생 필드는 이중 표현**이고,
+> 이 프로젝트가 반복해서 잡고 있는 것이 정확히 이중 표현의 어긋남이다.
+
+### ~~B-26 (이전 서술)~~ · Task 5 차단으로 잘못 분류했던 항목
 
 **출처** Grok 라운드9 M2. `norm()` 도입이 만든 **설계 부채**다. 지금 깨진 것은 없다.
 
