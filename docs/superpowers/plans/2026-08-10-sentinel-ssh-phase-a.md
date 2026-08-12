@@ -1501,7 +1501,7 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 ## Task 5: allowlist 매칭 엔진
 
-> **백로그**: [B-6](../backlog.md) ReDoS — **연기는 2026-08-13 에 철회됐다.** 중첩 수량자 부팅 거부(`nestedQuantifierIssue`)와 완화 2건이 이미 착지했으므로 **이 태스크가 할 일은 없다.** 다만 매칭 코드를 쓸 때 **잔여(교대 중복 `(a|aa)+`, 실측상 지수)** 를 안다는 전제로 쓴다 — 부팅을 통과한 패턴이 안전하다는 뜻이 아니다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 **24건** 중 이 태스크 몫 · [B-43](../backlog.md) `matchArgRule` 의 `compiled` 인자를 아무도 안 넘긴다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
+> **백로그**: [B-6](../backlog.md) ReDoS — **연기는 2026-08-13 에 철회됐다.** 중첩 수량자 부팅 거부(`nestedQuantifierIssue`)와 완화 2건이 이미 착지했으므로 **이 태스크가 할 일은 없다.** 다만 매칭 코드를 쓸 때 **잔여(교대 중복 `(a|aa)+`, 실측상 지수)** 를 안다는 전제로 쓴다 — 부팅을 통과한 패턴이 안전하다는 뜻이 아니다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 **24건** 중 이 태스크 몫 · [B-43](../backlog.md) **종결(2026-08-13)** — `compiled` 인자를 지웠다. `schema.ts` 의 부팅 컴파일이 유일한 방어다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
 
 > **착수 체크리스트** (3축 전수 검증 + Grok 라운드15·16에서 확정)
 >
@@ -1523,9 +1523,11 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 >       한동안 `assemble` 거부로 적고 있었다. `assemble` 에 길이 검사를 넣지 않는다.
 > - [ ] **거부 테스트는 코드까지 단언한다.** `toThrow(SentinelError)` 만으로는 거부 사유가
 >       뒤바뀌어도 초록이다(3축 검증 M-α).
-> - [ ] **B-43 을 이 태스크에서 닫는다** — `matchArgRule` 의 `compiled` 3번째 인자를
->       실제로 넘기거나 주석을 사실로 고친다. **선언과 스니펫이 갈리면 안 된다.**
->       (B-6 완화 2건은 2026-08-13 에 `schema.ts`·`load.ts` 로 착지했다 — 여기서 할 일 없음)
+> - [x] **B-43 종결됨 (2026-08-13)** — `compiled` 3번째 인자를 **지웠다.** 사전 컴파일이
+>       아끼는 것은 요청당 0.118 ms(SSH 왕복의 0.1%)이고, bare 가 통과하는데 wrap 이
+>       던지는 패턴은 0/10 이었다. **`schema.ts` 의 부팅 컴파일이 유일한 방어다** —
+>       중복으로 오해해 지우지 말 것.
+>       (B-6 완화 2건도 2026-08-13 에 `schema.ts`·`load.ts` 로 착지했다 — 여기서 할 일 없음)
 > - [ ] **부팅을 통과한 `argPattern` 이 안전하다고 가정하지 않는다.** 부팅 게이트는
 >       중첩 수량자만 거부한다. 교대 중복(`(a|aa)+`)은 통과하며 실측상 지수다
 >       (인자 40바이트에서 20초 초과). 매칭 코드에 그 사실을 주석으로 남긴다.
@@ -1543,8 +1545,8 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
   - `const MAX_AUTO_ALLOW_ARG_BYTES = 4096`
   - `function hasDotDotSegment(s: string): boolean`
   - `function compilePattern(pattern: string): RegExp` — bare 선컴파일 → `^(?:p)$` (B-32)
-  - `function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boolean`
-    — 3번째 인자는 B-43 에서 실배선하거나 지운다. **선언과 스니펫이 갈리면 안 된다.**
+  - `function matchArgRule(rule: ArgRule, arg: string): boolean`
+    — **2인자다.** B-43 종결: `compiled?: RegExp` 를 지웠다(2026-08-13, 실측 근거는 본문).
   - `function matchAllowRule(rule: AllowRule, argv: readonly string[]): boolean`
   - `function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): boolean`
   - `function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string[]`
@@ -1898,20 +1900,30 @@ export function compilePattern(pattern: string): RegExp {
   return new RegExp(`^(?:${pattern})$`, 'u')    // ② 앵커된 매칭용
 }
 
-export function matchArgRule(rule: ArgRule, arg: string, compiled?: RegExp): boolean {
+export function matchArgRule(rule: ArgRule, arg: string): boolean {
   if ('arg' in rule) return rule.arg === arg
   if ('anyOne' in rule) return true
   if ('argPattern' in rule) {
-    // compiled 는 부팅 시 미리 컴파일된 것을 넘긴다. 요청 경로에서
-    // new RegExp 가 SyntaxError 를 던지면 툴이 감사도 없이 터진다.
-    //
-    // ⚠ B-43 — **지금 이 3번째 인자를 넘기는 호출부가 하나도 없다.** 아래 matchAllowRule
-    // 도, Task 6 의 engine 도 2인자로 부른다. 실제 안전성은 config/schema.ts 의 부팅
-    // 컴파일이 제공하고 있으며, 이 주석은 존재하지 않는 두 번째 방어를 암시한다.
-    // Task 5 에서 (a) 부팅 컴파일 결과를 실제로 여기까지 배선하거나
-    //          (b) 인자를 지우고 "부팅 컴파일이 유일한 방어" 라고 적거나 — 하나를 고른다.
-    // 어느 쪽이든 schema.ts 의 부팅 컴파일을 "중복" 으로 오해해 지우지 말 것.
-    return (compiled ?? compilePattern(rule.argPattern)).test(arg)
+    /**
+     * **B-43 종결 (2026-08-13). 3번째 `compiled?: RegExp` 인자를 지웠다.**
+     *
+     * 그 인자는 "부팅 시 미리 컴파일된 것을 넘긴다" 고 설명돼 있었는데 **넘기는 호출부가
+     * 하나도 없었다.** 존재하지 않는 두 번째 방어를 암시하는 주석이었고, 그 서술 때문에
+     * `schema.ts` 의 부팅 컴파일이 "중복" 으로 오해받아 지워질 위험이 있었다.
+     *
+     * 배선하지 않고 지운 근거는 둘 다 실측이다 (node v24.14.1):
+     *
+     * 1. **아끼는 것이 없다.** 매칭 시점 컴파일 0.50 µs vs 사전 컴파일 0.03 µs.
+     *    현실적 최악(규칙 50개 × 인자 5개 = 250 매칭)에도 요청당 **0.118 ms** 차이다.
+     *    SSH 왕복 한 번이 10~100 ms 다 — 0.1% 를 위해 세 함수에 인자를 꿰지 않는다.
+     * 2. **요청 경로에서 던질 수 없다.** 부팅 게이트가 bare 컴파일에 실패하는 설정을
+     *    이미 거부한다. bare 가 통과하는데 wrap(`^(?:p)$`)이 던지는 패턴을 10종 시도해
+     *    0건이었다(`(a)\1` · `(?<n>a)` · `a$` · `^a` · `\p{L}` · `(?=a)` · `a*?` 포함).
+     *
+     * **유일한 방어는 `config/schema.ts` 의 부팅 컴파일이다.** 그것을 지우면 잘못된 패턴이
+     * 요청 경로에서 SyntaxError 를 던져 툴이 감사도 없이 터진다 — 중복이 아니라 단일 방어다.
+     */
+    return compilePattern(rule.argPattern).test(arg)
   }
   // pathUnder — 정규화 결과가 원본과 다르면 거부한다.
   // 정규화 후 통과시키면 "설정 작성자가 본 문자열"과 "검사한 문자열"이 달라진다.
@@ -2591,6 +2603,8 @@ export type VerifyOutcome =
       readonly knownFingerprint: string
     }
   | { readonly kind: 'malformed' }
+  /** 저장소를 읽지 못했다 — 등록 여부를 **모른다**. 미등록과 구별한다 (P2-05). */
+  | { readonly kind: 'store-unavailable'; readonly detail: string }
 
 /**
  * ssh2 는 `hostVerifier` 를 지정하지 않으면 호스트 키를 무조건 수락한다
@@ -2615,7 +2629,29 @@ export function makeHostVerifier(
         return false
       }
       const fingerprint = sha256Fingerprint(key)
-      const known = store.get(tenantId, host.id, host.hostname, host.port)
+
+      /**
+       * **P2-05 — 저장소가 던져도 verifier 는 던지지 않는다.**
+       *
+       * 위 주석이 "여기서는 절대 던지지 않는다" 고 약속하는데, 파일 신뢰 저장소의 `get()`
+       * 은 던진다 — 손상된 JSON 이나 권한 오류를 빈 결과로 삼으면 **등록된 키가 없는 것처럼
+       * 보여 그 상태로 `put` 이 기존 키를 덮어쓰기** 때문이다(B-47 과 같은 클래스).
+       *
+       * 그래서 보증을 지키는 자리는 **여기**다. 그리고 테스트가 이것을 못 잡는 이유도
+       * 적어 둔다: Step 1 의 테스트는 **메모리 저장소만** 쓴다. 메모리 구현은 던지지
+       * 않으므로 이 경로가 유닛에서 영원히 안 돈다 — `throwingStore()` 페이크를 하나 둔다.
+       *
+       * `store-unavailable` 을 `unknown` 과 구별하는 이유: 운영자에게 하는 말이 다르다.
+       * "등록하라"(`trust add`)와 "저장소를 고쳐라"는 서로 다른 조치이고, 전자를 시키면
+       * 손상된 파일 위에 덮어써 **남아 있던 키까지 잃는다.**
+       */
+      let known: TrustEntry | undefined
+      try {
+        known = store.get(tenantId, host.id, host.hostname, host.port)
+      } catch (e) {
+        last = { kind: 'store-unavailable', detail: String(e) }
+        return false // fail-closed. 모르면 연결하지 않는다.
+      }
 
       if (known === undefined) {
         last = { kind: 'unknown', keyType, fingerprint }
@@ -3155,21 +3191,69 @@ export function createSsh2Adapter(deps: {
       vetRecordOf(vetted)
 
       const verifier = makeHostVerifier(deps.store, deps.tenantId, host.config)
+
+      /**
+       * **개인키를 Client 생성 **전에** 읽는다 (P2-08 인접).**
+       *
+       * `fs.readFileSync` 는 동기로 던진다(파일 부재 · 권한 오류). `connect({...})` 의
+       * 인자 안에서 부르면 그 throw 가 Promise executor 를 빠져나가 Promise 는 거부되지만
+       * **`client.destroy()` 는 불리지 않는다** — 실패 종류에 따라 정리 여부가 갈리는
+       * 비대칭이 생긴다. 그 비대칭이 P2-08 그 자체다.
+       *
+       * 그리고 코드 없는 Node 예외로 새어 나가면 파이프라인의 SentinelError 매핑과
+       * 감사 `securityEvent(e.code)` 가 깨진다(B-2).
+       *
+       * 자원을 잡기 전에 실패시키는 것이 정리 코드를 늘리는 것보다 낫다.
+       */
+      let privateKey: Buffer | undefined
+      if (host.config.auth.kind === 'key') {
+        try {
+          privateKey = fs.readFileSync(host.config.auth.identityFile)
+        } catch (e) {
+          throw new SentinelError(
+            'SSH_CONNECT_FAILED',
+            `identityFile 을 읽을 수 없다: ${String(e)}`,
+          )
+        }
+      }
+
       const client = new Client()
 
+      /**
+       * **P2-08 — 연결이 실패해도 Client 를 반드시 정리한다.**
+       *
+       * 초판은 `client.end()` 가 아래 `finally` 에만 있었다. 그 `finally` 는 **채널을
+       * 얻은 뒤에만** 도달한다 — 즉 `connect` 가 실패하면 소켓·타이머가 살아남는다.
+       *
+       * 그리고 이 경로는 예외가 아니다. `HOST_KEY_UNKNOWN`(미등록)과
+       * `HOST_KEY_MISMATCH`(키 변경)는 이 설계가 **기대하는** 실패다 — 운영자가
+       * `trust add` 를 하기 전까지 모든 호출이 여기로 온다. A단계는 호출마다 새 연결을
+       * 열므로(풀 없음) 누수가 호출 수만큼 쌓인다.
+       *
+       * `destroy()` 를 쓰는 이유: `end()` 는 정상 종료 핸드셰이크를 시도하는데,
+       * 연결이 서지 않은 상태에서는 그 자체가 걸릴 수 있다.
+       */
       const channel = await new Promise<ChannelLike>((resolve, reject) => {
+        const fail = (e: SentinelError): void => {
+          try {
+            client.destroy()
+          } catch {
+            // 이미 죽은 소켓을 destroy 하는 것은 무해하다. 원래 오류를 가리지 않는다.
+          }
+          reject(e)
+        }
         client
           .on('ready', () => {
             // 어댑터는 재조립하지 않는다. vetted.wire.text 를 그대로 보낸다.
             client.exec(vetted.wire.text, (err, ch) => {
-              if (err) reject(new SentinelError('SSH_CONNECT_FAILED', err.message))
+              if (err) fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
               else resolve(ch as unknown as ChannelLike)
             })
           })
           .on('error', (err) => {
             const o = verifier.outcome()
             if (o?.kind === 'unknown') {
-              reject(
+              fail(
                 new SentinelError(
                   'HOST_KEY_UNKNOWN',
                   `호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라: ${o.fingerprint}`,
@@ -3177,15 +3261,24 @@ export function createSsh2Adapter(deps: {
                 ),
               )
             } else if (o?.kind === 'mismatch') {
-              reject(
+              fail(
                 new SentinelError(
                   'HOST_KEY_MISMATCH',
                   '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.',
                   { known: o.knownFingerprint, offered: o.fingerprint },
                 ),
               )
+            } else if (o?.kind === 'store-unavailable') {
+              // P2-05. 미등록과 구별한다 — 운영자에게 시킬 조치가 다르다.
+              // "trust add" 를 시키면 손상된 파일 위에 덮어써 남은 키까지 잃는다.
+              fail(
+                new SentinelError(
+                  'HOST_KEY_UNKNOWN',
+                  `신뢰 저장소를 읽을 수 없어 호스트 키를 검증하지 못했다 — 등록하지 말고 저장소를 먼저 고쳐라: ${o.detail}`,
+                ),
+              )
             } else {
-              reject(new SentinelError('SSH_CONNECT_FAILED', err.message))
+              fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
             }
           })
           .connect({
@@ -3194,9 +3287,7 @@ export function createSsh2Adapter(deps: {
             username: host.config.user,
             // hostHash 를 설정하지 않는다 — 그래야 key 가 원본 blob Buffer 다.
             hostVerifier: (key: Buffer) => verifier.verify(key),
-            ...(host.config.auth.kind === 'agent'
-              ? { agent: process.env['SSH_AUTH_SOCK'] }
-              : { privateKey: fs.readFileSync(host.config.auth.identityFile) }),
+            ...(privateKey === undefined ? { agent: process.env['SSH_AUTH_SOCK'] } : { privateKey }),
           })
       })
 
