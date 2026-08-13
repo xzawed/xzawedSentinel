@@ -667,7 +667,7 @@ fingerprint comparison).
 
 ## Task 8: SSH exec 어댑터
 
-> **백로그**: [B-1](../backlog.md) UTF-8 경계 절단 — 바이트 상한이 멀티바이트 문자를 반으로 자른다. · [B-23](../backlog.md) lint 에 타입 인지 룰이 하나도 없다
+> **백로그**: [B-1](../backlog.md) UTF-8 경계 절단 — 바이트 상한이 멀티바이트 문자를 반으로 자른다. · [B-23](../backlog.md) lint 에 타입 인지 룰이 하나도 없다 · [B-45](../backlog.md) **maxOutputBytes 가 스트림당 적용돼 총 예산이 2배** — Cap 둘이 하나의 Budget 을 나눠 쓴다
 
 **Files:**
 - Create: `packages/core/src/ssh/collect.ts`, `packages/core/src/ssh/exec.ts`
@@ -1298,7 +1298,7 @@ git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
 
 ## Task 9: 감사 해시 체인
 
-> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다. · [B-33](../backlog.md) `env` 비밀이 `wireText` 로 감사에 평문 착지 — **이 태스크의 핵심 결함** · [B-27](../backlog.md) 상태 파일 경로 방어 (Task 7 과 짝)
+> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다. · [B-33](../backlog.md) `env` 비밀이 `wireText` 로 감사에 평문 착지 — **이 태스크의 핵심 결함** · [B-27](../backlog.md) 상태 파일 경로 방어 (Task 7 과 짝) · [B-46](../backlog.md) **verifyChain 이 제품 코드에서 호출되지 않고 체인에 앵커가 없다** — 꼬리 절단·전체 삭제가 초록 통과 · [B-47](../backlog.md) **감사 파일 한 줄 손상이 전 이력을 지우고 체인을 조용히 리셋한다** — read() 는 ENOENT 만 빈 체인으로 본다
 
 스펙의 보안 불변조건 1번이다 — `audit.begin` 기록 실패는 툴 거부다. 무감사 실행은 없다.
 

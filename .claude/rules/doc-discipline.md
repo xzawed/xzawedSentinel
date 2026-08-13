@@ -2,7 +2,16 @@
 paths:
   - "docs/**/*.md"
   - "HANDOFF.md"
+  - "CLAUDE.md"
+  - ".claude/rules/*.md"
+  - ".claude/skills/**/*.md"
 ---
+
+<!-- 스코프 정정 2026-08-13: 이 규칙이 `docs/**` 와 HANDOFF 만 덮고 있었다.
+     그래서 CLAUDE.md 를 편집할 때 적재되지 않았고, "행 번호는 부식한다" 를
+     이 파일에 쓴 다음 날 CLAUDE.md 가 `GOVERNANCE.md:260` 을 썼다.
+     위반 현장이 정확히 스코프 밖이었다 — 새 규칙이 아니라 배달 배선의 문제다. -->
+
 
 # 문서 규율 — 이 저장소의 최대 손실은 "발견의 증발"이다
 

@@ -1,3 +1,6 @@
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { SentinelError, type SentinelErrorCode } from '../src/errors.js'
 import { posixQuote, quoteArgv } from '../src/wire/quote.js'
@@ -5,6 +8,7 @@ import { assemble } from '../src/wire/assemble.js'
 import { parseConfig } from '../src/config/load.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
+import { vet, vetRecordOf } from '../src/policy/vet.js'
 
 /**
  * **상황 → 오류 코드 매핑을 고정한다.**
@@ -39,6 +43,30 @@ const minimal = {
   hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
   policy: { autoAllow: [] },
 }
+
+// ── Vetted 픽스처 ──
+// 인벤토리에 호스트가 둘 이상 있어야 "다른 호스트로 실행" 을 만들 수 있고,
+// 세 번째 호스트를 더하면 **정체성은 같은데 inventoryEpoch 만 다른** 상태가 된다.
+const TWO_HOSTS = [
+  { id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } },
+  { id: 'db1', hostname: 'h2', user: 'u', auth: { kind: 'agent' } },
+]
+const THIRD_HOST = { id: 'cache1', hostname: 'h3', user: 'u', auth: { kind: 'agent' } }
+
+const vetHost = (id = 'web1', extra?: unknown) =>
+  createFileInventory(
+    parseConfig({
+      ...minimal,
+      hosts: extra === undefined ? TWO_HOSTS : [...TWO_HOSTS, extra],
+    }),
+  ).resolve(localPrincipal('local'), id)
+
+const freshOp = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
+const vetInput = () => ({
+  principal: localPrincipal('local'),
+  decision: 'allow' as const,
+  policyEpoch: 'pe',
+})
 
 describe('상황 → 오류 코드 (스펙 §8)', () => {
   const CASES: ReadonlyArray<readonly [string, SentinelErrorCode, () => unknown]> = [
@@ -104,6 +132,42 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           'web1',
         ),
     ],
+
+    // Vetted 이중 경계 — 아래 다섯은 전수 유도 게이트가 **빠져 있음을 잡아서** 추가됐다.
+    // 그때까지 vet.ts 의 코드를 다른 코드로 바꾸는 mutant 가 사멸하지 않았다.
+    ['검증되지 않은 Operation 실행', 'NOT_VETTED', () => vetRecordOf(freshOp(), vetHost())],
+    [
+      '동결되지 않은 Operation 을 vet',
+      'NOT_VETTED',
+      () => vet({ ...freshOp(), wire: { ...freshOp().wire } } as never, vetHost(), vetInput()),
+    ],
+    [
+      '같은 Operation 재-vet',
+      'NOT_VETTED',
+      () => {
+        const o = freshOp()
+        vet(o, vetHost(), vetInput())
+        return vet(o, vetHost(), vetInput())
+      },
+    ],
+    [
+      '검증 기록과 다른 호스트로 실행',
+      'NOT_VETTED',
+      () => {
+        const o = freshOp()
+        vet(o, vetHost('web1'), vetInput())
+        return vetRecordOf(o, vetHost('db1'))
+      },
+    ],
+    [
+      '검증 이후 인벤토리가 바뀜',
+      'EPOCH_MISMATCH',
+      () => {
+        const o = freshOp()
+        vet(o, vetHost('web1', THIRD_HOST), vetInput())
+        return vetRecordOf(o, vetHost('web1'))
+      },
+    ],
   ]
 
   it.each(CASES.map(([label, code, fn]) => [label, code, fn] as const))(
@@ -119,5 +183,62 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
 
   it('거부되지 않으면 실패한다 (자기 검사)', () => {
     expect(() => throwsWith(() => posixQuote('ok'))).toThrow('거부되지 않았다')
+  })
+
+  /**
+   * **관할을 손으로 정하지 않는다 (2026-08-13).**
+   *
+   * 이 표는 "새 거부 경로가 생기면 한 줄을 더하는 것이 계약" 이라고 위에 적어 두고,
+   * **그 계약을 사람이 지키는지 아무도 검사하지 않았다.** 결과(실측): Task 5·6이 만든
+   * `NOT_VETTED`(`vet.ts` 5자리)와 `EPOCH_MISMATCH`(`vet.ts:155`)가 표에 없었고,
+   * 그 코드를 다른 코드로 바꾸는 mutant 가 사멸하지 않았다. 스펙 §8은 **코드별로**
+   * `securityEvent` 기록 여부와 감사 등급을 가르므로 이것은 제품 결함이다.
+   *
+   * `repo-hygiene.test.ts` 는 같은 기간 부식하지 않았다. 차이는 **기계냐 사람이냐가
+   * 아니라 열거가 전수냐 손목록이냐**다 — 그쪽은 `walk(REPO_ROOT)` 로 전수 열거하고
+   * 공허성 자기검사를 갖는다. 여기도 같게 만든다.
+   *
+   * 이 검사는 `src` 를 스캔해 **실제로 던져지는 코드 집합을 유도**한다. 새 거부 경로가
+   * 생기면 이 테스트가 즉시 빨간불이 되고, 표에 한 줄을 더해야 초록이 된다.
+   * 유니온 18개 중 11개가 아직 미구현이므로 **앞으로가 더 중요하다.**
+   */
+  const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
+
+  const walkSrc = (dir: string, out: string[] = []): string[] => {
+    for (const name of readdirSync(dir)) {
+      const full = path.join(dir, name)
+      if (statSync(full).isDirectory()) walkSrc(full, out)
+      else if (full.endsWith('.ts')) out.push(full)
+    }
+    return out
+  }
+
+  /** `src` 에서 실제로 던져지는 코드. 손목록이 아니라 유도다. */
+  const thrownInSrc = (): ReadonlySet<string> => {
+    const found = new Set<string>()
+    for (const f of walkSrc(SRC_DIR)) {
+      for (const m of readFileSync(f, 'utf8').matchAll(/new SentinelError\(\s*'([A-Z_]+)'/g)) {
+        const code = m[1]
+        if (code !== undefined) found.add(code)
+      }
+    }
+    return found
+  }
+
+  it('열거가 공허하지 않다 — 유도가 조용히 0건이 되는 것을 막는다', () => {
+    // 파싱 게이트의 기본 실패 모드는 "뚫림" 이 아니라 **조용한 초록** 이다.
+    expect(walkSrc(SRC_DIR).length).toBeGreaterThan(8)
+    expect(thrownInSrc().size).toBeGreaterThan(3)
+    expect(CASES.length).toBeGreaterThan(10)
+  })
+
+  it('유도기가 실제로 문다 — 알려진 코드를 찾는다 (자기 검사)', () => {
+    expect(thrownInSrc().has('UNQUOTABLE_ARG')).toBe(true)
+  })
+
+  it('표가 src 에서 던져지는 모든 코드를 덮는다', () => {
+    const covered = new Set(CASES.map(([, code]) => code as string))
+    const uncovered = [...thrownInSrc()].filter((c) => !covered.has(c)).sort()
+    expect(uncovered).toEqual([])
   })
 })
