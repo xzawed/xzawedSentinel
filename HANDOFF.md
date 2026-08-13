@@ -14,9 +14,9 @@
 | 단계 | 슬라이스 1 · **A단계** (뼈대 + 무승인 경로) |
 | 태스크 | 13개 중 **1~6 완료**, 7~13 미착수 |
 | 다음 | **Task 7 — 자체 신뢰 저장소 + `hostVerifier`** |
-| 게이트 | `npm run check` **초록 · 592 tests** |
-| 백로그 | 55건 — `DONE` 17 · `DONE-PARTIAL` 3 · `PLANNED` 33 · `OPEN` 1 · `DEFERRED` 1 |
-| 적대 검증 | Grok 라운드 **21**까지 · 치명 0 |
+| 게이트 | `npm run check` **초록** (개수는 여기 안 적는다 — `npm test` 가 진실원) |
+| 백로그 | 55건 · 219행 — 착지 17. 나머지는 **소유 태스크 절**에 걸려 있다 |
+| 적대 검증 | Grok 라운드 **24**까지 · 치명 0 |
 
 **아직 없는 것**: `packages/mcp-server/` · `test/` · `.github/`(CI 없음, B-30).
 
@@ -29,7 +29,7 @@
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
 npm install --ignore-scripts     # --ignore-scripts 필수 (R10 공급망)
-npm run check                    # 592 tests 통과가 정상
+npm run check                    # 전부 초록이 정상
 ```
 
 `package-lock.json` 은 커밋돼 있다. **의존 상향은 반드시 별도 커밋으로만 한다**(R12 · B-17).
@@ -66,13 +66,13 @@ fail-closed · 계획 스니펫 24곳 배선 · Task 5 체크리스트), 백로�
 Task 7 스니펫에는 **B-4**(tmp+rename 원자 교체) · **B-27**(경로 방어) · **P2-05**(`get()` 이
 던져도 `hostVerifier` 는 안 던진다)가 이미 배선돼 있다. 그대로 타이핑하면 된다.
 
-권장 순서는 Task 5·6에서 효과가 확인된 것 그대로다:
+Task 7 은 **사전 Grok 이 필수인 셋 중 하나**다(신뢰 저장소 = 보안 경계).
 
 1. `/grok-round` 로 **착수 전** 스니펫을 공격시킨다
-2. TDD로 구현 (`.claude/rules/tdd-evidence.md` 가 자동으로 붙는다)
+2. TDD로 구현 — 빨간 확인 → 최소 구현 → mutation 으로 새 방어가 물리는지 확인
+   (`.claude/rules/tdd-evidence.md` 가 자동으로 붙는다)
 3. `/grok-round` 로 **구현 후** 실물을 공격시킨다 — 사전이 사후를 대체하지 못한다
-4. mutation으로 새 방어가 물리는지 확인
-5. `reviews/` 산출물 + 백로그 등재
+4. 커밋 (`npm run check` 초록 + `reviews/` 산출물 + 새 발견은 백로그 등재)
 
 ## 4. 읽을 것
 
@@ -83,8 +83,8 @@ Task 7 스니펫에는 **B-4**(tmp+rename 원자 교체) · **B-27**(경로 방�
 |---|---|
 | `docs/superpowers/specs/…slice1-design.md` | 설계 근거가 필요할 때. **진실원** |
 | `docs/superpowers/plans/…phase-a.md` | 태스크 착수 시. ⚠ 착지한 태스크는 실물 코드가 진실원 |
-| `docs/superpowers/backlog.md` | 태스크 착수 시 그 태스크의 포인터 줄 |
-| `docs/superpowers/GOVERNANCE.md` | 절차를 바꾸려 할 때 |
+| `docs/superpowers/backlog.md` | 태스크 착수 시 **그 태스크 절만** |
+| `docs/superpowers/GOVERNANCE.md` | 불변조건을 바꾸려 할 때 (112행 헌법) |
 | `docs/superpowers/reviews/` | "왜 이렇게 돼 있지" 를 물을 때 |
 
 ## 5. 남아 있는 것 — 정직하게

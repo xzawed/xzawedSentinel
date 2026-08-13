@@ -2,80 +2,98 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-<!-- 유지보수 메모: 이 파일은 "매 세션 필요한 사실"만 담는다. 코드에서 유도 가능한
-     아키텍처 개요·파일 트리는 넣지 않는다(/doctor 가 잘라내라고 지목하는 유형).
-     범위가 좁은 것은 .claude/rules/, 다단계 절차는 .claude/skills/ 로 보낸다. -->
+<!-- 이 파일은 매 세션 자동 적재되는 유일한 무조건 채널이다. 코드가 말하는 것(파일 트리·
+     시그니처)은 넣지 않는다. 코드가 **침묵하는 결정과 현재 사실**만 넣는다. -->
 
-`sentinel-ssh` — MCP 서버로 LLM이 원격 SSH 명령을 실행하게 하되 allowlist · 호스트키 검증 ·
-해시체인 감사 · `Vetted` 브랜디드 타입으로 봉쇄하는 **보안 도구**. 문서·커밋·대화는 한국어다.
+## 이 프로젝트
+
+`sentinel-ssh` — MCP 서버로 LLM이 원격 SSH 명령을 실행하게 하는 **보안 도구**.
+핵심은 "실행하게 한다"가 아니라 **"무엇이 실행되는지를 모델이 바꿀 수 없게 한다"** 이다.
+
+```
+Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ 봉투 ─▶ taint
+         (동결)      (allowlist)  (WeakMap)  (ssh2)
+```
+
+- `assemble` 이 유일한 인용기이고 결과 `Operation` 은 **3단 동결**된다 — 검증 뒤에
+  바이트를 갈아끼울 수 없다.
+- `vet` 이 `Vetted` 를 만드는 유일한 경로이고 **모듈 private WeakMap 이 경계**다.
+  타입 브랜드는 마찰일 뿐이다. 어댑터는 `Vetted` 만 받고 **재조립하지 않는다.**
+- 위험한 설정은 **부팅에서 프로세스를 죽인다**(비정규형 `pathUnder` · 중첩 수량자 ·
+  죽은 규칙). 원칙: 조용히 죽은 규칙보다 부팅 오류가 낫다.
+
+문서·커밋·대화는 한국어다.
 
 ## 명령
 
 ```bash
-npm install --ignore-scripts   # --ignore-scripts 필수 (R10 공급망)
+npm install --ignore-scripts   # --ignore-scripts 필수 (공급망)
 npm run check                  # typecheck + lint + test — 커밋 전 필수
 npm test                       # vitest run --project unit
-npx vitest run --project unit packages/core/test/allowlist.test.ts   # 단일 파일
-npx vitest run --project unit -t '중첩 수량자'                        # 단일 테스트
+npx vitest run --project unit packages/core/test/vet.test.ts   # 단일 파일
+npx vitest run --project unit -t '중첩 수량자'                  # 단일 테스트
 ```
 
-**`npm run test:integration` 이 EXIT=1 인 것은 정상이다.** `--passWithNoTests` 를 의도적으로
-제거했고 `test/integration/` 은 Task 13 이 만든다 — 그때까지 빨간 것이 맞다(B-30 인접, PG-1).
-`npm run check` 는 이것을 포함하지 않는다.
+**`npm run test:integration` 이 EXIT=1 인 것은 정상이다** — `test/integration/` 은 Task 13이
+만든다. 그때까지 빨간 것이 맞다. `npm run check` 는 이것을 포함하지 않는다.
 
-## 착지한 태스크는 실물 코드가 진실원이다
+테스트 개수는 여기 적지 않는다. **`npm test` 가 진실원이다.**
 
-계획 스니펫(`docs/superpowers/plans/`)은 착지 이후 반영된 수정을 담고 있지 않다.
-**그대로 복사하면 이미 고친 결함이 되살아난다.** 이 저장소는 그 사고를 두 번 겪었다
-(5축 감사 M-4 · 라운드7). Task 1~6 스니펫에는 ⚠ 경고가 달려 있다.
+## 보안 불변조건 (10개 전부)
 
-## 보안 불변조건 (GOVERNANCE §8)
-
-바꾸려면 **반드시 사용자 결정**을 받는다. 전문은 `docs/superpowers/GOVERNANCE.md` 의 **§8 보안 불변조건 목록**.
+**바꾸려면 반드시 사용자 결정을 받는다.** 3·5·6은 B단계에서 살아나지만,
+A단계에서 그 경로를 여는 코드를 넣지 않는다.
 
 1. **무감사 실행 금지** — `audit.begin` 없이 `execute` 를 부르는 코드는 커밋하지 않는다
-2. 호스트키 미등록/불일치 = 하드 실패. 자동 TOFU 없음
+2. 호스트키 미등록/불일치 = **하드 실패**. 자동 TOFU 없음
+3. 승인 불가(부재·거부·타임아웃) = **DENY**
 4. allowlist 매칭 실패 = **에스컬레이션**(거부가 아니다). 자동 허용으로 강등 금지
+5. `cwd`/`env` 지정 시 **무승인 경로 진입 금지**
+6. 비밀번호 인증 **코드 경로 신설 금지**
 7. `packages/core` 의 MCP 의존 금지
 8. **와이어 단일 진실** — 정책·감사·grant 가 본 값 = `ssh2.exec` 에 넘기는 문자열
 9. **설정 fail-closed** — 검증 실패는 프로세스 종료. 부분 로드·폴백 체인 금지
 10. **stdout 청정** — `console.log`/`process.stdout.write` 금지. 한 줄이면 stdio MCP 가 죽는다
 
-## 커밋
+## 일하는 방식
 
-한국어 본문 + conventional prefix. 본문에 **무엇을 왜 고쳤는지와 실측 근거**를 담는다 —
-이 저장소의 커밋 메시지는 설계 기록이다. 트레일러:
+**규칙은 위 열 개와 아래 넷이 전부다. 나머지는 작업 중 판단한다.**
 
-```
-Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
-```
+1. **TDD** — 실패하는 테스트 → **실패를 눈으로 확인** → 최소 구현 → 통과 확인.
+   2단계를 건너뛰지 않는다. 레퍼런스 프로젝트가 정확히 거기서 무너졌다(테스트가 취약점을
+   *정상 동작으로 고정*하고 있었다). 새 방어를 넣었으면 **그것을 지운 mutant 가 죽는지**
+   같이 본다 — 초록은 증거가 아니다. 오라클 공모를 다섯 번 겪었다.
+2. **착지한 태스크는 실물 코드가 진실원** — 계획 스니펫은 착지 이후 수정을 담고 있지 않다.
+   그대로 복사하면 이미 고친 결함이 되살아난다. 두 번 겪었다.
+3. **보안 경계를 건드렸으면 Grok 사후 검증**(`/grok-round`). Claude 가 설계·구현·검증을
+   겸하는 것에 대한 유일한 완화다. 사전 Grok 은 Task 7·9·11 에서 필수.
+4. **`npm run check` 없이 커밋하지 않는다.**
 
-`git add -A` 전에 `npm run check`. `repo-hygiene.test.ts` 가 **C0 제어문자**를 전 저장소에서
-잡으므로, 실측 출력을 문서에 붙일 때 NUL·ESC 가 섞이면 게이트가 운다.
+태스크 한 판: **계획 스니펫 + 백로그 항목을 읽는다 → 1 → 3 → 커밋.**
 
-## 문서 지도
+판단에 맡겨도 되는 것: 리뷰 문장 길이 · 등급 표기 · mutation 개수 · 사전 Grok 을 더 붙일지 ·
+지금 고칠지 한 줄로 남길지. 맡기면 안 되는 것: **실패가 초록 뒤에 숨는 것** ·
+**전수 집합이 있는 것**(그건 기계가 센다) · **제품 보안이 바뀌는 것**.
 
-| 파일 | 역할 |
+## 지금
+
+A단계 13태스크 중 **1~6 완료**, 다음은 **Task 7**(신뢰 저장소 + `hostVerifier`).
+`packages/mcp-server/` · `test/` · `.github/`(CI) 는 아직 없다.
+
+## 지도
+
+| 파일 | 언제 |
 |---|---|
-| `docs/superpowers/specs/…slice1-design.md` | 설계 진실원 |
-| `docs/superpowers/plans/…phase-a.md` | 13개 태스크 실행 순서 (⚠ 위 진실원 규칙) |
-| `docs/superpowers/backlog.md` | 추적 55건 (B-1~B-55) |
-| `docs/superpowers/GOVERNANCE.md` | 운영 모델 — TDD · 품질 게이트 · 불변조건 |
-| `HANDOFF.md` | 환경 재현 + 재개 지점 |
+| `docs/superpowers/specs/…slice1-design.md` | 설계 근거. **진실원** |
+| `docs/superpowers/plans/…phase-a.md` | 태스크 착수 시 (⚠ 착지분은 실물이 진실원) |
+| `docs/superpowers/backlog.md` | 태스크 착수 시 그 태스크의 항목만 |
+| `HANDOFF.md` | 환경 재현 · 재개 지점 |
+| `docs/superpowers/GOVERNANCE.md` | 불변조건을 바꾸려 할 때만 |
 
-경로별 규칙은 `.claude/rules/` 에 있고 해당 파일을 열 때 자동으로 붙는다.
-Grok 적대 검증 절차는 `/grok-round` 스킬이다.
+`.claude/rules/` 는 해당 파일을 열 때 자동으로 붙는다. Grok 적대 검증은 `/grok-round`.
 
-## 현재 상태
+## 환경
 
-A단계 13개 중 **1~6 완료**, 7~13 미착수. `npm run check` 592 tests.
-`packages/mcp-server/` · `test/` · `.github/` 는 아직 없다 — **CI 가 없으므로** "CI 에 박는다"
-는 서술은 아직 참이 아니다(B-30).
-
-다음은 Task 7(신뢰 저장소 + `hostVerifier`). 스니펫에 B-4 · B-27 · P2-05 가 배선돼 있다.
-
-## 셸 의존 검증
-
-보안 경계가 POSIX 인용기라 **실제 셸**로만 증명된다. 이 환경(Windows + Git Bash)에서
-`dash`(`/usr/bin/dash`)·`bash` 는 잴 수 있고 **busybox ash 는 없다** — Task 13 Docker 하네스가
-유일한 경로다. 셸 동작을 적을 때는 **어느 셸의 어느 버전으로 쟀는지 함께 적는다**(5축 M-2).
+Windows + Git Bash. `dash`(`/usr/bin/dash`)·`bash` 는 잴 수 있고 **busybox ash 는 없다** —
+그 축은 Task 13 Docker 하네스가 유일한 경로다. 셸 동작을 적을 때는 **어느 셸로 쟀는지
+함께 적는다.** 보안 경계가 POSIX 인용기라 실제 셸로만 증명된다.

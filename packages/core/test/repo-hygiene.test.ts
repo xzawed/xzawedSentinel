@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
  * 왜 테스트로 강제하는가. `git` 은 blob 앞 8000바이트에서 NUL 을 보면 그 파일을
  * 바이너리로 판정하고 diff 를 렌더하지 않는다(`git show --numstat` 이 `-  -`). GNU grep
  * 도 `Binary file … matches` 만 찍고 매칭 줄을 숨긴다. 즉 NUL 이 한 바이트라도 들어간
- * 파일은 **적대적 디프 검토(GOVERNANCE §7)와 grep 게이트 양쪽의 사각지대**가 된다.
+ * 파일은 **적대적 디프 검토(`/grok-round`)와 grep 게이트 양쪽의 사각지대**가 된다.
  *
  * 실제로 그렇게 됐다: 커밋 914b110 의 `packages/core/test/config.test.ts` 는 부팅 게이트
  * `pathUnderIssue` 를 잠그는 테스트 파일인데, 150행에 리터럴 NUL 이 들어가 그 커밋의
