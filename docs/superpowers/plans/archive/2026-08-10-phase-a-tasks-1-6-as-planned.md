@@ -21,7 +21,7 @@
 
 ## Task 1: 저장소 부트스트랩 + POSIX 인용기
 
-> **백로그**: [B-10](../backlog.md) `.dockerignore` 생성 — 태스크를 닫기 전에 백로그 상태를 갱신한다.
+> **백로그**: [B-10](../../backlog.md) `.dockerignore` 생성 — 태스크를 닫기 전에 백로그 상태를 갱신한다.
 
 인용기가 이 설계의 보안 경계다(스펙 §4-1). 첫 테스트 사이클이 돌아가는 데 필요한 워크스페이스 설정을 이 태스크에 접는다.
 
@@ -372,7 +372,7 @@ Expected: 13 tests PASS, typecheck/lint 0 에러
 > 이모지·NFC/NFD가 코퍼스에 있다.
 >
 > **유닛이 증명하지 못하는 것**: 실제 dash/bash/ash 가 이 모델과 같은가. 그건 T1(Task 13)이며
-> 유닛으로는 증명할 수 없다 — [B-18](../backlog.md)로 추적한다.
+> 유닛으로는 증명할 수 없다 — [B-18](../../backlog.md)로 추적한다.
 
 - [x] **Step 6: 커밋**
 
@@ -773,7 +773,7 @@ eval 은 절대 생성하지 않는다."
 
 ## Task 3: 설정 스키마 · 단일 소스 로더 · epoch
 
-> **백로그**: [B-12](../backlog.md) Windows 상태 파일 권한 경고 — `configPath()` 옆에 `warnIfWorldReadable(path)`를 두고 서버·CLI 양쪽이 부른다 (스펙 §6-3 · §9-8).
+> **백로그**: [B-12](../../backlog.md) Windows 상태 파일 권한 경고 — `configPath()` 옆에 `warnIfWorldReadable(path)`를 두고 서버·CLI 양쪽이 부른다 (스펙 §6-3 · §9-8).
 
 **Files:**
 - Create: `packages/core/src/config/schema.ts`, `packages/core/src/config/load.ts`, `packages/core/src/config/permissions.ts`
@@ -1361,7 +1361,7 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 
 ## Task 5: allowlist 매칭 엔진
 
-> **백로그**: [B-6](../backlog.md) ReDoS — **연기는 2026-08-13 에 철회됐다.** 중첩 수량자 부팅 거부(`nestedQuantifierIssue`)와 완화 2건이 이미 착지했으므로 **이 태스크가 할 일은 없다.** 다만 매칭 코드를 쓸 때 **잔여(교대 중복 `(a|aa)+`, 실측상 지수)** 를 안다는 전제로 쓴다 — 부팅을 통과한 패턴이 안전하다는 뜻이 아니다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 **24건** 중 이 태스크 몫 · [B-43](../backlog.md) **종결(2026-08-13)** — `compiled` 인자를 지웠다. `schema.ts` 의 부팅 컴파일이 유일한 방어다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
+> **백로그**: [B-6](../../backlog.md) ReDoS — **연기는 2026-08-13 에 철회됐다.** 중첩 수량자 부팅 거부(`nestedQuantifierIssue`)와 완화 2건이 이미 착지했으므로 **이 태스크가 할 일은 없다.** 다만 매칭 코드를 쓸 때 **잔여(교대 중복 `(a|aa)+`, 실측상 지수)** 를 안다는 전제로 쓴다 — 부팅을 통과한 패턴이 안전하다는 뜻이 아니다. · [B-42](../../backlog.md) 역포인터만 있고 본문 배선이 없는 **24건** 중 이 태스크 몫 · [B-43](../../backlog.md) **종결(2026-08-13)** — `compiled` 인자를 지웠다. `schema.ts` 의 부팅 컴파일이 유일한 방어다 · [B-32](../../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
 
 > **착수 체크리스트** (3축 전수 검증 + Grok 라운드15·16에서 확정)
 >
@@ -1402,7 +1402,7 @@ git commit -m "feat(core): HostInventory + resolve — 정확 일치만
 >   → TypeError) · `{anyOne:false}` 가 와일드카드였다 · 배포본 바이너리 14종이 경고를
 >   빠져나갔다 · 죽은 규칙이 부팅을 통과했다
 >
-> 검증 기록: [reviews/2026-08-13-grok-round20-task5-code.md](../reviews/2026-08-13-grok-round20-task5-code.md).
+> 검증 기록: [reviews/2026-08-13-grok-round20-task5-code.md](../../reviews/2026-08-13-grok-round20-task5-code.md).
 > mutation 22종 전부 사멸 확인.
 
 정책 문법이 곧 보안 경계다. Grok 2라운드의 치명 3건이 전부 여기 있었다.
@@ -1876,7 +1876,7 @@ Grok 2라운드 치명 3건 대응:
 
 ## Task 6: 정책 엔진 + `Vetted` 이중 경계
 
-> **백로그**: [B-5](../backlog.md) **DONE(2026-08-13)** — 테넌트 가드가 engine.ts:41 에 착지, 테스트 2건. · [B-39](../backlog.md) 승인 화면 위생 — **소유가 Task 11 로 옮겨졌다.** Task 6 에는 승인 화면을 그리는 코드가 없다 · [B-33](../backlog.md) 승인 화면이 비밀을 보여준다 — **Task 11 에서 B-39 와 함께.** 같은 자리다 · [B-42](../backlog.md) **DONE** — 열거된 미배선 인스턴스는 전부 닫혔다
+> **백로그**: [B-5](../../backlog.md) **DONE(2026-08-13)** — 테넌트 가드가 engine.ts:41 에 착지, 테스트 2건. · [B-39](../../backlog.md) 승인 화면 위생 — **소유가 Task 11 로 옮겨졌다.** Task 6 에는 승인 화면을 그리는 코드가 없다 · [B-33](../../backlog.md) 승인 화면이 비밀을 보여준다 — **Task 11 에서 B-39 와 함께.** 같은 자리다 · [B-42](../../backlog.md) **DONE** — 열거된 미배선 인스턴스는 전부 닫혔다
 
 > ⚠⚠ **착지 완료 2026-08-13 — 실물이 진실원이다.**
 > `packages/core/src/policy/{vet,engine}.ts` 와 `test/vet.test.ts` 가 실물이며,
@@ -1891,7 +1891,7 @@ Grok 2라운드 치명 3건 대응:
 > `Operation` 미동결(T6-02) → 고친 뒤에도 `Object.isFrozen` 이 **getter 로 우회**(R21-01) ·
 > 결합 검사가 이름만 봐서 **위조 봉투 통과**(R21-03, 기록상 web1 / 실제 evil.example root:2222).
 >
-> 검증 기록: [reviews/2026-08-13-grok-round21-task6-vetted.md](../reviews/2026-08-13-grok-round21-task6-vetted.md).
+> 검증 기록: [reviews/2026-08-13-grok-round21-task6-vetted.md](../../reviews/2026-08-13-grok-round21-task6-vetted.md).
 > 수정 후 6개 공격 전부 차단 · mutation 12/13 사멸.
 
 브랜디드 타입만으로는 `as` 캐스트로 위조된다(Grok 1라운드 F2). 타입 브랜드 + WeakMap 런타임 토큰의 이중 경계로 만든다.

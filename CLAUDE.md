@@ -31,7 +31,7 @@ npx vitest run --project unit -t '중첩 수량자'                        # 단
 
 ## 보안 불변조건 (GOVERNANCE §8)
 
-바꾸려면 **반드시 사용자 결정**을 받는다. 전문은 `docs/superpowers/GOVERNANCE.md:260`.
+바꾸려면 **반드시 사용자 결정**을 받는다. 전문은 `docs/superpowers/GOVERNANCE.md` 의 **§8 보안 불변조건 목록**.
 
 1. **무감사 실행 금지** — `audit.begin` 없이 `execute` 를 부르는 코드는 커밋하지 않는다
 2. 호스트키 미등록/불일치 = 하드 실패. 자동 TOFU 없음
@@ -59,7 +59,7 @@ Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
 |---|---|
 | `docs/superpowers/specs/…slice1-design.md` | 설계 진실원 |
 | `docs/superpowers/plans/…phase-a.md` | 13개 태스크 실행 순서 (⚠ 위 진실원 규칙) |
-| `docs/superpowers/backlog.md` | 미해결 54건 (B-1~B-54) |
+| `docs/superpowers/backlog.md` | 추적 55건 (B-1~B-55) |
 | `docs/superpowers/GOVERNANCE.md` | 운영 모델 — TDD · 품질 게이트 · 불변조건 |
 | `HANDOFF.md` | 환경 재현 + 재개 지점 |
 

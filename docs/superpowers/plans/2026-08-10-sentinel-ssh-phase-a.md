@@ -159,11 +159,15 @@ test/
 
 ---
 
-## Task 1: 저장소 부트스트랩 + POSIX 인용기
+> ## ⚠ Task 1~6 은 착지했다 — 실물 코드가 진실원이다
+>
+> 아래 여섯 절은 **제목 · 백로그 포인터 · 실물 파일 목록**만 남긴 스텁이다.
+> 계획 당시의 스니펫 2,139행은
+> [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
+> 로 분리했다 — **착지 이후 반영된 수정을 담고 있지 않으므로 복사하지 마라.**
+> 경고를 붙여 두어도 복사는 일어난다는 것을 이 저장소가 두 번 겪었다(5축 M-4 · 라운드7).
 
-> **착지 완료 — 실물 코드가 진실원이다.** 아래 파일이 이 태스크의 결과이며,
-> 계획 당시의 스니펫은 [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
-> 에 있다. **그 스니펫은 착지 이후 반영된 수정을 담고 있지 않다 — 복사하지 마라.**
+## Task 1: 저장소 부트스트랩 + POSIX 인용기
 
 > **백로그**: [B-10](../backlog.md) `.dockerignore` 생성 — 태스크를 닫기 전에 백로그 상태를 갱신한다.
 
@@ -176,10 +180,6 @@ test/
 
 ## Task 2: assemble — Intent → Operation
 
-> **착지 완료 — 실물 코드가 진실원이다.** 아래 파일이 이 태스크의 결과이며,
-> 계획 당시의 스니펫은 [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
-> 에 있다. **그 스니펫은 착지 이후 반영된 수정을 담고 있지 않다 — 복사하지 마라.**
-
 **실물:**
 - `packages/core/src/types.ts`
 - `packages/core/src/wire/assemble.ts`
@@ -189,10 +189,6 @@ test/
 ---
 
 ## Task 3: 설정 스키마 · 단일 소스 로더 · epoch
-
-> **착지 완료 — 실물 코드가 진실원이다.** 아래 파일이 이 태스크의 결과이며,
-> 계획 당시의 스니펫은 [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
-> 에 있다. **그 스니펫은 착지 이후 반영된 수정을 담고 있지 않다 — 복사하지 마라.**
 
 > **백로그**: [B-12](../backlog.md) Windows 상태 파일 권한 경고 — `configPath()` 옆에 `warnIfWorldReadable(path)`를 두고 서버·CLI 양쪽이 부른다 (스펙 §6-3 · §9-8).
 
@@ -207,10 +203,6 @@ test/
 
 ## Task 4: HostInventory + resolve (C1 대응)
 
-> **착지 완료 — 실물 코드가 진실원이다.** 아래 파일이 이 태스크의 결과이며,
-> 계획 당시의 스니펫은 [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
-> 에 있다. **그 스니펫은 착지 이후 반영된 수정을 담고 있지 않다 — 복사하지 마라.**
-
 **실물:**
 - `packages/core/src/principal.ts`
 - `packages/core/src/inventory/types.ts`
@@ -222,10 +214,6 @@ test/
 
 ## Task 5: allowlist 매칭 엔진
 
-> **착지 완료 — 실물 코드가 진실원이다.** 아래 파일이 이 태스크의 결과이며,
-> 계획 당시의 스니펫은 [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
-> 에 있다. **그 스니펫은 착지 이후 반영된 수정을 담고 있지 않다 — 복사하지 마라.**
-
 > **백로그**: [B-6](../backlog.md) ReDoS — **연기는 2026-08-13 에 철회됐다.** 중첩 수량자 부팅 거부(`nestedQuantifierIssue`)와 완화 2건이 이미 착지했으므로 **이 태스크가 할 일은 없다.** 다만 매칭 코드를 쓸 때 **잔여(교대 중복 `(a|aa)+`, 실측상 지수)** 를 안다는 전제로 쓴다 — 부팅을 통과한 패턴이 안전하다는 뜻이 아니다. · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 **24건** 중 이 태스크 몫 · [B-43](../backlog.md) **종결(2026-08-13)** — `compiled` 인자를 지웠다. `schema.ts` 의 부팅 컴파일이 유일한 방어다 · [B-32](../backlog.md) `argPattern` 계약 — bare 선컴파일 → `^(?:p)$` · [B-34](../backlog.md) 4096 초과는 거부가 아니라 에스컬레이션
 
 **실물:**
@@ -236,10 +224,6 @@ test/
 ---
 
 ## Task 6: 정책 엔진 + `Vetted` 이중 경계
-
-> **착지 완료 — 실물 코드가 진실원이다.** 아래 파일이 이 태스크의 결과이며,
-> 계획 당시의 스니펫은 [archive/2026-08-10-phase-a-tasks-1-6-as-planned.md](archive/2026-08-10-phase-a-tasks-1-6-as-planned.md)
-> 에 있다. **그 스니펫은 착지 이후 반영된 수정을 담고 있지 않다 — 복사하지 마라.**
 
 > **백로그**: [B-5](../backlog.md) **DONE(2026-08-13)** — 테넌트 가드가 engine.ts:41 에 착지, 테스트 2건. · [B-39](../backlog.md) 승인 화면 위생 — **소유가 Task 11 로 옮겨졌다.** Task 6 에는 승인 화면을 그리는 코드가 없다 · [B-33](../backlog.md) 승인 화면이 비밀을 보여준다 — **Task 11 에서 B-39 와 함께.** 같은 자리다 · [B-42](../backlog.md) **DONE** — 열거된 미배선 인스턴스는 전부 닫혔다
 
