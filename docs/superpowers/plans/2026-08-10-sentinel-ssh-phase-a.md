@@ -2016,7 +2016,7 @@ Grok 2라운드 치명 3건 대응:
 
 ## Task 6: 정책 엔진 + `Vetted` 이중 경계
 
-> **백로그**: [B-5](../backlog.md) 테넌트 가드 — `evaluate`가 `principal`을 버리지 않게 한다. · [B-39](../backlog.md) 승인 화면 위생 규칙 — 렌더링 계층이 없는 지금 규칙을 적는다 · [B-33](../backlog.md) 승인 화면이 `wireText` 로 비밀을 보여준다 (감사와 같은 뿌리) · [B-42](../backlog.md) 역포인터만 있고 본문 배선이 없는 2건 중 B-5 쪽
+> **백로그**: [B-5](../backlog.md) **DONE(2026-08-13)** — 테넌트 가드가 engine.ts:41 에 착지, 테스트 2건. · [B-39](../backlog.md) 승인 화면 위생 — **소유가 Task 11 로 옮겨졌다.** Task 6 에는 승인 화면을 그리는 코드가 없다 · [B-33](../backlog.md) 승인 화면이 비밀을 보여준다 — **Task 11 에서 B-39 와 함께.** 같은 자리다 · [B-42](../backlog.md) **DONE** — 열거된 미배선 인스턴스는 전부 닫혔다
 
 > ⚠⚠ **착지 완료 2026-08-13 — 실물이 진실원이다.**
 > `packages/core/src/policy/{vet,engine}.ts` 와 `test/vet.test.ts` 가 실물이며,
@@ -4135,7 +4135,7 @@ git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
 
 ## Task 11: 파이프라인 — 단일 진입점
 
-> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝). · [B-35](../backlog.md) MCP 응답 변환 지점이 계획 어디에도 없다 · [B-29](../backlog.md) `@sentinel-ssh/core` 매니페스트가 없는 엔트리를 주장한다 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다
+> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝). · [B-35](../backlog.md) MCP 응답 변환 지점이 계획 어디에도 없다 · [B-29](../backlog.md) `@sentinel-ssh/core` 매니페스트가 없는 엔트리를 주장한다 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다 · [B-39](../backlog.md) **승인 화면 위생 (Task 6 에서 이관, 2026-08-13)** — 개행·ANSI·마크업으로 화면을 위조할 수 있다. 승인 렌더러가 실제로 생기는 곳이 여기다 · [B-33](../backlog.md) **승인 화면이 비밀을 평문으로 보여준다** — B-39 와 같은 자리다. `forMessage` 와 `repo-hygiene` 의 C0 집합이 이미 같은 위협을 본다(B-48). **정의를 세 군데로 갈라놓지 말 것**
 
 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()`를 호출하는 유일한 파일**이다.
 

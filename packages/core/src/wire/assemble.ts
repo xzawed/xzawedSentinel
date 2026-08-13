@@ -177,6 +177,20 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
       if (intent.argv.length === 0) {
         throw new SentinelError('UNQUOTABLE_ARG', 'argv 가 비어 있다')
       }
+      /**
+       * **여기에 인자 길이 검사를 넣지 않는다 (B-34). 빠뜨린 것이 아니라 선택이다.**
+       *
+       * 4096바이트(`MAX_AUTO_ALLOW_ARG_BYTES`)는 **auto-allow 임계값**이지 실행 상한이
+       * 아니다. 넘는 인자는 `isAutoAllowed` 가 false 를 내어 **승인 에스컬레이션**이 되고,
+       * 승인되면 실행된다(스펙 §6-2 가드 2 · §8 오류표 vet 행).
+       *
+       * 여기서 던지면 그 등급이 **거부**로 바뀐다 — 승인으로도 못 가는 명령이 된다.
+       * 스펙 §8 표가 한동안 "assemble 의 거부" 로 적고 있었고 그것이 잔재였다.
+       * B단계에서 Approver 가 붙는 순간 "승인만 받으면 실행" 과 "승인으로도 못 감" 이
+       * 갈리므로, 그 갈림을 여기서 조용히 결정하지 않는다.
+       *
+       * 길이 판정의 주인은 `policy/allowlist.ts` 의 전역 가드다.
+       */
       assertCwd(intent.cwd)
       const text = `${cdPrefixExec(intent.cwd)}${envPrefix(intent.env)}${quoteArgv(intent.argv)}`
       return wire('exec', text, [...intent.argv])
