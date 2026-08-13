@@ -1,63 +1,104 @@
 # sentinel-ssh
 
-LLM 이 원격 SSH 명령을 실행하게 하는 MCP 서버다. 목표는 "실행하게 한다" 가 아니라
-**"무엇이 실행되는지를 모델이 바꿀 수 없게 한다"** 이다. 명령 문자열은 한 곳에서만
-조립되고 그 자리에서 동결된다 — 정책·감사·승인이 본 바이트가 그대로 원격에 간다.
+![status](https://img.shields.io/badge/status-pre--alpha-red)
+![node](https://img.shields.io/badge/node-%3E%3D20.19-5FA04E)
+![typescript](https://img.shields.io/badge/typescript-5.9-3178C6)
+![tests](https://img.shields.io/badge/tests-vitest-6E9F18)
+![docs](https://img.shields.io/badge/docs-Korean-blue)
+![license](https://img.shields.io/badge/license-none-lightgrey)
 
-## 상태 — 아직 동작하지 않는다
+**[한국어 README](README.ko.md)**
 
-**MCP 서버가 없다.** `packages/mcp-server/` 는 존재하지 않고 SSH 실행 경로(`ssh2`) ·
-신뢰 저장소 · 감사 · 승인도 미구현이다. 지금 있는 것은 `packages/core` 하나 —
-설정 로더 · 인용/조립 · allowlist 매칭 · 정책 엔진 · `Vetted` 경계뿐이다.
-설치해서 쓸 수 있는 단계가 아니다(비공개 개인 프로젝트).
+An MCP (Model Context Protocol) server that lets an LLM run remote SSH commands.
+The point is not *letting it run things* — it is that **the model cannot change the
+bytes that actually run**. A command string is assembled in exactly one place and
+frozen there, so what policy, audit, and approval inspected is exactly what reaches
+the wire.
 
-진행 상황의 진실원은 `CLAUDE.md` 의 「지금」 절이다. **여기에는 적지 않는다** — 두 곳에
-적으면 한쪽이 낡는다.
+## Status — this does not run yet
 
-## 설계
+**There is no MCP server.** `packages/mcp-server/` does not exist; SSH execution
+(`ssh2`), the trust store, audit, and approval are all unimplemented. Only
+`packages/core` exists — config schema validation, quoting/assembly, host
+resolution, allowlist matching, the policy engine, and the `Vetted` boundary.
+Nothing reads a config file from disk yet; there is no `fs` call anywhere in the
+source. It is not installable, and it is not meant to be yet: this is a private
+personal project under active development.
+
+The single source of truth for progress is the **「지금」 ("Now")** section of
+[CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one
+of them goes stale.
+
+## How it works
 
 ```
-Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ 봉투 ─▶ taint
-         (동결)      (allowlist)  (WeakMap)  (ssh2)
+Intent
+  -> assemble    the only quoter; the result is frozen
+  -> policy      allowlist match -> allow / needs-approval / denied
+  -> vet         module-private WeakMap boundary
+  -> execute     ssh2                              (not built yet)
+  -> envelope    size-capped, truncated output     (not built yet)
+  -> taint       session marking                   (not built yet)
 ```
 
-- 인용기는 `assemble` 하나뿐이고 결과는 3단 동결된다 — 검증 뒤 바이트 교체가 불가능하다.
-- `Vetted` 를 만드는 유일한 경로는 `vet` 이고 경계는 **모듈 private WeakMap** 이다.
-  타입 브랜드는 마찰일 뿐이다. 어댑터는 `Vetted` 만 받고 재조립하지 않는다.
-- 위험한 설정은 **부팅에서 프로세스를 죽인다.** 조용히 죽은 규칙보다 부팅 오류가 낫다.
+That is the design end to end; everything from `execute` rightward is unbuilt.
+The four properties below are the ones that already hold in code.
 
-지켜야 하는 **보안 불변조건 10개**는 [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md)
-가 진실원이고, 바꾸려면 사용자 결정이 필요하다. 설계 근거 전문은
-[docs/superpowers/specs/](docs/superpowers/specs/) 에 있다.
+- **One quoter.** `assemble` is the only place a command string is built, and the
+  resulting `Operation` is frozen three levels deep — the `Operation`, its `wire`,
+  and the `argvCanonical` array. Swapping bytes after validation is not possible.
+- **One way to become `Vetted`.** `vet` is the sole constructor, and the real
+  boundary is a module-private `WeakMap` — the type brand is only friction.
+  Adapters **will** accept `Vetted` and must never re-assemble it; the SSH adapter
+  is the first that has to obey this, and it does not exist yet.
+- **Dangerous config is rejected at validation time.** Non-canonical `pathUnder`,
+  nested quantifiers, dead rules, a `tenantId` that would escape the state
+  directory, an `argPattern` that will not compile, duplicate host ids. Invariant 9
+  requires that refusal to terminate the process; the boot path that does the
+  terminating arrives with the server.
+- **A failed allowlist match escalates to approval — it is not a denial.** The
+  policy engine returns `allow` / `needs-approval` / `denied`, and demoting the
+  middle one to a silent allow is forbidden.
 
-## 개발
+The **ten security invariants** are the reason this project exists;
+[docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) is their source of
+truth, and changing any of them requires an explicit decision from the project
+owner. The full design rationale lives in
+[docs/superpowers/specs/](docs/superpowers/specs/).
+
+## Development
 
 ```bash
-npm install --ignore-scripts   # --ignore-scripts 는 필수다 (공급망)
+npm install --ignore-scripts   # --ignore-scripts is mandatory (supply chain)
 npm run check                  # typecheck + lint + test
 ```
 
-`npm run test:integration` 이 EXIT=1 인 것은 **정상**이다 — `test/integration/` 은 아직 없고
-A단계 마지막 태스크가 만든다. `npm run check` 는 이것을 포함하지 않는다.
+`npm run test:integration` exiting with status 1 is **expected** —
+`test/integration/` does not exist yet; the last task of Phase A will create it.
+`npm run check` does not include it.
 
-다른 PC 에서 이어받는 절차와 검증된 버전 조합은 [HANDOFF.md](HANDOFF.md) 에 있다.
+The toolchain needs Node 20.19+ in practice (vite 8, pulled in by vitest), even
+though `package.json` still says `>=20`. Only v24.14.1 is verified. The verified
+toolchain and the procedure for picking this up on another machine are in
+[HANDOFF.md](HANDOFF.md).
 
-## 문서
+## Documentation
 
-| 파일 | 무엇 |
+| File | Contents |
 |---|---|
-| [CLAUDE.md](CLAUDE.md) | 작업 규칙 · 보안 불변조건 · 현재 상태 |
-| [HANDOFF.md](HANDOFF.md) | 환경 재현 · 재개 지점 |
-| [docs/superpowers/specs/](docs/superpowers/specs/) | 설계 근거 (진실원) |
-| [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | 불변조건과 그것을 바꾸는 법 |
-| [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | 태스크에 걸린 미해결 |
-| [docs/superpowers/reviews/](docs/superpowers/reviews/) | 적대 검증 라운드 기록 |
+| [CLAUDE.md](CLAUDE.md) | Working rules · security invariants · current state |
+| [HANDOFF.md](HANDOFF.md) | Environment reproduction · resume point |
+| [docs/superpowers/specs/](docs/superpowers/specs/) | Design rationale (source of truth) |
+| [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | The invariants and how to change them |
+| [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | Open items, filed under the task that owns them |
+| [docs/superpowers/reviews/](docs/superpowers/reviews/) | Adversarial review rounds |
 
-문서·커밋·대화는 한국어다.
+**Documentation, commits, and day-to-day discussion are in Korean.** This README
+and its badges are the only English surface — everything behind them assumes Korean.
 
 ---
 
-> **이 저장소의 이력에 대하여.** 최초 커밋(2026-07-07)부터 태그
-> `archive/sentinel-v1` 까지는 **다른 프로젝트**다 — 같은 이름을 쓴 .NET 자동화 플랫폼이며
-> 병합된 PR 28건도 전부 그쪽 것이다. sentinel-ssh 는 그 위에서 새로 시작했고 코드를
-> 물려받지 않았다.
+> **About this repository's history.** Everything from the first commit (2026-07-07)
+> up to the tag `archive/sentinel-v1` belongs to a **different project** — a .NET
+> automation platform that used the same name — and all 28 merged pull requests are
+> from it. sentinel-ssh started fresh on top of that history and inherited no code.

@@ -226,4 +226,43 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     }
     expect(problems).toEqual([])
   })
+
+  // ── 6. README 두 벌의 구조 동기 ─────────────────────────────────────
+  // 2026-08-14 에 영문 README 를 기본으로 두고 한국어를 링크로 걸면서 **번역 쌍**이
+  // 생겼다. 번역 쌍은 한쪽만 고쳐지는 것이 기본 실패 모드이고, 이 저장소는 "두 곳에
+  // 쓰면 한쪽이 낡는다" 를 이미 세 번 실증했다(HANDOFF 머리말·백로그 날짜·CLAUDE.md).
+  // 문장은 기계가 못 맞추지만 **뼈대는 맞출 수 있다** — 절 개수와 링크 과녁.
+
+  const EN = 'README.md'
+  const KO = 'README.ko.md'
+  const CROSS = new Set([EN, KO])
+
+  /** `## ` 절 제목의 개수. 한쪽에 절이 생기거나 사라지면 갈린다. */
+  const sectionCount = (f: string): number =>
+    read(f).split('\n').filter((l) => /^## /.test(l)).length
+
+  /** 상호 링크(EN↔KO)를 뺀 상대링크 과녁 집합. 문서 지도가 갈리면 잡힌다. */
+  const targetsOf = (f: string): string[] =>
+    [...new Set(linksOf(f).map((l) => l.target))].filter((t) => !CROSS.has(t)).sort()
+
+  it('README 쌍이 실존하고 서로를 가리킨다', () => {
+    expect(md).toContain(EN)
+    expect(md).toContain(KO)
+    expect(linksOf(EN).some((l) => l.target === KO)).toBe(true)
+    expect(linksOf(KO).some((l) => l.target === EN)).toBe(true)
+  })
+
+  it('README 두 벌의 절 개수와 링크 과녁이 같다', () => {
+    expect(sectionCount(EN)).toBeGreaterThan(3) // 공허성
+    expect(sectionCount(KO)).toBe(sectionCount(EN))
+    expect(targetsOf(EN).length).toBeGreaterThan(3) // 공허성
+    expect(targetsOf(KO)).toEqual(targetsOf(EN))
+  })
+
+  it('동기 탐지기가 실제로 문다 (자기 검사)', () => {
+    // 유도기가 진짜로 세는지 — 상수 0/빈 배열을 돌려주면 위 검사는 공허하게 초록이다.
+    expect(sectionCount(EN)).toBe(read(EN).match(/^## /gm)?.length)
+    expect(targetsOf(EN)).toContain('CLAUDE.md')
+    expect(targetsOf(EN)).not.toContain(KO) // 상호 링크는 빠져 있어야 한다
+  })
 })
