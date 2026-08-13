@@ -3,3 +3,4 @@ dist/
 *.tsbuildinfo
 .sentinel-ssh/
 *.log
+scratchpad/

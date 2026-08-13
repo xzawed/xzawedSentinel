@@ -193,7 +193,7 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 같은 문자열 `/srv/app/../..` 가 `pathUnder` 는 `CONFIG_INVALID`, `remoteRoots` 는 통과.
 B-31 이 세운 "규칙과 인자가 같은 계약" 이 두 번째 표면에 적용되지 않았다.
 
-### B-13 · GOVERNANCE · §7-4 치명 반박 절차가 약하다
+### B-13 · GOVERNANCE · 치명 반박 절차가 약하다
 Claude 가 자기 구현에 대한 치명 지적을 스스로 반박하고 스스로 닫는 것을 막지 못한다(4역 겸직).
 
 ---
