@@ -87,7 +87,8 @@ toolchain and the procedure for picking this up on another machine are in
 | File | Contents |
 |---|---|
 | [CLAUDE.md](CLAUDE.md) | Working rules · security invariants · current state |
-| [HANDOFF.md](HANDOFF.md) | Environment reproduction · resume point |
+| [docs/superpowers/WORKFLOW.md](docs/superpowers/WORKFLOW.md) | How work flows — the five stages, what gates each one, and which document owns what |
+| [HANDOFF.md](HANDOFF.md) | Environment reproduction — verified toolchain and shells |
 | [docs/superpowers/specs/](docs/superpowers/specs/) | Design rationale (source of truth) |
 | [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | The invariants and how to change them |
 | [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | Open items, filed under the task that owns them |

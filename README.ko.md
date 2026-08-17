@@ -78,7 +78,8 @@ npm run check                  # typecheck + lint + test
 | 파일 | 내용 |
 |---|---|
 | [CLAUDE.md](CLAUDE.md) | 작업 규칙 · 보안 불변조건 · 현재 상태 |
-| [HANDOFF.md](HANDOFF.md) | 환경 재현 · 재개 지점 |
+| [docs/superpowers/WORKFLOW.md](docs/superpowers/WORKFLOW.md) | 일이 흘러가는 방식 — 다섯 단계 · 각 관문의 집행 주체 · 문서별 권한 |
+| [HANDOFF.md](HANDOFF.md) | 환경 재현 — 검증된 툴체인과 셸 |
 | [docs/superpowers/specs/](docs/superpowers/specs/) | 설계 근거 (진실원) |
 | [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | 불변조건과 그것을 바꾸는 법 |
 | [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | 소유 태스크별로 걸린 미해결 |
