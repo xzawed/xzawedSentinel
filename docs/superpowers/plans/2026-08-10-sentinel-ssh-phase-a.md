@@ -238,6 +238,26 @@ test/
 
 > **백로그**: [B-4](../backlog.md) 신뢰 저장소 원자적 쓰기(tmp+rename) — 쓰기 중 죽으면 등록 키가 통째로 사라진다. · [B-27](../backlog.md) 상태 파일 경로를 만드는 쪽도 방어한다 (Task 9 와 짝)
 
+### 착수 전에 알고 있어야 하는 것
+
+**차단 사항은 없다.** 라운드19가 낸 4건은 전부 해소됐고(B-6 재판정 · `test:integration`
+fail-closed · 계획 스니펫 24곳 배선 · Task 5 체크리스트), 백로그 상태도 2026-08-13에
+전수 정리했다.
+
+아래 스니펫에는 **B-4**(tmp+rename 원자 교체) · **B-27**(경로 방어) ·
+**P2-05**(`get()` 이 던져도 `hostVerifier` 는 안 던진다)가 **이미 배선돼 있다** —
+그 셋을 다시 유도할 필요가 없다는 뜻이다.
+
+> ⚠ **스니펫은 전사(轉寫) 대상이지 복사 대상이 아니다.** 계획 블록을 그대로 파일로
+> 만들면 `tsc` 가 미import 심볼로 죽는다(실측: TS2304 5건). 그중 `forMessage` 는
+> `inventory/file-inventory.ts` 의 **모듈 private** 라 import 자체가 불가능하고,
+> export 로 올릴지 공용 모듈로 뺄지는 백로그 **B-39**(승인 화면 위생)가 가진 살아 있는
+> 결정이다 — "정의를 세 군데로 갈라놓지 말 것". 착수를 막지는 않는다
+> (`npm run check` 가 즉시 문다. 조용히 열리는 경로가 아니다).
+
+Task 7 은 **사전 Grok 이 필수인 셋 중 하나**다 — 신뢰 저장소가 보안 경계이기 때문이다.
+단계별 통과조건은 `docs/superpowers/WORKFLOW.md` 가 갖는다.
+
 **ssh2는 `hostVerifier`를 지정하지 않으면 호스트 키를 무조건 수락한다.** 레퍼런스는 지정했으나 모든 분기가 `return true`였다. 여기가 그 대응이다.
 
 `~/.ssh/known_hosts`를 읽지 않는다 — 멀티테넌시가 어차피 테넌트별 신뢰 저장소를 요구하고(스펙 §6-4), 자체 포맷을 쓰면 hashed `|1|`·`@revoked`·`@cert-authority`·와일드카드 문법 함정이 A단계에서 사라진다.
@@ -2635,7 +2655,7 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 
 **Files:**
 - Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
-- Create: `packages/mcp-server/src/register.ts`, `src/tools/exec.ts`, `src/tools/list-hosts.ts`, `src/cli.ts`, `src/server.ts`
+- Create: `packages/mcp-server/src/register.ts`, `packages/mcp-server/src/tools/exec.ts`, `packages/mcp-server/src/tools/list-hosts.ts`, `packages/mcp-server/src/cli.ts`, `packages/mcp-server/src/server.ts`
 - Test: `packages/mcp-server/test/register.test.ts`
 
 **Interfaces:**
