@@ -171,20 +171,24 @@ describe('WBS 상태 — 계획 ∩ 파일시스템이 유일한 진실원', () 
     expect(Number(nxt?.[1])).toBe(nextTask())
   })
 
-  it('GOVERNANCE 로드맵의 A0 주장이 유도값과 정확히 같다', () => {
+  it('GOVERNANCE 로드맵의 착지 주장이 유도값과 정확히 같다', () => {
     // 라운드27 B2b: 초판은 **단방향**이었다 — 주장 범위 ⊆ 착지만 봤으므로
-    // `A0 완료(Task 1~5)` 로 **줄여 적으면 초록**이었다. 낡은 로드맵이 조용히 산다.
+    // 범위를 **줄여 적으면 초록**이었다. 낡은 로드맵이 조용히 산다.
     // 그러므로 주장 범위가 착지 접두사와 **정확히** 같은지 본다:
     // 범위 안은 전부 착지 ∧ 범위 바로 다음은 미착지.
-    const m = /A0 완료\*?\*?\(Task (\d+)~(\d+)\)/.exec(read(GOVERNANCE))
-    expect(m, 'GOVERNANCE 로드맵에서 A0 범위를 못 읽었다').not.toBeNull()
+    //
+    // ⚠ 라벨이 `A0` 로 박혀 있었고, **A0 를 지나는 순간 참을 쓸 수 없게 됐다**(라운드29):
+    // 착지는 1~7 인데 A0 는 1~6 이라 "A0 완료(Task 1~7)" 은 거짓이고 "1~6" 은 게이트가 문다.
+    // B-78 이 단계와 순서를 분리한 뒤로 단계 라벨을 완료 주장에 쓰는 것 자체가 틀렸다.
+    // **술어는 그대로 두고 라벨만 단계 독립으로 바꿨다** — 위장이 아니라 정의역 수정이다.
+    const m = /착지 완료\*?\*?\(Task (\d+)~(\d+)\)/.exec(read(GOVERNANCE))
+    expect(m, 'GOVERNANCE 로드맵에서 착지 범위를 못 읽었다').not.toBeNull()
     const done = new Set(landedTasks())
     const to = Number(m?.[2])
     for (let t = Number(m?.[1]); t <= to; t++) {
-      expect(done.has(t), `GOVERNANCE 가 A0(Task ${t}) 완료라고 하는데 산출물이 없다`)
-        .toBe(true)
+      expect(done.has(t), `GOVERNANCE 가 Task ${t} 착지라고 하는데 산출물이 없다`).toBe(true)
     }
-    expect(done.has(to + 1), `Task ${to + 1} 이 착지했는데 로드맵이 A0(~${to}) 에 머물러 있다`)
+    expect(done.has(to + 1), `Task ${to + 1} 이 착지했는데 로드맵이 ~${to} 에 머물러 있다`)
       .toBe(false)
   })
 

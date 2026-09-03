@@ -462,11 +462,18 @@ describe('tenantId — 파일명이 되는 값이다 (스펙 §6-3)', () => {
     ['tenant id', '공백'],
     ['café', '비ASCII — NFC/NFD 파일명 충돌 방지'],
     ['', '빈 문자열'],
+    // **B-66 (라운드29).** 대소문자 무시 파일시스템(Windows · 기본 macOS)에서
+    // `Team_A.json` 과 `team_a.json` 은 **같은 파일**이다 — 서로 다른 두 테넌트가 한
+    // 신뢰 저장소를 공유한다. 소비 측에서 소문자로 접으면 조용한 병합이 되므로
+    // 부팅에서 거부한다(불변조건 9: 조용히 죽은 규칙보다 부팅 오류가 낫다).
+    ['Team_A.1', '대문자 — team_a.1 과 상태 파일을 공유한다'],
+    ['LOCAL', '대문자만'],
+    ['lOcal', '가운데 대문자'],
   ])('%s 를 거부한다 (%s)', (bad) => {
     expect(() => parseConfig({ ...minimal, tenantId: bad })).toThrow(SentinelError)
   })
 
-  it.each(['local', 'team-a', 'Team_A.1', 'a', 'a'.repeat(64)])('%s 는 받는다', (ok) => {
+  it.each(['local', 'team-a', 'team_a.1', 'a', 'a'.repeat(64)])('%s 는 받는다', (ok) => {
     expect(parseConfig({ ...minimal, tenantId: ok }).tenantId).toBe(ok)
   })
 

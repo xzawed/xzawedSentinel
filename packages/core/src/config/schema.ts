@@ -212,12 +212,28 @@ function nestedQuantifierIssue(p: string): string | undefined {
  *
  * 첫 글자를 영숫자로 강제해 `..` 과 `.hidden` 을 함께 막는다. ASCII 로 좁혀 NFC/NFD
  * 파일명 충돌도 없앤다 — 슬라이스 1에 유니코드 테넌트 id 가 필요한 이유가 없다.
- * **소비 측 이중 방어는 아직 없다.** "`path.basename` + 디렉터리 포함 검사를 소비하는
- * 쪽에서도 한다" 는 계획이지 현재 상태가 아니다 — 백로그 B-27(`PLANNED`, Task 7·9)에서
- * 상태 경로를 조립하는 코드와 함께 들어간다. 오늘 구멍은 없다(위 정규식이 `..` 과
- * 구분자를 이미 막는다). 지금 기대고 있는 것은 **스키마 하나**다.
+ *
+ * **소문자만 받는다 (B-66, 라운드29).** 초판은 `Team_A` 를 받았는데 대소문자 무시
+ * 파일시스템(Windows · 기본 macOS)에서 `Team_A.json` 과 `team_a.json` 이 **같은 파일**이다.
+ * 서로 다른 두 테넌트가 한 신뢰 저장소를 공유하게 되고, 그것은 격리가 파일명 층에서
+ * 무너지는 것이다. 소비 측에서 소문자로 접으면 **조용한 병합**이 되므로 그렇게 하지
+ * 않는다 — 부팅에서 거부한다(불변조건 9: 조용히 죽은 규칙보다 부팅 오류가 낫다).
+ *
+ * **소비 측 이중 방어가 이제 있다** — `ssh/trust-store.ts` 가 상태 경로를 조립하기 전에
+ * `isValidTenantId` 를 부른다(B-27). 중요한 것은 그것이 **같은 술어**라는 점이다.
+ * 라운드29 실측: 계획 스니펫의 `path.basename` 중화는 `../evil` 을 거부하지 않고
+ * `evil.json` 으로 **바꿔** 써서, 탈출은 막으면서 두 테넌트를 한 파일로 합쳤다.
+ * 더 느슨한 두 번째 술어는 첫 번째를 보증하지 못한다.
  */
-const TENANT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const TENANT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+/**
+ * `tenantId` 판정의 **단일 정의**. 부팅 게이트(zod)와 상태 경로 조립이 이것을 공유한다 —
+ * `policy/rules.ts` 가 부팅 거부와 매칭에 같은 함수를 쓰게 한 것과 같은 이유다.
+ */
+export function isValidTenantId(t: string): boolean {
+  return TENANT_ID.test(t)
+}
 
 /**
  * 클라이언트 idle 타임아웃(30분)과 서버 실행 한도의 관계 (스펙 §6-5).
@@ -273,7 +289,7 @@ export const TransferSchema = z
 
 export const ConfigSchema = z
   .object({
-    tenantId: z.string().regex(TENANT_ID, 'tenantId 는 영숫자로 시작하는 1~64자 [A-Za-z0-9._-] 여야 한다 — 상태 파일명이 되기 때문이다').default('local'),
+    tenantId: z.string().regex(TENANT_ID, 'tenantId 는 소문자 영숫자로 시작하는 1~64자 [a-z0-9._-] 여야 한다 — 상태 파일명이 되고, 대소문자 무시 파일시스템에서 두 테넌트가 한 파일을 공유하기 때문이다').default('local'),
     hosts: z.array(HostSchema).min(1),
     policy: z.object({ autoAllow: z.array(AllowRuleSchema) }).strict(),
     transfer: TransferSchema.optional(),

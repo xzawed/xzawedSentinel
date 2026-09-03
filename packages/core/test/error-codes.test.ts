@@ -1,6 +1,8 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createFileTrustStore, createMemoryTrustStore } from '../src/ssh/trust-store.js'
 import { describe, expect, it } from 'vitest'
 import { SentinelError, type SentinelErrorCode } from '../src/errors.js'
 import { posixQuote, quoteArgv } from '../src/wire/quote.js'
@@ -115,6 +117,22 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           ...minimal,
           hosts: [{ ...minimal.hosts[0], auth: { kind: 'password', password: 'x' } }],
         }),
+    ],
+
+    // 신뢰 저장소 — Task 7
+    [
+      '형상이 맞지 않는 신뢰 저장소',
+      'HOST_KEY_UNKNOWN',
+      () => {
+        const d = mkdtempSync(path.join(tmpdir(), 'sentinel-ec-'))
+        writeFileSync(path.join(d, 'local.json'), '{}')
+        createFileTrustStore(d).list('local')
+      },
+    ],
+    [
+      '상태 파일명 규칙 밖 tenantId',
+      'CONFIG_INVALID',
+      () => createMemoryTrustStore().list('../evil'),
     ],
 
     // 인벤토리 — 해석

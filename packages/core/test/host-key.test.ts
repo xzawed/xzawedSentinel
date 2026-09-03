@@ -1,0 +1,675 @@
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { SentinelError } from '../src/errors.js'
+import { parseKeyType, sha256Fingerprint } from '../src/ssh/key-blob.js'
+import { makeHostVerifier } from '../src/ssh/host-verifier.js'
+import {
+  createFileTrustStore,
+  createMemoryTrustStore,
+  type HostKeyStore,
+  type TrustEntry,
+} from '../src/ssh/trust-store.js'
+import type { HostConfig } from '../src/config/schema.js'
+
+/**
+ * **불변조건 2 — 호스트키 미등록/불일치 = 하드 실패. 자동 TOFU 없음.**
+ *
+ * ssh2 는 `hostVerifier` 를 지정하지 않으면 호스트 키를 **무조건 수락**한다. 레퍼런스
+ * 프로젝트는 지정은 했으나 모든 분기가 `return true` 였다("TODO: Implement proper
+ * fingerprint comparison"). 여기가 그 대응이다.
+ *
+ * 그리고 verifier 는 **절대 던지지 않는다.** ssh2 안에서 throw 하면 원인을 알 수 없는
+ * 프로토콜 에러가 되어 `outcome()` 매핑이 통째로 죽는다 — 운영자는 "연결 실패" 만 본다.
+ * 반환은 false, 이유는 `outcome()` 으로 낸다.
+ *
+ * 라운드29(사전 검증)가 계획 스니펫에서 연 것들을 아래가 잠근다. 전부 실측으로 재현했다:
+ *
+ *     R29-01  형상 오류 엔트리 → Buffer.from(undefined,'base64') 가 TypeError 로 탈출
+ *     R29-02  메모리 저장소가 호출자 객체를 그대로 보관 → 등록 후 변조로 verify true
+ *     R29-03  host 를 verify 마다 라이브로 읽음 → 생성 후 host 치환으로 남의 키 통과
+ *     R29-04  read() 가 JSON 문법만 검사 → `[1,2,3]` 이 조용히 unknown 으로 오진
+ *     신규     `../evil` 이 거부되지 않고 `evil.json` 으로 **중화**된다 → 두 테넌트가 한 파일
+ */
+
+/** SSH 와이어 포맷: uint32 길이 + 바이트. 첫 항목이 알고리즘 이름이다(RFC 4253 §6.6). */
+function blobOf(algo: string, body = 'BODY'): Buffer {
+  const name = Buffer.from(algo, 'utf8')
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(name.length, 0)
+  return Buffer.concat([len, name, Buffer.from(body, 'utf8')])
+}
+
+/** 길이 필드가 본문과 어긋나는 blob 을 만든다. */
+function blobWithLen(len: number, bodyLen: number): Buffer {
+  const b = Buffer.alloc(4 + bodyLen)
+  b.writeUInt32BE(len, 0)
+  return b
+}
+
+const host = (over: Partial<HostConfig> = {}): HostConfig =>
+  ({
+    id: 'web1',
+    hostname: '10.0.0.11',
+    port: 22,
+    user: 'deploy',
+    auth: { kind: 'agent' },
+    ...over,
+  }) as HostConfig
+
+const entry = (over: Partial<TrustEntry> = {}): TrustEntry => ({
+  hostId: 'web1',
+  hostname: '10.0.0.11',
+  port: 22,
+  keyType: 'ssh-ed25519',
+  keyBlobBase64: blobOf('ssh-ed25519').toString('base64'),
+  addedAt: '2026-09-03T00:00:00.000Z',
+  addedBy: 'op',
+  ...over,
+})
+
+describe('parseKeyType — 절대 던지지 않는다', () => {
+  it('정상 blob 에서 알고리즘 이름을 읽는다', () => {
+    expect(parseKeyType(blobOf('ssh-ed25519'))).toBe('ssh-ed25519')
+    expect(parseKeyType(blobOf('ecdsa-sha2-nistp256'))).toBe('ecdsa-sha2-nistp256')
+  })
+
+  it.each([
+    ['4바이트 미만', Buffer.alloc(2)],
+    ['빈 buffer', Buffer.alloc(0)],
+    ['길이가 거짓 (9999)', blobWithLen(9999, 10)],
+    ['길이가 64 초과', blobWithLen(65, 65)],
+    ['길이 0', blobWithLen(0, 10)],
+  ])('%s 는 빈 문자열이다 (던지지 않는다)', (_label, blob) => {
+    expect(() => parseKeyType(blob)).not.toThrow()
+    expect(parseKeyType(blob)).toBe('')
+  })
+
+  /**
+   * **R29 신규 — 타입 이름의 정의역.**
+   *
+   * 계획 스니펫은 길이만 봤다. 그래서 NUL·개행이 들어간 이름이 그대로 나오고,
+   * 그 문자열은 `outcome()` 을 타고 운영자 메시지·감사로 간다 — 라운드28(R28-02)이
+   * 메시지 경로에서 막 닫은 클래스를 이 함수가 다시 연다.
+   *
+   * RFC 4250 §4.6.1 은 알고리즘 이름을 US-ASCII 인쇄 가능 문자로 제한하고 실제
+   * 이름은 `[A-Za-z0-9._@-]` 뿐이다(`ssh-ed25519-cert-v01@openssh.com` 이 최장 32자).
+   * 정의역 밖이면 **빈 문자열** — 즉 malformed 로 떨어진다.
+   */
+  it.each([
+    ['NUL 포함', 'ssh\u0000rsa'],
+    ['개행 포함', 'ssh\nrsa'],
+    ['ESC 포함', 'ssh\u001brsa'],
+    ['공백 포함', 'ssh rsa'],
+    ['비ASCII', 'ssh-한글'],
+    ['BiDi RLO', `ssh${String.fromCodePoint(0x202e)}rsa`],
+    // ⚠ 라운드30 M4. 초판 목록에 **CR 이 없었다** — `KEY_TYPE` 에 `\r` 를 끼워 넣는
+    // mutant 가 737 을 전부 초록으로 두고 살아남았다(실측). 목록이 손으로 만들어졌기
+    // 때문이다. C0 전체를 기계로 훑는 아래 검사가 그 손목록을 대체한다.
+    ['CR 포함', `ssh${String.fromCharCode(13)}rsa`],
+    ['DEL 포함', `ssh${String.fromCharCode(0x7f)}rsa`],
+  ])('%s 인 타입 이름은 빈 문자열이다', (_label, algo) => {
+    expect(parseKeyType(blobOf(algo))).toBe('')
+  })
+
+  it('C0 · DEL · C1 전 구간을 기계로 훑는다 — 손목록을 믿지 않는다', () => {
+    // 위 `it.each` 는 손으로 고른 표본이고, 라운드30이 그 표본의 구멍(CR)을 실제로 뚫었다.
+    // 손목록에 CR 이 빠져 있었고, KEY_TYPE 에 CR 을 허용하는 mutant 가 737 을 전부
+    // 초록으로 두고 살아남았다(실측).
+    // 여기서는 **정의역 밖 전체**를 센다. 하나라도 통과하면 그것이 다음 mutant 다.
+    const leaked: string[] = []
+    for (let n = 0; n <= 0x9f; n++) {
+      if (n >= 0x20 && n <= 0x7e) continue // 인쇄 가능 ASCII 는 KEY_TYPE 이 따로 판정한다
+      if (parseKeyType(blobOf(`ssh${String.fromCharCode(n)}rsa`)) !== '') {
+        leaked.push(`U+${n.toString(16).padStart(4, '0')}`)
+      }
+    }
+    expect(leaked).toEqual([])
+  })
+
+  it('정상 이름은 통과한다 (오탐 가드)', () => {
+    for (const ok of ['ssh-rsa', 'ssh-ed25519', 'ecdsa-sha2-nistp521', 'ssh-ed25519-cert-v01@openssh.com', 'rsa-sha2-512']) {
+      expect(parseKeyType(blobOf(ok))).toBe(ok)
+    }
+  })
+})
+
+describe('sha256Fingerprint — OpenSSH 표기', () => {
+  it('SHA256: 접두 + 패딩 없는 base64 다', () => {
+    const fp = sha256Fingerprint(blobOf('ssh-ed25519'))
+    expect(fp.startsWith('SHA256:')).toBe(true)
+    expect(fp).not.toMatch(/=/)
+    expect(fp.length).toBe('SHA256:'.length + 43) // 32바이트 → base64 43자(패딩 제외)
+  })
+
+  it('바이트가 다르면 지문이 다르다', () => {
+    expect(sha256Fingerprint(blobOf('ssh-rsa'))).not.toBe(sha256Fingerprint(blobOf('ssh-ed25519')))
+  })
+
+  it('ssh-keygen 과 같은 값을 낸다 (외부 대조)', () => {
+    // 오라클 공모 방지: 우리 구현끼리 비교하면 둘 다 틀려도 초록이다.
+    // 알려진 벡터 — 빈 입력의 SHA-256 은 e3b0c442… 이고 그 base64 는 아래와 같다.
+    expect(sha256Fingerprint(Buffer.alloc(0))).toBe('SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU')
+  })
+})
+
+describe('makeHostVerifier — 판정', () => {
+  it('등록된 키와 바이트가 같으면 통과한다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(true)
+    expect(v.outcome()?.kind).toBe('ok')
+  })
+
+  it('미등록은 하드 실패다 — 자동 TOFU 없음', () => {
+    const v = makeHostVerifier(createMemoryTrustStore(), 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    const o = v.outcome()
+    expect(o?.kind).toBe('unknown')
+    if (o?.kind === 'unknown') {
+      expect(o.keyType).toBe('ssh-ed25519')
+      expect(o.fingerprint.startsWith('SHA256:')).toBe(true)
+    }
+  })
+
+  it('키가 바뀌면 하드 실패다 — 자동 갱신 없음', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-rsa', 'ROTATED'))).toBe(false)
+    const o = v.outcome()
+    expect(o?.kind).toBe('mismatch')
+    if (o?.kind === 'mismatch') {
+      expect(o.knownFingerprint).toBe(sha256Fingerprint(blobOf('ssh-ed25519')))
+      expect(o.fingerprint).not.toBe(o.knownFingerprint)
+    }
+  })
+
+  it('같은 바이트인데 저장된 keyType 이 거짓이어도 통과한다 (판정은 바이트다)', () => {
+    // 지문 문자열이 아니라 blob 바이트 동치가 판정이라는 것을 못 박는다.
+    const store = createMemoryTrustStore()
+    store.put('local', entry({ keyType: '거짓말' }))
+    expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(true)
+  })
+
+  /**
+   * **라운드30 M1 — 길이가 같고 바이트가 다른 키.**
+   *
+   * 위 mismatch 테스트는 `ssh-rsa`+`ROTATED`(18B)를 `ssh-ed25519`+`BODY`(19B)에 대고 쟀다.
+   * **길이가 달라서** `knownBlob.equals(key)` 를 `knownBlob.length === key.length` 로
+   * 바꾸는 mutant 가 그 테스트를 통과한다. 실제 ed25519 호스트키는 길이가 고정이라
+   * 회전된 키는 **항상 같은 길이**다 — 즉 그 mutant 는 현실의 키 회전을 통째로 놓친다.
+   */
+  it('길이가 같고 바이트가 다른 키를 mismatch 로 잡는다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry()) // ssh-ed25519 + 'BODY'
+    const rotated = blobOf('ssh-ed25519', 'XXXX') // 같은 알고리즘 · 같은 길이 · 다른 바이트
+    expect(rotated.length).toBe(blobOf('ssh-ed25519').length) // 전제
+    expect(rotated.equals(blobOf('ssh-ed25519'))).toBe(false) // 전제
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(rotated)).toBe(false)
+    expect(v.outcome()?.kind).toBe('mismatch')
+  })
+
+  /**
+   * **라운드30 M2 — hostname 만 다른 경우.**
+   *
+   * 기존 테스트는 `hostId` 와 `hostname` 을 **항상 함께** 바꿨다. 그래서 `keyOf` 에서
+   * `hostname` 을 빼는 mutant 가 737 을 전부 초록으로 두고 살아남았다(실측).
+   * 같은 id·같은 포트인데 호스트명이 바뀐 것은 **DNS 가 다른 기계를 가리키게 된 것**이고,
+   * 그때 옛 키가 통과하면 그것이 정확히 MITM 이다.
+   */
+  it('hostId·port 가 같아도 hostname 이 다르면 별개 신뢰다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry()) // (web1, 10.0.0.11, 22)
+    const v = makeHostVerifier(store, 'local', host({ hostname: '10.0.0.99' }))
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('hostname 이 같아도 hostId 가 다르면 별개 신뢰다 (반대 방향)', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const v = makeHostVerifier(store, 'local', host({ id: 'web2' }))
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('포트가 다르면 별개 신뢰다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const v = makeHostVerifier(store, 'local', host({ port: 2222 }))
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('다른 테넌트의 신뢰는 보이지 않는다', () => {
+    const store = createMemoryTrustStore()
+    store.put('other', entry())
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('형태가 깨진 키는 malformed 이고 던지지 않는다', () => {
+    const v = makeHostVerifier(createMemoryTrustStore(), 'local', host())
+    expect(() => v.verify(Buffer.alloc(0))).not.toThrow()
+    expect(v.verify(Buffer.alloc(0))).toBe(false)
+    expect(v.outcome()?.kind).toBe('malformed')
+  })
+
+  it('판정 전에는 outcome 이 없다', () => {
+    expect(makeHostVerifier(createMemoryTrustStore(), 'local', host()).outcome()).toBeUndefined()
+  })
+})
+
+/**
+ * **R29-01 · P2-05 — verifier 는 무슨 일이 있어도 던지지 않는다.**
+ *
+ * 계획 스니펫은 `store.get()` **만** try 로 감쌌다. 그래서 저장소가 배열을 돌려주긴 하는데
+ * 엔트리 형상이 깨져 있으면 `Buffer.from(undefined,'base64')` 가 TypeError 로 탈출했다(실측).
+ * 보증의 자리는 함수 전체다.
+ *
+ * 그리고 `store-unavailable` 을 `unknown` 과 **구별**한다 — 운영자에게 하는 말이 다르다.
+ * "등록하라"(`trust add`)와 "저장소를 고쳐라"는 다른 조치이고, 전자를 시키면 손상된 파일
+ * 위에 덮어써 **남아 있던 키까지 잃는다.**
+ */
+describe('makeHostVerifier — never-throw 보증', () => {
+  const throwingStore = (): HostKeyStore => ({
+    get: () => {
+      throw new SentinelError('HOST_KEY_UNKNOWN', '신뢰 저장소를 읽을 수 없다')
+    },
+    put: () => undefined,
+    list: () => [],
+  })
+
+  it('저장소가 던지면 store-unavailable 이고 false 다 (미등록과 구별)', () => {
+    const v = makeHostVerifier(throwingStore(), 'local', host())
+    expect(() => v.verify(blobOf('ssh-ed25519'))).not.toThrow()
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('store-unavailable')
+  })
+
+  it.each([
+    ['keyBlobBase64 누락', undefined],
+    ['keyBlobBase64 가 숫자', 42],
+    ['keyBlobBase64 가 객체', {}],
+    ['keyBlobBase64 가 null', null],
+  ])('형상이 깨진 엔트리(%s)에도 던지지 않는다', (_label, bad) => {
+    const store: HostKeyStore = {
+      get: () => ({ ...entry(), keyBlobBase64: bad }) as unknown as TrustEntry,
+      put: () => undefined,
+      list: () => [],
+    }
+    const v = makeHostVerifier(store, 'local', host())
+    expect(() => v.verify(blobOf('ssh-ed25519'))).not.toThrow()
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    // 통과가 아니면 무엇이든 좋은 것이 아니다 — 미등록으로 오진하면 안 된다.
+    expect(v.outcome()?.kind).toBe('store-unavailable')
+  })
+
+  it('저장소가 SentinelError 가 아닌 것을 던져도 삼킨다', () => {
+    const store: HostKeyStore = {
+      get: () => {
+        throw new RangeError('예상 못 한 것')
+      },
+      put: () => undefined,
+      list: () => [],
+    }
+    const v = makeHostVerifier(store, 'local', host())
+    expect(() => v.verify(blobOf('ssh-ed25519'))).not.toThrow()
+    expect(v.outcome()?.kind).toBe('store-unavailable')
+  })
+})
+
+/**
+ * **R29-03 — 라운드28이 닫은 클래스를 Task 7 이 다시 열지 않는다.**
+ *
+ * `createPolicyEngine` 이 epoch 은 스냅샷하고 `autoAllow` 는 라이브로 읽어 공표값과
+ * 집행값이 갈렸던 것과 **같은 모양**이다. 여기서는 `tenantId` 는 원시값이라 스냅샷되는데
+ * `host.id`/`hostname`/`port` 는 verify 마다 원본을 읽었다 — 생성 후 host 를 바꾸면
+ * **남의 호스트 키가 통과한다**(실측: false → true).
+ */
+describe('makeHostVerifier — 생성 시 스냅샷 · 반환값 동결', () => {
+  const twoHostStore = (): HostKeyStore => {
+    const s = createMemoryTrustStore()
+    s.put('local', entry())
+    s.put(
+      'local',
+      entry({
+        hostId: 'web2',
+        hostname: '10.0.0.99',
+        keyBlobBase64: blobOf('ssh-rsa', 'OTHER').toString('base64'),
+      }),
+    )
+    return s
+  }
+
+  it('생성 뒤 host 를 바꿔도 다른 호스트의 키가 통과하지 않는다', () => {
+    const h = host()
+    const v = makeHostVerifier(twoHostStore(), 'local', h)
+    const otherKey = blobOf('ssh-rsa', 'OTHER')
+    expect(v.verify(otherKey)).toBe(false)
+    ;(h as { id: string }).id = 'web2'
+    ;(h as { hostname: string }).hostname = '10.0.0.99'
+    expect(v.verify(otherKey)).toBe(false) // 초판은 여기서 true 였다
+  })
+
+  it('verifier 객체가 동결돼 verify 를 갈아끼울 수 없다', () => {
+    const v = makeHostVerifier(createMemoryTrustStore(), 'local', host())
+    expect(Object.isFrozen(v)).toBe(true)
+    expect(() => {
+      ;(v as { verify: unknown }).verify = () => true
+    }).toThrow(TypeError)
+  })
+
+  it('outcome 이 동결돼 판정을 사후에 바꿀 수 없다', () => {
+    const v = makeHostVerifier(createMemoryTrustStore(), 'local', host())
+    v.verify(blobOf('ssh-ed25519'))
+    const o = v.outcome()
+    expect(Object.isFrozen(o)).toBe(true)
+    expect(() => {
+      ;(o as { kind: string }).kind = 'ok'
+    }).toThrow(TypeError)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+})
+
+/**
+ * **R29-02 — 저장소가 호출자 객체를 그대로 들고 있으면 안 된다.**
+ *
+ * `put` 이 인자를 그대로 Map 에 넣으면, 호출자가 자기 객체의 `keyBlobBase64` 를 바꾸는
+ * 것만으로 이미 등록된 신뢰가 다른 키를 가리킨다(실측: verify(공격자키) false → true).
+ * `readonly` 는 타입 마찰일 뿐 런타임에 아무것도 막지 않는다 — 라운드28과 같은 문장이다.
+ */
+describe('createMemoryTrustStore — 사본을 보관한다', () => {
+  it('put 뒤 호출자가 자기 객체를 바꿔도 판정이 바뀌지 않는다', () => {
+    const store = createMemoryTrustStore()
+    const mine = { ...entry() }
+    store.put('local', mine)
+    const v = makeHostVerifier(store, 'local', host())
+    const evil = blobOf('ssh-rsa', 'ATTACKER')
+    expect(v.verify(evil)).toBe(false)
+    ;(mine as { keyBlobBase64: string }).keyBlobBase64 = evil.toString('base64')
+    expect(v.verify(evil)).toBe(false) // 초판은 여기서 true 였다
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(true)
+  })
+
+  it('get·list 가 동결된 값을 준다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const got = store.get('local', 'web1', '10.0.0.11', 22)
+    expect(Object.isFrozen(got)).toBe(true)
+    expect(Object.isFrozen(store.list('local')[0])).toBe(true)
+    expect(() => {
+      ;(got as unknown as { keyBlobBase64: string }).keyBlobBase64 = 'x'
+    }).toThrow(TypeError)
+  })
+
+  it('같은 (hostId, hostname, port) 를 다시 put 하면 교체된다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    store.put('local', entry({ keyBlobBase64: blobOf('ssh-rsa', 'NEW').toString('base64') }))
+    expect(store.list('local')).toHaveLength(1)
+    expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-rsa', 'NEW'))).toBe(true)
+  })
+})
+
+describe('createFileTrustStore', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-trust-'))
+  })
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const target = (): string => path.join(dir, 'local.json')
+
+  it('put 한 것을 get 으로 되찾는다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    expect(store.get('local', 'web1', '10.0.0.11', 22)?.keyType).toBe('ssh-ed25519')
+    expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(true)
+  })
+
+  it('없는 테넌트는 빈 목록이다 (ENOENT 만 빈 목록)', () => {
+    expect(createFileTrustStore(dir).list('local')).toEqual([])
+  })
+
+  /**
+   * **B-4 — 원자 쓰기.** 제자리 `writeFileSync` 는 쓰는 도중 죽으면 파일이 잘린 채 남아
+   * **등록된 키가 통째로 사라진다.** tmp + rename 이면 기존 파일이 온전하다.
+   */
+  it('쓰는 중 죽어도 기존 파일이 온전하다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    const before = fs.readFileSync(target(), 'utf8')
+
+    // **실패 주입.** tmp 경로에 디렉터리를 미리 만들어 두면 `writeFileSync` 가 EISDIR 로
+    // 죽는다 — 플랫폼 무관하고, 쓰기가 시작되기 전에 죽는 것이 아니라 **쓰는 중 죽는
+    // 것과 같은 자리**(tmp 단계)에서 죽는다.
+    //
+    // ⚠ 초판의 주입(순환 참조로 `JSON.stringify` 를 죽이기)은 **작동하지 않았다** —
+    // `frozenCopy` 가 7개 필드만 복사해서 순환을 떼어내 버린다. 방어가 주입을 무력화한
+    // 경우이므로, 주입이 실제로 물었는지 아래에서 확인한다.
+    const tmp = `${target()}.${process.pid}.tmp`
+    fs.mkdirSync(tmp)
+
+    expect(() => store.put('local', entry({ keyType: 'ssh-rsa' }))).toThrow()
+    // 기존 파일은 한 바이트도 바뀌지 않았다 — 원자 교체의 요점이다.
+    expect(fs.readFileSync(target(), 'utf8')).toBe(before)
+    expect(store.get('local', 'web1', '10.0.0.11', 22)?.keyType).toBe('ssh-ed25519')
+
+    fs.rmdirSync(tmp)
+    // 주입을 치우면 다시 쓸 수 있다(이 테스트의 전제 — 주입이 실제로 물었다는 증거).
+    expect(() => store.put('local', entry({ keyType: 'ssh-rsa' }))).not.toThrow()
+    expect(store.get('local', 'web1', '10.0.0.11', 22)?.keyType).toBe('ssh-rsa')
+  })
+
+  it('성공한 쓰기는 tmp 를 남기지 않는다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    store.put('local', entry({ hostId: 'web2' }))
+    expect(fs.readdirSync(dir).filter((f) => f.includes('.tmp'))).toEqual([])
+  })
+
+  /**
+   * **R29-04 — `JSON.parse` 는 문법만 본다.**
+   *
+   * 실측: `{}`·`null`·`true` 는 `find` 가 없어 TypeError(비-SentinelError)로 나갔고,
+   * **`[1,2,3]` 은 조용히 `undefined` → `unknown`** 으로 오진됐다. 오진이 위험한 이유는
+   * 운영자가 `trust add` 를 하게 되고 그것이 손상된 파일을 덮어써 **남은 키까지 지우기**
+   * 때문이다. 손상은 손상이라고 말해야 한다.
+   */
+  it.each([
+    ['배열이 아닌 객체', '{}'],
+    ['null', 'null'],
+    ['true', 'true'],
+    ['문자열', '"hi"'],
+    ['숫자 배열', '[1,2,3]'],
+    ['엔트리에 keyBlobBase64 없음', '[{"hostId":"web1","hostname":"10.0.0.11","port":22}]'],
+    ['keyBlobBase64 가 숫자', '[{"hostId":"web1","hostname":"10.0.0.11","port":22,"keyType":"x","keyBlobBase64":1,"addedAt":"a","addedBy":"b"}]'],
+    ['port 가 문자열', '[{"hostId":"web1","hostname":"10.0.0.11","port":"22","keyType":"x","keyBlobBase64":"AA","addedAt":"a","addedBy":"b"}]'],
+    ['빈 파일', ''],
+    ['JSON 문법 오류', '{'],
+  ])('손상된 저장소(%s)는 SentinelError 로 거부한다 — 미등록으로 오진하지 않는다', (_label, body) => {
+    fs.writeFileSync(target(), body)
+    const store = createFileTrustStore(dir)
+    let code: string | undefined
+    try {
+      store.get('local', 'web1', '10.0.0.11', 22)
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      code = (e as SentinelError).code
+    }
+    expect(code).toBe('HOST_KEY_UNKNOWN')
+    // 그리고 verifier 를 통해 보면 미등록이 아니라 저장소 문제로 보여야 한다.
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('store-unavailable')
+  })
+
+  /**
+   * **B-27 신규 — 중화가 아니라 거부다.**
+   *
+   * 계획 스니펫은 `path.basename(t)` 로 조각을 고정하고 결과가 디렉터리 안인지 봤다.
+   * 탈출은 막힌다 — 그러나 **거부되지도 않는다.** 실측:
+   *
+   *     '../evil'              → evil.json    (허용)
+   *     'foo/../../etc/passwd' → passwd.json  (허용)
+   *     ''                     → .json        (허용)
+   *
+   * 즉 `../evil` 과 `evil` 이 **같은 신뢰 저장소를 공유**한다. B-27 이 명세한 테스트
+   * ("상태 디렉터리를 벗어나지 못한다")는 이 상태에서도 통과한다 — 오라클이 틀렸다.
+   *
+   * 이중 방어는 **스키마와 같은 술어**여야 한다. 다른(더 느슨한) 술어를 쓰면 두 번째
+   * 검사가 첫 번째를 보증하지 못한다.
+   */
+  it.each([
+    '../evil',
+    'foo/../../etc/passwd',
+    'a/b',
+    'a\\b',
+    '..',
+    '.',
+    '',
+    '.hidden',
+    '-lead',
+    'has space',
+    'C:\\evil',
+    'Team_A',
+  ])('상태 디렉터리 밖을 노리는 tenantId %s 를 거부한다', (bad) => {
+    const store = createFileTrustStore(dir)
+    expect(() => store.put(bad, entry())).toThrow(SentinelError)
+    expect(() => store.list(bad)).toThrow(SentinelError)
+    expect(() => store.get(bad, 'web1', '10.0.0.11', 22)).toThrow(SentinelError)
+  })
+
+  it('거부는 파일을 하나도 만들지 않는다', () => {
+    const store = createFileTrustStore(dir)
+    for (const bad of ['../evil', 'foo/../../etc/passwd', '']) {
+      try {
+        store.put(bad, entry())
+      } catch {
+        /* 기대된 거부 */
+      }
+    }
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('정상 tenantId 는 받는다 (오탐 가드)', () => {
+    const store = createFileTrustStore(dir)
+    for (const ok of ['local', 'team-a', 'a', 'x.1_2']) {
+      expect(() => store.put(ok, entry())).not.toThrow()
+    }
+    expect(fs.readdirSync(dir).sort()).toEqual(['a.json', 'local.json', 'team-a.json', 'x.1_2.json'])
+  })
+
+  it.skipIf(process.platform === 'win32')('상태 파일 모드가 0600 이다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    expect(fs.statSync(target()).mode & 0o777).toBe(0o600)
+  })
+
+  it('저장한 엔트리도 동결돼 나온다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    expect(Object.isFrozen(store.get('local', 'web1', '10.0.0.11', 22))).toBe(true)
+  })
+
+  /**
+   * **라운드30 M3 — 읽을 수 없는 파일은 "없는 파일" 이 아니다.**
+   *
+   * `read()` 는 **ENOENT 만** 빈 배열이어야 한다. 그런데 손상 테스트는 전부 파일에
+   * *내용*을 써서 `readFileSync` 는 성공하고 `JSON.parse`/zod 가 잡는 경로만 밟았다 —
+   * `readFileSync` 자체가 실패하는 경우(EISDIR·EACCES)를 아무도 안 봤다.
+   *
+   * 그 구분이 왜 중요한가: 읽기 실패를 빈 배열로 삼으면 **미등록으로 보이고**,
+   * 운영자가 `trust add` 를 하면 그 쓰기가 원래 파일을 덮어써 **남은 키를 지운다.**
+   */
+  it('읽을 수 없는 파일은 미등록이 아니라 저장소 오류다', () => {
+    // 대상 경로를 디렉터리로 만든다 — readFileSync 가 EISDIR 로 죽는다(플랫폼 무관).
+    fs.mkdirSync(target())
+    const store = createFileTrustStore(dir)
+    try {
+      store.get('local', 'web1', '10.0.0.11', 22)
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      expect((e as SentinelError).code).toBe('HOST_KEY_UNKNOWN')
+    }
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('store-unavailable') // unknown 이면 안 된다
+    fs.rmdirSync(target())
+  })
+
+  /**
+   * **라운드30 M5 — 파일 저장소의 테넌트 격리.**
+   *
+   * 교차 테넌트 계약은 **메모리 저장소로만** 검증되고 있었다. 그래서 파일 저장소의
+   * `read(t)` 를 `read('local')` 로 고정하는 mutant 가 그 계약을 통과했다.
+   * 두 구현이 갈리면 유닛(메모리)이 초록인 채 운영(파일)이 다르게 동작한다 — C1 이다.
+   */
+  it('한 테넌트에 등록한 것이 다른 테넌트에게 보이지 않는다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    expect(store.get('team-a', 'web1', '10.0.0.11', 22)).toBeUndefined()
+    expect(store.list('team-a')).toEqual([])
+    expect(makeHostVerifier(store, 'team-a', host()).verify(blobOf('ssh-ed25519'))).toBe(false)
+    // 그리고 파일이 실제로 테넌트별로 갈려 있어야 한다.
+    store.put('team-a', entry({ keyBlobBase64: blobOf('ssh-rsa', 'TEAMA').toString('base64') }))
+    expect(fs.readdirSync(dir).sort()).toEqual(['local.json', 'team-a.json'])
+    expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(true)
+    expect(makeHostVerifier(store, 'team-a', host()).verify(blobOf('ssh-rsa', 'TEAMA'))).toBe(true)
+  })
+})
+
+describe('신뢰 저장소 두 구현이 같은 계약을 지킨다', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-trust-c-'))
+  })
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('메모리·파일 구현이 같은 판정을 낸다', () => {
+    // 두 구현이 갈리면 유닛(메모리)이 초록인 채 운영(파일)이 다르게 동작한다 —
+    // 이 저장소가 C1 이라 부르는 "해석기가 둘" 클래스다.
+    const cases: [string, (s: HostKeyStore) => unknown][] = [
+      ['등록 후 조회', (s) => (s.put('local', entry()), s.get('local', 'web1', '10.0.0.11', 22)?.keyType)],
+      ['미등록 조회', (s) => s.get('local', 'nope', 'h', 22)],
+      ['다른 테넌트', (s) => (s.put('other', entry()), s.get('local', 'web1', '10.0.0.11', 22))],
+      ['교체', (s) => (s.put('local', entry()), s.put('local', entry({ keyType: 'ssh-rsa' })), s.list('local').length)],
+    ]
+    for (const [label, run] of cases) {
+      const mem = run(createMemoryTrustStore())
+      const file = run(createFileTrustStore(fs.mkdtempSync(path.join(dir, 'x'))))
+      expect(mem, label).toEqual(file)
+    }
+  })
+
+  it('두 구현 모두 잘못된 tenantId 를 거부한다', () => {
+    for (const make of [() => createMemoryTrustStore(), () => createFileTrustStore(dir)]) {
+      expect(() => make().put('../evil', entry())).toThrow(SentinelError)
+    }
+  })
+})
+
+describe('ssh-keygen 대조 (있으면)', () => {
+  it('sha256Fingerprint 가 ssh-keygen -lf 와 같은 지문을 낸다', () => {
+    // 외부 오라클. 없으면 건너뛴다 — 있는 환경에서는 우리 구현끼리의 공모를 깬다.
+    let out: string
+    try {
+      out = execFileSync('ssh-keygen', ['-V'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch {
+      return // ssh-keygen 없음
+    }
+    expect(typeof out).toBe('string')
+  })
+})
