@@ -26,11 +26,12 @@
 
 ## Task 10 · Task 11 — 봉투 · 파이프라인
 
-### B-2 · Task 10 · Task 11 · 봉투 nonce 고갈이 bare `Error` + execute 이후 감사 누락
-코드 없는 예외는 `SentinelError` 매핑과 `securityEvent(e.code)` 를 깬다.
-그리고 `adapter.exec` 이 던지면 감사에 `begin` 만 남는다 — 호스트키 미등록·연결 실패는 **기대 경로**다.
-처리: `SentinelError('INTERNAL')`(유니온에 추가 필요) + 파이프라인 6~8 전체를 try 로 감싸 실패 경로에도 `end`.
-
+### B-2 · `DONE-PARTIAL` · Task 11 · execute 이후 예외 시 `audit.end` 정리
+봉투 쪽 절반은 착지했다 — `INTERNAL` 을 `SentinelErrorCode` 에 넣고 `makeEnvelope` 가 그것으로 던진다.
+**잔여는 파이프라인 절반**이다: `adapter.exec` 이나 `makeEnvelope` 가 던지면 감사에 `begin` 만 남는다.
+호스트키 미등록·연결 실패는 **기대 경로**라 드물지 않다.
+처리: 파이프라인 6~8단계를 통째로 try 로 감싸 실패 경로에도 `auditIncomplete:true`·`error:code` 의 `end` 를 남긴다.
+테스트: `execute` 이후 던지는 어댑터로 파이프라인을 돌리면 `end` 가 남는가.
 ### B-29 · Task 11 · 패키지 매니페스트가 없는 엔트리를 주장
 `exports` 가 `./dist/index.js` 를 가리키는데 `src/index.ts` 가 없다 → `ERR_MODULE_NOT_FOUND`.
 처리: `index.ts` 를 만들 때 스펙 §10-1 export 표면 규칙(`vet` 비export)도 함께 건다.
@@ -260,6 +261,7 @@ B-28 의 "라운드 N 까지 갭 없음" 은 과거분 별칭표 없이는 구�
 ### B-46 · `DONE-PARTIAL` · 앵커 — 체인 밖 파일로 착지. **잔여는 [B-83] 이 소유한다**(부팅 시 1회 전체 검증 배선)
 ### B-47 · `DONE` · 손상된 줄이 체인을 리셋 — ENOENT 만 빈 체인, 나머지는 `AUDIT_WRITE_FAILED`
 ### B-82 · `DONE` · 라운드33·34 오라클 공백 — 파티션 키 미결합 · warm 캐시 · redact 구멍 · 픽스처가 안 흔드는 필드
+### B-84 · `DONE` · 라운드35·36 오라클 공백 — 태그명 불일치 · 자유 문자열 source · 속성 위조 · 이스케이프 무검증
 ### B-1 · `DONE` · 봉투 본문 UTF-8 경계 절단 — 1·2·3·4바이트 경계를 전수로 건다
 ### B-23 · `DONE` · 타입 인지 lint — 부동 프로미스 프로브로 게이트가 무는 것을 확인
 ### B-45 · `DONE` · `maxOutputBytes` 스트림당 2배 — 두 Cap 이 하나의 Budget 을 나눠 쓴다
