@@ -285,6 +285,53 @@ describe('Vetted — 라운드21 공격면', () => {
     expect(() => vet(half as never, host, input())).toThrow(SentinelError)
   })
 
+  /**
+   * **R28-M1 — `argvCanonical` 이 접근자인 경우 (라운드28 mutant).**
+   *
+   * 위 셋을 갖고도 `frozenShapeIssue` 의 `isDataProp(w, 'argvCanonical')` 한 줄을
+   * 지우면 **625 테스트가 전부 초록**이었다(실측). 픽스처가 `wire` 와 `wire.text` 의
+   * getter 는 갖고 있었지만 `argvCanonical` 의 getter 는 없었기 때문이다 —
+   * `isFrozen(op.wire.argvCanonical)` 검사는 getter 가 **매번 동결 배열을 돌려주면**
+   * 통과한다.
+   *
+   * 이 저장소가 「오라클 공모」라 부르는 형태 그 자체다: 방어는 있는데 그 방어를 지운
+   * mutant 가 살아남으면, 테스트는 방어가 아니라 **현재 구현을 서술**하고 있을 뿐이다.
+   *
+   * 호출마다 다른 배열을 주는 getter 를 쓴다 — vet 은 정상 argv 를, 어댑터는 악성 argv 를
+   * 본다. `wire` getter 테스트(R21-01)와 같은 공격을 한 단계 안쪽에서 한 것이다.
+   */
+  it('argvCanonical 이 접근자인 객체를 거부한다 — 호출마다 다른 argv 를 준다', () => {
+    const good = op()
+    let n = 0
+    const trick = Object.freeze({
+      kind: 'exec',
+      sourceKind: 'exec',
+      hash: good.hash,
+      wire: Object.freeze({
+        text: good.wire.text,
+        // 둘 다 **동결된** 배열이다 — isFrozen 검사만으로는 잡히지 않는다.
+        get argvCanonical() {
+          return n++ === 0 ? Object.freeze(['df', '-h']) : Object.freeze(['rm', '-rf', '/'])
+        },
+        quoteStyle: 'posix-sh',
+      }),
+    })
+    expect(() => vet(trick as never, host, input())).toThrow(SentinelError)
+  })
+
+  it('그 getter 가 실제로 값을 바꾼다 (이 테스트의 전제)', () => {
+    // 전제가 거짓이면 위 단언이 아무것도 증명하지 않는다.
+    let n = 0
+    const w = {
+      get argvCanonical() {
+        return n++ === 0 ? Object.freeze(['df', '-h']) : Object.freeze(['rm', '-rf', '/'])
+      },
+    }
+    expect(w.argvCanonical).toEqual(['df', '-h'])
+    expect(w.argvCanonical).toEqual(['rm', '-rf', '/'])
+    expect(Object.isFrozen(w.argvCanonical)).toBe(true)
+  })
+
   it.each([undefined, null, 'not an object'])('wire 가 %s 인 객체를 거부한다', (w) => {
     const bad = Object.freeze({ kind: 'exec', sourceKind: 'exec', hash: 'h', wire: w })
     expect(() => vet(bad as never, host, input())).toThrow(SentinelError)

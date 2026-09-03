@@ -47,9 +47,22 @@ function deadRuleIssue(s: string): string | undefined {
  */
 const LONE_SURROGATE = /\p{Surrogate}/u
 
-function pathUnderIssue(p: string): string | undefined {
+/**
+ * ⚠ **export 인 이유 (R28-M2, 라운드28).**
+ *
+ * 아래 주석은 이 함수의 두 줄이 mutation 에서 생존한다는 것을 이미 알고 있었고
+ * "재사용될 때 스키마 없이도 완전해야 한다" 를 이유로 들었다. 그런데 정작 그 완전성을
+ * 확인하는 자리가 없었다 — `ArgRuleSchema` 를 통해서만 관측되므로 `startsWith('/')` 를
+ * 지워도 625 테스트가 전부 초록이었다(실측). **검사받지 않는 방어는 다음 사람이 지운다.**
+ *
+ * 그래서 계약을 직접 테스트할 수 있게 연다. B-40 이 `transfer.remoteRoots` 에 같은
+ * 계약을 걸기로 한 함수도 이것이다 — 같은 문자열이 `pathUnder` 로는 `CONFIG_INVALID`,
+ * `remoteRoots` 로는 통과하는 비대칭이 그 항목의 실체다.
+ */
+export function pathUnderIssue(p: string): string | undefined {
   // 아래 두 검사는 mutation 으로 확인했을 때 **생존**한다 — 다른 규칙이 이미 잡기 때문이다.
   // 구멍이 아니라 중복이며, 각각 남기는 이유가 다르다.
+  // (라운드28 이 이 둘을 직접 테스트로 잠갔다 — 아래 이유가 진짜 이유로 남게 하려고.)
   //
   //  - `startsWith('/')`: `ArgRuleSchema` 의 `z.string().startsWith('/')` 가 먼저 잡는다.
   //    그래도 남기는 이유는 이 함수가 **pathUnder 계약의 단일 서술**이기 때문이다 —

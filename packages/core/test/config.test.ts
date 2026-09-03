@@ -6,6 +6,7 @@ import {
   epochOf,
   parseConfig,
 } from '../src/config/load.js'
+import { pathUnderIssue } from '../src/config/schema.js'
 import { SentinelError } from '../src/errors.js'
 
 const minimal = {
@@ -167,6 +168,37 @@ describe('parseConfig', () => {
         policy: { autoAllow: [{ argv0: 'tail', args: [{ pathUnder: '/srv/../..' }] }] },
       }).join('\n'),
     ).toMatch(/policy\.autoAllow\.0\.args\.0/)
+  })
+
+  /**
+   * **R28-M2 · R28-M3 — 스키마가 먼저 잡아 관측되지 않던 두 줄 (라운드28 mutant).**
+   *
+   * 위 `it.each` 표는 `toThrow(SentinelError)` 만 본다. 그래서 `pathUnderIssue` 안의
+   * 두 줄을 지워도 **625 테스트가 전부 초록**이었다(실측):
+   *
+   *     startsWith('/') 삭제 → `ArgRuleSchema` 의 `z.string().startsWith('/')` 가 먼저 문다
+   *     p === '/' 삭제      → 아래 `endsWith('/')` 가 `/` 를 잡는다
+   *
+   * 즉 거부는 유지되지만 **거부 사유가 바뀐다.** `p === '/'` 가 있는 이유는 소스 주석이
+   * 밝힌 대로 **메시지 품질**이다("anyOne 을 쓰라" vs "정규형은 하나여야 한다") —
+   * 그러므로 그 메시지를 잠가야 그 줄이 산다. `startsWith` 는 스키마 밖에서 재사용될 때의
+   * 완전성이므로 함수를 **직접** 부른다.
+   */
+  it('pathUnderIssue 가 스키마 없이도 상대 경로를 잡는다', () => {
+    expect(pathUnderIssue('var/log')).toBe('절대 경로여야 한다')
+    expect(pathUnderIssue('')).toBe('절대 경로여야 한다')
+    expect(pathUnderIssue('./var')).toBe('절대 경로여야 한다')
+    expect(pathUnderIssue('/var/log')).toBeUndefined() // 오탐 가드
+  })
+
+  it('"/" 의 거부 사유가 anyOne 을 가리킨다 — endsWith 메시지로 강등되지 않는다', () => {
+    expect(pathUnderIssue('/')).toMatch(/anyOne/)
+    expect(
+      issuesOf({
+        ...minimal,
+        policy: { autoAllow: [{ argv0: 'tail', args: [{ pathUnder: '/' }] }] },
+      }).join('\n'),
+    ).toMatch(/anyOne/)
   })
 
   it('argPattern 길이 상한을 넘으면 거부한다', () => {

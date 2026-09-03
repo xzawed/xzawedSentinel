@@ -54,6 +54,46 @@ describe('assemble — exec', () => {
     }
   })
 
+  /**
+   * **프로토타입 키는 POSIX 로는 합법이지만 여기서 막는다 (R28-03, 라운드28).**
+   *
+   * `ENV_KEY` 는 식별자 모양만 봐서 `__proto__` · `constructor` · `prototype` 을
+   * 통과시켰다. `envPrefix` 자체는 문자열 접합이라 오늘은 안전하다 — 실측으로 확인했다.
+   * 문제는 **소비 측**이다. `Intent.env` 는 MCP 로 오는 JSON 이라 `JSON.parse` 를 거치고,
+   * 그때 `__proto__` 는 **own 프로퍼티로 실재**한다(리터럴과 다르다). Task 9 가 감사
+   * 레코드로, Task 11 이 승인 화면 객체로 그 키를 복사하는 순간:
+   *
+   *     Object.assign({}, JSON.parse('{"__proto__":{"polluted":true}}')).polluted === true
+   *
+   * 전역 `Object.prototype` 오염은 아니지만 **그 레코드 하나의 프로토타입이 갈린다** —
+   * 감사 레코드에 없는 필드가 있는 것처럼 읽히는 자리다.
+   *
+   * 소비 측에서 `Object.create(null)` 을 쓰는 것이 정공법이지만, 그것은 아직 없는 코드에
+   * 거는 약속이다. **경계에서 막는 것이 fail-closed 다** — 그리고 `__proto__` 를 환경변수
+   * 이름으로 쓸 정당한 이유가 없다. 막아서 잃는 것이 없다.
+   */
+  it.each(['__proto__', 'constructor', 'prototype', '__defineGetter__'])(
+    'env 키 %s 를 거부한다 — 소비 측이 일반 객체에 복사하는 날을 막는다',
+    (bad) => {
+      // ⚠ 리터럴이 아니라 `JSON.parse` 로 만든다. 객체 리터럴의 `__proto__:` 는
+      // own 프로퍼티가 아니라 **프로토타입 설정 문법**이라 `Object.keys` 에 안 잡힌다
+      // — 리터럴로 테스트하면 방어를 지워도 초록이다.
+      const env = JSON.parse(`{"${bad}":"v"}`) as Record<string, string>
+      expect(() => exec(['x'], { env })).toThrow(SentinelError)
+      try {
+        exec(['x'], { env })
+      } catch (e) {
+        expect((e as SentinelError).code).toBe('INVALID_ENV_KEY')
+      }
+    },
+  )
+
+  it('정상 env 키는 그대로 통과한다 (오탐 가드)', () => {
+    const op = exec(['x'], { env: { PATH: '/usr/bin', _X: '1', HOME2: 'h' } })
+    if (op.kind !== 'exec') throw new Error('unreachable')
+    expect(op.wire.text).toBe("HOME2='h' PATH='/usr/bin' _X='1' 'x'")
+  })
+
   it('조립기가 eval 접두를 생성하지 않는다', () => {
     // 오라클 주의: not.toContain('eval') 은 argv0 가 'eval' 이면 오탐이다.
     // 검사해야 할 것은 "조립기가 만든 접두"이므로 인용된 argv 부분을 잘라내고 본다.

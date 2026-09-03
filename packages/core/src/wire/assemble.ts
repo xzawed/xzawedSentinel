@@ -5,6 +5,31 @@ import { assertWireEncodable, posixQuote, quoteArgv } from './quote.js'
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+/**
+ * **프로토타입 이름은 식별자 모양을 통과한다 (R28-03, 라운드28).**
+ *
+ * `ENV_KEY` 는 `__proto__` · `constructor` · `prototype` 을 전부 받는다. `envPrefix`
+ * 자신은 문자열 접합이라 오늘은 안전하다 — 실측으로 확인했다. 위험한 것은 **소비 측**이다:
+ * `Intent.env` 는 MCP 로 들어오는 JSON 이라 `JSON.parse` 를 거치고, 그때 `__proto__` 는
+ * 객체 리터럴과 달리 **own 프로퍼티로 실재**한다. Task 9(감사 레코드)·Task 11(승인 화면)이
+ * 그 키를 일반 객체로 복사하는 순간 그 레코드의 프로토타입이 갈린다(실측):
+ *
+ *     Object.assign({}, JSON.parse('{"__proto__":{"polluted":true}}')).polluted === true
+ *
+ * 소비 측 `Object.create(null)` 이 정공법이지만 그건 아직 없는 코드에 거는 약속이다.
+ * **경계에서 막는 것이 fail-closed** 이고, `__proto__` 를 환경변수 이름으로 쓸 정당한
+ * 이유가 없으므로 막아서 잃는 것이 없다.
+ *
+ * **손목록을 쓰지 않는다.** `Object.prototype` 의 이름은 런타임이 아는 전수 집합이다 —
+ * 손으로 적으면 `__lookupGetter__` 같은 것을 빠뜨리고, 이 저장소는 그 형태로 이미
+ * 무너졌다(`RISKY_ARGV0` 누락, Grok T5-02). `prototype` 만 따로 더한다(함수 쪽 이름이라
+ * `Object.prototype` 에는 없다).
+ */
+const PROTOTYPE_KEYS: ReadonlySet<string> = new Set([
+  ...Object.getOwnPropertyNames(Object.prototype),
+  'prototype',
+])
+
 function sha256(s: string): string {
   return `sha256:${createHash('sha256').update(s, 'utf8').digest('hex')}`
 }
@@ -119,6 +144,12 @@ function envPrefix(env: Readonly<Record<string, string>> | undefined): string {
   for (const k of keys) {
     if (!ENV_KEY.test(k)) {
       throw new SentinelError('INVALID_ENV_KEY', `환경변수 키가 규칙에 맞지 않는다: ${JSON.stringify(k)}`)
+    }
+    if (PROTOTYPE_KEYS.has(k)) {
+      throw new SentinelError(
+        'INVALID_ENV_KEY',
+        `프로토타입 이름은 환경변수 키로 쓸 수 없다: ${JSON.stringify(k)}`,
+      )
     }
   }
   return `${keys.map((k) => `${k}=${posixQuote(env[k] as string)}`).join(' ')} `

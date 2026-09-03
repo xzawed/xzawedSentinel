@@ -44,7 +44,40 @@ function forMessage(name: string): string {
     points.length > NAME_IN_MESSAGE_MAX
       ? `${points.slice(0, NAME_IN_MESSAGE_MAX).join('')}…`
       : name
-  return JSON.stringify(clipped)
+  // 위생은 `JSON.stringify` **뒤에** 한 번 더 훑는다 — 앞에서 하면 우리가 넣은 백슬래시를
+  // stringify 가 다시 이스케이프해 `\\u202e` 가 된다.
+  return JSON.stringify(clipped).replace(DECEPTIVE, escapeCodePoint)
+}
+
+/**
+ * **`JSON.stringify` 는 C0 까지만 막는다 (R28-02, 라운드28).**
+ *
+ * 초판은 stringify 하나에 위생을 맡겼고 테스트는 개행과 ESC 만 봤다 — 둘 다 C0 라
+ * 초록이었다. 실측하면 **17개 클래스 중 13개가 원문 그대로** 통과한다:
+ *
+ *     LF · CR · ESC · BEL             이스케이프됨   ← 기존 테스트가 보던 것
+ *     DEL · C1 · BiDi · ZW · LS/PS    원문 통과      ← 아무도 안 봤다
+ *
+ * 이 메시지는 감사·MCP 응답·stderr 로 나가고, B-39 가 이 함수를 **승인 화면 위생의 본**
+ * 으로 지목했다. 마지막 게이트가 사람의 눈이라면 그 눈을 속이는 코드포인트는 제어문자와
+ * 같은 지위다 — BiDi 오버라이드는 `web1<RLO>gnp.exe` 를 `web1exe.png` 로 보이게 하고,
+ * U+009B 는 8비트 CSI 라 터미널에서 `ESC[` 처럼 동작하며, zero-width 는 서로 다른 두
+ * 이름을 눈에 같게 만든다.
+ *
+ * **손목록이 아니라 유니코드 속성으로 센다.** `Cc`(C0 · DEL · C1) · `Cf`(BiDi 제어 ·
+ * zero-width · BOM · soft hyphen)에 줄 구분자 U+2028 · U+2029 를 더한다. 손으로 적은
+ * 집합은 다음에 생기는 코드포인트를 놓치고, 이 저장소는 그 형태로 이미 무너졌다
+ * (`RISKY_ARGV0` 누락 — Grok T5-02).
+ *
+ * ⚠ 정의가 여기 하나뿐인 것은 **아직** 맞다. Task 11 이 승인 화면을 만들 때 공용 모듈로
+ * 뺄지 export 로 올릴지는 B-39 가 가진 살아 있는 결정이다 — "정의를 세 군데로 갈라놓지 말 것".
+ */
+const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+
+/** 지우지 않고 `\uXXXX` 로 남긴다 — 지우면 서로 다른 두 이름이 **같은 메시지**를 낸다. */
+function escapeCodePoint(c: string): string {
+  const n = c.codePointAt(0) ?? 0
+  return n > 0xffff ? `\\u{${n.toString(16)}}` : `\\u${n.toString(16).padStart(4, '0')}`
 }
 
 export function createFileInventory(cfg: SentinelConfig): HostInventory {
@@ -66,13 +99,32 @@ export function createFileInventory(cfg: SentinelConfig): HostInventory {
   // `Object.prototype` 을 돌려주고, 그 값이 HostConfig 인 척 파이프라인으로 흘러간다.
   const byId = new Map(hosts.map((h) => [h.id.normalize('NFC'), h]))
 
-  return {
+  /**
+   * **테넌트도 스냅샷한다 (R28-01, 라운드28).**
+   *
+   * 초판은 `hosts` 만 동결 복사하고 격리 술어인 `cfg.tenantId` 는 아래 세 곳에서 원본을
+   * 라이브로 읽었다. 그래서 복사·동결이 지키려던 것이 그대로 뒤집혔다(실측):
+   *
+   *     cfg.tenantId = 'other'
+   *     inv.list(otherPrincipal).length     0 → 1
+   *     누출된 auth.identityFile             /home/u/.ssh/id_ed25519
+   *     cfg.tenantId = '../evil' → 봉투 tenantId '../evil'   ← 스키마 TENANT_ID 우회
+   *
+   * 마지막 줄이 특히 나쁘다. `tenantId` 는 `trust/<tenantId>.json` 의 조각이 되므로
+   * (스펙 §6-3) 스키마가 막은 값이 봉투를 타고 상태 경로로 들어간다 — B-27 이 소비 측
+   * 이중 방어를 붙이기로 한 바로 그 자리다.
+   */
+  const tenantId = cfg.tenantId
+
+  // 인벤토리 자신도 동결한다. `inv.epoch` 를 덮어쓰면 공표값과 봉투가 나르는
+  // `inventoryEpoch`(클로저) 가 갈리고, Task 6/11 의 신선도 검사가 무의미해진다(실측).
+  const inventory: HostInventory = {
     epoch,
 
     resolve(principal: Principal, name: string): ResolvedHost {
       // 테넌트 불일치와 미등록 호스트가 **같은 오류**를 내야 한다 — 다른 오류를 내면
       // 다른 테넌트에 그 이름의 호스트가 있는지를 알려주게 된다. 같은 템플릿을 쓴다.
-      if (principal.tenantId !== cfg.tenantId) {
+      if (principal.tenantId !== tenantId) {
         throw new SentinelError('HOST_NOT_FOUND', `호스트를 찾을 수 없다: ${forMessage(name)}`)
       }
       const host = byId.get(name.normalize('NFC'))
@@ -82,14 +134,15 @@ export function createFileInventory(cfg: SentinelConfig): HostInventory {
       // **봉투도 동결한다.** config 만 동결하고 봉투를 열어 두면, Task 6/11 이
       // `resolved.inventoryEpoch === 현재 epoch` 로 신선도를 볼 때 호출자가 그 필드만
       // 바꿔 검사를 통과시킬 수 있다 — 검사가 무의미해진다(Grok 라운드13 M3).
-      return Object.freeze({ config: host, tenantId: cfg.tenantId, inventoryEpoch: epoch })
+      return Object.freeze({ config: host, tenantId, inventoryEpoch: epoch })
     },
 
     list(principal: Principal) {
       // 배열도 복사한다 — 요소는 이미 동결돼 있다.
-      return principal.tenantId === cfg.tenantId ? [...hosts] : []
+      return principal.tenantId === tenantId ? [...hosts] : []
     },
   }
+  return Object.freeze(inventory)
 }
 
 /** `cfg.hosts` 의 원소 타입. zod 추론 타입을 그대로 쓰면 동결 후 `readonly` 가 어긋난다. */

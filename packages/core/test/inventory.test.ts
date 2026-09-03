@@ -283,6 +283,58 @@ describe('resolve — 오류 메시지가 모델 입력을 그대로 싣지 않�
     // 위 단언이 무딘 정규식이면 전부 공허하다.
     expect(JSON.stringify('x😀'.slice(0, 2))).toMatch(LONE_SURROGATE_ESCAPE)
   })
+
+  /**
+   * **`JSON.stringify` 는 C0 까지만 막는다 (R28-02, 라운드28).**
+   *
+   * 위 두 테스트(개행 · ESC)가 통과해서 이 함수가 위생을 한다고 읽혔는데, 실측하면
+   * **17개 클래스 중 13개가 원문 그대로 통과**한다. 둘 다 C0 였기 때문에 초록이었다.
+   *
+   *     LF · CR · ESC · BEL   이스케이프됨   ← 기존 테스트가 보던 것
+   *     DEL · C1 · BiDi · ZW · LS/PS        원문 통과   ← 아무도 안 봤다
+   *
+   * 왜 위험한가. `forMessage` 는 B-39 가 **승인 화면 위생의 본**으로 지목한 함수다.
+   * BiDi 오버라이드는 사람이 읽는 이름을 **거꾸로 렌더링**하고(`web1<RLO>gnp.exe` 가
+   * `web1exe.png` 로 보인다), C1 의 U+009B 는 8비트 CSI 라 터미널에서 ESC[ 와 같이
+   * 동작하며, zero-width 는 서로 다른 이름을 눈에 같게 만든다. 마지막 게이트가 사람의
+   * 눈이라면, 그 눈을 속이는 코드포인트는 제어문자와 같은 지위다.
+   */
+  // ⚠ **소스에 제어문자를 직접 넣지 않는다** — 위 `ESC` 와 같은 이유이고
+  // `repo-hygiene` 의 C0 게이트가 이 파일도 센다. 코드포인트로 만든다.
+  const cp = (n: number): string => String.fromCodePoint(n)
+  const HAZARD: readonly (readonly [string, number])[] = [
+    ['DEL', 0x007f],
+    ['C1 NEL', 0x0085],
+    ['C1 CSI', 0x009b],
+    ['C1 OSC', 0x009d],
+    ['BiDi RLO', 0x202e],
+    ['BiDi LRO', 0x202d],
+    ['BiDi RLI', 0x2067],
+    ['BiDi PDI', 0x2069],
+    ['ZWSP', 0x200b],
+    ['ZWJ', 0x200d],
+    ['BOM', 0xfeff],
+    ['LS', 0x2028],
+    ['PS', 0x2029],
+  ]
+
+  it.each(HAZARD)('%s 가 메시지에 원문 그대로 남지 않는다', (_label, n) => {
+    expect(msg(`web1${cp(n)}gnp`)).not.toContain(cp(n))
+  })
+
+  it('가려도 무엇이 있었는지는 보인다 — 조용히 삭제하지 않는다', () => {
+    // 지워 버리면 서로 다른 두 이름이 **같은 메시지**를 낸다. 이스케이프 표기로 남긴다.
+    const m = msg(`web1${cp(0x202e)}gnp`)
+    expect(m).toContain('web1')
+    expect(m.toLowerCase()).toContain('202e')
+  })
+
+  it('정상 유니코드는 그대로 읽힌다 (오탐 가드)', () => {
+    // 방어를 넓힐 때 "이건 안 걸려야 한다" 를 같이 잠근다 — 없으면 다음 사람이 무한정 넓힌다.
+    for (const ok of ['한글호스트', 'café', 'emoji-😀-host', 'web1.example.com']) {
+      expect(msg(ok)).toContain(ok)
+    }
+  })
 })
 
 describe('resolve — 반환 봉투도 위조할 수 없다', () => {

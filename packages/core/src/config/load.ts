@@ -10,6 +10,39 @@ export function configPath(env: NodeJS.ProcessEnv, home: string): string {
   return path.join(home, '.sentinel-ssh', 'config.json')
 }
 
+/**
+ * 객체 그래프를 **제자리에서** 깊이 동결한다.
+ *
+ * 라운드28(R28-01·R28-04)이 연 자리다. 이 저장소는 같은 결함을 세 번 고쳤는데
+ * (`ResolvedHost` · `Operation` · `vet` 기록) 매번 **그 한 객체**만 고쳤고, 정작
+ * 그 셋의 입력인 **설정 트리는 통째로 변조 가능**한 채였다. 실측:
+ *
+ *     cfg.policy.autoAllow.push({argv0:'rm', args:[{anyOne:true},{anyOne:true}]})
+ *     → 판정 needs-approval → allow, 그런데 engine.epoch 은 그대로
+ *
+ * `readonly` 는 타입 마찰일 뿐 런타임에 아무것도 막지 않는다 — `Operation` 3단 동결이
+ * 같은 이유로 필요했다. ESM 은 strict mode 라 동결 뒤 쓰기는 **조용히 무시되지 않고
+ * throw** 된다. 그것이 목적이다.
+ *
+ * 순환 참조는 zod 파싱 결과에 나올 수 없지만, 이 함수가 다른 곳에서 재사용될 때를
+ * 위해 `seen` 으로 막는다 — 무한 재귀는 부팅을 멈춘다.
+ */
+export function deepFreeze<T>(v: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (v === null || typeof v !== 'object') return v
+  const o: object = v
+  if (seen.has(o)) return v
+  seen.add(o)
+  // **값을 먼저 얼리고 자신을 얼린다.** 순서가 뒤집혀도 결과는 같지만, 얼린 뒤
+  // 순회하면 중간에 던지는 구현으로 바뀌었을 때 부분 동결이 남는다.
+  for (const k of Reflect.ownKeys(o)) {
+    const d = Object.getOwnPropertyDescriptor(o, k)
+    // 접근자는 건드리지 않는다 — 호출하면 부작용이 생길 수 있다.
+    if (d !== undefined && 'value' in d) deepFreeze(d.value, seen)
+  }
+  Object.freeze(o)
+  return v
+}
+
 export function parseConfig(raw: unknown): SentinelConfig {
   const r = ConfigSchema.safeParse(raw)
   if (!r.success) {
@@ -17,7 +50,9 @@ export function parseConfig(raw: unknown): SentinelConfig {
       issues: r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
     })
   }
-  return r.data
+  // 설정은 **부팅 이후 불변**이다. 여기서 얼리지 않으면 검증을 통과한 값과 집행되는
+  // 값이 갈릴 수 있다 — 불변조건 8이 와이어에 대해 막는 것과 같은 클래스다.
+  return deepFreeze(r.data)
 }
 
 /**
