@@ -5,7 +5,7 @@
 ![typescript](https://img.shields.io/badge/typescript-5.9-3178C6)
 ![tests](https://img.shields.io/badge/tests-vitest-6E9F18)
 ![docs](https://img.shields.io/badge/docs-Korean-blue)
-![license](https://img.shields.io/badge/license-none-lightgrey)
+![license](https://img.shields.io/badge/license-Apache--2.0-D22128)
 
 **[한국어 README](README.ko.md)**
 
@@ -93,6 +93,7 @@ toolchain and the procedure for picking this up on another machine are in
 | [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | The invariants and how to change them |
 | [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | Open items, filed under the task that owns them |
 | [docs/superpowers/reviews/](docs/superpowers/reviews/) | Adversarial review rounds |
+| [LICENSE](LICENSE) | Apache License 2.0 — Copyright 2026 xzawed |
 
 **Documentation, commits, and day-to-day discussion are in Korean.** This README
 and its badges are the only English surface — everything behind them assumes Korean.
