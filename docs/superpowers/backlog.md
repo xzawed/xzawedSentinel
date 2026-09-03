@@ -26,24 +26,24 @@
 
 ## Task 10 · Task 11 — 봉투 · 파이프라인
 
-### B-2 · `DONE-PARTIAL` · Task 11 · execute 이후 예외 시 `audit.end` 정리
+### B-2 · `DONE` · execute 이후 예외 시 `audit.end` — 파이프라인 절반까지 착지
 봉투 쪽 절반은 착지했다 — `INTERNAL` 을 `SentinelErrorCode` 에 넣고 `makeEnvelope` 가 그것으로 던진다.
 **잔여는 파이프라인 절반**이다: `adapter.exec` 이나 `makeEnvelope` 가 던지면 감사에 `begin` 만 남는다.
 호스트키 미등록·연결 실패는 **기대 경로**라 드물지 않다.
 처리: 파이프라인 6~8단계를 통째로 try 로 감싸 실패 경로에도 `auditIncomplete:true`·`error:code` 의 `end` 를 남긴다.
 테스트: `execute` 이후 던지는 어댑터로 파이프라인을 돌리면 `end` 가 남는가.
-### B-29 · Task 11 · 패키지 매니페스트가 없는 엔트리를 주장
+### B-29 · `DONE` · 패키지 매니페스트가 없는 엔트리를 주장 — `src/index.ts` 착지
 `exports` 가 `./dist/index.js` 를 가리키는데 `src/index.ts` 가 없다 → `ERR_MODULE_NOT_FOUND`.
 처리: `index.ts` 를 만들 때 스펙 §10-1 export 표면 규칙(`vet` 비export)도 함께 건다.
 
-### B-35 · Task 11 · Task 12 · MCP 응답 변환 지점
+### B-35 · `DONE-PARTIAL` · Task 12 · MCP 응답 변환 지점 — **필드 집합은 §6-5 12필드로 확정**(Task 11 착지)
 `structuredContent`·`isError`·`outputSchema` 를 만드는 코드가 없다. 스펙도 §6-5 12필드 vs §7-1 5필드로 갈린다.
 처리: `toMcpResult()`·`errorToMcpResult()`. `exit ≠ 0` 은 `isError:false`(정상 결과), `timedOut` 만 true.
 
-### B-38 · Task 11 · `hosts.list()` 가 `identityFile` 을 반환
+### B-38 · Task 12 · `hosts.list()` 가 `identityFile` 을 반환 (Task 11 에서 이관 — 툴이 거기 생긴다)
 키 경로가 모델 컨텍스트로 나간다. 처리: `auth` 를 빼거나 `{kind:'key'}` 만 남긴다.
 
-### B-39 · Task 11 · 승인 화면 위생 규칙 부재
+### B-39 · Task 12 · 승인 화면 위생 규칙 부재 (Task 11 에서 이관 — 렌더러가 거기 생긴다)
 원격 출력·모델 인자가 개행·ANSI·마크업으로 **마지막 게이트를 위조**할 수 있다.
 처리: `forMessage` 와 `repo-hygiene` 의 C0 집합이 이미 같은 위협을 본다 — **정의를 세 군데로 갈라놓지 말 것.**
 B-33 과 같은 자리다.
@@ -141,9 +141,13 @@ Dockerfile 이 `COPY test_key.pub` 을 하고 하네스가 개인키로 로그�
 처리: 하네스가 없으면 만들게 하거나(멱등) 별도 setup 스크립트를 둔다.
 테스트: 키 파일을 지우고 `npm run test:integration` 이 도는가.
 
-### B-72 · Task 11 · Task 12 · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
+### B-72 · `DONE-PARTIAL` · Task 12 · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
 트리에 Task 11 이 `**Files:**` 로 선언한 `packages/core/src/index.ts`, Task 12 의
 `packages/mcp-server/test/register.test.ts`, B-7 이 요구하는 `tool-types.ts` 가 없다.
+**Task 11 몫은 닫혔다**(2026-09-03): 트리에 `src/index.ts` 와 빠져 있던 `policy/engine.ts` 를 넣었다.
+실측으로 대조했다 — `packages/core/src` 의 `.ts` 25개 전부가 이제 트리에 있다. **잔여는 Task 12 몫**
+(`packages/mcp-server/test/register.test.ts` · `tool-types.ts`).
+
 `wbs-status` 유도기는 `**Files:**` 블록만 읽으므로 착지 판정은 멀쩡하다 — 그러나 **사람이 먼저 보는
 지도와 기계가 세는 분모가 갈려 있다.**
 
