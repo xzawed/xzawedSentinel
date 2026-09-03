@@ -88,7 +88,7 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 
 ## 지금
 
-A단계 13태스크 중 **1~7 완료**, 다음은 **Task 8**(SSH exec 어댑터).
+A단계 13태스크 중 **1~8 완료**, 다음은 **Task 9**(감사 해시 체인).
 `packages/mcp-server/` · `test/` · `.github/`(CI) 는 아직 없다.
 
 ## 지도

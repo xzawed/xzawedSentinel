@@ -89,7 +89,7 @@ Claude 가 4역을 겸한다는 것이 이 프로젝트의 구조적 위험이�
 
 | 슬라이스 | 내용 | 상태 |
 |---|---|---|
-| **1-A** | 뼈대 + allowlist 전용 실행 | **착지 완료**(Task 1~7) · 다음은 Task 8 |
+| **1-A** | 뼈대 + allowlist 전용 실행 | **착지 완료**(Task 1~8) · 다음은 Task 9 |
 | **1-B** | 승인 에스컬레이션 (Approver·Grant·elicitation·세션 taint) | 대기 |
 | **1-C** | 전송 + 운영 강화 (커넥션 풀·SFTP·메타테스트·CI) | 대기 |
 | 2~7 | out-of-band Approver · taint 전파 · 세션/sudo · ProxyJump · SIEM · HTTP 전송 | 백로그 |

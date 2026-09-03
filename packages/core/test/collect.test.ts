@@ -1,0 +1,378 @@
+import { EventEmitter } from 'node:events'
+import { describe, expect, it } from 'vitest'
+import { collectChannel, type ChannelLike } from '../src/ssh/collect.js'
+
+/**
+ * 출력 수집기. **바이트 상한은 읽는 시점에 적용한다** — 파이프라인의 truncate 단계에서
+ * 자르면 1GB 출력을 메모리에 다 담은 뒤 자르게 된다. 원래 크기는 계속 세므로 감사와
+ * 봉투는 정확한 수치를 낸다.
+ *
+ * 라운드31(사전 검증)이 계획 스니펫에서 연 것들을 아래가 잠근다. 전부 실측으로 재현했다:
+ *
+ *     R31-01  Cap 이 ssh2 패킷 **뷰**를 복사 없이 붙잡는다 → 다음 패킷이 이미 수집한
+ *             바이트를 덮는다. 실측에서 "hello" 가 "XXXXX" 로 바뀌었다
+ *     R31-02  `ch.close()` 가 던지면 grace 타이머가 안 걸리고 Promise 가 영구 대기
+ */
+
+/** ssh2 ClientChannel 을 흉내내는 최소 페이크. stdout 은 자신, stderr 은 별도 emitter. */
+type Fake = ChannelLike & {
+  out(s: string | Buffer): void
+  err(s: string | Buffer): void
+  exit(code: number | null, signal?: string, core?: boolean): void
+  end(): void
+  /** ⚠ 카운터는 **가변 객체**로 둔다. `Object.assign` 은 getter 를 그 시점의 **값**으로
+   *  복사하므로, getter 로 노출하면 영원히 0 이 실린다(실측: 두 테스트가 거짓으로 빨강). */
+  readonly state: { closeCalls: number }
+}
+
+function fakeChannel(): Fake {
+  const stdout = new EventEmitter()
+  const stderr = new EventEmitter()
+  const ch = stdout as unknown as ChannelLike & Record<string, unknown>
+  ;(ch as unknown as { stderr: EventEmitter }).stderr = stderr
+  const state = { closeCalls: 0 }
+  ;(ch as { close: () => void }).close = () => {
+    state.closeCalls += 1
+    stdout.emit('close')
+  }
+  return Object.assign(ch, {
+    out: (s: string | Buffer) => void stdout.emit('data', Buffer.isBuffer(s) ? s : Buffer.from(s, 'utf8')),
+    err: (s: string | Buffer) => void stderr.emit('data', Buffer.isBuffer(s) ? s : Buffer.from(s, 'utf8')),
+    exit: (code: number | null, signal?: string, core?: boolean) =>
+      void stdout.emit('exit', code, signal, core),
+    end: () => void stdout.emit('close'),
+    state,
+  }) as Fake
+}
+
+const opts = (over: Partial<Parameters<typeof collectChannel>[1]> = {}) => ({
+  maxBytes: 1024,
+  timeoutMs: 5_000,
+  signal: new AbortController().signal,
+  ...over,
+})
+
+describe('collectChannel — 기본 수집', () => {
+  it('stdout/stderr 를 모으고 exit code 를 싣는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out('hello ')
+    ch.out('world')
+    ch.err('warn')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString()).toBe('hello world')
+    expect(r.stderr.toString()).toBe('warn')
+    expect(r.exitCode).toBe(0)
+    expect(r.exitSignal).toBeNull()
+    expect(r.truncated).toBe(false)
+  })
+
+  it('exit≠0 도 정상 결과다 — 에러가 아니다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(2)
+    ch.end()
+    expect((await p).exitCode).toBe(2)
+  })
+
+  it('신호 종료는 exitCode 가 아니라 exitSignal 로 온다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(null, 'KILL', true)
+    ch.end()
+    const r = await p
+    expect(r.exitCode).toBeNull()
+    expect(r.exitSignal).toBe('KILL')
+    expect(r.coreDumped).toBe(true)
+  })
+
+  it('exit 을 못 보고 close 만 오면 코드가 null 이다', async () => {
+    // "코드 0" 과 "종료 정보 없음" 이 구분되지 않으면 감사가 거짓을 말한다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out('partial')
+    ch.end()
+    const r = await p
+    expect(r.exitCode).toBeNull()
+    expect(r.exitSignal).toBeNull()
+    expect(r.stdout.toString()).toBe('partial')
+  })
+
+  it('close 뒤 같은 틱에 exit 이 오면 그것을 싣는다', async () => {
+    // 라운드31 M3. `later(finishNow, 0)` 를 즉시 finishNow 로 바꾸는 mutant 를 죽인다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.end()
+    ch.exit(0)
+    expect((await p).exitCode).toBe(0)
+  })
+
+  it('문자열 청크도 바이트 기준으로 센다', async () => {
+    // encoding 이 켜지면 ssh2 는 string 을 낸다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ;(ch as unknown as { emit: (e: string, v: unknown) => void }).emit('data', '한글')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.bytesRawStdout).toBe(6) // UTF-8 3바이트 × 2
+    expect(r.stdout.toString()).toBe('한글')
+  })
+})
+
+describe('collectChannel — 바이트 예산 (B-45)', () => {
+  it('바이트 상한에서 자르고 원래 크기를 보고한다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 5 }))
+    ch.out('0123456789')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString()).toBe('01234')
+    expect(r.bytesRawStdout).toBe(10)
+    expect(r.truncated).toBe(true)
+  })
+
+  it('상한을 넘어도 계속 세지만 버퍼는 늘지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 4 }))
+    for (let i = 0; i < 100; i += 1) ch.out('xxxx')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.length).toBe(4)
+    expect(r.bytesRawStdout).toBe(400)
+  })
+
+  /**
+   * **B-45 (Grok 라운드19 R19-02) — 예산은 두 스트림이 나눠 쓴다.**
+   *
+   * 초판은 `new Cap(maxBytes)` 를 stdout·stderr 에 하나씩 줬다. 그러면 설정에 102,400 을
+   * 적은 운영자가 최대 204,800 을 받는다. 이 단언이 없으면 `Budget` 을 지우고 Cap 마다
+   * 상한을 줘도 위 테스트들이 전부 초록이다 — 각 스트림만 보기 때문이다.
+   */
+  it('stdout 과 stderr 가 예산을 나눠 쓴다 — 합이 maxBytes 를 넘지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 100 }))
+    ch.out('a'.repeat(80))
+    ch.err('b'.repeat(80))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.length + r.stderr.length).toBeLessThanOrEqual(100)
+    expect(r.stdout.length + r.stderr.length).not.toBe(160) // 초판(스트림당 전액)이면 160
+    expect(r.truncated).toBe(true)
+  })
+
+  it('빈 청크가 예산을 갉아먹지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 4 }))
+    for (let i = 0; i < 10; i += 1) ch.out(Buffer.alloc(0))
+    ch.out('abcd')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString()).toBe('abcd')
+    expect(r.truncated).toBe(false)
+  })
+})
+
+describe('collectChannel — UTF-8 경계 (B-1)', () => {
+  /**
+   * '한' 은 UTF-8 3바이트다. 상한을 4로 두면 두 번째 글자가 1바이트만 들어와 바이트
+   * `subarray` 가 그 자리를 반으로 끊고 `toString('utf8')` 이 U+FFFD 를 만든다.
+   * **`bytesReturned` 숫자는 맞으므로 길이만 보는 테스트는 이것을 놓친다** —
+   * 그래서 U+FFFD 개수를 직접 센다.
+   */
+  it.each([4, 5])('멀티바이트 문자를 반으로 자르지 않는다 (maxBytes=%i)', async (maxBytes) => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes }))
+    ch.out(Buffer.from('한글', 'utf8'))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    const s = r.stdout.toString('utf8')
+    expect([...s].filter((c) => c === '�')).toHaveLength(0)
+    expect(s).toBe('한')
+    expect(r.truncated).toBe(true)
+  })
+
+  it('4바이트 문자(이모지)를 반으로 자르지 않는다', async () => {
+    // 라운드31 M2. `lead >= 0xf0 ? 4` 를 `3` 으로 바꾸는 mutant 를 죽인다 —
+    // 계획 테스트는 3바이트 '한글' 뿐이라 4바이트 경계를 아무도 안 봤다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 3 }))
+    ch.out(Buffer.from('😀', 'utf8')) // 4바이트
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.length).toBe(0) // 통째로 버린다 — 반쪽 문자를 남기지 않는다
+    expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
+    expect(r.bytesRawStdout).toBe(4)
+    expect(r.truncated).toBe(true)
+  })
+
+  it('선두 바이트 없이 연속 바이트만 남아도 U+FFFD 를 만들지 않는다', async () => {
+    // 라운드31 M1. `if (i === 0) return 0` 가드를 지우는 mutant 를 죽인다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 3 }))
+    ch.out(Buffer.from([0x80, 0x80, 0x9f, 0x41])) // 선두 바이트가 없는 조각
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
+    expect(r.stdout.length).toBe(0)
+  })
+
+  it('상한에 걸리지 않으면 마지막 글자를 자르지 않는다', async () => {
+    // 후퇴 로직이 무조건 돌면 정상 출력의 끝 글자가 사라진다 — 그 회귀를 잠근다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 1024 }))
+    ch.out(Buffer.from('한글abc', 'utf8'))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString('utf8')).toBe('한글abc')
+    expect(r.truncated).toBe(false)
+  })
+})
+
+/**
+ * **R31-01 — 수집기는 청크의 사본을 보관해야 한다.**
+ *
+ * ssh2 의 `bufferSlice` 는 `new FastBuffer(buf.buffer, byteOffset, len)` 로 **공유
+ * ArrayBuffer 위의 뷰**를 만든다(`lib/protocol/utils.js`, 실물 확인). TCP `data` 도
+ * 풀링된 슬랩일 수 있다. 뷰를 그대로 붙잡으면 **다음 패킷이 이미 수집한 바이트를 덮는다.**
+ *
+ * 실측: 슬랩 위 뷰를 push 한 뒤 슬랩을 채우자 수집 결과가 `"hello"` → `"XXXXX"` 로 바뀌었다.
+ * 감사와 봉투가 **원격이 보낸 적 없는 바이트**를 보고하게 된다 — 불변조건 8의 출력 쪽이다.
+ *
+ * 계획의 페이크는 청크마다 `Buffer.from(s,'utf8')` 로 새로 할당해서 이 결함을 못 본다.
+ */
+describe('collectChannel — 청크 소유권 (R31-01)', () => {
+  it('수집한 뒤 원본 슬랩을 덮어써도 결과가 바뀌지 않는다', async () => {
+    const slab = Buffer.alloc(64)
+    slab.write('hello', 0, 'utf8')
+    const view = slab.subarray(0, 5) // ssh2 의 bufferSlice 와 같은 형태
+    expect(view.buffer).toBe(slab.buffer) // 전제: 정말 공유 뷰다
+
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out(view)
+    slab.fill(0x58, 0, 5) // 다음 패킷이 같은 슬랩을 덮는다
+    ch.exit(0)
+    ch.end()
+    expect((await p).stdout.toString()).toBe('hello')
+  })
+
+  it('상한에 걸려 잘린 청크도 사본이다', async () => {
+    const slab = Buffer.alloc(64)
+    slab.write('abcdefgh', 0, 'utf8')
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 4 }))
+    ch.out(slab.subarray(0, 8))
+    slab.fill(0x58, 0, 8)
+    ch.exit(0)
+    ch.end()
+    expect((await p).stdout.toString()).toBe('abcd')
+  })
+
+  it('stderr 도 같다', async () => {
+    const slab = Buffer.alloc(32)
+    slab.write('warn', 0, 'utf8')
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.err(slab.subarray(0, 4))
+    slab.fill(0x58, 0, 4)
+    ch.exit(0)
+    ch.end()
+    expect((await p).stderr.toString()).toBe('warn')
+  })
+})
+
+describe('collectChannel — 종료 · 타임아웃 · abort', () => {
+  it('타임아웃이면 timedOut 을 세우고 채널을 닫는다', async () => {
+    const ch = fakeChannel()
+    const r = await collectChannel(ch, opts({ timeoutMs: 10 }))
+    expect(r.timedOut).toBe(true)
+    expect(ch.state.closeCalls).toBeGreaterThan(0)
+  })
+
+  it('abort 되면 채널을 닫고 즉시 끝난다', async () => {
+    const ch = fakeChannel()
+    const ac = new AbortController()
+    const p = collectChannel(ch, opts({ signal: ac.signal }))
+    ac.abort()
+    const r = await p
+    expect(ch.state.closeCalls).toBeGreaterThan(0)
+    expect(r.timedOut).toBe(false)
+  })
+
+  it('이미 abort 된 signal 이면 아무것도 읽지 않는다', async () => {
+    const ch = fakeChannel()
+    const ac = new AbortController()
+    ac.abort()
+    const r = await collectChannel(ch, opts({ signal: ac.signal }))
+    expect(r.stdout.length).toBe(0)
+    expect(r.timedOut).toBe(false)
+  })
+
+  /**
+   * **R31-02 — `ch.close()` 가 던져도 Promise 는 반드시 결말이 난다.**
+   *
+   * 계획은 `ch.close(); later(finishNow, GRACE_MS)` 였다. `close()` 가 던지면 grace
+   * 타이머가 **걸리지 않고**, `finishNow` 도 안 돌며, Node 에서 타이머 콜백의 throw 는
+   * uncaught 라 **장수명 서버라면 프로세스가 죽는다.** 그리고 Promise 는 영원히 대기한다.
+   */
+  it('close() 가 던져도 타임아웃 결말이 난다', async () => {
+    const ch = fakeChannel()
+    ;(ch as unknown as { close: () => void }).close = () => {
+      throw new Error('close-boom')
+    }
+    const r = await collectChannel(ch, opts({ timeoutMs: 10 }))
+    expect(r.timedOut).toBe(true)
+  })
+
+  it('close() 가 던져도 abort 결말이 난다', async () => {
+    const ch = fakeChannel()
+    ;(ch as unknown as { close: () => void }).close = () => {
+      throw new Error('close-boom')
+    }
+    const ac = new AbortController()
+    const p = collectChannel(ch, opts({ signal: ac.signal }))
+    ac.abort()
+    await expect(p).resolves.toMatchObject({ timedOut: false })
+  })
+
+  it('close() 가 채널을 안 닫아도 grace 뒤에 끝난다', async () => {
+    // 이미 destroy 된 채널·반쯤 죽은 네트워크. grace 가 없으면 MCP 호출이 클라이언트
+    // idle(30분)까지 점유된다.
+    const ch = fakeChannel()
+    ;(ch as unknown as { close: () => void }).close = () => undefined // 아무것도 안 한다
+    const r = await collectChannel(ch, opts({ timeoutMs: 10 }))
+    expect(r.timedOut).toBe(true)
+  })
+
+  it('결말 뒤에 도착한 데이터가 결과를 바꾸지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out('before')
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    ch.out('after')
+    expect(r.stdout.toString()).toBe('before')
+    expect(r.bytesRawStdout).toBe(6)
+  })
+
+  it('두 번 결말이 나지 않는다 — close 와 end 가 모두 와도', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(0)
+    ;(ch as unknown as { emit: (e: string) => void }).emit('close')
+    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+    await expect(p).resolves.toMatchObject({ exitCode: 0 })
+  })
+})
