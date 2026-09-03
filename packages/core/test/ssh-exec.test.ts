@@ -65,7 +65,7 @@ function fakeClient(over: { execFails?: string; execNeverCalls?: boolean } = {})
     log,
     cfg,
   }
-  return self as unknown as Fake
+  return self
 }
 
 const verifierWith = (o: VerifyOutcome | undefined): HostVerifier => ({

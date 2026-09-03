@@ -241,12 +241,12 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     for (const [id, tasks] of own) {
       const at = ptr.get(id)
       if (at === undefined) {
-        problems.push(`B-${id} 소유 Task ${[...tasks]} — 계획 포인터 없음`)
+        problems.push(`B-${id} 소유 Task ${[...tasks].join(',')} — 계획 포인터 없음`)
         continue
       }
       // 소유 태스크 중 **하나라도** 그 태스크의 포인터 줄에 있어야 한다.
       if (![...tasks].some((t) => at.has(t))) {
-        problems.push(`B-${id} 소유 Task ${[...tasks]} — 포인터는 Task ${[...at]}`)
+        problems.push(`B-${id} 소유 Task ${[...tasks].join(',')} — 포인터는 Task ${[...at].join(',')}`)
       }
     }
     expect(problems).toEqual([])

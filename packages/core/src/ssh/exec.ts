@@ -142,13 +142,13 @@ export function openChannel(
           if (err) fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
           else succeed(ch)
         })
-      }) as (...a: never[]) => void)
-      .on('error', ((err: Error) => fail(hostKeyError(err.message))) as (...a: never[]) => void)
+      }))
+      .on('error', ((err: Error) => fail(hostKeyError(err.message))))
       // **R31-03.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
       .on('close', (() =>
-        fail(hostKeyError('연결이 준비되기 전에 닫혔다'))) as (...a: never[]) => void)
+        fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
       .on('end', (() =>
-        fail(hostKeyError('연결이 준비되기 전에 끝났다'))) as (...a: never[]) => void)
+        fail(hostKeyError('연결이 준비되기 전에 끝났다'))))
       .connect({ ...cfg, readyTimeout: opts.timeoutMs })
   })
 }

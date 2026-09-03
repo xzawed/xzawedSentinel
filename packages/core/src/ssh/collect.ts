@@ -197,16 +197,16 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<R
     // 채널이 안 닫힌 경우 메모리가 무한정 는다.
     ch.on('data', ((chunk: Buffer | string) => {
       if (!settled) out.push(chunk)
-    }) as (...a: never[]) => void)
+    }))
     ch.stderr.on('data', ((chunk: Buffer | string) => {
       if (!settled) err.push(chunk)
-    }) as (...a: never[]) => void)
+    }))
     ch.on('exit', ((code: unknown, signal: unknown, core: unknown) => {
       sawExit = true
       exitCode = typeof code === 'number' ? code : null
       exitSignal = typeof signal === 'string' ? signal : null
       coreDumped = core === true
-    }) as (...a: never[]) => void)
+    }))
 
     /**
      * ssh2 관례는 exit → close 이지만, premature close 시 close 만 오기도 한다.
@@ -217,7 +217,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<R
       if (sawExit) finishNow()
       else later(finishNow, 0)
     }
-    ch.on('close', onEnd as (...a: never[]) => void)
-    ch.on('end', onEnd as (...a: never[]) => void)
+    ch.on('close', onEnd)
+    ch.on('end', onEnd)
   })
 }

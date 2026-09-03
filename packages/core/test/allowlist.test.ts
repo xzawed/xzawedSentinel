@@ -14,7 +14,7 @@ import type { AllowRule } from '../src/config/schema.js'
 import type { Intent } from '../src/types.js'
 
 const exec = (argv: string[], extra: Record<string, unknown> = {}): Intent =>
-  ({ kind: 'exec', argv, ...extra }) as Intent
+  ({ kind: 'exec', argv, ...extra })
 
 describe('인자 개수 정확 소비', () => {
   const rule: AllowRule = { argv0: 'systemctl', args: [{ arg: 'status' }, { anyOne: true }] }

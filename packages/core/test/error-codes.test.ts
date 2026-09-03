@@ -245,7 +245,7 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
     [
       '동결되지 않은 Operation 을 vet',
       'NOT_VETTED',
-      () => vet({ ...freshOp(), wire: { ...freshOp().wire } } as never, vetHost(), vetInput()),
+      () => vet({ ...freshOp(), wire: { ...freshOp().wire } }, vetHost(), vetInput()),
     ],
     [
       '같은 Operation 재-vet',

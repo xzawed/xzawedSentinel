@@ -42,7 +42,7 @@ function fakeChannel(): Fake {
       void stdout.emit('exit', code, signal, core),
     end: () => void stdout.emit('close'),
     state,
-  }) as Fake
+  })
 }
 
 const opts = (over: Partial<Parameters<typeof collectChannel>[1]> = {}) => ({
