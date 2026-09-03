@@ -22,29 +22,6 @@
 
 ## Task 9 — 감사 해시 체인
 
-### B-3 · Task 9 · read-all + append
-매 이벤트마다 전체를 읽어 O(n²). `audit.begin` 은 **실행 전 경로**라 지연이 곧 거부로 증폭된다.
-`appendFileSync` 의 `mode` 는 파일 생성 시에만 적용된다.
-처리: tail 캐시(프로세스 1회 verify 후 `{hash,seq}` 유지) + 생성 시 명시적 `chmodSync`.
-단일 writer 가정은 스펙 §9-15 에 기록됨. 다중 writer 는 1-C.
-
-### B-47 · Task 9 · 손상된 한 줄이 전 이력을 지우고 체인을 조용히 리셋
-`read()` 의 전방위 `catch { return [] }` → `prevHash = GENESIS` → 같은 파일에 새 체인을 이어붙인다.
-`verifyChain` 은 깨지는데 서버는 "정상 감사 중" 으로 돈다 — **무결성 fail-open.**
-처리: `ENOENT` 만 빈 체인. 손상·권한 오류는 `AUDIT_WRITE_FAILED` 로 **begin 을 거부**.
-
-### B-46 · Task 9 · Task 12 · `verifyChain` 미호출 + 앵커 부재
-제품 코드 호출 0건(전부 테스트). 그리고 연결만으로는 **꼬리 절단·파일 통째 삭제**를 못 잡는다 —
-남은 것끼리는 완벽히 일관되기 때문이다.
-처리: 부팅 시 1회 verify(tail 캐시가 겸함) + 마지막 `{seq,hash}` 를 체인 밖 앵커로 대조.
-
-### B-33 · Task 9 · Task 11 · `env` 비밀이 평문으로 착지 — `OPEN`
-`wire.text` 가 `PGPASSWORD='hunter2' …` 를 담고 **싱크가 셋**이다 — 감사(T9) · 승인 화면(T11) · taint(T11).
-`redact()` 는 객체 키를 보므로 `wireText` 문자열 **안**에 닿지 못한다. `env` 는 모델이 채운다.
-`taint.recent(3)` 이 다음 요청 화면에 다시 실어 **요청 경계를 넘어 지속**한다.
-처리 방향: `argvCanonical` + `envKeys`(값 없이) + `wireHash`. 불변조건 8은 `wireHash` 로 유지.
-테스트: `env` 에 넣은 값이 로그·화면 전체에 **0회**.
-
 ---
 
 ## Task 10 · Task 11 — 봉투 · 파이프라인
@@ -100,6 +77,11 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 `packages/mcp-server/` 가 생기면 그 안의 제2 해석기가 **파일 열거 단계에서** 안 보인다.
 처리: 워크스페이스 전체로 확장(전수 열거 원칙).
 
+### B-83 · Task 12 · 부팅 시 감사 체인 1회 전체 검증 배선 (B-46 잔여)
+앵커는 착지했다(`<tenant>.anchor.json`, tmp+fsync+rename). 그런데 **그것을 부팅에서 부르는 코드가 없다** —
+프로세스가 살아 있는 동안의 중간 레코드 변조는 꼬리·크기 캐시로는 안 잡히고, 그 자리가 부팅 1회 전수 검증이다.
+처리: 서버·CLI 시작 시 테넌트마다 `verifyChain(read(t), anchor, t)` 를 부르고 실패하면 **부팅을 멈춘다**.
+테스트: 중간 줄을 같은 크기로 바꾼 파일로 부팅하면 거부되는가.
 ### B-68 · Task 12 · MCP SDK 패키지명이 실존하는지 확인된 적이 없다
 스펙 확정 결정 D10 과 계획이 `@modelcontextprotocol/server@2.0.0` 을 못 박고 Step 2 가 그 이름으로
 `npm install` 을 지시하는데, 그 이름이 실제 배포 패키지인지 잰 적이 없다.
@@ -273,6 +255,11 @@ B-28 의 "라운드 N 까지 갭 없음" 은 과거분 별칭표 없이는 구�
 ### B-77 · `DONE` · LICENSE — Apache-2.0 (사용자 결정 2026-09-03) · 배지·`package.json` 동반 갱신
 ### B-78 · `DONE` · 착륙 분할의 진실원 = 기계 유도 (사용자 결정 2026-09-03) · 표는 순서를 지시하지 않는다
 ### B-67 · `DONE` · README 두 벌의 "`fs` 호출 0" 주장 — Task 7 착지와 함께 정정
+### B-3 · `DONE` · 감사 tail 캐시 — 크기 + 꼬리 해시 재계산으로 대조. 전수 재독 없음
+### B-33 · `DONE` · `env` 비밀 평문 착지 — `begin` 이 `wireText` 대신 `envKeys`(이름만)·`argvCanonical`·`script`·`wireHash`
+### B-46 · `DONE-PARTIAL` · 앵커 — 체인 밖 파일로 착지. **잔여는 [B-83] 이 소유한다**(부팅 시 1회 전체 검증 배선)
+### B-47 · `DONE` · 손상된 줄이 체인을 리셋 — ENOENT 만 빈 체인, 나머지는 `AUDIT_WRITE_FAILED`
+### B-82 · `DONE` · 라운드33·34 오라클 공백 — 파티션 키 미결합 · warm 캐시 · redact 구멍 · 픽스처가 안 흔드는 필드
 ### B-1 · `DONE` · 봉투 본문 UTF-8 경계 절단 — 1·2·3·4바이트 경계를 전수로 건다
 ### B-23 · `DONE` · 타입 인지 lint — 부동 프로미스 프로브로 게이트가 무는 것을 확인
 ### B-45 · `DONE` · `maxOutputBytes` 스트림당 2배 — 두 Cap 이 하나의 Budget 을 나눠 쓴다
