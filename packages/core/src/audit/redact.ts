@@ -57,7 +57,17 @@ function walk(value: unknown, ancestors: Set<object>): unknown {
   if (value instanceof Date) return value.toISOString()
   if (Buffer.isBuffer(value)) return `[Buffer ${value.length} bytes]`
   if (value instanceof Map || value instanceof Set) return `[${value.constructor.name} ${value.size} entries]`
-  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return '[toJSON]'
+  /**
+   * ⚠ `toJSON` 을 가진 객체를 `'[toJSON]'` 으로 접는 분기가 **여기 있었고 지웠다.**
+   *
+   * 그 분기를 지우는 mutant 가 844 를 전부 초록으로 두고 살아남았고, 조사해 보니
+   * **등가**였다: 아래에서 `out` 은 프로토타입이 없는 객체이고 `scalar` 가 함수를
+   * 떨어뜨리므로, `JSON.stringify` 가 사본에서 `toJSON` 을 부를 방법이 없다(실측 —
+   * own · prototype · 혼합 셋 다 비밀 유출 0). 게다가 분기가 없으면 `{keep: 1}` 처럼
+   * **남은 필드가 그대로 보여 감사 정보가 더 많다.**
+   *
+   * 테스트가 죽일 수 없는 방어는 방어가 아니다. 지우는 것이 정직하다.
+   */
 
   ancestors.add(value)
   try {

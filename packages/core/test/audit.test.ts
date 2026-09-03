@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SentinelError } from '../src/errors.js'
+import { canonicalJson } from '../src/config/load.js'
 import { REDACT_KEYS, redact } from '../src/audit/redact.js'
 import {
   GENESIS,
@@ -322,13 +323,18 @@ describe('createFileAuditSink', () => {
    * 초판은 해시를 `canonicalJson` 으로, 저장을 `JSON.stringify` 로 했다. 두 직렬화가
    * 갈리는 입력이 있으면(`toJSON`) **해시가 덮지 않는 바이트가 파일에 남는다.**
    */
-  it('저장된 줄이 해시 입력과 같은 직렬화다', () => {
+  it('저장된 줄이 해시 입력과 **바이트로** 같다', () => {
+    // ⚠ 초판은 `parsed.hash === rec.hash` 만 봤다. 파싱은 키 순서에 무관하므로
+    // `serialize` 를 `JSON.stringify` 로 되돌리는 mutant 가 844 를 전부 초록으로 두고
+    // 살아남았다(실측). `canonicalJson` 은 키를 **정렬**하고 `JSON.stringify` 는
+    // **삽입 순서**라 실제로는 모든 레코드에서 바이트가 다르다.
     const sink = createFileAuditSink(dir, clockFrom())
     const rec = sink.append('local', beginEvent())
     const line = fs.readFileSync(chain(), 'utf8').trim()
-    const parsed = JSON.parse(line) as AuditRecord
-    expect(parsed.hash).toBe(rec.hash)
-    expect(verifyChain([parsed], undefined, 'local')).toMatchObject({ ok: true })
+    expect(line).toBe(canonicalJson(rec))
+    // 전제: 두 직렬화가 실제로 다르다 — 같으면 이 테스트가 공허하다.
+    expect(canonicalJson(rec)).not.toBe(JSON.stringify(rec))
+    expect(verifyChain([JSON.parse(line) as AuditRecord], undefined, 'local')).toMatchObject({ ok: true })
   })
 
   /**
