@@ -105,8 +105,28 @@ describe('parseKeyType — 절대 던지지 않는다', () => {
     ['공백 포함', 'ssh rsa'],
     ['비ASCII', 'ssh-한글'],
     ['BiDi RLO', `ssh${String.fromCodePoint(0x202e)}rsa`],
+    // ⚠ 라운드30 M4. 초판 목록에 **CR 이 없었다** — `KEY_TYPE` 에 `\r` 를 끼워 넣는
+    // mutant 가 737 을 전부 초록으로 두고 살아남았다(실측). 목록이 손으로 만들어졌기
+    // 때문이다. C0 전체를 기계로 훑는 아래 검사가 그 손목록을 대체한다.
+    ['CR 포함', `ssh${String.fromCharCode(13)}rsa`],
+    ['DEL 포함', `ssh${String.fromCharCode(0x7f)}rsa`],
   ])('%s 인 타입 이름은 빈 문자열이다', (_label, algo) => {
     expect(parseKeyType(blobOf(algo))).toBe('')
+  })
+
+  it('C0 · DEL · C1 전 구간을 기계로 훑는다 — 손목록을 믿지 않는다', () => {
+    // 위 `it.each` 는 손으로 고른 표본이고, 라운드30이 그 표본의 구멍(CR)을 실제로 뚫었다.
+    // 손목록에 CR 이 빠져 있었고, KEY_TYPE 에 CR 을 허용하는 mutant 가 737 을 전부
+    // 초록으로 두고 살아남았다(실측).
+    // 여기서는 **정의역 밖 전체**를 센다. 하나라도 통과하면 그것이 다음 mutant 다.
+    const leaked: string[] = []
+    for (let n = 0; n <= 0x9f; n++) {
+      if (n >= 0x20 && n <= 0x7e) continue // 인쇄 가능 ASCII 는 KEY_TYPE 이 따로 판정한다
+      if (parseKeyType(blobOf(`ssh${String.fromCharCode(n)}rsa`)) !== '') {
+        leaked.push(`U+${n.toString(16).padStart(4, '0')}`)
+      }
+    }
+    expect(leaked).toEqual([])
   })
 
   it('정상 이름은 통과한다 (오탐 가드)', () => {
@@ -173,6 +193,49 @@ describe('makeHostVerifier — 판정', () => {
     const store = createMemoryTrustStore()
     store.put('local', entry({ keyType: '거짓말' }))
     expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(true)
+  })
+
+  /**
+   * **라운드30 M1 — 길이가 같고 바이트가 다른 키.**
+   *
+   * 위 mismatch 테스트는 `ssh-rsa`+`ROTATED`(18B)를 `ssh-ed25519`+`BODY`(19B)에 대고 쟀다.
+   * **길이가 달라서** `knownBlob.equals(key)` 를 `knownBlob.length === key.length` 로
+   * 바꾸는 mutant 가 그 테스트를 통과한다. 실제 ed25519 호스트키는 길이가 고정이라
+   * 회전된 키는 **항상 같은 길이**다 — 즉 그 mutant 는 현실의 키 회전을 통째로 놓친다.
+   */
+  it('길이가 같고 바이트가 다른 키를 mismatch 로 잡는다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry()) // ssh-ed25519 + 'BODY'
+    const rotated = blobOf('ssh-ed25519', 'XXXX') // 같은 알고리즘 · 같은 길이 · 다른 바이트
+    expect(rotated.length).toBe(blobOf('ssh-ed25519').length) // 전제
+    expect(rotated.equals(blobOf('ssh-ed25519'))).toBe(false) // 전제
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(rotated)).toBe(false)
+    expect(v.outcome()?.kind).toBe('mismatch')
+  })
+
+  /**
+   * **라운드30 M2 — hostname 만 다른 경우.**
+   *
+   * 기존 테스트는 `hostId` 와 `hostname` 을 **항상 함께** 바꿨다. 그래서 `keyOf` 에서
+   * `hostname` 을 빼는 mutant 가 737 을 전부 초록으로 두고 살아남았다(실측).
+   * 같은 id·같은 포트인데 호스트명이 바뀐 것은 **DNS 가 다른 기계를 가리키게 된 것**이고,
+   * 그때 옛 키가 통과하면 그것이 정확히 MITM 이다.
+   */
+  it('hostId·port 가 같아도 hostname 이 다르면 별개 신뢰다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry()) // (web1, 10.0.0.11, 22)
+    const v = makeHostVerifier(store, 'local', host({ hostname: '10.0.0.99' }))
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
+  })
+
+  it('hostname 이 같아도 hostId 가 다르면 별개 신뢰다 (반대 방향)', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const v = makeHostVerifier(store, 'local', host({ id: 'web2' }))
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('unknown')
   })
 
   it('포트가 다르면 별개 신뢰다', () => {
@@ -516,6 +579,53 @@ describe('createFileTrustStore', () => {
     const store = createFileTrustStore(dir)
     store.put('local', entry())
     expect(Object.isFrozen(store.get('local', 'web1', '10.0.0.11', 22))).toBe(true)
+  })
+
+  /**
+   * **라운드30 M3 — 읽을 수 없는 파일은 "없는 파일" 이 아니다.**
+   *
+   * `read()` 는 **ENOENT 만** 빈 배열이어야 한다. 그런데 손상 테스트는 전부 파일에
+   * *내용*을 써서 `readFileSync` 는 성공하고 `JSON.parse`/zod 가 잡는 경로만 밟았다 —
+   * `readFileSync` 자체가 실패하는 경우(EISDIR·EACCES)를 아무도 안 봤다.
+   *
+   * 그 구분이 왜 중요한가: 읽기 실패를 빈 배열로 삼으면 **미등록으로 보이고**,
+   * 운영자가 `trust add` 를 하면 그 쓰기가 원래 파일을 덮어써 **남은 키를 지운다.**
+   */
+  it('읽을 수 없는 파일은 미등록이 아니라 저장소 오류다', () => {
+    // 대상 경로를 디렉터리로 만든다 — readFileSync 가 EISDIR 로 죽는다(플랫폼 무관).
+    fs.mkdirSync(target())
+    const store = createFileTrustStore(dir)
+    try {
+      store.get('local', 'web1', '10.0.0.11', 22)
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      expect((e as SentinelError).code).toBe('HOST_KEY_UNKNOWN')
+    }
+    const v = makeHostVerifier(store, 'local', host())
+    expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    expect(v.outcome()?.kind).toBe('store-unavailable') // unknown 이면 안 된다
+    fs.rmdirSync(target())
+  })
+
+  /**
+   * **라운드30 M5 — 파일 저장소의 테넌트 격리.**
+   *
+   * 교차 테넌트 계약은 **메모리 저장소로만** 검증되고 있었다. 그래서 파일 저장소의
+   * `read(t)` 를 `read('local')` 로 고정하는 mutant 가 그 계약을 통과했다.
+   * 두 구현이 갈리면 유닛(메모리)이 초록인 채 운영(파일)이 다르게 동작한다 — C1 이다.
+   */
+  it('한 테넌트에 등록한 것이 다른 테넌트에게 보이지 않는다', () => {
+    const store = createFileTrustStore(dir)
+    store.put('local', entry())
+    expect(store.get('team-a', 'web1', '10.0.0.11', 22)).toBeUndefined()
+    expect(store.list('team-a')).toEqual([])
+    expect(makeHostVerifier(store, 'team-a', host()).verify(blobOf('ssh-ed25519'))).toBe(false)
+    // 그리고 파일이 실제로 테넌트별로 갈려 있어야 한다.
+    store.put('team-a', entry({ keyBlobBase64: blobOf('ssh-rsa', 'TEAMA').toString('base64') }))
+    expect(fs.readdirSync(dir).sort()).toEqual(['local.json', 'team-a.json'])
+    expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(true)
+    expect(makeHostVerifier(store, 'team-a', host()).verify(blobOf('ssh-rsa', 'TEAMA'))).toBe(true)
   })
 })
 
