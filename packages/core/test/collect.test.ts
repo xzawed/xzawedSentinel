@@ -166,6 +166,28 @@ describe('collectChannel — 바이트 예산 (B-45)', () => {
     expect(r.truncated).toBe(true)
   })
 
+  /**
+   * **라운드32 M1 — `bytesRawStderr` 를 아무도 안 읽고 있었다.**
+   *
+   * stdout 은 잘린 뒤의 원래 크기가 `10`·`400` 으로 잠겨 있는데 stderr 은 텍스트와
+   * 길이로만 확인됐다. 상한에 안 걸리면 `kept === total` 이라 `err.total` 을
+   * `err.kept` 로 바꿔도 전부 초록이었다(실측). 감사가 "원격이 얼마나 보냈나" 를
+   * 보고하는 값이므로 stdout 과 같은 지위다.
+   */
+  it('stderr 도 잘린 뒤 원래 크기를 보고한다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 10 }))
+    ch.out('a'.repeat(10)) // 예산을 다 쓴다
+    ch.err('b'.repeat(80)) // 한 바이트도 못 받는다
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stderr.length).toBe(0)
+    expect(r.bytesRawStderr).toBe(80)
+    expect(r.bytesRawStdout).toBe(10)
+    expect(r.truncated).toBe(true)
+  })
+
   it('빈 청크가 예산을 갉아먹지 않는다', async () => {
     const ch = fakeChannel()
     const p = collectChannel(ch, opts({ maxBytes: 4 }))
@@ -224,6 +246,58 @@ describe('collectChannel — UTF-8 경계 (B-1)', () => {
     const r = await p
     expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
     expect(r.stdout.length).toBe(0)
+  })
+
+  /**
+   * **라운드32 M2 — 2바이트 문자가 표본에 없었다.**
+   *
+   * B-1 표본은 ASCII(1) · 한글(3) · 이모지(4) · 연속바이트뿐이라 `lead >= 0xc0 ? 2` 를
+   * `1` 로 바꿔도 전부 초록이었다(실측). 손으로 고른 표본의 전형적인 구멍이다.
+   */
+  it('2바이트 문자를 반으로 자르지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 1 }))
+    ch.out(Buffer.from('é', 'utf8')) // 2바이트
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.length).toBe(0)
+    expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
+    expect(r.bytesRawStdout).toBe(2)
+  })
+
+  /**
+   * **라운드32 M3 — 완성된 경계에서 자르는 경우가 없었다.**
+   *
+   * `it.each([4, 5])` 는 둘 다 두 번째 글자 **중간**을 자른다. 그래서 필요 바이트 수를
+   * 과대 추정해도(`3` → `4`) 결과가 같아 mutant 가 살아남았다(실측). 상한이 문자
+   * 경계와 **정확히 맞는** 경우를 넣어야 그 줄이 산다 — 과대 추정하면 멀쩡한 마지막
+   * 글자를 버린다.
+   */
+  it('상한이 문자 경계와 정확히 맞으면 그 글자를 남긴다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes: 3 })) // '한' 이 정확히 3바이트
+    ch.out(Buffer.from('한글', 'utf8'))
+    ch.exit(0)
+    ch.end()
+    const r = await p
+    expect(r.stdout.toString('utf8')).toBe('한') // 과대 추정이면 '' 이 된다
+    expect(r.truncated).toBe(true)
+  })
+
+  it.each([
+    ['1바이트 경계', 1, 'ab', 'a'],
+    ['2바이트 경계', 2, 'éb', 'é'],
+    ['3바이트 경계', 3, '한b', '한'],
+    ['4바이트 경계', 4, '😀b', '😀'],
+  ])('%s 에서 정확히 맞으면 남긴다', async (_label, maxBytes, input, want) => {
+    // 네 폭을 전부 건다 — 어느 한 분기를 바꿔도 여기서 걸린다.
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ maxBytes }))
+    ch.out(Buffer.from(input, 'utf8'))
+    ch.exit(0)
+    ch.end()
+    expect((await p).stdout.toString('utf8')).toBe(want)
   })
 
   it('상한에 걸리지 않으면 마지막 글자를 자르지 않는다', async () => {

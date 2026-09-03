@@ -151,6 +151,27 @@ describe('openChannel — R31-03: 소켓이 조용히 닫혀도 끝난다', () =
     const ac = new AbortController()
     ac.abort()
     expect(await codeOf(open(c, verifierWith(undefined), { signal: ac.signal }))).toBe('ABORTED')
+    // 라운드32 M4. 초판은 코드만 봤다 — `return` 을 지워도 microtask 가 거부하므로
+    // 초록이었고, 그 사이 `connect()` 는 실제로 불렸다. **제목이 말하는 것을 단언한다.**
+    expect(c.log).not.toContain('connect')
+  })
+
+  /**
+   * **라운드32 M5 — 성공 뒤에 오는 정상 `close` 가 채널을 죽이면 안 된다.**
+   *
+   * ssh2 는 세션이 끝나면 `close` 를 낸다 — 그것은 **정상**이다. `succeed` 가
+   * `settled` 를 세우지 않으면 그 `close` 가 `fail()` 로 들어가 `client.destroy()` 를
+   * 부르고, 그때 `collectChannel` 은 아직 읽는 중이다. 초판 테스트는 `ready` 뒤에
+   * 아무 이벤트도 안 냈기 때문에 `settled = true` 를 지워도 전부 초록이었다(실측).
+   */
+  it('성공 뒤에 close 가 와도 채널을 죽이지 않는다', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    await expect(p).resolves.toBeDefined()
+    c.fire('close')
+    c.fire('end')
+    expect(c.log).not.toContain('destroy')
   })
 
   it('exec 이 실패하면 거부하고 정리한다', async () => {
