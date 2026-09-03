@@ -725,6 +725,29 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(d.audit.read('operator-7')).toEqual([])
   })
 
+  it('timeoutMs 계산이 던져도 결말이 남고 코드가 붙는다', async () => {
+    /**
+     * 계획 스니펫은 이 계산을 `try` **밖**에 뒀고, 그것을 되돌리는 mutant 를 나는
+     * 처음에 **의미상 no-op 이라고 판단해 셈에서 뺐다** — `intent.timeoutMs ??
+     * host.config.defaultTimeoutMs` 는 던질 수 없다고 봤다. 프로브가 그 판단을 뒤집었다:
+     * 던지는 getter 를 가진 intent 면 밖으로 뺀 판본은 **`begin` 만 남기고 코드 없는
+     * 오류를 흘린다.** 지금 판본은 `begin,end` 를 남기고 `INTERNAL` 을 붙인다(실측).
+     *
+     * A단계 실배선에서는 `Intent` 가 JSON 파싱으로만 오므로 getter 가 생기지 않는다.
+     * 그래도 지운다면 조용히 열린다 — 도달 불가능한 분기의 테스트를 남기는 이유다.
+     */
+    const d = deps()
+    const evil = {
+      kind: 'exec',
+      argv: ['df', '-h'],
+      get timeoutMs(): number {
+        throw new Error('getter 가 던진다')
+      },
+    }
+    expect(await codeOf(run(d, evil))).toBe('INTERNAL')
+    expect(types(d)).toEqual(['begin', 'end'])
+    expect(endOf(d).auditIncomplete).toBe(true)
+  })
   it('성공했는데 end 쓰기가 거절되면 auditIncomplete 가 true 다', async () => {
     // 성공 경로에서 결말 쓰기가 거절되면(체인 파손·디스크·테넌트 가드) 체인에는
     // **결말 없는 begin** 이 남는다. 이 필드가 그 사실을 나르는 유일한 통로인데
