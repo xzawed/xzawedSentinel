@@ -1,0 +1,369 @@
+import type { AuditSink } from './audit/chain.js'
+import { SentinelError, type SentinelErrorCode } from './errors.js'
+import type { HostInventory, ResolvedHost } from './inventory/types.js'
+import { makeEnvelope } from './output/envelope.js'
+import type { PolicyEngine } from './policy/engine.js'
+import { vet, vetRecordOf } from './policy/vet.js'
+import type { Principal } from './principal.js'
+import type { SshAdapter } from './ssh/exec.js'
+import type { TaintRef, TaintSession, TaintSource } from './taint/session.js'
+import type { Intent } from './types.js'
+import { assemble } from './wire/assemble.js'
+
+/**
+ * 승인 요청. **와이어 텍스트를 싣지 않는다 (B-33 싱크 ①).**
+ *
+ * `wire.text` 는 `PGPASSWORD='hunter2' 'psql'` 을 담고, 이 객체는 사람이 보는 화면과
+ * 모델 컨텍스트로 나간다. Task 9(감사)·Task 10(taint)이 같은 이유로 같은 집합을 골랐고
+ * 여기가 세 번째 싱크다 — **셋이 같은 모양이어야 하나만 고쳐지는 일이 없다.**
+ */
+export type ApprovalRequest = {
+  readonly principal: Principal
+  readonly hostId: string
+  readonly sourceKind: 'exec' | 'shell'
+  readonly argvCanonical: readonly string[]
+  readonly script?: string
+  readonly cwd: string | null
+  /** **이름만.** 값은 싣지 않는다. 무엇을 승인하는지는 알아야 하므로 이름은 보여준다. */
+  readonly envKeys: readonly string[]
+  readonly wireHash: string
+  readonly reason: string
+  readonly recentTaints: readonly TaintRef[]
+}
+
+/** A단계에는 주입되지 않는다 — 승인이 필요하면 `APPROVAL_UNAVAILABLE` 로 끝난다. */
+export type Approver = { request(req: ApprovalRequest): Promise<'accept' | 'decline'> }
+
+/**
+ * 스펙 §6-5 의 `structuredContent` 필드 집합 — **12필드**.
+ *
+ * §7-1 흐름도는 5필드로 적지만 그것은 축약이다. 스펙 §11 이 "구현 상수 10종 미지정" 의
+ * 해소 지점을 **"§6-5 상수 표 + `structuredContent` 필드 집합 고정"** 이라고 스스로
+ * 지목하므로 §6-5 가 규범이다(B-35, 라운드37에서 실측으로 확정).
+ *
+ * MCP 응답으로 바꾸는 곳은 `packages/mcp-server/src/register.ts` 다 — 불변조건 7
+ * (`core` 의 MCP 의존 금지)이 정한다. 여기는 `PipelineResult` 로 끝난다.
+ */
+export type StructuredResult = {
+  readonly hostId: string
+  readonly wireHash: string
+  readonly decision: 'allow' | 'approved'
+  readonly exitCode: number | null
+  readonly exitSignal: string | null
+  readonly coreDumped: boolean
+  readonly truncated: boolean
+  readonly bytesRaw: number
+  readonly bytesReturned: number
+  readonly taintId: string | null
+  readonly timedOut: boolean
+  /** true 면 결과는 유효하나 증적이 불완전하다. */
+  readonly auditIncomplete: boolean
+}
+
+export type PipelineDeps = {
+  readonly inventory: HostInventory
+  readonly policy: PolicyEngine
+  readonly adapter: SshAdapter
+  readonly audit: AuditSink
+  readonly taint: TaintSession
+  readonly approver?: Approver
+  /** 테스트 주입용. 봉투 nonce 를 고정한다. */
+  readonly nonceSource?: () => string
+}
+
+export type PipelineResult = { readonly structured: StructuredResult; readonly text: string }
+
+/** `Intent` 에서 감사·승인·taint 가 공유하는 집합을 뽑는다. **정의를 세 군데로 갈라놓지 않는다.** */
+function describe(intent: Intent, hostId: string): TaintSource & { cwd: string | null; envKeys: readonly string[] } {
+  const cwd = intent.cwd ?? null
+  if (intent.kind === 'shell') {
+    return { hostId, sourceKind: 'shell', argvCanonical: [], script: intent.script, cwd, envKeys: [] }
+  }
+  return {
+    hostId,
+    sourceKind: 'exec',
+    argvCanonical: [...intent.argv],
+    cwd,
+    envKeys: intent.env === undefined ? [] : Object.keys(intent.env).sort(),
+  }
+}
+
+const codeOf = (e: unknown): SentinelErrorCode =>
+  e instanceof SentinelError ? e.code : 'INTERNAL'
+
+/**
+ * 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()` 를 호출하는 유일한 파일**이고
+ * **보안 불변조건 1(무감사 실행 금지)이 실제로 집행되는 지점**이다.
+ *
+ * `resolve → assemble → policy → approve → vet → epoch → audit.begin → execute →
+ *  truncate → taint → audit.end`
+ */
+export async function runPipeline(
+  deps: PipelineDeps,
+  principal: Principal,
+  hostRef: string,
+  intent: Intent,
+  signal: AbortSignal,
+): Promise<PipelineResult> {
+  /**
+   * 실행 **전** 거부의 흔적. 스펙 §8: 아무것도 실행되지 않았으므로 **기록 실패가 툴을
+   * 막지 않는다** — best-effort 다. 실행 이후의 결말(`end`)과는 지위가 다르다.
+   */
+  const securityEvent = (code: string, detail?: Record<string, unknown>): void => {
+    try {
+      deps.audit.append(principal.tenantId, {
+        type: 'security',
+        principalId: principal.id,
+        tenantId: principal.tenantId,
+        code,
+        ...(detail === undefined ? {} : { detail }),
+      })
+    } catch {
+      // best-effort. 실행 전이므로 이 실패가 툴을 막지 않는다.
+    }
+  }
+  const fail = (e: SentinelError): never => {
+    securityEvent(e.code, e.detail)
+    throw e
+  }
+  const abortCheck = (): void => {
+    if (signal.aborted) fail(new SentinelError('ABORTED', '요청이 취소됐다'))
+  }
+
+  abortCheck()
+
+  // ── 1. resolve ────────────────────────────────────────────────────
+  let host: ResolvedHost
+  try {
+    host = deps.inventory.resolve(principal, hostRef)
+  } catch (e) {
+    return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+  }
+  if (host.config.shellFamily !== 'posix-sh') {
+    return fail(
+      new SentinelError(
+        'SHELL_FAMILY_UNSUPPORTED',
+        `지원하지 않는 셸 계열: ${String(host.config.shellFamily)}`,
+      ),
+    )
+  }
+
+  // ── 2. assemble — 여기서 나온 값이 이후 전 단계의 유일한 진실이다 ──
+  let op
+  try {
+    op = assemble(intent, host.config.shellFamily)
+  } catch (e) {
+    return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+  }
+
+  abortCheck()
+  const desc = describe(intent, host.config.id)
+
+  // ── 3. policy ─────────────────────────────────────────────────────
+  /**
+   * **판정 시점의 epoch 을 잡는다 (R37-03).**
+   *
+   * 승인이 `await` 를 끼우므로 판정과 `vet` 사이에 창이 있다. `vet` 이 그때의 **live**
+   * epoch 을 찍으면 **낡은 결정이 새 도장으로 통과한다** — 도장이 검증하려던 것이
+   * 사라진다. 도장은 **판정이 근거로 삼은 값**이어야 한다.
+   */
+  const policyEpochAtDecision = deps.policy.epoch
+  const decision = deps.policy.evaluate(principal, host, intent)
+  let finalDecision: 'allow' | 'approved'
+
+  if (decision.kind === 'denied') {
+    return fail(new SentinelError('POLICY_DENIED', decision.reason))
+  }
+  if (decision.kind === 'allow') {
+    finalDecision = 'allow'
+  } else {
+    // ── 4. approve ──────────────────────────────────────────────────
+    if (deps.approver === undefined) {
+      return fail(
+        new SentinelError(
+          'APPROVAL_UNAVAILABLE',
+          `승인이 필요하지만 승인 경로가 없다: ${decision.reason}`,
+        ),
+      )
+    }
+    const answer = await deps.approver.request({
+      principal,
+      hostId: host.config.id,
+      sourceKind: desc.sourceKind,
+      argvCanonical: desc.argvCanonical,
+      ...(desc.script === undefined ? {} : { script: desc.script }),
+      cwd: desc.cwd,
+      envKeys: desc.envKeys,
+      wireHash: op.hash,
+      reason: decision.reason,
+      recentTaints: deps.taint.recent(3),
+    })
+    if (answer !== 'accept') {
+      return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+    }
+    finalDecision = 'approved'
+  }
+
+  // ── 5. vet ────────────────────────────────────────────────────────
+  const vetted = vet(op, host, {
+    principal,
+    decision: finalDecision,
+    policyEpoch: policyEpochAtDecision,
+  })
+  const rec = vetRecordOf(op, host)
+
+  /**
+   * **실행 직전 epoch 재확인 — live 값과 비교한다 (R37-03, 라운드37).**
+   *
+   * 계획 스니펫은 `rec.inventoryEpoch !== host.inventoryEpoch` 였는데, 착지한 `vet` 이
+   * 그 필드를 **`host` 에서 파생**하므로 **항진명제**다(실측: 항상 `true`).
+   * 갈릴 수 있는 축은 `deps.inventory.epoch`·`deps.policy.epoch` 이고, 스니펫은
+   * 인벤토리 쪽을 한 번도 읽지 않았다.
+   *
+   * A단계는 핫리로드가 없어 항상 통과한다. 그래도 **지금** 넣는 이유는, 나중에
+   * 핫리로드가 붙을 때 vet↔execute 사이의 TOCTOU 가 **조용히** 생기지 않게 하기
+   * 위해서다(스펙 §5-1). 승인이 `await` 를 끼우므로 창은 A단계에도 이미 있다.
+   */
+  if (rec.policyEpoch !== deps.policy.epoch || rec.inventoryEpoch !== deps.inventory.epoch) {
+    return fail(new SentinelError('EPOCH_MISMATCH', '검증 이후 정책 또는 인벤토리가 바뀌었다'))
+  }
+
+  /**
+   * **abort 확인은 `begin` 앞이 마지막이다 (R37-01).**
+   * `begin` 뒤에 두면 그 예외가 결말 없는 `begin` 을 남긴다.
+   */
+  abortCheck()
+
+  // ── 6. audit.begin — 실패하면 실행하지 않는다 (보안 불변조건 1) ────
+  const began = deps.audit.append(principal.tenantId, {
+    type: 'begin',
+    principalId: principal.id,
+    tenantId: principal.tenantId,
+    hostId: host.config.id,
+    sourceKind: desc.sourceKind,
+    argvCanonical: desc.argvCanonical,
+    ...(desc.script === undefined ? {} : { script: desc.script }),
+    cwd: desc.cwd,
+    envKeys: desc.envKeys,
+    wireHash: op.hash,
+    decision: finalDecision,
+    policyEpoch: deps.policy.epoch,
+    inventoryEpoch: host.inventoryEpoch,
+  })
+
+  /**
+   * **`begin` 이후는 통째로 try 안이다 (B-2 · R37-01).**
+   *
+   * 불변조건 1 이 요구하는 것은 "실행 전 `begin`" 만이 아니라 **모든 실행에 결말이
+   * 남는 것**이다. 호스트키 미등록과 연결 실패는 **드문 경로가 아니라 기대되는 경로**다 —
+   * 운영자가 `trust add` 를 하기 전까지 모든 호출이 거기로 온다.
+   *
+   * `timeoutMs` 계산도 안에 둔다. 계획 스니펫은 그것을 밖에 뒀는데, 거기서 동기로
+   * 던지면 `catch` 에 들어가지도 못한다(실측).
+   */
+  const endRecord = (fields: Record<string, unknown>): void => {
+    try {
+      deps.audit.append(principal.tenantId, {
+        type: 'end',
+        tenantId: principal.tenantId,
+        // R37-02. Task 9 가 `tenantId`·`beginSeq` 를 **필수**로 만들었다. 스니펫의 `end` 는
+        // 둘 다 없어서 착지한 싱크가 **항상 거절**했다 — 어댑터가 던질 때마다 begin-only
+        // 였다는 뜻이다(실측: AUDIT_WRITE_FAILED).
+        beginSeq: began.seq,
+        wireHash: op.hash,
+        ...fields,
+      } as Parameters<AuditSink['append']>[1])
+    } catch {
+      /**
+       * **결말 쓰기 실패가 원래 오류를 가리면 안 된다 (R37-01).**
+       * 실측: 스니펫 모양이면 `디스크 가득` 이 밖으로 나가고 원인(`연결 실패`)이 사라져
+       * 운영자가 잘못된 곳을 본다. 결말은 최선 노력이고, 진단은 원래 오류가 갖는다.
+       */
+    }
+  }
+
+  try {
+    const timeoutMs = intent.timeoutMs ?? host.config.defaultTimeoutMs
+    const rawResult = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
+
+    // ── 7. truncate 는 어댑터가 읽는 시점에 이미 했다. 여기서는 합산만 한다.
+    const bytesRaw = rawResult.bytesRawStdout + rawResult.bytesRawStderr
+    const body =
+      rawResult.stderr.length === 0
+        ? rawResult.stdout.toString('utf8')
+        : `${rawResult.stdout.toString('utf8')}\n${rawResult.stderr.toString('utf8')}`
+    const bytesReturned = rawResult.stdout.length + rawResult.stderr.length
+
+    // ── 8. taint + 봉투 ───────────────────────────────────────────
+    const ref = deps.taint.next({
+      hostId: desc.hostId,
+      sourceKind: desc.sourceKind,
+      argvCanonical: desc.argvCanonical,
+      ...(desc.script === undefined ? {} : { script: desc.script }),
+    })
+    const text = makeEnvelope({
+      hostId: host.config.id,
+      wireHash: op.hash,
+      taintId: ref.id,
+      truncated: rawResult.truncated,
+      bytesRaw,
+      bytesReturned,
+      body,
+      ...(deps.nonceSource === undefined ? {} : { nonceSource: deps.nonceSource }),
+    })
+
+    // ── 9. audit.end ──────────────────────────────────────────────
+    let auditIncomplete = false
+    try {
+      deps.audit.append(principal.tenantId, {
+        type: 'end',
+        tenantId: principal.tenantId,
+        beginSeq: began.seq,
+        wireHash: op.hash,
+        exitCode: rawResult.exitCode,
+        exitSignal: rawResult.exitSignal,
+        bytesRaw,
+        bytesReturned,
+        truncated: rawResult.truncated,
+        timedOut: rawResult.timedOut,
+        taintId: ref.id,
+      })
+    } catch {
+      // 결과는 유효하나 증적이 불완전하다 — 그 사실을 결과에 싣는다.
+      auditIncomplete = true
+    }
+
+    return {
+      structured: {
+        hostId: host.config.id,
+        wireHash: op.hash,
+        decision: finalDecision,
+        exitCode: rawResult.exitCode,
+        exitSignal: rawResult.exitSignal,
+        coreDumped: rawResult.coreDumped,
+        truncated: rawResult.truncated,
+        bytesRaw,
+        bytesReturned,
+        taintId: ref.id,
+        timedOut: rawResult.timedOut,
+        auditIncomplete,
+      },
+      text,
+    }
+  } catch (e) {
+    // 실행 여부를 사후에 알 수 있도록 결말을 남긴다. 결과 필드는 모르므로 비운다.
+    endRecord({
+      exitCode: null,
+      exitSignal: null,
+      bytesRaw: 0,
+      bytesReturned: 0,
+      truncated: false,
+      timedOut: false,
+      taintId: null,
+      auditIncomplete: true,
+      error: codeOf(e),
+    })
+    // 코드 없는 오류가 새면 Task 12 의 매핑과 `securityEvent(e.code)` 가 깨진다(B-2).
+    throw e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e))
+  }
+}
