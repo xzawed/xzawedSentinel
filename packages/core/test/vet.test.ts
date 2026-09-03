@@ -84,7 +84,7 @@ describe('Vetted — 이중 경계', () => {
   it('거부 사유가 동결을 가리킨다', () => {
     const mutable = { ...op(), wire: { ...op().wire } }
     try {
-      vet(mutable as never, host, input())
+      vet(mutable, host, input())
     } catch (e) {
       expect((e as SentinelError).message).toMatch(/동결/)
     }

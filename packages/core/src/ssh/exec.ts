@@ -1,0 +1,232 @@
+import fs from 'node:fs'
+import { Client } from 'ssh2'
+import { SentinelError } from '../errors.js'
+import type { ResolvedHost } from '../inventory/types.js'
+import { vetRecordOf, type Vetted } from '../policy/vet.js'
+import { collectChannel, type ChannelLike, type RawResult } from './collect.js'
+import { makeHostVerifier, type HostVerifier } from './host-verifier.js'
+import type { HostKeyStore } from './trust-store.js'
+
+export interface SshAdapter {
+  exec(
+    host: ResolvedHost,
+    vetted: Vetted,
+    signal: AbortSignal,
+    opts: { readonly timeoutMs: number },
+  ): Promise<RawResult>
+}
+
+/** ssh2 `Client` 중 우리가 쓰는 표면만. 테스트에서 페이크로 대체 가능하게 좁혔다. */
+export type ClientLike = {
+  on(event: string, listener: (...args: never[]) => void): ClientLike
+  connect(cfg: ConnectConfig): ClientLike
+  exec(command: string, cb: (err: Error | undefined, channel: ChannelLike) => void): void
+  destroy(): void
+  end(): void
+}
+
+export type ConnectConfig = {
+  readonly host: string
+  readonly port: number
+  readonly username: string
+  readonly hostVerifier: (key: Buffer) => boolean
+  readonly readyTimeout?: number
+  readonly privateKey?: Buffer
+  readonly agent?: string
+}
+
+/**
+ * 연결 → `exec` 까지를 **분리한 조각**. 이유는 검증 가능성이다.
+ *
+ * 계획은 "어댑터 검증은 Task 13(Docker)" 이라고 적었고 그것은 *실제 sshd 동작*에 대해서는
+ * 맞다. 그러나 여기 있는 것은 **이벤트 배선 논리**이고, 그것은 sshd 없이도 틀릴 수 있다 —
+ * 라운드31 R31-03 이 정확히 그 자리였다.
+ *
+ * **ssh2 는 소켓이 조용히 닫히면 `'error'` 를 내지 않는다.** 실물 확인
+ * (`node_modules/ssh2/lib/client.js:806-820`):
+ *
+ *     sock.on('end')   → clearTimeout(this._readyTimeout); this.emit('end')
+ *     sock.on('close') → clearTimeout(this._readyTimeout); this.emit('close')
+ *
+ * 즉 `ready`/`error` 만 듣는 초판은 서버가 greeting 직후 끊으면 **영원히 대기**하고
+ * `destroy()` 도 안 부른다. A단계는 호출마다 새 연결을 여므로 누수가 호출 수만큼 쌓인다.
+ *
+ * `readyTimeout` 도 넘긴다 — ssh2 기본값 20,000ms 는 우리 `timeoutMs` 와 무관하다
+ * (`client.js:141-144`). 상한을 하나로 만든다.
+ */
+export function openChannel(
+  client: ClientLike,
+  cfg: ConnectConfig,
+  verifier: HostVerifier,
+  wireText: string,
+  opts: { readonly signal: AbortSignal; readonly timeoutMs: number },
+): Promise<ChannelLike> {
+  return new Promise<ChannelLike>((resolve, reject) => {
+    let settled = false
+
+    /**
+     * **P2-08 — 연결이 실패해도 Client 를 반드시 정리한다.**
+     *
+     * 초판은 `client.end()` 가 `collectChannel` 뒤의 `finally` 에만 있었다. 그 `finally` 는
+     * **채널을 얻은 뒤에만** 도달한다 — 즉 연결이 실패하면 소켓·타이머가 살아남는다.
+     *
+     * 그리고 이 경로는 예외가 아니다. `HOST_KEY_UNKNOWN`(미등록)과 `HOST_KEY_MISMATCH`
+     * (키 변경)는 이 설계가 **기대하는** 실패다 — 운영자가 `trust add` 를 하기 전까지
+     * 모든 호출이 여기로 온다.
+     *
+     * `destroy()` 를 쓰는 이유: `end()` 는 정상 종료 핸드셰이크를 시도하는데, 연결이 서지
+     * 않은 상태에서는 그 자체가 걸릴 수 있다.
+     */
+    const fail = (e: SentinelError): void => {
+      if (settled) return
+      settled = true
+      opts.signal.removeEventListener('abort', onAbort)
+      try {
+        client.destroy()
+      } catch {
+        // 이미 죽은 소켓을 destroy 하는 것은 무해하다. 원래 오류를 가리지 않는다.
+      }
+      reject(e)
+    }
+
+    const succeed = (ch: ChannelLike): void => {
+      if (settled) return
+      settled = true
+      opts.signal.removeEventListener('abort', onAbort)
+      resolve(ch)
+    }
+
+    const onAbort = (): void => fail(new SentinelError('ABORTED', '연결 중 취소됐다'))
+
+    /** 호스트키 판정을 오류 코드로 옮긴다. 판정은 이미 `verifier` 안에서 끝났다. */
+    const hostKeyError = (fallback: string): SentinelError => {
+      const o = verifier.outcome()
+      if (o?.kind === 'unknown') {
+        return new SentinelError(
+          'HOST_KEY_UNKNOWN',
+          `호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라: ${o.fingerprint}`,
+          { keyType: o.keyType, fingerprint: o.fingerprint },
+        )
+      }
+      if (o?.kind === 'mismatch') {
+        return new SentinelError(
+          'HOST_KEY_MISMATCH',
+          '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.',
+          { known: o.knownFingerprint, offered: o.fingerprint },
+        )
+      }
+      if (o?.kind === 'store-unavailable') {
+        // P2-05. 미등록과 구별한다 — 운영자에게 시킬 조치가 다르다.
+        // "trust add" 를 시키면 손상된 파일 위에 덮어써 남은 키까지 잃는다.
+        return new SentinelError(
+          'HOST_KEY_UNKNOWN',
+          `신뢰 저장소를 읽을 수 없어 호스트 키를 검증하지 못했다 — 등록하지 말고 저장소를 먼저 고쳐라: ${o.detail}`,
+        )
+      }
+      if (o?.kind === 'malformed') {
+        return new SentinelError('HOST_KEY_UNKNOWN', '호스트가 해석할 수 없는 키를 제시했다')
+      }
+      return new SentinelError('SSH_CONNECT_FAILED', fallback)
+    }
+
+    if (opts.signal.aborted) {
+      queueMicrotask(onAbort)
+      return
+    }
+    opts.signal.addEventListener('abort', onAbort, { once: true })
+
+    client
+      .on('ready', (() => {
+        // 어댑터는 **재조립하지 않는다.** `vetted.wire.text` 를 그대로 보낸다(불변조건 8).
+        client.exec(wireText, (err, ch) => {
+          if (err) fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
+          else succeed(ch)
+        })
+      }))
+      .on('error', ((err: Error) => fail(hostKeyError(err.message))))
+      // **R31-03.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
+      .on('close', (() =>
+        fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
+      .on('end', (() =>
+        fail(hostKeyError('연결이 준비되기 전에 끝났다'))))
+      .connect({ ...cfg, readyTimeout: opts.timeoutMs })
+  })
+}
+
+export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string }): SshAdapter {
+  // 타입을 먼저 붙이고 얼린다 — `Object.freeze({…})` 를 바로 return 하면 반환 타입에서
+  // 오던 문맥 타입이 끊겨 인자가 암묵 any 가 된다(engine.ts·trust-store.ts 와 같은 자리).
+  const adapter: SshAdapter = {
+    async exec(host, vetted, signal, opts): Promise<RawResult> {
+      /**
+       * **런타임 토큰 + 호스트 결합을 함께 확인한다.**
+       *
+       * `vetRecordOf(op, host)` 는 **2인자다.** 계획 스니펫은 1인자로 불렀고 주석도
+       * "런타임 토큰 확인" 이라고만 적었는데, 이 호출의 요점은 그것이 아니라
+       * **검증 기록의 호스트와 실제 접속 대상이 같은가**다. 편의 오버로드가 생기면
+       * 어댑터가 그것을 쓰고 결합 검사는 죽은 코드가 된다(`wire-and-vet.md`, P2-01).
+       */
+      vetRecordOf(vetted, host)
+
+      const verifier = makeHostVerifier(deps.store, deps.tenantId, host.config)
+
+      /**
+       * **개인키를 `Client` 생성 전에 읽는다 (P2-08 인접).**
+       *
+       * `fs.readFileSync` 는 동기로 던진다(파일 부재 · 권한 오류). `connect({...})` 의
+       * 인자 안에서 부르면 그 throw 가 Promise executor 를 빠져나가 `destroy()` 가
+       * 불리지 않는다 — 실패 종류에 따라 정리 여부가 갈리는 비대칭이 생긴다.
+       * 그리고 코드 없는 Node 예외로 새면 파이프라인의 `SentinelError` 매핑과 감사
+       * `securityEvent(e.code)` 가 깨진다(B-2). **자원을 잡기 전에 실패시킨다.**
+       */
+      let auth: { privateKey: Buffer } | { agent: string }
+      if (host.config.auth.kind === 'key') {
+        const file = host.config.auth.identityFile
+        try {
+          auth = { privateKey: fs.readFileSync(file) }
+        } catch (e) {
+          throw new SentinelError('SSH_CONNECT_FAILED', `identityFile 을 읽을 수 없다: ${String(e)}`)
+        }
+      } else {
+        // ssh2 는 `agent` 가 문자열이 아니면 **조용히 버리고** 인증 방법을 'none' 으로
+        // 낮춘다(`client.js`). 그러면 운영자는 "All configured authentication methods
+        // failed" 만 보고 원인을 모른다. 여기서 먼저 말한다.
+        const sock = process.env['SSH_AUTH_SOCK']
+        if (sock === undefined || sock === '') {
+          throw new SentinelError(
+            'SSH_CONNECT_FAILED',
+            'auth.kind 가 agent 인데 SSH_AUTH_SOCK 이 없다 — 에이전트를 켜거나 auth 를 key 로 바꾸라',
+          )
+        }
+        auth = { agent: sock }
+      }
+
+      const client = new Client() as unknown as ClientLike
+      const channel = await openChannel(
+        client,
+        {
+          host: host.config.hostname,
+          port: host.config.port,
+          username: host.config.user,
+          // hostHash 를 설정하지 않는다 — 그래야 key 가 원본 blob Buffer 다.
+          hostVerifier: (key: Buffer) => verifier.verify(key),
+          ...auth,
+        },
+        verifier,
+        vetted.wire.text,
+        { signal, timeoutMs: opts.timeoutMs },
+      )
+
+      try {
+        return await collectChannel(channel, {
+          maxBytes: host.config.maxOutputBytes,
+          timeoutMs: opts.timeoutMs,
+          signal,
+        })
+      } finally {
+        client.end()
+      }
+    },
+  }
+  return Object.freeze(adapter)
+}

@@ -18,12 +18,12 @@ the wire.
 ## Status — this does not run yet
 
 **There is no MCP server.** `packages/mcp-server/` does not exist; SSH execution
-(`ssh2`), the trust store, audit, and approval are all unimplemented. Only
-`packages/core` exists — config schema validation, quoting/assembly, host
-resolution, allowlist matching, the policy engine, and the `Vetted` boundary.
-Nothing reads a config file from disk yet; there is no `fs` call anywhere in the
-source. It is not installable, and it is not meant to be yet: this is a private
-personal project under active development.
+(`ssh2`), audit, and approval are all unimplemented. Only `packages/core` exists —
+config schema validation, quoting/assembly, host resolution, allowlist matching,
+the policy engine, the `Vetted` boundary, and a host-key trust store behind a real
+`hostVerifier`. Nothing loads a config file from disk yet; the only `fs` calls are
+the trust store reading and writing its own state. It is not installable, and it is
+not meant to be yet: this is a private personal project under active development.
 
 The single source of truth for progress is the **「지금」 ("Now")** section of
 [CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one

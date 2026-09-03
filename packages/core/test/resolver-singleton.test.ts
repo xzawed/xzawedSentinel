@@ -144,7 +144,7 @@ describe('NFC 정준 동치는 계약이다 (스펙 §5-5)', () => {
     [0x2126, String.fromCharCode(0x3a9), 'OHM SIGN'],
     [0x212b, String.fromCharCode(0xc5), 'ANGSTROM SIGN'],
   ])('U+%s 는 NFC 에서 접힌다 (%s · %s)', (cp, target) => {
-    expect(String.fromCharCode(cp as number).normalize('NFC')).toBe(target)
+    expect(String.fromCharCode(cp).normalize('NFC')).toBe(target)
   })
 
   it('호환 분해만 있는 것은 NFC 에서 접히지 않는다 — NFKC 를 쓰지 않는 이유', () => {

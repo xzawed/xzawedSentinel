@@ -11,6 +11,8 @@ import { parseConfig } from '../src/config/load.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
 import { vet, vetRecordOf } from '../src/policy/vet.js'
+import { openChannel, type ClientLike } from '../src/ssh/exec.js'
+import type { HostVerifier } from '../src/ssh/host-verifier.js'
 
 /**
  * **상황 → 오류 코드 매핑을 고정한다.**
@@ -28,9 +30,17 @@ import { vet, vetRecordOf } from '../src/policy/vet.js'
  * 생기면 이 표에 한 줄을 더하는 것이 계약이다.
  */
 
-const throwsWith = (fn: () => unknown): SentinelErrorCode => {
+/**
+ * 동기 throw 와 **비동기 거부**를 함께 본다.
+ *
+ * Task 8 이 오면서 `ABORTED` · `HOST_KEY_MISMATCH` · `SSH_CONNECT_FAILED` 는 전부
+ * **Promise 거부**로만 나온다 — 연결 경로가 본질적으로 비동기이기 때문이다. 동기만 보는
+ * 초판 헬퍼로는 그 셋을 표에 올릴 수 없었고, 그러면 "전수" 라는 이 게이트의 주장이
+ * 조용히 좁아진다. 표가 못 담는 코드가 생기는 것이 이 게이트의 실패 모드다.
+ */
+const throwsWith = async (fn: () => unknown): Promise<SentinelErrorCode> => {
   try {
-    fn()
+    await fn()
   } catch (e) {
     if (!(e instanceof SentinelError)) {
       throw new Error(`SentinelError 가 아니다: ${String(e)}`)
@@ -45,6 +55,34 @@ const minimal = {
   hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
   policy: { autoAllow: [] },
 }
+
+// ── Task 8 연결 경로 픽스처 ──
+// ssh2 가 소켓을 조용히 닫는 상황(= `'error'` 없이 `'close'` 만)을 흉내낸다.
+const silentClient = (fire: 'close' | 'none'): ClientLike => {
+  const listeners = new Map<string, (...a: never[]) => void>()
+  const self: ClientLike = {
+    on(event, listener) {
+      listeners.set(event, listener)
+      return self
+    },
+    connect() {
+      if (fire === 'close') queueMicrotask(() => listeners.get('close')?.())
+      return self
+    },
+    exec() {
+      /* 여기 도달하지 않는다 */
+    },
+    destroy() {
+      /* 페이크 */
+    },
+    end() {
+      /* 페이크 */
+    },
+  }
+  return self
+}
+const connectCfg = () => ({ host: 'h', port: 22, username: 'u', hostVerifier: () => true })
+const noOutcome: HostVerifier = { verify: () => false, outcome: () => undefined }
 
 // ── Vetted 픽스처 ──
 // 인벤토리에 호스트가 둘 이상 있어야 "다른 호스트로 실행" 을 만들 수 있고,
@@ -135,6 +173,56 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       () => createMemoryTrustStore().list('../evil'),
     ],
 
+    // SSH 연결 — Task 8. 판정은 verifier 안에서 끝나고 여기서 코드로 옮겨진다.
+    [
+      '호스트 키 미등록',
+      'HOST_KEY_UNKNOWN',
+      () =>
+        openChannel(
+          silentClient('close'),
+          connectCfg(),
+          { verify: () => false, outcome: () => ({ kind: 'unknown', keyType: 'ssh-ed25519', fingerprint: 'SHA256:x' }) },
+          "'x'",
+          { signal: new AbortController().signal, timeoutMs: 10 },
+        ),
+    ],
+    [
+      '호스트 키 불일치',
+      'HOST_KEY_MISMATCH',
+      () =>
+        openChannel(
+          silentClient('close'),
+          connectCfg(),
+          {
+            verify: () => false,
+            outcome: () => ({ kind: 'mismatch', keyType: 'ssh-rsa', fingerprint: 'SHA256:n', knownFingerprint: 'SHA256:o' }),
+          },
+          "'x'",
+          { signal: new AbortController().signal, timeoutMs: 10 },
+        ),
+    ],
+    [
+      '연결이 준비 전에 닫힘',
+      'SSH_CONNECT_FAILED',
+      () =>
+        openChannel(silentClient('close'), connectCfg(), noOutcome, "'x'", {
+          signal: new AbortController().signal,
+          timeoutMs: 10,
+        }),
+    ],
+    [
+      '연결 중 취소',
+      'ABORTED',
+      () => {
+        const ac = new AbortController()
+        ac.abort()
+        return openChannel(silentClient('none'), connectCfg(), noOutcome, "'x'", {
+          signal: ac.signal,
+          timeoutMs: 10,
+        })
+      },
+    ],
+
     // 인벤토리 — 해석
     [
       '미등록 호스트',
@@ -157,7 +245,7 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
     [
       '동결되지 않은 Operation 을 vet',
       'NOT_VETTED',
-      () => vet({ ...freshOp(), wire: { ...freshOp().wire } } as never, vetHost(), vetInput()),
+      () => vet({ ...freshOp(), wire: { ...freshOp().wire } }, vetHost(), vetInput()),
     ],
     [
       '같은 Operation 재-vet',
@@ -190,17 +278,21 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
 
   it.each(CASES.map(([label, code, fn]) => [label, code, fn] as const))(
     '%s → %s',
-    (_label, code, fn) => {
-      expect(throwsWith(fn)).toBe(code)
+    async (_label, code, fn) => {
+      expect(await throwsWith(fn)).toBe(code)
     },
   )
 
-  it('탐지기가 실제로 문다 — 코드가 다르면 실패한다 (자기 검사)', () => {
-    expect(() => expect(throwsWith(() => posixQuote('a\0b'))).toBe('HOST_NOT_FOUND')).toThrow()
+  it('탐지기가 실제로 문다 — 코드가 다르면 실패한다 (자기 검사)', async () => {
+    expect(await throwsWith(() => posixQuote('a\0b'))).toBe('UNQUOTABLE_ARG')
+    // 거부하지 않는 것을 통과시키면 표 전체가 공허해진다.
+    await expect(throwsWith(() => undefined)).rejects.toThrow('거부되지 않았다')
   })
 
-  it('거부되지 않으면 실패한다 (자기 검사)', () => {
-    expect(() => throwsWith(() => posixQuote('ok'))).toThrow('거부되지 않았다')
+  it('거부되지 않으면 실패한다 (자기 검사)', async () => {
+    // `throwsWith` 가 async 가 됐으므로 동기 `toThrow` 로는 아무것도 잡지 못한다 —
+    // 그대로 뒀다면 이 자기 검사가 **공허하게 초록**이 되는 자리였다.
+    await expect(throwsWith(() => posixQuote('ok'))).rejects.toThrow('거부되지 않았다')
   })
 
   /**
