@@ -13,6 +13,7 @@ import { localPrincipal } from '../src/principal.js'
 import { vet, vetRecordOf } from '../src/policy/vet.js'
 import { openChannel, type ClientLike } from '../src/ssh/exec.js'
 import { createFileAuditSink, createMemoryAuditSink } from '../src/audit/chain.js'
+import { makeEnvelope } from '../src/output/envelope.js'
 import type { HostVerifier } from '../src/ssh/host-verifier.js'
 
 /**
@@ -255,6 +256,23 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
         writeFileSync(path.join(d, 'local.jsonl'), 'garbage\n')
         createFileAuditSink(d, () => new Date(0)).read('local')
       },
+    ],
+
+    // 봉투 — Task 10. 우리 쪽 불변식이 깨진 자리라 INTERNAL 이다.
+    [
+      '봉투 nonce 고갈',
+      'INTERNAL',
+      () =>
+        makeEnvelope({
+          hostId: 'h',
+          wireHash: 'w',
+          taintId: 't',
+          truncated: false,
+          bytesRaw: 1,
+          bytesReturned: 1,
+          body: 'aabbccddeeff',
+          nonceSource: () => 'aabbccddeeff',
+        }),
     ],
 
     // 인벤토리 — 해석

@@ -17,6 +17,14 @@ export type SentinelErrorCode =
   | 'ABORTED'
   | 'TRANSFER_DISABLED'
   | 'PATH_OUTSIDE_ROOT'
+  /**
+   * 우리 쪽 불변식이 깨졌다 — 사용자 입력이 아니라 **코드의 버그**다 (B-2).
+   *
+   * 코드 없는 bare `Error` 로 새면 파이프라인의 `SentinelError` 매핑과 감사
+   * `securityEvent(e.code)` 가 둘 다 깨진다. 봉투 nonce 고갈이 첫 사용처이고,
+   * 그 예외는 **execute 이후**에 던져진다는 것이 이 코드가 필요한 이유다.
+   */
+  | 'INTERNAL'
 
 export class SentinelError extends Error {
   constructor(
