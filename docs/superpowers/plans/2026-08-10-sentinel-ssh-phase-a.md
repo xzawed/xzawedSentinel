@@ -249,7 +249,7 @@ test/
 
 ## Task 7: 자체 신뢰 저장소 + `hostVerifier`
 
-> **백로그**: [B-4](../backlog.md) **DONE** — tmp + fsync + rename, 실패 주입으로 확인 · [B-27](../backlog.md) **DONE** — 중화가 아니라 **거부**, 스키마와 같은 술어 · [B-66](../backlog.md) **DONE** — 스키마를 소문자로 좁혀 부팅에서 거부 · [B-67](../backlog.md) README 두 벌의 "`fs` 호출 0" 주장이 이제 거짓이다
+> **백로그**: [B-4](../backlog.md) **DONE** — tmp + fsync + rename, 실패 주입으로 확인 · [B-27](../backlog.md) **DONE** — 중화가 아니라 **거부**, 스키마와 같은 술어 · [B-66](../backlog.md) **DONE** — 스키마를 소문자로 좁혀 부팅에서 거부 · [B-67](../backlog.md) **DONE** — README 두 벌의 "`fs` 호출 0" 주장을 착지와 함께 정정
 
 > ## ⚠ 착지했다 — 실물 코드가 진실원이다
 >

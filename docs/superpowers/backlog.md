@@ -14,13 +14,6 @@
 
 ## Task 7 — 신뢰 저장소 + `hostVerifier`
 
-### B-67 · Task 7 · README 두 벌이 "`fs` 호출 0" 을 주장한다
-`README.md`("there is no `fs` call anywhere in the source") 와 `README.ko.md`("소스 전체에 `fs` 호출이
-한 줄도 없다") 는 오늘 참이지만 `trust-store.ts` 가 착지하는 순간 **둘 다 거짓**이 된다.
-`doc-integrity` 의 README 쌍 검사는 절 개수와 링크 과녁만 보므로 이 주장은 아무도 세지 않는다.
-처리: Task 7 마감에 영문·한국어 두 벌 갱신을 넣는다.
-테스트: 없다 — 이것이 B-75 가 여는 자리다.
-
 ---
 
 ## Task 8 — SSH exec 어댑터
@@ -294,6 +287,7 @@ B-28 의 "라운드 N 까지 갭 없음" 은 과거분 별칭표 없이는 구�
 
 ### B-77 · `DONE` · LICENSE — Apache-2.0 (사용자 결정 2026-09-03) · 배지·`package.json` 동반 갱신
 ### B-78 · `DONE` · 착륙 분할의 진실원 = 기계 유도 (사용자 결정 2026-09-03) · 표는 순서를 지시하지 않는다
+### B-67 · `DONE` · README 두 벌의 "`fs` 호출 0" 주장 — Task 7 착지와 함께 정정
 ### B-4 · `DONE` · 신뢰 저장소 원자 쓰기 — tmp + fsync + rename, 실패 주입으로 기존 파일 온전 확인
 ### B-27 · `DONE` · 상태 경로 이중 방어 — **중화가 아니라 거부**. 스키마와 같은 술어(`isValidTenantId`)
 ### B-60 · `DONE` · 갱신일 게이트 — 표기를 지우고 술어를 뒤집었다(git log 가 진실원)
