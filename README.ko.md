@@ -5,7 +5,7 @@
 ![typescript](https://img.shields.io/badge/typescript-5.9-3178C6)
 ![tests](https://img.shields.io/badge/tests-vitest-6E9F18)
 ![docs](https://img.shields.io/badge/docs-%ED%95%9C%EA%B5%AD%EC%96%B4-blue)
-![license](https://img.shields.io/badge/license-none-lightgrey)
+![license](https://img.shields.io/badge/license-Apache--2.0-D22128)
 
 **[English README](README.md)**
 
@@ -84,6 +84,7 @@ npm run check                  # typecheck + lint + test
 | [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | 불변조건과 그것을 바꾸는 법 |
 | [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | 소유 태스크별로 걸린 미해결 |
 | [docs/superpowers/reviews/](docs/superpowers/reviews/) | 적대 검증 라운드 |
+| [LICENSE](LICENSE) | Apache License 2.0 — Copyright 2026 xzawed |
 
 **문서·커밋·작업 대화는 한국어다.** 영문 README 와 배지가 유일한 영어 표면이고,
 그 뒤는 전부 한국어를 전제한다.
