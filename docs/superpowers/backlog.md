@@ -18,21 +18,6 @@
 
 ## Task 8 — SSH exec 어댑터
 
-### B-1 · Task 8 · 봉투 본문 UTF-8 경계 절단
-바이트 `subarray` 가 멀티바이트 문자를 반으로 자르고 `toString('utf8')` 이 U+FFFD 를 만든다.
-`bytesReturned` 숫자는 맞아서 길이만 보는 테스트는 못 잡는다.
-처리: 절단된 경우에만 코드포인트 경계까지 후퇴. 버린 바이트는 `truncated: true` 에 이미 포함된다.
-테스트: 3바이트 문자가 상한에 걸치게 하고 **U+FFFD 개수 0** 을 단언.
-
-### B-45 · Task 8 · `maxOutputBytes` 가 스트림당 적용돼 총 예산이 2배
-`new Cap(opts.maxBytes)` 를 stdout·stderr 에 하나씩 주면 설정 102,400 이 실제 204,800 이 된다.
-처리: 두 `Cap` 이 하나의 `Budget` 을 나눠 쓴다.
-테스트: 두 스트림 합 ≤ `maxBytes` **그리고** 160 이 아님(각 스트림만 보는 테스트는 초판도 초록).
-
-### B-23 · Task 8 · lint 에 타입 인지 룰이 없다
-`recommendedTypeChecked` 가 아니라 부동 프로미스를 못 잡는다. Task 8 이 전부 비동기 콜백이다.
-처리: 착수 시 `recommendedTypeChecked` + `parserOptions.projectService` 로 올린다.
-
 ---
 
 ## Task 9 — 감사 해시 체인
@@ -288,6 +273,10 @@ B-28 의 "라운드 N 까지 갭 없음" 은 과거분 별칭표 없이는 구�
 ### B-77 · `DONE` · LICENSE — Apache-2.0 (사용자 결정 2026-09-03) · 배지·`package.json` 동반 갱신
 ### B-78 · `DONE` · 착륙 분할의 진실원 = 기계 유도 (사용자 결정 2026-09-03) · 표는 순서를 지시하지 않는다
 ### B-67 · `DONE` · README 두 벌의 "`fs` 호출 0" 주장 — Task 7 착지와 함께 정정
+### B-1 · `DONE` · 봉투 본문 UTF-8 경계 절단 — 1·2·3·4바이트 경계를 전수로 건다
+### B-23 · `DONE` · 타입 인지 lint — 부동 프로미스 프로브로 게이트가 무는 것을 확인
+### B-45 · `DONE` · `maxOutputBytes` 스트림당 2배 — 두 Cap 이 하나의 Budget 을 나눠 쓴다
+### B-81 · `DONE` · 라운드31·32 오라클 공백 — 청크 뷰 별칭 · 조용한 소켓 종료 · 손목록 표본
 ### B-4 · `DONE` · 신뢰 저장소 원자 쓰기 — tmp + fsync + rename, 실패 주입으로 기존 파일 온전 확인
 ### B-27 · `DONE` · 상태 경로 이중 방어 — **중화가 아니라 거부**. 스키마와 같은 술어(`isValidTenantId`)
 ### B-60 · `DONE` · 갱신일 게이트 — 표기를 지우고 술어를 뒤집었다(git log 가 진실원)
