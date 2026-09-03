@@ -236,7 +236,7 @@ test/
 
 ## Task 7: 자체 신뢰 저장소 + `hostVerifier`
 
-> **백로그**: [B-4](../backlog.md) 신뢰 저장소 원자적 쓰기(tmp+rename) — 쓰기 중 죽으면 등록 키가 통째로 사라진다. · [B-27](../backlog.md) 상태 파일 경로를 만드는 쪽도 방어한다 (Task 9 와 짝)
+> **백로그**: [B-4](../backlog.md) 신뢰 저장소 원자적 쓰기(tmp+rename) — 쓰기 중 죽으면 등록 키가 통째로 사라진다. · [B-27](../backlog.md) 상태 파일 경로를 만드는 쪽도 방어한다 (Task 9 와 짝) · [B-66](../backlog.md) `tenantId` 대소문자 폴딩이 상태 파일을 공유시킨다 · [B-67](../backlog.md) 착지하면 README 두 벌의 "`fs` 호출 0" 주장이 거짓이 된다
 
 ### 착수 전에 알고 있어야 하는 것
 
@@ -1318,7 +1318,7 @@ git commit -m "feat(core): SSH exec 어댑터 + 출력 수집기
 
 ## Task 9: 감사 해시 체인
 
-> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다. · [B-33](../backlog.md) `env` 비밀이 `wireText` 로 감사에 평문 착지 — **이 태스크의 핵심 결함** · [B-27](../backlog.md) 상태 파일 경로 방어 (Task 7 과 짝) · [B-46](../backlog.md) **verifyChain 이 제품 코드에서 호출되지 않고 체인에 앵커가 없다** — 꼬리 절단·전체 삭제가 초록 통과 · [B-47](../backlog.md) **감사 파일 한 줄 손상이 전 이력을 지우고 체인을 조용히 리셋한다** — read() 는 ENOENT 만 빈 체인으로 본다
+> **백로그**: [B-3](../backlog.md) read-all + append (O(n²) · `mode` 미적용 · 체인 분기) — begin은 실행 전 경로라 성능 실패가 실행 거부로 증폭된다. · [B-33](../backlog.md) `env` 비밀이 `wireText` 로 감사에 평문 착지 — **이 태스크의 핵심 결함** · [B-27](../backlog.md) 상태 파일 경로 방어 (Task 7 과 짝) · [B-46](../backlog.md) **verifyChain 이 제품 코드에서 호출되지 않고 체인에 앵커가 없다** — 꼬리 절단·전체 삭제가 초록 통과 · [B-47](../backlog.md) **감사 파일 한 줄 손상이 전 이력을 지우고 체인을 조용히 리셋한다** — read() 는 ENOENT 만 빈 체인으로 본다 · [B-66](../backlog.md) `tenantId` 대소문자 폴딩 (Task 7 과 짝)
 
 스펙의 보안 불변조건 1번이다 — `audit.begin` 기록 실패는 툴 거부다. 무감사 실행은 없다.
 
@@ -2091,7 +2091,7 @@ git commit -m "feat(core): 출력 provenance 봉투 + taint 세션
 
 ## Task 11: 파이프라인 — 단일 진입점
 
-> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝). · [B-35](../backlog.md) MCP 응답 변환 지점이 계획 어디에도 없다 · [B-29](../backlog.md) `@sentinel-ssh/core` 매니페스트가 없는 엔트리를 주장한다 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다 · [B-39](../backlog.md) **승인 화면 위생 (Task 6 에서 이관, 2026-08-13)** — 개행·ANSI·마크업으로 화면을 위조할 수 있다. 승인 렌더러가 실제로 생기는 곳이 여기다 · [B-33](../backlog.md) **승인 화면이 비밀을 평문으로 보여준다** — B-39 와 같은 자리다. `forMessage` 와 `repo-hygiene` 의 C0 집합이 이미 같은 위협을 본다(B-48). **정의를 세 군데로 갈라놓지 말 것**
+> **백로그**: [B-2](../backlog.md) execute 이후 예외 시 `audit.end` best-effort 정리 (Task 10과 짝). · [B-35](../backlog.md) MCP 응답 변환 지점이 계획 어디에도 없다 · [B-29](../backlog.md) `@sentinel-ssh/core` 매니페스트가 없는 엔트리를 주장한다 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다 · [B-39](../backlog.md) **승인 화면 위생 (Task 6 에서 이관, 2026-08-13)** — 개행·ANSI·마크업으로 화면을 위조할 수 있다. 승인 렌더러가 실제로 생기는 곳이 여기다 · [B-33](../backlog.md) **승인 화면이 비밀을 평문으로 보여준다** — B-39 와 같은 자리다. `forMessage` 와 `repo-hygiene` 의 C0 집합이 이미 같은 위협을 본다(B-48). **정의를 세 군데로 갈라놓지 말 것** · [B-72](../backlog.md) File Structure 트리가 `src/index.ts` 를 빠뜨렸다
 
 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()`를 호출하는 유일한 파일**이다.
 
@@ -2651,7 +2651,7 @@ resolve → assemble → vet → approve → audit.begin → execute → taint �
 
 ## Task 12: MCP 서버 배선
 
-> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정. · [B-19](../backlog.md) `no-restricted-properties` 는 stdout 오염의 일부만 막는다 · [B-24](../backlog.md) `timeoutMs` 에 상한이 없다 · [B-37](../backlog.md) 설정 오류 메시지가 값을 되싣고 길이 상한이 없다 · [B-41](../backlog.md) C1 구조 가드 열거 범위를 워크스페이스 전체로 넓힌다 · [B-36](../backlog.md) 툴 description 에 `env` 프로세스 목록 노출 경고
+> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정. · [B-19](../backlog.md) `no-restricted-properties` 는 stdout 오염의 일부만 막는다 · [B-24](../backlog.md) `timeoutMs` 에 상한이 없다 · [B-37](../backlog.md) 설정 오류 메시지가 값을 되싣고 길이 상한이 없다 · [B-41](../backlog.md) C1 구조 가드 열거 범위를 워크스페이스 전체로 넓힌다 · [B-36](../backlog.md) 툴 description 에 `env` 프로세스 목록 노출 경고 · [B-68](../backlog.md) MCP SDK 패키지명 실측 · [B-69](../backlog.md) CLI `bin`·배포 형태·CHANGELOG · [B-70](../backlog.md) 운영자 설치·설정 가이드 · [B-72](../backlog.md) File Structure 트리 누락
 
 **Files:**
 - Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
@@ -2953,7 +2953,7 @@ principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다
+> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다 · [B-71](../backlog.md) 픽스처 SSH 키쌍 생성 절차
 
 > **B-18 이 이 줄에 없었다 (라운드19 TR-3, 확정).** 저장소 전체에서 계획 안의 B-18 히트는
 > Task 1 Step 5 각주 한 곳뿐이었고, 그 태스크는 `[x]` 로 닫혀 있어 아무도 다시 읽지 않는다.

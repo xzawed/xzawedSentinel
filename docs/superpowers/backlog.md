@@ -24,6 +24,20 @@
 처리: `path.basename(tenantId)` + `path.relative` 로 디렉터리 포함 확인. 문자열 `startsWith` 는 형제 디렉터리에 뚫린다.
 테스트: `../evil` · `foo/../../etc/passwd` 가 상태 디렉터리를 벗어나지 못한다.
 
+### B-66 · Task 7 · Task 9 · `tenantId` 대소문자 폴딩이 상태 파일을 공유시킨다
+`TENANT_ID` 는 `Acme` 와 `acme` 를 둘 다 받는데 대소문자 무시 파일시스템(Windows · 기본 macOS)에서
+둘이 같은 `trust/*.json` · `audit/*.jsonl` 을 쓴다. 스키마 주석이 없애준다고 말하는 것은 NFC/NFD 충돌이지
+대소문자가 아니다 — 주석은 정확하고, 이 축이 그냥 비어 있다.
+처리: 상태 경로를 만드는 쪽에서 소문자 정규형을 쓰거나 스키마를 소문자로 좁힌다. B-27 과 같은 자리에서 함께 결정한다.
+테스트: `Acme` 와 `acme` 가 서로의 신뢰 항목을 읽지 못한다.
+
+### B-67 · Task 7 · README 두 벌이 "`fs` 호출 0" 을 주장한다
+`README.md`("there is no `fs` call anywhere in the source") 와 `README.ko.md`("소스 전체에 `fs` 호출이
+한 줄도 없다") 는 오늘 참이지만 `trust-store.ts` 가 착지하는 순간 **둘 다 거짓**이 된다.
+`doc-integrity` 의 README 쌍 검사는 절 개수와 링크 과녁만 보므로 이 주장은 아무도 세지 않는다.
+처리: Task 7 마감에 영문·한국어 두 벌 갱신을 넣는다.
+테스트: 없다 — 이것이 B-75 가 여는 자리다.
+
 ---
 
 ## Task 8 — SSH exec 어댑터
@@ -125,6 +139,22 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 `packages/mcp-server/` 가 생기면 그 안의 제2 해석기가 **파일 열거 단계에서** 안 보인다.
 처리: 워크스페이스 전체로 확장(전수 열거 원칙).
 
+### B-68 · Task 12 · MCP SDK 패키지명이 실존하는지 확인된 적이 없다
+스펙 확정 결정 D10 과 계획이 `@modelcontextprotocol/server@2.0.0` 을 못 박고 Step 2 가 그 이름으로
+`npm install` 을 지시하는데, 그 이름이 실제 배포 패키지인지 잰 적이 없다.
+처리: 착수 전에 실측한다. 다르면 스펙 §2 확정 결정표까지 정정이 올라간다.
+
+### B-69 · Task 12 · CLI `bin` · 배포 형태 · CHANGELOG 가 미정
+계획이 호스트키 등록의 **유일한** 경로로 `sentinel-ssh trust add` 를 못 박고 오류 메시지도 그 명령을
+안내하는데, 그것을 실행 가능하게 만드는 `bin` 엔트리 명세가 어디에도 없다(루트·core 둘 다 `private`).
+npm 배포인지 npx 인지 로컬 링크인지, 버전·태그·CHANGELOG 절차가 통째로 빈칸이다.
+처리: Task 12 매니페스트를 쓸 때 함께 정한다.
+
+### B-70 · Task 12 · 운영자 설치·설정 가이드가 없다
+A1 이 손에 쥐는 것은 "Claude Code 에 붙여 `ssh_exec df -h` 가 돌아온다" 인데, `~/.sentinel-ssh/config.json`
+예시 한 벌도, MCP 클라이언트 등록 방법도, `trust add` 로 첫 호스트를 등록하는 절차도 저장소에 없다.
+스펙 §6-2 의 스키마는 설계 근거이지 운영자가 베낄 수 있는 문서가 아니다.
+
 ---
 
 ## Task 13 — Docker 통합 테스트
@@ -159,6 +189,19 @@ sshd 픽스처엔 옳지만 나중에 앱 이미지를 같은 컨텍스트로 �
 `engine-strict` 가 없어 EXIT=0 이라 **조용히 통과한다.**
 처리: `engines.node` 를 `>=20.19` 로 올린다. Node 버전 축을 다루는 하네스 태스크가 여기다.
 테스트: Node 20.18 에서 EBADENGINE 이 뜨는가 — CI 매트릭스(B-30)와 같이 본다.
+
+### B-71 · Task 13 · 픽스처 SSH 키쌍을 **누가 언제 만드는지**가 없다
+Dockerfile 이 `COPY test_key.pub` 을 하고 하네스가 개인키로 로그인해야 하는데, 그 키쌍의 생성 단계가
+계획·백로그 어디에도 없다. B-25 는 `test/docker/test_key` 를 `.gitignore` 에 넣으라고만 하므로
+**새 클론과 CI 에는 키가 아예 없는 상태**가 되고 통합 테스트가 첫 실행부터 못 돈다.
+처리: 하네스가 없으면 만들게 하거나(멱등) 별도 setup 스크립트를 둔다.
+테스트: 키 파일을 지우고 `npm run test:integration` 이 도는가.
+
+### B-72 · Task 11 · Task 12 · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
+트리에 Task 11 이 `**Files:**` 로 선언한 `packages/core/src/index.ts`, Task 12 의
+`packages/mcp-server/test/register.test.ts`, B-7 이 요구하는 `tool-types.ts` 가 없다.
+`wbs-status` 유도기는 `**Files:**` 블록만 읽으므로 착지 판정은 멀쩡하다 — 그러나 **사람이 먼저 보는
+지도와 기계가 세는 분모가 갈려 있다.**
 
 ---
 
@@ -199,6 +242,43 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 ### B-40 · C단계 전송 툴 · `transfer.remoteRoots` 가 부팅 게이트를 안 탄다
 같은 문자열 `/srv/app/../..` 가 `pathUnder` 는 `CONFIG_INVALID`, `remoteRoots` 는 통과.
 B-31 이 세운 "규칙과 인자가 같은 계약" 이 두 번째 표면에 적용되지 않았다.
+
+### B-73 · 1-C · 커버리지를 한 번도 재지 않았다
+`package.json` 에 coverage 스크립트도 `@vitest/coverage-*` 프로바이더도 없고 `vitest.config.ts` 에
+coverage 설정이 없다. 3축 감사가 "커버리지 1회면 몇 초에 나왔을 `canonicalJson` 의 `.filter` 구멍을
+mutant 45개로 찾았다" 고 적었는데 항목이 되지 못했다. Task 7~13 이 코드량을 3배로 만들기 전에 붙이는 것이 싸다.
+
+### B-74 · 1-C · `npm audit` 과 의존 상향에 집행자가 없다
+`HANDOFF` 가 "의존 상향은 별도 커밋으로만" · "vitest 를 내리면 critical 1건이 되살아난다" 고 적지만
+둘 다 사람 기억으로 집행된다 — `npm run check` 에 audit 단계가 없고 dependabot/renovate 설정도 없다.
+Task 8(ssh2) · Task 12(MCP SDK)가 의존을 둘 더 들이므로 그 전에 축을 세우는 것이 맞다.
+
+### B-75 · 1-C · README 쌍의 **내용** 동기에 게이트가 없다
+`doc-integrity` 의 README 쌍 검사는 `## ` 절 개수와 상대링크 과녁 집합만 본다. 두 벌의 **주장**이
+갈리거나 한쪽만 갱신돼도 초록이다(B-67 이 그 첫 사례다). 번역 동기화는 지금 전적으로 판단이고,
+그 사실이 `WORKFLOW` 집행 주체 표에도 적혀 있지 않다.
+
+### B-76 · 1-C · 취약점 신고 경로가 없다
+보안 도구인데 `SECURITY.md` 도 `.github/` 도 없고 README 문서 표에도 신고 경로 행이 없다.
+불변조건을 열 개 세운 프로젝트가 "이걸 뚫었을 때 어디로 알리나" 에 답을 갖고 있지 않다.
+B-14(인시던트 런북)는 운영자용이라 이 자리를 덮지 않는다.
+
+### B-77 · 사용자결정 · LICENSE 가 없다 — 배지가 `license-none`
+저장소 루트에 LICENSE 파일이 없고 README 배지가 그 사실을 광고한다. 의존(zod · ssh2 · MCP SDK)을 싣고
+공개 저장소에 올라가 있는 상태라 라이선스 선택은 제품 결정권자 몫이다.
+
+### B-78 · 사용자결정 · 착륙 분할 A0/A1/A2 가 기계 유도와 다른 다음 걸음을 지시한다
+계획의 착륙 분할표는 A0 에 "1~6, 9(메모리 싱크), 11(가짜 어댑터)" 를 넣어 9·11 을 7 보다 먼저 요구하는데,
+`wbs-status.test.ts` 의 유도는 "착지하지 않은 최소 번호" 라 7 을 가리킨다. **두 문서가 다음 걸음을 다르게
+말한다.** 라운드19 PG-2 가 A0 의 의존 성립 불가를 이미 지적했다. 어느 쪽이 진실원인지 정해야 한다.
+처리 후보: 분할표를 유도에 맞춰 고치거나, 유도기가 분할을 읽게 한다.
+
+### B-79 · 차기 세션 · 리뷰 발견 ↔ 백로그 대조가 전수로 돌지 않았다
+라운드19 RV-4 가 "교차검증 확정 32건 중 13건은 ID·본문·백로그 어디에도 없다" 고 판정했고, 라운드28이
+그 중 넷(SEC-1 · SEC-4 · SEC-5 · SEC-8)을 실물에서 되찾았다. B-59 는 '문서 주장 ↔ 코드' 축이고 이것은
+'리뷰 발견 ↔ 백로그' 축이라 **아무도 소유하지 않는다.**
+처리: 라운드19 부록 62행 표를 전수로 대조해 미등재분에 ID 를 준다.
+테스트: 대조에서 나온 갈림이 전부 백로그 ID 를 얻었는가(발견 증발 0).
 
 ### B-13 · GOVERNANCE · 치명 반박 절차가 약하다
 Claude 가 자기 구현에 대한 치명 지적을 스스로 반박하고 스스로 닫는 것을 막지 못한다(4역 겸직).
@@ -248,6 +328,10 @@ B-28 의 "라운드 N 까지 갭 없음" 은 과거분 별칭표 없이는 구�
 
 ## 착지 — 본문은 [아카이브](archive/backlog-2026-08-13-full.md)와 `reviews/` 에
 
+### B-62 · `DONE` · 착지분의 동결/스냅샷 비대칭 (R28-01 · R28-04) — 정책 epoch 이 실제 정책과 갈렸다
+### B-63 · `DONE` · `forMessage` 가 C0 밖 13개 클래스를 통과 (R28-02) — B-39 의 전제였다
+### B-64 · `DONE` · `ENV_KEY` 가 `__proto__` 를 통과 (R28-03) — 경계에서 fail-closed
+### B-65 · `DONE` · 라운드28 mutant 3종 사멸 테스트 + `pathUnderIssue` export
 ### B-5 · `DONE` · PolicyEngine 테넌트 가드 (`engine.ts`, allowlist 검사보다 앞)
 ### B-10 · `DONE` · `.dockerignore` 생성
 ### B-12 · `DONE` · `checkStatePermissions` 순수 판정 함수
