@@ -71,7 +71,10 @@ export function makeEnvelope(opts: EnvelopeOptions): string {
     const candidate = source()
     // **nonce 문자열 자체**를 본다. 닫개 전문(`</untrusted-output-N>`)만 보면 본문이
     // nonce 를 다른 모양으로 품고 있는 경우를 놓친다 — 더 엄격한 쪽이 옳다.
-    if (candidate !== '' && !opts.body.includes(candidate)) {
+    // ⚠ `candidate !== ''` 가르드가 여기 있었고 **지웠다.** 라운드36이 지적한 대로
+    // 살아 있는 방어가 아니다 — `''.includes('')` 가 true 라 빈 문자열은 아래 검사가
+    // 이미 거부하고, 설령 통과해도 `nonce === ''` 가 다시 잡는다. 이중 중복이다.
+    if (!opts.body.includes(candidate)) {
       nonce = candidate
       break
     }

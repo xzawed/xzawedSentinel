@@ -192,6 +192,47 @@ describe('makeEnvelope — 속성 위조 방지', () => {
     const first = s.split('\n')[0] ?? ''
     expect(first.endsWith('>')).toBe(true)
     expect(first.match(/"/g)).toHaveLength(12) // 속성 6개 × 2
+    // 라운드36 M4. `>` 이스케이프를 지워도 위 셋은 전부 통과한다 — 첫 `>` 가 **태그를
+    // 끝내는 그 `>`** 인지 아무도 안 봤기 때문이다. `host="a&lt;b>c"` 는 태그를
+    // 속성 한가운데서 끝내 버린다.
+    expect(first.indexOf('>')).toBe(first.length - 1)
+  })
+
+  /**
+   * **라운드36 M1·M3·M5 — 이스케이프가 실제로 무엇을 만드는지 아무도 안 봤다.**
+   *
+   * 위 표는 "한 줄인가 · 따옴표가 12개인가" 만 본다. 그래서 셋이 전부 살아남았다:
+   *   - `&` 이스케이프 삭제 — 픽스처에 **기존 엔티티가 없어서** 안 걸린다
+   *   - `DECEPTIVE` 에서 `\p{Cf}` 제거 — BiDi 는 개행도 따옴표도 아니라 안 걸린다
+   *   - `g` 플래그 제거 — 픽스처가 위험 문자를 **하나씩만** 넣어서 안 걸린다
+   */
+  it.each([
+    ['NUL', 0x00, '&#x0;'],
+    ['ESC', 0x1b, '&#x1b;'],
+    ['DEL', 0x7f, '&#x7f;'],
+    ['C1 CSI', 0x9b, '&#x9b;'],
+    ['BiDi RLO', 0x202e, '&#x202e;'],
+    ['ZWSP', 0x200b, '&#x200b;'],
+    ['LS', 0x2028, '&#x2028;'],
+  ])('%s 는 엔티티로 바뀌어 원문이 남지 않는다', (_label, cp, want) => {
+    const first = env({ hostId: `a${String.fromCodePoint(cp)}b` }).split('\n')[0] ?? ''
+    expect(first).toContain(want)
+    expect(first).not.toContain(String.fromCodePoint(cp))
+  })
+
+  it('위험 문자가 여러 개면 전부 바꾼다', () => {
+    // 라운드36 M5. `g` 플래그를 지우는 mutant 를 죽인다.
+    const first = env({ hostId: `a${String.fromCharCode(0)}b${String.fromCharCode(0)}c` }).split('\n')[0] ?? ''
+    expect(first.match(/&#x0;/g)).toHaveLength(2)
+    expect(first).not.toContain(String.fromCharCode(0))
+  })
+
+  it('이미 엔티티처럼 보이는 값도 한 번 더 이스케이프한다', () => {
+    // 라운드36 M1. `&` 이스케이프를 지우면 값 안의 `&quot;` 가 **진짜 따옴표로 읽힌다** —
+    // 그것이 곧 속성 위조다. 픽스처에 기존 엔티티가 없어서 아무도 안 봤다.
+    const s = env({ hostId: 'a&quot; taint=&quot;forged' })
+    expect(s).toContain('&amp;quot;')
+    expect(s.match(/\btaint="/g)).toHaveLength(1)
   })
 
   it('taintId·wireHash 도 같은 처리를 받는다', () => {
@@ -238,6 +279,40 @@ describe('createTaintSession — source 의 정의역 (R35-02)', () => {
     const ref = createTaintSession().next(src())
     expect(ref.source).toMatchObject({ hostId: 'web1', sourceKind: 'exec' })
     expect(typeof ref.source).toBe('object')
+  })
+
+  /**
+   * **라운드36 M2 — 필드별 복사가 곧 B-33 allowlist 인데 아무도 안 봤다.**
+   *
+   * `frozenSource` 를 `{...s, hostId: s.hostId, …}` 로 바꾸면 호출자가 넣은 **아무 필드나**
+   * 세션에 남는다 — `wireText` 든 `env` 든. 그런데 `toMatchObject` 는 여분 키를 허용하고
+   * 픽스처가 그런 필드를 한 번도 안 넣어서 898 이 전부 초록이었다(실측).
+   *
+   * **allowlist 는 "무엇이 있는가" 가 아니라 "무엇이 없는가" 로 검사해야 한다.**
+   */
+  it('허용 목록 밖의 필드는 세션에 남지 않는다', () => {
+    const ref = createTaintSession().next({
+      ...src(),
+      wireText: "PGPASSWORD='hunter2' 'psql'",
+      env: { PGPASSWORD: 'hunter2' },
+      stdout: 'secret output',
+    } as unknown as TaintSource)
+    expect(ref.source).not.toHaveProperty('wireText')
+    expect(ref.source).not.toHaveProperty('env')
+    expect(ref.source).not.toHaveProperty('stdout')
+    expect(JSON.stringify(ref.source)).not.toContain('hunter2')
+  })
+
+  it('허용 목록이 정확히 넷이다 (전수)', () => {
+    const exec = createTaintSession().next(src())
+    expect(Object.keys(exec.source).sort()).toEqual(['argvCanonical', 'hostId', 'sourceKind'])
+    const shell = createTaintSession().next(src({ sourceKind: 'shell', argvCanonical: [], script: 'x' }))
+    expect(Object.keys(shell.source).sort()).toEqual([
+      'argvCanonical',
+      'hostId',
+      'script',
+      'sourceKind',
+    ])
   })
 
   it('shell 은 script 를 싣는다', () => {
