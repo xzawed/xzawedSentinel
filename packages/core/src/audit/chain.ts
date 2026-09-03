@@ -296,6 +296,11 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
    * ⚠ 이것은 **진짜 동시 쓰기를 막지 못한다.** 두 프로세스가 같은 순간에 `appendFileSync`
    * 하면 여전히 갈린다 — 그것은 파일 잠금이 필요하고 1-C 소관이다(스펙 §9-15 단일 writer).
    * 여기서 닫는 것은 **순차적으로 갈리는 경우**이고, 그것이 서버+CLI 구성의 실제 모습이다.
+   *
+   * ⚠ 그리고 프로세스가 살아 있는 동안의 **중간 레코드** 같은 크기 변조는 여기서 못 잡는다.
+   * 꼬리와 크기만 보기 때문이다. 그 변조는 **탐지 자체가 사라지는 것은 아니다** —
+   * `verifyChain` 이 어느 읽기에서든 잡고, 부팅 시 1회 전체 검증(B-46 · Task 12)이
+   * 그 자리다. 매 append 마다 전수 재독은 O(n²) 이고 B-3 이 금지한 것이다.
    */
   const tail = new Map<string, { hash: string; seq: number; size: number }>()
 
@@ -308,9 +313,50 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
     }
   }
 
+  /**
+   * 파일의 **마지막 레코드 해시**만 읽는다. 크기 대조만으로는 **같은 크기 변조**를
+   * 못 잡는다 — 라운드34 실측: `"web1"` 을 `"web2"` 로 바꾸면 길이가 같아 warm 캐시가
+   * 통과했고, `append` 가 성공해 `hostIds web2,web1` 인 **깨진 체인**을 남겼다.
+   *
+   * 꼬리 한 줄만 보므로 O(1) 이다(B-3 의 목적을 해치지 않는다). 창(64KiB)보다 긴
+   * 레코드면 줄이 잘려 파싱이 실패하는데, 그때는 "확인 못 함" 으로 떨어져 전체를
+   * 다시 읽는다 — **재검증 쪽으로 실패한다.**
+   */
+  const TAIL_WINDOW = 64 * 1024
+  const lastRecordHash = (t: string, size: number): string | undefined => {
+    if (size === 0) return undefined
+    const fd = fs.openSync(chainFile(t), 'r')
+    try {
+      const len = Math.min(size, TAIL_WINDOW)
+      const buf = Buffer.alloc(len)
+      fs.readSync(fd, buf, 0, len, size - len)
+      const lines = buf.toString('utf8').split('\n').filter((l) => l.trim() !== '')
+      const last = lines[lines.length - 1]
+      if (last === undefined) return undefined
+      const rec = JSON.parse(last) as AuditRecord
+      /**
+       * ⚠ **저장된 `hash` 필드를 읽는 것으로는 부족하다.** 초판이 그렇게 했고 M4 를
+       * 못 잡았다 — 본문만 바꾸면 그 필드는 그대로이기 때문이다(실측: `"web1"` →
+       * `"web2"` 뒤에도 캐시가 확인됐고 append 가 성공했다). **다시 계산해서** 본다.
+       */
+      const { hash, ...rest } = rec
+      return hashOf(rest) === hash ? hash : undefined
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+
   const tailOf = (t: string): { hash: string; seq: number; size: number } => {
     const cached = tail.get(t)
-    if (cached !== undefined && cached.size === sizeOf(t)) return cached
+    if (cached !== undefined && cached.size === sizeOf(t)) {
+      let confirmed = false
+      try {
+        confirmed = lastRecordHash(t, cached.size) === cached.hash
+      } catch {
+        confirmed = false // 못 읽거나 못 파싱하면 전체를 다시 본다
+      }
+      if (confirmed) return cached
+    }
 
     const { rows, size } = readRaw(t)
     const v = verifyChain(rows, readAnchor(t), t)

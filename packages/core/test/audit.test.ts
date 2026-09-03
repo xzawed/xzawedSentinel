@@ -151,6 +151,29 @@ describe('redact — 키 이름 기준 마스킹', () => {
     expect(JSON.stringify(r)).not.toContain('hunter2')
   })
 
+  /**
+   * **라운드34 M3 — `scalar` 가 boolean·null 을 지키는지 아무도 안 봤다.**
+   *
+   * redact 테스트에 boolean 이 하나도 없어서 `scalar` 를 `typeof value === 'string'` 으로
+   * 좁히는 mutant 가 844 를 전부 초록으로 뒀다. 그러면 `end` 의 `truncated`·`timedOut` 이
+   * 통째로 사라져 **감사가 "잘렸다" 도 "안 잘렸다" 도 말하지 못한다.**
+   */
+  it.each([
+    ['true', true],
+    ['false', false],
+    ['null', null],
+    ['0', 0],
+    ['빈 문자열', ''],
+  ])('%s 를 그대로 남긴다', (_label, value) => {
+    expect((redact({ v: value }) as Record<string, unknown>)['v']).toBe(value)
+  })
+
+  it('중첩 배열도 훑는다', () => {
+    const r = redact({ a: [[{ token: 't' }], [{ ok: 1 }]] }) as { a: Record<string, unknown>[][] }
+    expect(r.a[0]?.[0]?.['token']).toBe('***')
+    expect(r.a[1]?.[0]?.['ok']).toBe(1)
+  })
+
   it.each([
     ['Date', new Date(0), '1970-01-01T00:00:00.000Z'],
     ['Buffer', Buffer.from('hunter2'), '[Buffer 7 bytes]'],
@@ -185,13 +208,67 @@ describe('체인 — 기본 계약', () => {
     expect(other.prevHash).toBe(GENESIS)
   })
 
-  it('한 필드만 바꿔도 검증이 깨진다', () => {
+  /**
+   * **라운드34 M1 — 해시가 덮는 필드를 전수로 흔든다.**
+   *
+   * 초판은 `hostId` **하나만** 변조했다. 그래서 `hashOf` 에서 `wireHash` 를 빼는
+   * mutant(`canonicalJson({...rec, wireHash: ''})`)가 844 를 전부 초록으로 두고
+   * 살아남는다 — 감사 레코드의 **어느 필드가 실제로 봉인됐는지** 아무도 안 세고 있었다.
+   * `ts`·`decision`·`argvCanonical` 도 같다.
+   */
+  it.each([
+    ['hostId', 'evil'],
+    ['wireHash', 'sha256:evil'],
+    ['ts', '1999-01-01T00:00:00.000Z'],
+    ['decision', 'approved'],
+    ['principalId', 'evil'],
+    ['policyEpoch', 'evil'],
+    ['inventoryEpoch', 'evil'],
+    ['sourceKind', 'shell'],
+    ['seq', 7],
+    ['prevHash', 'ff'],
+  ])('%s 를 바꾸면 검증이 깨진다', (field, value) => {
     const sink = createMemoryAuditSink(clockFrom())
     sink.append('local', beginEvent())
-    sink.append('local', endEvent())
     const rows = sink.read('local').map((r) => ({ ...r }))
-    ;(rows[0] as { hostId?: string }).hostId = 'evil'
-    expect(verifyChain(rows as AuditRecord[])).toMatchObject({ ok: false, brokenAt: 1 })
+    ;(rows[0] as Record<string, unknown>)[field] = value
+    expect(verifyChain(rows as AuditRecord[])).toMatchObject({ ok: false })
+  })
+
+  it('배열 필드를 바꿔도 검증이 깨진다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent({ argvCanonical: ['df', '-h'], envKeys: ['PATH'] }))
+    for (const [field, value] of [
+      ['argvCanonical', ['rm', '-rf', '/']],
+      ['envKeys', ['PGPASSWORD']],
+    ] as const) {
+      const rows = sink.read('local').map((r) => ({ ...r }))
+      ;(rows[0] as Record<string, unknown>)[field] = value
+      expect(verifyChain(rows as AuditRecord[]), field).toMatchObject({ ok: false })
+    }
+  })
+
+  /**
+   * **라운드34 M2 — 체인 필드를 이벤트가 덮어쓰지 못한다.**
+   *
+   * `build` 는 `{...redact(event), seq, ts, prevHash}` 순서로 만든다. 순서가 뒤집히면
+   * **이벤트가 들고 온 `seq`/`prevHash` 가 이긴다** — `redact` 는 여분 키를 그대로
+   * 남기므로(실측: `{"seq":999}`) 모델이 채운 필드가 체인을 조종할 수 있다.
+   * 픽스처가 그 필드들을 한 번도 안 넣어서 아무도 안 봤다.
+   */
+  it('이벤트가 seq·prevHash·ts 를 들고 와도 체인이 이긴다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    const rec = sink.append('local', {
+      ...beginEvent(),
+      seq: 999,
+      prevHash: 'ff',
+      ts: '1999-01-01T00:00:00.000Z',
+    } as unknown as AuditEvent)
+    expect(rec.seq).toBe(2)
+    expect(rec.prevHash).not.toBe('ff')
+    expect(rec.ts).not.toBe('1999-01-01T00:00:00.000Z')
+    expect(verifyChain(sink.read('local'))).toMatchObject({ ok: true })
   })
 
   it('중간을 지우면 검증이 깨진다', () => {
@@ -292,6 +369,37 @@ describe('verifyChain — 앵커 (B-46)', () => {
   it('빈 체인 + 앵커 없음은 정상이다', () => {
     expect(verifyChain([])).toMatchObject({ ok: true })
   })
+
+  /**
+   * **라운드34 M5 — 앵커의 `hash` 절반이 검증되는지 아무도 안 봤다.**
+   *
+   * 앵커 테스트가 전부 **길이를 바꾸는** 경우(3→2 · 2→0)뿐이라 `seq` 만 비교하는
+   * mutant 가 살아남는다. 실측: 마지막 레코드를 **같은 `seq` 로 갈아끼우고 재해시한**
+   * 체인은 그 자체로 일관되므로(`{ok:true}`), 앵커의 해시가 유일한 탐지 수단이다.
+   */
+  it('같은 seq 로 갈아끼운 마지막 레코드를 앵커가 잡는다', () => {
+    const a = createMemoryAuditSink(clockFrom())
+    a.append('local', beginEvent())
+    a.append('local', beginEvent())
+    const anchor = { seq: 2, hash: a.read('local')[1]?.hash ?? '' }
+
+    const b = createMemoryAuditSink(clockFrom())
+    b.append('local', beginEvent())
+    b.append('local', beginEvent({ hostId: 'evil' }))
+    const swapped = [...b.read('local')]
+
+    expect(verifyChain(swapped)).toMatchObject({ ok: true }) // 체인 자체는 일관적이다
+    expect(swapped[1]?.seq).toBe(anchor.seq) // 전제: seq 는 같다
+    expect(verifyChain(swapped, anchor)).toMatchObject({ ok: false, reason: 'anchor' })
+  })
+
+  it('앵커가 체인보다 짧아도 잡는다 (앵커가 낡은 경우)', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', beginEvent())
+    const rows = [...sink.read('local')]
+    expect(verifyChain(rows, { seq: 1, hash: rows[0]?.hash ?? '' })).toMatchObject({ ok: false })
+  })
 })
 
 describe('createFileAuditSink', () => {
@@ -390,6 +498,22 @@ describe('createFileAuditSink', () => {
     const sink = createFileAuditSink(dir, clockFrom())
     sink.append('local', beginEvent())
     fs.writeFileSync(chain(), '')
+    expect(() => sink.append('local', endEvent())).toThrow(SentinelError)
+  })
+
+  /**
+   * **라운드34 M4 — 크기 대조만으로는 같은 크기 변조를 못 잡는다.**
+   *
+   * 이것은 테스트 공백이 아니라 **코드의 구멍**이었다. 실측: `"web1"` 을 `"web2"` 로
+   * 바꾸면 바이트 길이가 같아 warm 캐시가 통과했고, `append` 가 성공해
+   * `hostIds web2,web1` 인 **깨진 체인**을 남겼다. 꼬리 한 줄의 해시를 함께 확인한다.
+   */
+  it('같은 크기로 변조돼도 warm 캐시가 이어 쓰지 않는다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    const before = fs.readFileSync(chain(), 'utf8')
+    fs.writeFileSync(chain(), before.replace('"web1"', '"web2"'))
+    expect(fs.readFileSync(chain(), 'utf8').length).toBe(before.length) // 전제: 같은 크기다
     expect(() => sink.append('local', endEvent())).toThrow(SentinelError)
   })
 
