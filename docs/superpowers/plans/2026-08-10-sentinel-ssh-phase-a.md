@@ -352,7 +352,7 @@ test/
 
 ## Task 12: MCP 서버 배선
 
-> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정. · [B-19](../backlog.md) `no-restricted-properties` 는 stdout 오염의 일부만 막는다 · [B-24](../backlog.md) `timeoutMs` 에 상한이 없다 · [B-37](../backlog.md) 설정 오류 메시지가 값을 되싣고 길이 상한이 없다 · [B-41](../backlog.md) C1 구조 가드 열거 범위를 워크스페이스 전체로 넓힌다 · [B-36](../backlog.md) 툴 description 에 `env` 프로세스 목록 노출 경고 · [B-68](../backlog.md) MCP SDK 패키지명 실측 · [B-69](../backlog.md) CLI `bin`·배포 형태·CHANGELOG · [B-70](../backlog.md) 운영자 설치·설정 가이드 · [B-83](../backlog.md) 부팅 시 감사 체인 1회 전체 검증 배선 (B-46 잔여) · [B-72](../backlog.md) File Structure 트리 누락 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다 (Task 11 에서 이관) · [B-39](../backlog.md) 승인 화면 위생 (Task 11 에서 이관)
+> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정. · [B-19](../backlog.md) `no-restricted-properties` 는 stdout 오염의 일부만 막는다 · [B-24](../backlog.md) `timeoutMs` 에 상한이 없다 · [B-37](../backlog.md) 설정 오류 메시지가 값을 되싣고 길이 상한이 없다 · [B-41](../backlog.md) C1 구조 가드 열거 범위를 워크스페이스 전체로 넓힌다 · [B-36](../backlog.md) 툴 description 에 `env` 프로세스 목록 노출 경고 · [B-68](../backlog.md) MCP SDK 패키지명 실측 · [B-69](../backlog.md) CLI `bin`·배포 형태·CHANGELOG · [B-70](../backlog.md) 운영자 설치·설정 가이드 · [B-83](../backlog.md) 부팅 시 감사 체인 1회 전체 검증 배선 (B-46 잔여) · [B-72](../backlog.md) File Structure 트리 누락 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다 (Task 11 에서 이관) · [B-39](../backlog.md) 승인 화면 위생 (Task 11 에서 이관) · [B-85](../backlog.md) `fail()` 의 `detail` 이 감사 체인의 무검사 싱크다 (라운드38 #16)
 
 **Files:**
 - Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
@@ -654,7 +654,7 @@ principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다 · [B-71](../backlog.md) 픽스처 SSH 키쌍 생성 절차
+> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다 · [B-71](../backlog.md) 픽스처 SSH 키쌍 생성 절차 · [B-86](../backlog.md) 사후 적대 검증의 수단이 단일 공급자에 묶여 있다 (라운드38 — **사용자 결정 필요**)
 
 > **B-18 이 이 줄에 없었다 (라운드19 TR-3, 확정).** 저장소 전체에서 계획 안의 B-18 히트는
 > Task 1 Step 5 각주 한 곳뿐이었고, 그 태스크는 `[x]` 로 닫혀 있어 아무도 다시 읽지 않는다.
