@@ -1,0 +1,603 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { SentinelError } from '../src/errors.js'
+import { canonicalJson } from '../src/config/load.js'
+import { REDACT_KEYS, redact } from '../src/audit/redact.js'
+import {
+  GENESIS,
+  createFileAuditSink,
+  createMemoryAuditSink,
+  verifyChain,
+  type AuditEvent,
+  type AuditRecord,
+} from '../src/audit/chain.js'
+
+/**
+ * **보안 불변조건 1 — `audit.begin` 기록 실패는 툴 거부다. 무감사 실행은 없다.**
+ *
+ * 감사가 거짓을 말하면 나머지 아홉 개 불변조건의 **증거가 사라진다.** 그래서 이 파일은
+ * "기록되는가" 가 아니라 **"기록된 것이 사실인가"** 를 묻는다.
+ *
+ * 라운드33(사전 검증)이 계획 스니펫에서 연 것들. 전부 실측으로 재현했다:
+ *
+ *     R33-01  해시가 **파티션 키를 안 묶는다** — `append('other', local이라 주장하는 event)`
+ *             가 통과하고, `a.jsonl` 을 `b.jsonl` 로 복사해도 `verifyChain` 이 ok 다.
+ *             `end` 에는 테넌트가 아예 없어 아무 체인에나 꽂힌다
+ *     R33-02  warm tail 캐시가 파일과 갈린다 — 절단 뒤에도 append 가 성공하고,
+ *             서버+CLI 두 싱크가 `seq 1,2,2` 를 만든다(Task 12 가 그 구성을 만든다)
+ *     R33-03  `redact` 가 `__proto__` 세터를 타고, DAG 를 거짓 circular 로 만들며,
+ *             `toJSON` 때문에 **저장 바이트 ≠ 해시 바이트**가 된다
+ */
+
+const T0 = new Date('2026-09-03T00:00:00.000Z')
+const clockFrom = (start = T0) => {
+  let n = 0
+  return () => new Date(start.getTime() + n++ * 1000)
+}
+
+const beginEvent = (over: Partial<Extract<AuditEvent, { type: 'begin' }>> = {}) =>
+  ({
+    type: 'begin',
+    principalId: 'local',
+    tenantId: 'local',
+    hostId: 'web1',
+    sourceKind: 'exec',
+    argvCanonical: ['df', '-h'],
+    cwd: null,
+    envKeys: [],
+    wireHash: 'sha256:abc',
+    decision: 'allow',
+    policyEpoch: 'pe',
+    inventoryEpoch: 'ie',
+    ...over,
+  }) as Extract<AuditEvent, { type: 'begin' }>
+
+const endEvent = (over: Partial<Extract<AuditEvent, { type: 'end' }>> = {}) =>
+  ({
+    type: 'end',
+    tenantId: 'local',
+    beginSeq: 1,
+    wireHash: 'sha256:abc',
+    exitCode: 0,
+    exitSignal: null,
+    bytesRaw: 10,
+    bytesReturned: 10,
+    truncated: false,
+    timedOut: false,
+    taintId: null,
+    ...over,
+  }) as Extract<AuditEvent, { type: 'end' }>
+
+describe('redact — 키 이름 기준 마스킹', () => {
+  it('알려진 비밀 키를 가린다 (대소문자 무관)', () => {
+    const r = redact({ password: 'p', TOKEN: 't', Api_Key: 'k', keep: 'v' }) as Record<string, unknown>
+    expect(r['password']).toBe('***')
+    expect(r['TOKEN']).toBe('***')
+    expect(r['Api_Key']).toBe('***')
+    expect(r['keep']).toBe('v')
+  })
+
+  it('중첩과 배열을 재귀로 훑는다', () => {
+    const r = redact({ a: [{ secret: 's' }, { ok: 1 }] }) as { a: Record<string, unknown>[] }
+    expect(r.a[0]?.['secret']).toBe('***')
+    expect(r.a[1]?.['ok']).toBe(1)
+  })
+
+  it('원본을 바꾸지 않는다', () => {
+    const src = { password: 'p' }
+    redact(src)
+    expect(src.password).toBe('p')
+  })
+
+  it('목록이 공허하지 않다 (자기 검사)', () => {
+    expect(REDACT_KEYS.length).toBeGreaterThan(5)
+    expect(REDACT_KEYS).toContain('password')
+  })
+
+  /**
+   * **R33-03 — `out[k] = v` 는 `__proto__` 에서 세터를 탄다.**
+   *
+   * 실측: `JSON.parse('{"__proto__":{"polluted":true},"ok":1}')` 를 넣으면 own 키는
+   * `ok` 만 남고 `r.polluted` 가 **상속으로 true** 가 된다. 즉 감사 레코드가
+   * "없는 필드를 가진 것처럼" 읽힌다. `Object.prototype` 전역 오염은 아니다 — 과장하지 않는다.
+   */
+  it('__proto__ 키가 프로토타입을 갈아치우지 않는다', () => {
+    const r = redact(JSON.parse('{"__proto__":{"polluted":true},"ok":1}')) as Record<string, unknown>
+    expect((r as { polluted?: unknown }).polluted).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(r, '__proto__')).toBe(true)
+    expect(r['ok']).toBe(1)
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined() // 전역은 원래 안 더럽혀진다
+  })
+
+  it.each(['constructor', 'prototype'])('%s 키도 own 프로퍼티로 남는다', (key) => {
+    const r = redact(JSON.parse(`{"${key}":"v"}`)) as Record<string, unknown>
+    expect(Object.prototype.hasOwnProperty.call(r, key)).toBe(true)
+    expect(r[key]).toBe('v')
+  })
+
+  /**
+   * **R33-03 — DAG 를 거짓 순환으로 만들면 안 된다.**
+   *
+   * `seen` 을 지우지 않으면 **같은 객체를 두 번 참조**한 것(순환이 아니다)이
+   * `'[circular]'` 로 바뀐다. 실측에서 `{a: shared, b: shared}` 의 `b` 가 그렇게 됐다.
+   * 감사 레코드가 실제로 없는 순환을 보고하는 것이다.
+   */
+  it('같은 객체를 두 번 참조하는 것은 순환이 아니다', () => {
+    const shared = { v: 1 }
+    const r = redact({ a: shared, b: shared }) as Record<string, unknown>
+    expect(r['a']).toEqual({ v: 1 })
+    expect(r['b']).toEqual({ v: 1 })
+  })
+
+  it('진짜 순환에서는 멈춘다', () => {
+    const a: Record<string, unknown> = { v: 1 }
+    a['self'] = a
+    const r = redact(a)
+    expect(r['self']).toBe('[circular]')
+    expect(() => JSON.stringify(r)).not.toThrow()
+  })
+
+  /**
+   * **R33-03 — `toJSON` 이 있으면 저장 바이트와 해시 바이트가 갈린다.**
+   *
+   * `walk` 는 함수를 그대로 복사하고(`typeof !== 'object'`), 나중에 `JSON.stringify` 가
+   * 그것을 **호출**한다. 실측: 해시 입력에는 비밀이 없고 저장된 줄에는 있었다.
+   * 그래서 `redact` 는 JSON 직렬화 가능한 값만 남긴다.
+   */
+  it('함수와 toJSON 을 남기지 않는다', () => {
+    const r = redact({ detail: { toJSON: () => 'hunter2-via-toJSON' }, fn: () => 1 }) as Record<string, unknown>
+    expect(JSON.stringify(r)).not.toContain('hunter2')
+  })
+
+  /**
+   * **라운드34 M3 — `scalar` 가 boolean·null 을 지키는지 아무도 안 봤다.**
+   *
+   * redact 테스트에 boolean 이 하나도 없어서 `scalar` 를 `typeof value === 'string'` 으로
+   * 좁히는 mutant 가 844 를 전부 초록으로 뒀다. 그러면 `end` 의 `truncated`·`timedOut` 이
+   * 통째로 사라져 **감사가 "잘렸다" 도 "안 잘렸다" 도 말하지 못한다.**
+   */
+  it.each([
+    ['true', true],
+    ['false', false],
+    ['null', null],
+    ['0', 0],
+    ['빈 문자열', ''],
+  ])('%s 를 그대로 남긴다', (_label, value) => {
+    expect((redact({ v: value }) as Record<string, unknown>)['v']).toBe(value)
+  })
+
+  it('중첩 배열도 훑는다', () => {
+    const r = redact({ a: [[{ token: 't' }], [{ ok: 1 }]] }) as { a: Record<string, unknown>[][] }
+    expect(r.a[0]?.[0]?.['token']).toBe('***')
+    expect(r.a[1]?.[0]?.['ok']).toBe(1)
+  })
+
+  it.each([
+    ['Date', new Date(0), '1970-01-01T00:00:00.000Z'],
+    ['Buffer', Buffer.from('hunter2'), '[Buffer 7 bytes]'],
+  ])('%s 를 감사에 쓸 수 있는 표현으로 바꾼다', (_label, value, want) => {
+    // 초판은 Buffer 를 바이트 객체로 펼쳐 **평문을 그대로 실었다**(실측).
+    const r = redact({ v: value }) as Record<string, unknown>
+    expect(r['v']).toBe(want)
+  })
+})
+
+describe('체인 — 기본 계약', () => {
+  it('첫 레코드의 prevHash 는 GENESIS 다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append('local', beginEvent())
+    expect(rec.prevHash).toBe(GENESIS)
+    expect(rec.seq).toBe(1)
+  })
+
+  it('이어지는 레코드가 앞 해시를 가리킨다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    const a = sink.append('local', beginEvent())
+    const b = sink.append('local', endEvent())
+    expect(b.prevHash).toBe(a.hash)
+    expect(b.seq).toBe(2)
+    expect(verifyChain(sink.read('local'))).toMatchObject({ ok: true })
+  })
+
+  it('테넌트마다 별개 체인이다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    const other = sink.append('other', beginEvent({ tenantId: 'other' }))
+    expect(other.seq).toBe(1)
+    expect(other.prevHash).toBe(GENESIS)
+  })
+
+  /**
+   * **라운드34 M1 — 해시가 덮는 필드를 전수로 흔든다.**
+   *
+   * 초판은 `hostId` **하나만** 변조했다. 그래서 `hashOf` 에서 `wireHash` 를 빼는
+   * mutant(`canonicalJson({...rec, wireHash: ''})`)가 844 를 전부 초록으로 두고
+   * 살아남는다 — 감사 레코드의 **어느 필드가 실제로 봉인됐는지** 아무도 안 세고 있었다.
+   * `ts`·`decision`·`argvCanonical` 도 같다.
+   */
+  it.each([
+    ['hostId', 'evil'],
+    ['wireHash', 'sha256:evil'],
+    ['ts', '1999-01-01T00:00:00.000Z'],
+    ['decision', 'approved'],
+    ['principalId', 'evil'],
+    ['policyEpoch', 'evil'],
+    ['inventoryEpoch', 'evil'],
+    ['sourceKind', 'shell'],
+    ['seq', 7],
+    ['prevHash', 'ff'],
+  ])('%s 를 바꾸면 검증이 깨진다', (field, value) => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    const rows = sink.read('local').map((r) => ({ ...r }))
+    ;(rows[0] as Record<string, unknown>)[field] = value
+    expect(verifyChain(rows as AuditRecord[])).toMatchObject({ ok: false })
+  })
+
+  it('배열 필드를 바꿔도 검증이 깨진다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent({ argvCanonical: ['df', '-h'], envKeys: ['PATH'] }))
+    for (const [field, value] of [
+      ['argvCanonical', ['rm', '-rf', '/']],
+      ['envKeys', ['PGPASSWORD']],
+    ] as const) {
+      const rows = sink.read('local').map((r) => ({ ...r }))
+      ;(rows[0] as Record<string, unknown>)[field] = value
+      expect(verifyChain(rows as AuditRecord[]), field).toMatchObject({ ok: false })
+    }
+  })
+
+  /**
+   * **라운드34 M2 — 체인 필드를 이벤트가 덮어쓰지 못한다.**
+   *
+   * `build` 는 `{...redact(event), seq, ts, prevHash}` 순서로 만든다. 순서가 뒤집히면
+   * **이벤트가 들고 온 `seq`/`prevHash` 가 이긴다** — `redact` 는 여분 키를 그대로
+   * 남기므로(실측: `{"seq":999}`) 모델이 채운 필드가 체인을 조종할 수 있다.
+   * 픽스처가 그 필드들을 한 번도 안 넣어서 아무도 안 봤다.
+   */
+  it('이벤트가 seq·prevHash·ts 를 들고 와도 체인이 이긴다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    const rec = sink.append('local', {
+      ...beginEvent(),
+      seq: 999,
+      prevHash: 'ff',
+      ts: '1999-01-01T00:00:00.000Z',
+    } as unknown as AuditEvent)
+    expect(rec.seq).toBe(2)
+    expect(rec.prevHash).not.toBe('ff')
+    expect(rec.ts).not.toBe('1999-01-01T00:00:00.000Z')
+    expect(verifyChain(sink.read('local'))).toMatchObject({ ok: true })
+  })
+
+  it('중간을 지우면 검증이 깨진다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    sink.append('local', beginEvent())
+    const rows = sink.read('local')
+    expect(verifyChain([rows[0], rows[2]] as AuditRecord[])).toMatchObject({ ok: false })
+  })
+
+  it('비밀 키가 체인에 남지 않는다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    const rec = sink.append('local', {
+      type: 'security',
+      principalId: 'local',
+      tenantId: 'local',
+      code: 'POLICY_DENIED',
+      detail: { token: 'hunter2' },
+    })
+    expect(JSON.stringify(rec)).not.toContain('hunter2')
+  })
+})
+
+/**
+ * **R33-01 — 파일(파티션 키)이 해시에 묶여야 한다.**
+ *
+ * 초판은 `append(tenantId, event)` 의 `tenantId` 를 **어디에도 쓰지 않고** 파일 이름으로만
+ * 썼다. 해시에 들어가는 `tenantId` 는 이벤트가 들고 온 값이다. 실측:
+ *
+ *     append('other', local 이라 주장하는 event) → other.jsonl 에 tenantId:'local' 이 적힌다
+ *     a.jsonl 을 copied.jsonl 로 복사 → verifyChain { ok: true }
+ *     end 레코드에 tenantId 가 있는가 → false  (아무 체인에나 꽂힌다)
+ */
+describe('체인 — 파티션 키 결합 (R33-01)', () => {
+  it('append 의 테넌트와 이벤트의 테넌트가 다르면 거부한다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    try {
+      sink.append('other', beginEvent({ tenantId: 'local' }))
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      expect((e as SentinelError).code).toBe('AUDIT_WRITE_FAILED')
+    }
+  })
+
+  it('end 레코드도 테넌트를 싣는다 — 아무 체인에나 꽂히지 않는다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append('local', endEvent())
+    expect(rec).toHaveProperty('tenantId', 'local')
+  })
+
+  it('한 테넌트의 레코드를 다른 테넌트 체인에 옮기면 검증이 깨진다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    const a = sink.append('local', beginEvent())
+    // 같은 레코드를 'other' 체인인 척 검증한다.
+    expect(verifyChain([a], undefined, 'other')).toMatchObject({ ok: false })
+    expect(verifyChain([a], undefined, 'local')).toMatchObject({ ok: true })
+  })
+
+  it('잘못된 tenantId 는 거부한다 (Task 7 과 같은 술어)', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    for (const bad of ['../evil', 'a/b', '', 'Team_A', '..']) {
+      expect(() => sink.append(bad, beginEvent({ tenantId: bad }))).toThrow(SentinelError)
+    }
+  })
+})
+
+/**
+ * **B-46 — 앵커 없이는 꼬리 절단과 파일 통째 삭제를 못 잡는다.**
+ *
+ * 남은 것끼리는 완벽히 일관되기 때문이다. 체인 **밖**의 `{seq, hash}` 와 대조해야 한다.
+ */
+describe('verifyChain — 앵커 (B-46)', () => {
+  const chainOf = (n: number): AuditRecord[] => {
+    const sink = createMemoryAuditSink(clockFrom())
+    for (let i = 0; i < n; i++) sink.append('local', beginEvent())
+    return [...sink.read('local')]
+  }
+
+  it('앵커 없이는 꼬리 절단이 통과한다 (이 테스트가 앵커의 존재 이유다)', () => {
+    const rows = chainOf(3)
+    expect(verifyChain(rows.slice(0, 2))).toMatchObject({ ok: true })
+  })
+
+  it('앵커가 있으면 꼬리 절단을 잡는다', () => {
+    const rows = chainOf(3)
+    const anchor = { seq: 3, hash: rows[2]?.hash ?? '' }
+    expect(verifyChain(rows.slice(0, 2), anchor)).toMatchObject({ ok: false, reason: 'anchor' })
+    expect(verifyChain(rows, anchor)).toMatchObject({ ok: true })
+  })
+
+  it('앵커가 있으면 파일 통째 삭제를 잡는다', () => {
+    const rows = chainOf(2)
+    const anchor = { seq: 2, hash: rows[1]?.hash ?? '' }
+    expect(verifyChain([], anchor)).toMatchObject({ ok: false, reason: 'anchor' })
+  })
+
+  it('빈 체인 + 앵커 없음은 정상이다', () => {
+    expect(verifyChain([])).toMatchObject({ ok: true })
+  })
+
+  /**
+   * **라운드34 M5 — 앵커의 `hash` 절반이 검증되는지 아무도 안 봤다.**
+   *
+   * 앵커 테스트가 전부 **길이를 바꾸는** 경우(3→2 · 2→0)뿐이라 `seq` 만 비교하는
+   * mutant 가 살아남는다. 실측: 마지막 레코드를 **같은 `seq` 로 갈아끼우고 재해시한**
+   * 체인은 그 자체로 일관되므로(`{ok:true}`), 앵커의 해시가 유일한 탐지 수단이다.
+   */
+  it('같은 seq 로 갈아끼운 마지막 레코드를 앵커가 잡는다', () => {
+    const a = createMemoryAuditSink(clockFrom())
+    a.append('local', beginEvent())
+    a.append('local', beginEvent())
+    const anchor = { seq: 2, hash: a.read('local')[1]?.hash ?? '' }
+
+    const b = createMemoryAuditSink(clockFrom())
+    b.append('local', beginEvent())
+    b.append('local', beginEvent({ hostId: 'evil' }))
+    const swapped = [...b.read('local')]
+
+    expect(verifyChain(swapped)).toMatchObject({ ok: true }) // 체인 자체는 일관적이다
+    expect(swapped[1]?.seq).toBe(anchor.seq) // 전제: seq 는 같다
+    expect(verifyChain(swapped, anchor)).toMatchObject({ ok: false, reason: 'anchor' })
+  })
+
+  it('앵커가 체인보다 짧아도 잡는다 (앵커가 낡은 경우)', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', beginEvent())
+    const rows = [...sink.read('local')]
+    expect(verifyChain(rows, { seq: 1, hash: rows[0]?.hash ?? '' })).toMatchObject({ ok: false })
+  })
+})
+
+describe('createFileAuditSink', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-audit-'))
+  })
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const chain = (): string => path.join(dir, 'local.jsonl')
+
+  it('JSONL 로 적고 다시 읽는다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    const rows = createFileAuditSink(dir, clockFrom()).read('local')
+    expect(rows).toHaveLength(2)
+    expect(verifyChain(rows, undefined, 'local')).toMatchObject({ ok: true })
+  })
+
+  it('없는 테넌트는 빈 체인이다 (ENOENT 만)', () => {
+    expect(createFileAuditSink(dir, clockFrom()).read('local')).toEqual([])
+  })
+
+  /**
+   * **R33-03 — 저장 바이트가 해시 바이트와 같아야 한다.**
+   *
+   * 초판은 해시를 `canonicalJson` 으로, 저장을 `JSON.stringify` 로 했다. 두 직렬화가
+   * 갈리는 입력이 있으면(`toJSON`) **해시가 덮지 않는 바이트가 파일에 남는다.**
+   */
+  it('저장된 줄이 해시 입력과 **바이트로** 같다', () => {
+    // ⚠ 초판은 `parsed.hash === rec.hash` 만 봤다. 파싱은 키 순서에 무관하므로
+    // `serialize` 를 `JSON.stringify` 로 되돌리는 mutant 가 844 를 전부 초록으로 두고
+    // 살아남았다(실측). `canonicalJson` 은 키를 **정렬**하고 `JSON.stringify` 는
+    // **삽입 순서**라 실제로는 모든 레코드에서 바이트가 다르다.
+    const sink = createFileAuditSink(dir, clockFrom())
+    const rec = sink.append('local', beginEvent())
+    const line = fs.readFileSync(chain(), 'utf8').trim()
+    expect(line).toBe(canonicalJson(rec))
+    // 전제: 두 직렬화가 실제로 다르다 — 같으면 이 테스트가 공허하다.
+    expect(canonicalJson(rec)).not.toBe(JSON.stringify(rec))
+    expect(verifyChain([JSON.parse(line) as AuditRecord], undefined, 'local')).toMatchObject({ ok: true })
+  })
+
+  /**
+   * **B-47 — 읽기 실패를 빈 체인으로 삼지 않는다.**
+   *
+   * 그러면 `append` 가 `prevHash = GENESIS` 를 골라 **같은 파일에 새 체인을 이어붙인다.**
+   * 이후 `verifyChain` 은 깨지는데 서버는 "정상 감사 중" 으로 돈다 — 무결성 fail-open.
+   */
+  it.each([
+    ['깨진 JSON 줄', '{not json\n'],
+    ['정상 뒤 쓰레기', null], // 아래에서 조합한다
+  ])('손상된 감사 파일(%s)에서 append 가 거부한다', (label, body) => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    if (body === null) {
+      sink.append('local', beginEvent())
+      fs.appendFileSync(chain(), 'garbage\n')
+    } else {
+      fs.writeFileSync(chain(), body)
+    }
+    const fresh = createFileAuditSink(dir, clockFrom())
+    try {
+      fresh.append('local', beginEvent())
+      expect.unreachable(`거부되지 않았다: ${label}`)
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      expect((e as SentinelError).code).toBe('AUDIT_WRITE_FAILED')
+    }
+  })
+
+  it('읽을 수 없는 파일은 빈 체인이 아니다', () => {
+    fs.mkdirSync(chain()) // EISDIR
+    const sink = createFileAuditSink(dir, clockFrom())
+    expect(() => sink.read('local')).toThrow(SentinelError)
+    expect(() => sink.append('local', beginEvent())).toThrow(SentinelError)
+    fs.rmdirSync(chain())
+  })
+
+  it('내용이 변조된 파일에 이어 쓰지 않는다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    const line = JSON.parse(fs.readFileSync(chain(), 'utf8').trim()) as AuditRecord
+    fs.writeFileSync(chain(), `${JSON.stringify({ ...line, hostId: 'evil' })}\n`)
+    expect(() => createFileAuditSink(dir, clockFrom()).append('local', endEvent())).toThrow(SentinelError)
+  })
+
+  /**
+   * **R33-02 — warm tail 캐시가 파일과 갈리면 체인이 갈라진다.**
+   *
+   * 실측: 절단 뒤에도 `append` 가 성공해 빈 파일에 `seq 2` 를 썼고, 같은 디렉터리의
+   * 두 싱크(Task 12 가 만들 서버+CLI 구성)가 `seq 1,2,2` 를 만들었다.
+   */
+  it('프로세스 생존 중 파일이 절단되면 이어 쓰지 않는다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    fs.writeFileSync(chain(), '')
+    expect(() => sink.append('local', endEvent())).toThrow(SentinelError)
+  })
+
+  /**
+   * **라운드34 M4 — 크기 대조만으로는 같은 크기 변조를 못 잡는다.**
+   *
+   * 이것은 테스트 공백이 아니라 **코드의 구멍**이었다. 실측: `"web1"` 을 `"web2"` 로
+   * 바꾸면 바이트 길이가 같아 warm 캐시가 통과했고, `append` 가 성공해
+   * `hostIds web2,web1` 인 **깨진 체인**을 남겼다. 꼬리 한 줄의 해시를 함께 확인한다.
+   */
+  it('같은 크기로 변조돼도 warm 캐시가 이어 쓰지 않는다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    const before = fs.readFileSync(chain(), 'utf8')
+    fs.writeFileSync(chain(), before.replace('"web1"', '"web2"'))
+    expect(fs.readFileSync(chain(), 'utf8').length).toBe(before.length) // 전제: 같은 크기다
+    expect(() => sink.append('local', endEvent())).toThrow(SentinelError)
+  })
+
+  it('같은 디렉터리의 두 싱크가 체인을 갈라놓지 않는다', () => {
+    const server = createFileAuditSink(dir, clockFrom())
+    server.append('local', beginEvent())
+    const cli = createFileAuditSink(dir, clockFrom())
+    cli.append('local', beginEvent())
+    server.append('local', beginEvent()) // 초판은 여기서 stale 캐시로 seq 2 를 다시 썼다
+    const rows = createFileAuditSink(dir, clockFrom()).read('local')
+    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3])
+    expect(verifyChain(rows, undefined, 'local')).toMatchObject({ ok: true })
+  })
+
+  it('앵커 파일이 꼬리 절단을 잡는다 (B-46)', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    // 마지막 줄을 지운다 — 남은 것끼리는 완벽히 일관되다.
+    const lines = fs.readFileSync(chain(), 'utf8').split('\n').filter((l) => l !== '')
+    fs.writeFileSync(chain(), `${lines[0]}\n`)
+    expect(verifyChain(createFileAuditSink(dir, clockFrom()).read('local'), undefined, 'local'))
+      .toMatchObject({ ok: true }) // 체인 자체는 멀쩡하다
+    expect(() => createFileAuditSink(dir, clockFrom()).append('local', endEvent())).toThrow(SentinelError)
+  })
+
+  it.skipIf(process.platform === 'win32')('감사 파일 모드가 0600 이다', () => {
+    createFileAuditSink(dir, clockFrom()).append('local', beginEvent())
+    expect(fs.statSync(chain()).mode & 0o777).toBe(0o600)
+  })
+
+  it('잘못된 tenantId 는 파일을 만들지 않는다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    for (const bad of ['../evil', 'a/b', '', 'Team_A']) {
+      expect(() => sink.append(bad, beginEvent({ tenantId: bad }))).toThrow(SentinelError)
+    }
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+})
+
+/**
+ * **B-33 — `env` 비밀이 감사에 평문으로 착지하지 않는다.**
+ *
+ * `wire.text` 는 `PGPASSWORD='hunter2' 'psql'` 을 담는다. `redact()` 는 객체 키를 보므로
+ * **문자열 안에 닿지 못한다.** 그래서 `begin` 은 와이어 텍스트를 싣지 않는다 —
+ * `envKeys`(이름만) · `argvCanonical`(exec) · `script`(shell) · `wireHash` 를 싣는다.
+ *
+ * 라운드33 권고: `wireHash` 만으로는 원본 intent 가 없는 감사자가 불변조건 8을 **복원하지
+ * 못한다.** 그 불변조건의 집행점은 동결된 `Operation` 과 어댑터이지 디스크 해시가 아니다.
+ * 그리고 `kind:'shell'` 은 `argvCanonical` 이 비어 있고 **스크립트가 곧 와이어**라,
+ * argv 만 남기면 명령이 통째로 증발한다.
+ */
+describe('B-33 — 감사가 비밀을 싣지 않는다', () => {
+  it('begin 이 wireText 필드를 갖지 않는다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append('local', beginEvent())
+    expect(rec).not.toHaveProperty('wireText')
+  })
+
+  it('env 값이 아니라 이름만 싣는다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append(
+      'local',
+      beginEvent({ envKeys: ['PGPASSWORD', 'PATH'] }),
+    )
+    const s = JSON.stringify(rec)
+    expect(s).toContain('PGPASSWORD')
+    expect(s).not.toContain('hunter2')
+    expect(rec).toHaveProperty('envKeys')
+  })
+
+  it('shell intent 는 스크립트를 싣는다 — 명령이 증발하면 안 된다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append(
+      'local',
+      beginEvent({ sourceKind: 'shell', argvCanonical: [], script: 'echo hi | tee /tmp/x' }),
+    )
+    expect(rec).toHaveProperty('script', 'echo hi | tee /tmp/x')
+  })
+
+  it('sourceKind 를 싣는다 — exec 와 shell 이 같은 와이어를 가질 수 있다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append('local', beginEvent())
+    expect(rec).toHaveProperty('sourceKind', 'exec')
+  })
+
+  it('wireHash 는 그대로 싣는다 — 커밋먼트는 남긴다', () => {
+    const rec = createMemoryAuditSink(clockFrom()).append('local', beginEvent())
+    expect(rec).toHaveProperty('wireHash', 'sha256:abc')
+  })
+})

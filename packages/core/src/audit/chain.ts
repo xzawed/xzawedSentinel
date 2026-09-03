@@ -1,0 +1,410 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { canonicalJson } from '../config/load.js'
+import { isValidTenantId } from '../config/schema.js'
+import { SentinelError } from '../errors.js'
+import { redact } from './redact.js'
+
+export type Clock = () => Date
+
+/**
+ * **`begin` 은 와이어 텍스트를 싣지 않는다 (B-33 · 라운드33 권고).**
+ *
+ * `wire.text` 는 `PGPASSWORD='hunter2' 'psql'` 을 담고, `redact()` 는 객체 키를 보므로
+ * **문자열 안에 닿지 못한다.** `env` 는 모델이 채우는 값이라 운영자 정직 가정 밖이다.
+ *
+ * 그래서 무엇을 남기는가. 라운드33이 세 가지를 짚었다:
+ *
+ * - `wireHash` **하나로는 부족하다.** 원본 intent 가 없는 감사자는 그 해시로 아무것도
+ *   복원하지 못한다. 다만 불변조건 8의 집행점은 **동결된 `Operation` 과 어댑터**이지
+ *   디스크의 해시가 아니므로, 로그는 "커밋먼트 + 사람이 읽을 재료" 면 된다.
+ * - `argvCanonical` **만으로도 부족하다.** `kind:'shell'` 은 argv 가 비어 있고
+ *   **스크립트가 곧 와이어**다 — argv 만 남기면 명령이 통째로 증발한다.
+ * - `argvCanonical` **도 샌다.** `curl -H 'Authorization: Bearer …'` ·
+ *   `psql postgresql://u:hunter2@…` 는 인자에 비밀이 있다. 이것은 감사 설계로 못 막고
+ *   **툴 스키마가 비밀을 `env` 로만 받게 미는 것**이 처방이다. IR 비용으로 문서화한다.
+ */
+export type AuditEvent =
+  | {
+      readonly type: 'begin'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly hostId: string
+      /** `exec` 와 `shell` 은 같은 `wire.text` 를 가질 수 있다 — 구분이 레코드에 있어야 한다. */
+      readonly sourceKind: 'exec' | 'shell'
+      /** `exec` 의 인자. `shell` 이면 빈 배열이다. */
+      readonly argvCanonical: readonly string[]
+      /** `shell` 의 원문 스크립트. `exec` 이면 생략된다. */
+      readonly script?: string
+      readonly cwd: string | null
+      /** **이름만.** 값은 절대 싣지 않는다 (B-33). */
+      readonly envKeys: readonly string[]
+      readonly wireHash: string
+      readonly decision: 'allow' | 'approved'
+      readonly policyEpoch: string
+      readonly inventoryEpoch: string
+    }
+  | {
+      readonly type: 'end'
+      /** R33-01. 없으면 이 레코드가 **아무 체인에나** 꽂힌다. */
+      readonly tenantId: string
+      /** 어느 `begin` 의 결말인가. `wireHash` 만으로는 같은 명령의 두 실행이 구분되지 않는다. */
+      readonly beginSeq: number
+      readonly wireHash: string
+      readonly exitCode: number | null
+      readonly exitSignal: string | null
+      readonly bytesRaw: number
+      readonly bytesReturned: number
+      readonly truncated: boolean
+      readonly timedOut: boolean
+      readonly taintId: string | null
+      /**
+       * 실행 이후 예외로 결말을 모른 채 닫힌 레코드 (B-2 · 라운드19 R19-01).
+       * 정상 경로에서는 생략된다 — `exitCode: null` 만으로는 "신호로 죽었다" 와
+       * 구별되지 않으므로 별도 필드가 필요하다.
+       */
+      readonly auditIncomplete?: true
+      /** `auditIncomplete` 일 때의 `SentinelErrorCode` 또는 `'UNKNOWN'`. */
+      readonly error?: string
+    }
+  | {
+      readonly type: 'security'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly code: string
+      readonly detail?: Record<string, unknown>
+    }
+
+export type AuditRecord = AuditEvent & {
+  readonly seq: number
+  readonly ts: string
+  readonly prevHash: string
+  readonly hash: string
+}
+
+export const GENESIS = '0'.repeat(64)
+
+function hashOf(rec: Omit<AuditRecord, 'hash'>): string {
+  return createHash('sha256').update(canonicalJson(rec), 'utf8').digest('hex')
+}
+
+/**
+ * **저장 바이트 = 해시 바이트 (R33-03).**
+ *
+ * 초판은 해시를 `canonicalJson` 으로, 저장을 `JSON.stringify` 로 했다. 두 직렬화가
+ * 갈리는 입력이 하나라도 있으면(`toJSON`) **해시가 덮지 않는 바이트가 파일에 남는다** —
+ * 실측에서 저장된 줄에만 비밀이 있었다. `redact` 가 그런 값을 이미 걸러내지만,
+ * 직렬화를 하나로 두는 것이 그 방어에 기대지 않는 방법이다.
+ */
+const serialize = (rec: AuditRecord): string => canonicalJson(rec)
+
+function assertTenant(tenantId: string, event: AuditEvent): void {
+  // Task 7 이 세운 **단일 술어**. 더 느슨한 두 번째 술어는 첫 번째를 보증하지 못한다.
+  if (!isValidTenantId(tenantId)) {
+    throw new SentinelError(
+      'AUDIT_WRITE_FAILED',
+      `tenantId 가 상태 파일명 규칙에 맞지 않는다: ${JSON.stringify(tenantId)}`,
+    )
+  }
+  /**
+   * **R33-01 — 파티션 키를 해시에 묶는다.**
+   *
+   * 초판은 `append(tenantId, event)` 의 `tenantId` 를 **파일 이름으로만** 쓰고 해시에는
+   * 이벤트가 들고 온 값을 넣었다. 실측:
+   *
+   *     append('other', tenantId:'local' 인 event) → other.jsonl 에 'local' 이 적힌다
+   *     a.jsonl 을 copied.jsonl 로 복사 → verifyChain { ok: true }
+   *
+   * 즉 레코드가 **어느 체인에 속하는지**가 해시로 고정되지 않았다. 둘이 다르면 거부한다.
+   */
+  if (event.tenantId !== tenantId) {
+    throw new SentinelError('AUDIT_WRITE_FAILED', '이벤트의 테넌트가 기록 대상 체인과 다르다', {
+      chain: tenantId,
+      event: event.tenantId,
+    })
+  }
+}
+
+function build(event: AuditEvent, seq: number, prevHash: string, clock: Clock): AuditRecord {
+  const base = {
+    ...(redact(event)),
+    seq,
+    ts: clock().toISOString(),
+    prevHash,
+  }
+  return { ...base, hash: hashOf(base) }
+}
+
+export type Anchor = { readonly seq: number; readonly hash: string }
+
+/**
+ * 체인을 검증한다.
+ *
+ * `anchor` 없이 부르면 **꼬리 절단과 파일 통째 삭제를 탐지하지 못한다** (B-46) —
+ * 남은 것끼리는 완벽히 일관되기 때문이다. 체인 **밖**의 `{seq, hash}` 와 대조해야 한다.
+ *
+ * `tenantId` 를 주면 각 레코드가 그 체인에 속한다고 주장하는지도 본다(R33-01).
+ */
+export function verifyChain(
+  records: readonly AuditRecord[],
+  anchor?: Anchor,
+  tenantId?: string,
+): { ok: boolean; brokenAt?: number; reason?: string } {
+  let prev = GENESIS
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i]
+    if (r === undefined) return { ok: false, brokenAt: i + 1, reason: 'missing' }
+    if (r.seq !== i + 1) return { ok: false, brokenAt: i + 1, reason: 'seq' }
+    if (r.prevHash !== prev) return { ok: false, brokenAt: i + 1, reason: 'prevHash' }
+    if (tenantId !== undefined && r.tenantId !== tenantId) {
+      return { ok: false, brokenAt: i + 1, reason: 'tenant' }
+    }
+    const { hash, ...rest } = r
+    if (hashOf(rest) !== hash) {
+      return { ok: false, brokenAt: i + 1, reason: 'hash' }
+    }
+    prev = hash
+  }
+  if (anchor !== undefined) {
+    const last = records[records.length - 1]
+    if ((last?.seq ?? 0) !== anchor.seq || (last?.hash ?? GENESIS) !== anchor.hash) {
+      return { ok: false, reason: 'anchor' }
+    }
+  }
+  return { ok: true }
+}
+
+export interface AuditSink {
+  /** 실패는 조용히 넘어가지 않는다 — `SentinelError('AUDIT_WRITE_FAILED')` 를 던진다. */
+  append(tenantId: string, event: AuditEvent): AuditRecord
+  read(tenantId: string): readonly AuditRecord[]
+}
+
+export function createMemoryAuditSink(clock: Clock): AuditSink {
+  const byTenant = new Map<string, AuditRecord[]>()
+  const sink: AuditSink = {
+    append(tenantId, event) {
+      assertTenant(tenantId, event)
+      const rows = byTenant.get(tenantId) ?? []
+      const prev = rows[rows.length - 1]
+      const rec = build(event, rows.length + 1, prev?.hash ?? GENESIS, clock)
+      rows.push(rec)
+      byTenant.set(tenantId, rows)
+      return rec
+    },
+    read: (tenantId) => byTenant.get(tenantId) ?? [],
+  }
+  return Object.freeze(sink)
+}
+
+export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
+  const chainFile = (t: string): string => path.resolve(dir, `${t}.jsonl`)
+  const anchorFile = (t: string): string => path.resolve(dir, `${t}.anchor.json`)
+
+  const readAnchor = (t: string): Anchor | undefined => {
+    let raw: string
+    try {
+      raw = fs.readFileSync(anchorFile(t), 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 앵커를 읽을 수 없다: ${String(e)}`)
+    }
+    try {
+      const a = JSON.parse(raw) as Anchor
+      if (typeof a.seq !== 'number' || typeof a.hash !== 'string') throw new Error('형상')
+      return a
+    } catch (e) {
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 앵커가 손상됐다: ${String(e)}`)
+    }
+  }
+
+  /**
+   * **B-46 — 앵커는 체인 밖에 산다.** 같은 파일 안에 두면 꼬리를 자를 때 같이 잘린다.
+   * 신뢰 저장소와 같은 원자 교체다(tmp + fsync + rename).
+   */
+  const writeAnchor = (t: string, a: Anchor): void => {
+    const target = anchorFile(t)
+    const tmp = `${target}.${process.pid}.tmp`
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify(a)}\n`, { mode: 0o600 })
+      fs.chmodSync(tmp, 0o600)
+      const fd = fs.openSync(tmp, 'r+')
+      try {
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+      fs.renameSync(tmp, target)
+    } catch (e) {
+      try {
+        fs.unlinkSync(tmp)
+      } catch {
+        // tmp 정리 실패는 원래 오류를 가리지 않는다.
+      }
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 앵커를 쓸 수 없다: ${String(e)}`)
+    }
+  }
+
+  /**
+   * **B-47 — 읽기 실패를 빈 체인으로 삼지 않는다.**
+   *
+   * 초판은 `catch { return [] }` 였다. JSON 한 줄이 깨지거나 일시적 권한 오류가 나면
+   * 빈 배열이 돌아오고, `append` 가 그 결과로 `prevHash = GENESIS` 를 골라 **같은 파일에
+   * 새 GENESIS 를 이어붙인다.** 이전 줄은 남아 있으므로 이후 `verifyChain` 은 깨지는데
+   * 서버는 "정상 감사 중" 으로 계속 돈다 — **무결성에 대해 fail-open** 이다.
+   *
+   * 파일이 **없는 것**과 **읽을 수 없는 것**은 다르다. 전자만 빈 체인이다.
+   */
+  const readRaw = (t: string): { rows: AuditRecord[]; size: number } => {
+    let raw: string
+    try {
+      raw = fs.readFileSync(chainFile(t), 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { rows: [], size: 0 }
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 파일을 읽을 수 없다: ${String(e)}`)
+    }
+    const rows = raw
+      .split('\n')
+      .filter((l) => l.trim() !== '')
+      .map((l, i) => {
+        try {
+          return JSON.parse(l) as AuditRecord
+        } catch {
+          // 손상된 줄을 건너뛰면 그 뒤 전부가 조용히 새 체인이 된다. 실행 전 경로에서
+          // 거부하는 편이 낫다 — 불변조건 1은 "감사 없이 실행하지 않는다" 이지
+          // "감사가 깨져도 실행한다" 가 아니다.
+          throw new SentinelError('AUDIT_WRITE_FAILED', `감사 체인 ${i + 1}행이 손상됐다`)
+        }
+      })
+    return { rows, size: Buffer.byteLength(raw, 'utf8') }
+  }
+
+  /**
+   * **B-3 — tail 캐시.** 매 이벤트마다 전체를 읽으면 O(n²) 이고, `audit.begin` 은
+   * **실행 전 경로**라 성능 실패가 곧 실행 거부로 증폭된다.
+   *
+   * **R33-02 — 그런데 캐시를 그냥 믿으면 안 된다.** 초판은 캐시가 있으면 파일을 다시
+   * 읽지 않았다. 실측: 프로세스 생존 중 파일이 절단돼도 `append` 가 성공해 빈 파일에
+   * `seq 2` 를 썼고, 같은 디렉터리의 두 싱크(Task 12 가 만들 서버 + CLI 구성)가
+   * `seq 1,2,2` 를 만들었다.
+   *
+   * 그래서 캐시에 **파일 크기**를 함께 들고, 매번 `stat` 한 번으로 대조한다. 크기가
+   * 다르면 누가 건드린 것이므로 다시 읽고 다시 검증한다. `stat` 은 O(1) 이라 B-3 의
+   * 목적을 해치지 않는다.
+   *
+   * ⚠ 이것은 **진짜 동시 쓰기를 막지 못한다.** 두 프로세스가 같은 순간에 `appendFileSync`
+   * 하면 여전히 갈린다 — 그것은 파일 잠금이 필요하고 1-C 소관이다(스펙 §9-15 단일 writer).
+   * 여기서 닫는 것은 **순차적으로 갈리는 경우**이고, 그것이 서버+CLI 구성의 실제 모습이다.
+   *
+   * ⚠ 그리고 프로세스가 살아 있는 동안의 **중간 레코드** 같은 크기 변조는 여기서 못 잡는다.
+   * 꼬리와 크기만 보기 때문이다. 그 변조는 **탐지 자체가 사라지는 것은 아니다** —
+   * `verifyChain` 이 어느 읽기에서든 잡고, 부팅 시 1회 전체 검증(B-46 · Task 12)이
+   * 그 자리다. 매 append 마다 전수 재독은 O(n²) 이고 B-3 이 금지한 것이다.
+   */
+  const tail = new Map<string, { hash: string; seq: number; size: number }>()
+
+  const sizeOf = (t: string): number => {
+    try {
+      return fs.statSync(chainFile(t)).size
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 파일을 볼 수 없다: ${String(e)}`)
+    }
+  }
+
+  /**
+   * 파일의 **마지막 레코드 해시**만 읽는다. 크기 대조만으로는 **같은 크기 변조**를
+   * 못 잡는다 — 라운드34 실측: `"web1"` 을 `"web2"` 로 바꾸면 길이가 같아 warm 캐시가
+   * 통과했고, `append` 가 성공해 `hostIds web2,web1` 인 **깨진 체인**을 남겼다.
+   *
+   * 꼬리 한 줄만 보므로 O(1) 이다(B-3 의 목적을 해치지 않는다). 창(64KiB)보다 긴
+   * 레코드면 줄이 잘려 파싱이 실패하는데, 그때는 "확인 못 함" 으로 떨어져 전체를
+   * 다시 읽는다 — **재검증 쪽으로 실패한다.**
+   */
+  const TAIL_WINDOW = 64 * 1024
+  const lastRecordHash = (t: string, size: number): string | undefined => {
+    if (size === 0) return undefined
+    const fd = fs.openSync(chainFile(t), 'r')
+    try {
+      const len = Math.min(size, TAIL_WINDOW)
+      const buf = Buffer.alloc(len)
+      fs.readSync(fd, buf, 0, len, size - len)
+      const lines = buf.toString('utf8').split('\n').filter((l) => l.trim() !== '')
+      const last = lines[lines.length - 1]
+      if (last === undefined) return undefined
+      const rec = JSON.parse(last) as AuditRecord
+      /**
+       * ⚠ **저장된 `hash` 필드를 읽는 것으로는 부족하다.** 초판이 그렇게 했고 M4 를
+       * 못 잡았다 — 본문만 바꾸면 그 필드는 그대로이기 때문이다(실측: `"web1"` →
+       * `"web2"` 뒤에도 캐시가 확인됐고 append 가 성공했다). **다시 계산해서** 본다.
+       */
+      const { hash, ...rest } = rec
+      return hashOf(rest) === hash ? hash : undefined
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+
+  const tailOf = (t: string): { hash: string; seq: number; size: number } => {
+    const cached = tail.get(t)
+    if (cached !== undefined && cached.size === sizeOf(t)) {
+      let confirmed = false
+      try {
+        confirmed = lastRecordHash(t, cached.size) === cached.hash
+      } catch {
+        confirmed = false // 못 읽거나 못 파싱하면 전체를 다시 본다
+      }
+      if (confirmed) return cached
+    }
+
+    const { rows, size } = readRaw(t)
+    const v = verifyChain(rows, readAnchor(t), t)
+    if (!v.ok) {
+      throw new SentinelError(
+        'AUDIT_WRITE_FAILED',
+        `기존 감사 체인이 깨져 있다 (${v.reason ?? '알 수 없음'}${v.brokenAt === undefined ? '' : ` · ${v.brokenAt}행`})`,
+      )
+    }
+    const last = rows[rows.length - 1]
+    const fresh = { hash: last?.hash ?? GENESIS, seq: rows.length, size }
+    tail.set(t, fresh)
+    return fresh
+  }
+
+  const sink: AuditSink = {
+    append(tenantId, event) {
+      assertTenant(tenantId, event)
+      const t = tailOf(tenantId)
+      const rec = build(event, t.seq + 1, t.hash, clock)
+      const line = `${serialize(rec)}\n`
+      try {
+        fs.mkdirSync(dir, { recursive: true })
+        const target = chainFile(tenantId)
+        // `mode` 는 **파일을 새로 만들 때만** 적용된다. 0644 로 이미 존재하면 그대로다.
+        const existed = fs.existsSync(target)
+        fs.appendFileSync(target, line, { mode: 0o600 })
+        if (!existed) fs.chmodSync(target, 0o600)
+      } catch (e) {
+        // 캐시를 무효화한다 — 쓰기가 부분 성공했을 수 있으므로 다음 append 가
+        // 파일을 다시 읽어 진실을 확인하게 한다.
+        tail.delete(tenantId)
+        throw new SentinelError('AUDIT_WRITE_FAILED', `감사 레코드를 쓸 수 없다: ${String(e)}`)
+      }
+      // 앵커가 먼저 밀리면 "체인이 앵커보다 짧다" 가 되어 fail-closed 다. 순서가 중요하다.
+      writeAnchor(tenantId, { seq: rec.seq, hash: rec.hash })
+      tail.set(tenantId, { hash: rec.hash, seq: rec.seq, size: t.size + Buffer.byteLength(line, 'utf8') })
+      return rec
+    },
+    read: (tenantId) => {
+      if (!isValidTenantId(tenantId)) {
+        throw new SentinelError(
+          'AUDIT_WRITE_FAILED',
+          `tenantId 가 상태 파일명 규칙에 맞지 않는다: ${JSON.stringify(tenantId)}`,
+        )
+      }
+      return readRaw(tenantId).rows
+    },
+  }
+  return Object.freeze(sink)
+}

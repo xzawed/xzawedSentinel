@@ -12,6 +12,7 @@ import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
 import { vet, vetRecordOf } from '../src/policy/vet.js'
 import { openChannel, type ClientLike } from '../src/ssh/exec.js'
+import { createFileAuditSink, createMemoryAuditSink } from '../src/audit/chain.js'
 import type { HostVerifier } from '../src/ssh/host-verifier.js'
 
 /**
@@ -220,6 +221,39 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           signal: ac.signal,
           timeoutMs: 10,
         })
+      },
+    ],
+
+    // 감사 체인 — Task 9. 불변조건 1의 자리라 **전부** AUDIT_WRITE_FAILED 다.
+    [
+      '이벤트 테넌트가 기록 대상 체인과 다름',
+      'AUDIT_WRITE_FAILED',
+      () =>
+        createMemoryAuditSink(() => new Date(0)).append('other', {
+          type: 'security',
+          principalId: 'p',
+          tenantId: 'local',
+          code: 'X',
+        }),
+    ],
+    [
+      '감사 체인의 tenantId 가 규칙 밖',
+      'AUDIT_WRITE_FAILED',
+      () =>
+        createMemoryAuditSink(() => new Date(0)).append('../evil', {
+          type: 'security',
+          principalId: 'p',
+          tenantId: '../evil',
+          code: 'X',
+        }),
+    ],
+    [
+      '손상된 감사 파일',
+      'AUDIT_WRITE_FAILED',
+      () => {
+        const d = mkdtempSync(path.join(tmpdir(), 'sentinel-ac-'))
+        writeFileSync(path.join(d, 'local.jsonl'), 'garbage\n')
+        createFileAuditSink(d, () => new Date(0)).read('local')
       },
     ],
 
