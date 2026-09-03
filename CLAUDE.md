@@ -88,7 +88,7 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 
 ## 지금
 
-A단계 13태스크 중 **1~9 완료**, 다음은 **Task 10**(출력 봉투 + taint 세션).
+A단계 13태스크 중 **1~10 완료**, 다음은 **Task 11**(파이프라인 — 단일 진입점).
 `packages/mcp-server/` · `test/` · `.github/`(CI) 는 아직 없다.
 
 ## 지도
