@@ -10,5 +10,8 @@ export type Principal = {
 }
 
 export function localPrincipal(tenantId: string): Principal {
-  return { tenantId, id: 'local', source: 'stdio-local' }
+  // **동결한다.** `principal.tenantId` 는 인벤토리·정책 엔진의 격리 술어 그 자체다.
+  // 만들어 놓고 나중에 바꿀 수 있으면, resolve 를 통과한 principal 로 evaluate 를
+  // 다른 테넌트로 치는 창이 열린다 — `readonly` 는 런타임에 아무것도 막지 않는다.
+  return Object.freeze({ tenantId, id: 'local', source: 'stdio-local' })
 }

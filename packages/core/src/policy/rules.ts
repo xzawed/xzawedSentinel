@@ -34,7 +34,7 @@ export function hasDotDotSegment(s: string): boolean {
  * `awk`·`setsid`·`systemd-run` 이 빠진 것을 잡았다 — 셋 다 `anyOne` 하나로 임의 실행이
  * 되고, `nohup`·`nice` 는 목록에 있는데 같은 클래스인 `setsid`·`ionice` 는 없었다.
  */
-export const RISKY_ARGV0: readonly string[] = [
+export const RISKY_ARGV0: readonly string[] = Object.freeze([
   // 셸 — 인자가 곧 스크립트다
   'sh', 'bash', 'dash', 'ash', 'zsh', 'ksh', 'fish', 'csh', 'tcsh', 'mksh', 'rbash',
   // 실행 래퍼 — 뒤따르는 argv 를 그대로 exec 한다
@@ -51,7 +51,10 @@ export const RISKY_ARGV0: readonly string[] = [
   // 서브프로세스를 여는 플래그가 있는 흔한 도구
   // git -c core.pager=… · tar --to-command=… · zip -TT · make 는 규칙 하나로 임의 실행이 된다
   'git', 'tar', 'zip', 'make',
-]
+  // **동결한다.** `readonly` 는 타입 마찰일 뿐이라 `RISKY_ARGV0.length = 0` 한 줄로
+  // 위험 argv0 경고 전체가 꺼졌다(라운드28 실측: `isRiskyArgv0('bash')` true → false).
+  // 이 목록은 부팅 경고의 입력이고, 조용히 꺼지는 경고는 없는 것보다 나쁘다.
+])
 
 /**
  * 정규식 매칭 **입력**의 상한. 넘으면 auto-allow 하지 않는다 — **거부가 아니라

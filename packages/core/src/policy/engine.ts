@@ -1,4 +1,4 @@
-import { epochOf } from '../config/load.js'
+import { deepFreeze, epochOf } from '../config/load.js'
 import type { SentinelConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { Principal } from '../principal.js'
@@ -27,8 +27,35 @@ export interface PolicyEngine {
  * 승인 캐시가 무효화되기 때문이다. **두 epoch 이 각자 다른 축을 맡는다.**
  */
 export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
-  const epoch = epochOf(cfg.policy)
-  return {
+  /**
+   * **정책과 테넌트를 생성 시점에 스냅샷한다 (R28-04, 라운드28).**
+   *
+   * 초판은 `epoch` 만 생성 시 한 번 해시하고 `cfg.tenantId` 와 `cfg.policy.autoAllow` 는
+   * 판정할 때마다 원본을 읽었다. 그래서 **공표한 epoch 과 실제 집행되는 정책이 갈렸다**:
+   *
+   *     변조 전 판정             needs-approval
+   *     autoAllow.push 후 판정    allow
+   *     eng.epoch 그대로?         true      ← db6f0134… (실제 정책 해시는 24281af0…)
+   *
+   * epoch 은 승인 캐시(grant)의 무효화 키다. 정책이 넓어졌는데 epoch 이 그대로면
+   * **옛 승인이 새 권한에 그대로 적용된다.** 감사가 본 세계와 실행된 세계가 갈리는 것 —
+   * 불변조건 8이 와이어에 대해 막는 것과 같은 클래스이고, 여기서는 정책이 그 대상이다.
+   *
+   * `parseConfig` 가 이미 깊이 동결하므로 정상 경로에서는 변조가 던진다. 그래도 사본을
+   * 뜨는 이유는 **팩토리가 호출자의 규율에 기대지 않기 위해서**다 — `createFileInventory`
+   * 가 `hosts` 에 대해 이미 세운 선례다(라운드11 M1).
+   *
+   * `structuredClone` 이면 충분하다: 정책은 문자열·불리언·배열·객체뿐이고
+   * (`argPattern` 도 `z.string()` 이다) 함수나 클래스 인스턴스가 없다.
+   */
+  const policy = deepFreeze(structuredClone(cfg.policy))
+  const tenantId = cfg.tenantId
+  const epoch = epochOf(policy)
+
+  // 엔진 자신도 동결한다 — `eng.epoch = 'deadbeef'` 가 통과하면 감사에 남는 정책 epoch 을
+  // 호출자가 고를 수 있다(실측). 타입을 먼저 붙이고 얼리는 이유는 `Object.freeze({…})` 를
+  // 바로 return 하면 문맥 타입이 끊겨 `evaluate` 인자가 암묵 any 가 되기 때문이다(TS7006).
+  const engine: PolicyEngine = {
     epoch,
     evaluate(principal, _host, intent): Decision {
       // B-5. 이 분기는 A단계에서 **절대 발생하지 않는다** — principal 은 항상
@@ -38,7 +65,7 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
       //
       // **allowlist 검사보다 앞에 둔다.** 순서가 뒤집히면 다른 테넌트의 principal 이
       // auto-allow 되는 명령으로 통과한다 — 테스트가 그 순서를 잠근다.
-      if (principal.tenantId !== cfg.tenantId) {
+      if (principal.tenantId !== tenantId) {
         return { kind: 'denied', reason: '테넌트가 일치하지 않는다' }
       }
 
@@ -48,7 +75,7 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
       //
       // **`isAutoAllowed` 를 직접 부른다.** 여기에 인라인 매처를 쓰면 `cwd`·`env` 처리가
       // 두 곳으로 갈리고, 한쪽만 고쳐진다 — 이 저장소가 반복해서 잡고 있는 형태다.
-      if (isAutoAllowed(cfg.policy.autoAllow, intent)) return { kind: 'allow' }
+      if (isAutoAllowed(policy.autoAllow, intent)) return { kind: 'allow' }
 
       // 매칭 실패는 거부가 아니라 에스컬레이션이다. A단계에는 Approver 가 없어
       // 파이프라인이 이것을 DENY 로 귀결시키지만, **그 판단은 정책 엔진이 하지 않는다** —
@@ -62,4 +89,5 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
       }
     },
   }
+  return Object.freeze(engine)
 }
