@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Client } from 'ssh2'
 import { assemble } from '../../packages/core/src/wire/assemble.js'
-import { openChannel, type ClientLike } from '../../packages/core/src/ssh/exec.js'
 import { dockerAvailable, startSshd, type Sshd } from '../docker/harness.js'
 import { clientFor, splitNul } from './client.js'
 
@@ -16,8 +16,10 @@ import { clientFor, splitNul } from './client.js'
  *
  * 그래서 세 층으로 나눈다:
  *   ① **바이트 스냅샷** — 조립 결과 자체를 고정한다. Docker 가 필요 없다.
- *   ② **ssh2 이음매** — `ClientLike` 에 페이크를 끼워 `client.exec` 가 **받은 인자**를 본다.
- *      어댑터가 무엇을 하든 여기를 통과해야 한다.
+ *   ② **ssh2 가 받은 바이트** — `Client.prototype.exec` 를 감시한다.
+ *      라운드42 R42-05 가 초판(`ClientLike` 페이크)을 깼다: **어댑터가 스택에 없어**
+ *      양변이 같은 지역 변수인 동어반복이었다. 감시로 바꿔 어댑터를 스택에 올렸다.
+ *      (sshd 로그도 시도했으나 **DEBUG3 에서도 명령 텍스트를 남기지 않는다** — 실측.)
  *   ③ **실셸 대조** — 그 스냅샷 문자열이 실제 셸에서 기대한 출력을 낸다.
  *      ①이 고정한 바이트가 *의미상* 옳다는 것은 셸만 말해 준다.
  */
@@ -29,11 +31,30 @@ const CASES = [
   { name: 'exec env', intent: { kind: 'exec', argv: ['sh', '-c', 'printf %s "$A"'], env: { A: "x'y" } } },
   { name: 'shell 단순', intent: { kind: 'shell', script: 'echo hi' } },
   { name: 'shell cwd', intent: { kind: 'shell', script: 'pwd', cwd: '/tmp' } },
+  // **글롭을 반드시 하나 넣는다 (R42-04).** 스냅샷에 글롭 문자가 하나도 없으면
+  // '글롭만 안 감싸고 set -f 로 때운다' 판본이 스냅샷을 그대로 통과한다.
+  { name: 'exec 글롭', intent: { kind: 'exec', argv: ['printf', '%s\\0', '*', '?', '[a-z]'] } },
 ] as const
 
 describe('T2 ① 와이어 바이트 스냅샷', () => {
   it.each(CASES)('$name', ({ intent }) => {
     expect(assemble(intent, 'posix-sh').wire.text).toMatchSnapshot()
+  })
+
+  it('argv0 도 인용된다 — printf 는 stdout 에 자기 이름을 안 찍는다', () => {
+    // 왕복 비교는 **포맷 뒤의 인자만** 본다. argv0 을 안 감싸는 판본은 stdout 으로는
+    // 보이지 않는다(R42-04). 와이어 바이트에서 직접 본다.
+    const wire = assemble(CASES[0].intent, 'posix-sh').wire.text
+    expect(wire.startsWith("'printf' ")).toBe(true)
+  })
+
+  it('글롭 문자가 와이어에서 감싸여 있다', () => {
+    // `set -f` 로 확장을 끄고 인용을 생략하는 판본은 왕복으로는 통과한다.
+    const wire = assemble(CASES[6].intent, 'posix-sh').wire.text
+    expect(wire).toContain("'*'")
+    expect(wire).toContain("'?'")
+    expect(wire).toContain("'[a-z]'")
+    expect(wire).not.toContain('set -f')
   })
 
   it('해시가 바이트에서 나온다 — 둘이 갈리면 감사가 다른 것을 증언한다', () => {
@@ -46,53 +67,52 @@ describe('T2 ① 와이어 바이트 스냅샷', () => {
   })
 })
 
-describe('T2 ② ssh2 이음매가 받는 바이트', () => {
-  /** `client.exec` 이 **실제로 받은** 인자를 잡는다. 어댑터 바깥에서는 볼 수 없는 지점이다. */
-  const capturingClient = () => {
-    const seen: string[] = []
-    const listeners = new Map<string, (...a: never[]) => void>()
-    const self: ClientLike = {
-      on(event, listener) {
-        listeners.set(event, listener)
-        return self
-      },
-      connect() {
-        queueMicrotask(() => {
-          listeners.get('ready')?.()
-        })
-        return self
-      },
-      exec(cmd, cb) {
-        seen.push(cmd)
-        // **콜백을 반드시 부른다.** 안 부르면 `openChannel` 이 영원히 기다린다
-        // (실측: 첫 판본이 10분 타임아웃까지 매달렸다). 우리가 보려는 것은 채널이
-        // 아니라 **넘어간 인자**이므로 즉시 실패시킨다.
-        type Ch = Parameters<Parameters<ClientLike['exec']>[1]>[1]
-        cb(new Error('페이크: 채널을 열지 않는다'), undefined as unknown as Ch)
-      },
-      destroy() {
-        /* 페이크 */
-      },
-      end() {
-        /* 페이크 */
-      },
-    }
-    return { client: self, seen }
-  }
+describe('T2 ② ssh2 가 받은 바이트', () => {
+  /**
+   * **초판은 동어반복이었다 (라운드42 R42-05).**
+   *
+   * `openChannel(client, …, assemble(intent).wire.text, …)` 를 직접 부르고
+   * `expect(seen).toEqual([wire])` 로 비교했다 — **어댑터가 스택에 없었고** 양변이 같은
+   * 지역 변수였다. `createSsh2Adapter` 가 `argvCanonical.join(' ')` 을 보내도 그대로 초록이다.
+   *
+   * 어댑터는 `new Client()` 를 안에서 만들므로 클라이언트를 주입할 수 없다. 서버 로그도
+   * 안 된다 — OpenSSH 10.3 은 **DEBUG3 에서도 exec 명령 텍스트를 남기지 않는다**(실측).
+   * 그래서 `ssh2.Client.prototype` 을 감시한다. 제품 코드에 테스트용 이음매를 뚫지 않고
+   * **어댑터를 스택에 올린 채** 실제 인자를 본다.
+   */
+  const describeIfInner = dockerAvailable() ? describe : describe.skip
+  describeIfInner('ssh2 가 실제로 받은 명령', () => {
+    let box: Sshd
+    beforeAll(() => {
+      box = startSshd({ shell: 'dash' })
+    }, 180_000)
+    afterAll(() => {
+      box.stop()
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
 
-  it.each(CASES)('$name — 조립한 바이트가 그대로 간다', async ({ intent }) => {
-    const { client, seen } = capturingClient()
-    const wire = assemble(intent, 'posix-sh').wire.text
-    const p = openChannel(
-      client,
-      { host: 'h', port: 22, username: 'u', hostVerifier: () => true },
-      { verify: () => true, outcome: () => undefined },
-      wire,
-      { signal: new AbortController().signal, timeoutMs: 50 },
-    )
-    // 채널은 안 열리고 타임아웃으로 끝난다 — 우리가 보는 것은 **넘어간 인자**다.
-    await expect(p).rejects.toThrow()
-    expect(seen).toEqual([wire])
+    it.each(CASES)('$name — 조립한 바이트가 ssh2 로 간다', async ({ intent }) => {
+      // `ssh2.Client.prototype.exec` 를 감시한다. `createSsh2Adapter` 가 안에서
+      // `new Client()` 를 만들어 부르므로 **어댑터가 스택에 있다** — 어댑터가 다시
+      // 조립하거나 다른 문자열을 보내면 여기서 갈린다. 페이크와 달리 동어반복이 아니다.
+      const spy = vi.spyOn(Client.prototype, 'exec')
+      const wire = assemble(intent, 'posix-sh').wire.text
+      await clientFor(box).exec(intent)
+      expect(spy).toHaveBeenCalled()
+      expect(spy.mock.calls.map((c) => c[0])).toEqual([wire])
+    })
+
+    it('감시자가 실제로 값을 본다 — 오탐 가드', async () => {
+      // 위 단언이 "아무것도 안 봐도 통과" 로 무너지지 않는다는 확인.
+      const spy = vi.spyOn(Client.prototype, 'exec')
+      await clientFor(box).exec(CASES[0].intent)
+      expect(spy.mock.calls[0]?.[0]).not.toBe('')
+      expect(spy.mock.calls[0]?.[0]).not.toBe(
+        assemble(CASES[1].intent, 'posix-sh').wire.text,
+      )
+    })
   })
 })
 

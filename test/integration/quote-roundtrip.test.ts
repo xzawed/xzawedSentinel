@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SentinelError } from '../../packages/core/src/errors.js'
 import { assemble } from '../../packages/core/src/wire/assemble.js'
 import { posixQuote } from '../../packages/core/src/wire/quote.js'
-import { dockerAvailable, startSshd, type Shell, type Sshd } from '../docker/harness.js'
+import { SHELL_BIN, dockerAvailable, startSshd, type Shell, type Sshd } from '../docker/harness.js'
 import { clientFor, splitNul } from './client.js'
 
 /**
@@ -82,6 +82,13 @@ const CORPUS: readonly string[] = [
   '',
 ]
 
+/**
+ * **겹따옴표 인용기가 반드시 죽는 항목.** 실측으로 정했다 — 36항목 코퍼스를 세 셸에
+ * 돌려 이 다섯만 판별력이 있었다. 나머지는 겹따옴표로 감싸도 `printf %s` 왕복이
+ * 그대로 성립한다.
+ */
+const MUST_DIE: readonly string[] = ['$(id)', '`id`', '$HOME', '${IFS}', '$((1+1))']
+
 /** 겹따옴표를 쓰는 **틀린** 인용기. 코퍼스가 공허하지 않다는 것을 이것이 증명한다. */
 const wrongQuote = (s: string): string => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
 
@@ -97,10 +104,22 @@ describeIf.each(SHELLS)('T1 인용기 왕복 — %s', (shell) => {
   })
 
   it('로그인 셸이 실제로 그 셸이다', async () => {
-    // 하네스의 sed 가 조용히 빗나가면 테스트는 **어느 셸을 시험했는지 모른 채** 초록이
-    // 된다(실측: sed 는 아무것도 못 맞춰도 성공한다). 왕복으로 확인한다.
-    const r = await clientFor(box).exec({ kind: 'shell', script: 'echo "$0"' })
-    expect(r.stdout.toString('utf8').trim()).toContain(shell === 'ash' ? 'ash' : shell)
+    /**
+     * 초판은 `toContain(shell === 'ash' ? 'ash' : shell)` 이었다. **공허했다** —
+     * 실측: `'dash'.includes('ash')` 도 `'bash'.includes('ash')` 도 참이다.
+     * ash 를 시험한다면서 dash 나 bash 를 받아도 통과했다(라운드42 R42-07).
+     * **경로를 정확히** 비교하고, 파서 방언 축을 하나 더 본다.
+     */
+    const c = clientFor(box)
+    const zero = (await c.exec({ kind: 'shell', script: 'echo "$0"' })).stdout.toString('utf8').trim()
+    // sshd 는 argv0 을 **basename** 으로 준다(실측: `/usr/bin/dash` 가 아니라 `dash`).
+    // 정확 비교이므로 판별력은 그대로다 — `'dash' === 'ash'` 는 거짓이다.
+    expect(zero).toBe(SHELL_BIN[shell].split('/').pop())
+    // `$BASH_VERSION` 은 bash 에서만 채워진다 — 경로가 아니라 **파서**가 그 셸인지 본다.
+    const bv = (await c.exec({ kind: 'shell', script: 'echo "${BASH_VERSION-}"' })).stdout
+      .toString('utf8')
+      .trim()
+    expect(bv === '', `${shell}: BASH_VERSION=${bv}`).toBe(shell !== 'bash')
   })
 
   it('코퍼스 전체가 바이트 그대로 왕복한다', async () => {
@@ -125,7 +144,7 @@ describeIf.each(SHELLS)('T1 인용기 왕복 — %s', (shell) => {
     expect(got).toEqual(['a', '', 'b'])
   })
 
-  it('틀린 인용기는 이 코퍼스에서 죽는다 — 오라클이 공허하지 않다', async () => {
+  it('틀린 인용기가 죽는 항목이 **정확히** 이 집합이다', async () => {
     // 이것이 이 파일에서 가장 중요한 테스트다. 코퍼스가 커 보인다고 판별력이 있는 게
     // 아니다 — 계획의 19개 중 17개는 이 mutant 를 통과했다(실측).
     const c = clientFor(box)
@@ -137,19 +156,30 @@ describeIf.each(SHELLS)('T1 인용기 왕복 — %s', (shell) => {
         survivors.push(s)
       }
     }
-    expect(survivors.length).toBeLessThan(CORPUS.length)
-    // 확장·치환 계열은 반드시 잡혀야 한다.
-    for (const s of ['$(id)', '`id`', '$HOME', '${IFS}', '$((1+1))']) {
-      expect(survivors, `${s} 를 못 잡았다`).not.toContain(s)
-    }
+    /**
+     * 초판은 `expect(survivors.length).toBeLessThan(CORPUS.length)` 였다.
+     * **천장이지 판별기가 아니었다**(라운드42 R42-01) — 47개 중 하나만 죽어도 통과하고,
+     * `wrongQuote` 를 "모든 입력에서 실패" 로 바꾸면 `survivors` 가 비어 아래
+     * `not.toContain` 들까지 **전부 공허하게** 통과한다.
+     *
+     * 그리고 `not.toContain` 은 "시험해서 죽었다" 를 뜻하지 않는다(R42-02) —
+     * 코퍼스에 없는 문자열은 애초에 `survivors` 에 들어갈 수 없어 공허하게 통과한다.
+     *
+     * 그래서 **정확한 집합**으로 못 박고, 죽어야 할 것이 코퍼스에 실재하는지 먼저 본다.
+     */
+    for (const s of MUST_DIE) expect(CORPUS, `${s} 가 코퍼스에 없다`).toContain(s)
+    expect([...survivors].sort()).toEqual(CORPUS.filter((s) => !MUST_DIE.includes(s)).sort())
   })
 
-  it('올바른 인용기는 코퍼스 전체를 통과한다 — 오탐 가드', async () => {
-    // 위 테스트가 "무엇이든 잡는다" 로 넓어지는 것을 막는다.
+  it('올바른 인용기는 코퍼스 **전체**를 통과한다 — 오탐 가드', async () => {
+    // 위 테스트가 "무엇이든 잡는다" 로 넓어지는 것을 막는다. 다섯 개만 보던 초판은
+    // 나머지 42개에 대해 아무 말도 하지 않았다(R42-03).
     const c = clientFor(box)
-    for (const s of ['$(id)', '`id`', '$HOME', '${IFS}', '$((1+1))']) {
+    for (const s of CORPUS) {
       const r = await c.exec({ kind: 'shell', script: `printf '%s\\0' ${posixQuote(s)}` })
-      expect(Buffer.compare(splitNul(r.stdout)[0] as Buffer, Buffer.from(s, 'utf8'))).toBe(0)
+      const got = splitNul(r.stdout)
+      expect(got, JSON.stringify(s)).toHaveLength(1)
+      expect(Buffer.compare(got[0] as Buffer, Buffer.from(s, 'utf8')), JSON.stringify(s)).toBe(0)
     }
   })
 })
@@ -183,18 +213,35 @@ describeIf.each(SHELLS)('T1b 접두가 붙은 와이어 — %s', (shell) => {
   })
 
   it.each([
-    ['echo SAFE || echo LEAK'],
-    ['echo A && echo B'],
+    // **이 둘이 `&&` mutant 를 실제로 가른다** — 최상위 `;` 뒤의 문장은 `&&` 판본에서
+    // 그대로 실행된다(실측: dash·ash 에서 `LEAK`/`Y` 가 나온다).
+    ['false; echo LEAK'],
     ['echo X; echo Y'],
+    // 아래 셋은 가르지 못한다. 그래도 남긴다 — cwd 실패 시 **아무것도 안 나온다**는
+    // 계약 자체의 오탐 가드이고, 지우면 그 계약이 통째로 미검증이 된다.
+    ['echo SAFE || echo LEAK'],
     [') ; echo LEAK'],
     ['echo LEAK &'],
   ])('cwd 진입 실패면 본문이 %s 여도 실행되지 않는다', async (script) => {
-    // 레퍼런스 C2 회귀 가드. `cd -- … || exit $?` 뒤의 **개행**이 문장을 끊는다 —
-    // 라운드41에서 Grok 이 여기 결함이 있다고 했으나 세 셸 전부에서 재현되지 않았다.
-    // 그 반박을 이 테스트가 붙잡는다: 누군가 `&&` 로 되돌리면 여기서 죽는다.
+    /**
+     * 레퍼런스 C2 회귀 가드. `cd -- … || exit $?` 뒤의 **개행**이 문장을 끊는다.
+     *
+     * 초판 주석은 "누군가 `&&` 로 되돌리면 여기서 죽는다" 고 적었는데 **거짓이었다**
+     * (라운드42 R42-06). 실측: `cd 실패 && echo LEAK` 도 stdout 이 비고 종료가 비영이라
+     * 원래 다섯 케이스로는 갈리지 않았다. 최상위 `;` 를 가진 스크립트를 넣어 고쳤다 —
+     * `cd 실패 && false; echo LEAK` 는 **`echo LEAK` 를 실행한다.**
+     */
     const r = await clientFor(box).exec({ kind: 'shell', script, cwd: '/no/such/dir' })
     expect(r.stdout.toString('utf8')).toBe('')
     expect(r.exitCode).not.toBe(0)
+  })
+
+  it('cwd 접두의 바이트 자체를 못 박는다', () => {
+    // 행동만 보면 `&&` 판본과 갈리지 않는 케이스가 있다(위 주석). 바이트를 직접 본다 —
+    // 이것이 `||` 계약의 유일한 무조건적 증거다.
+    const wire = assemble({ kind: 'shell', script: 'echo hi', cwd: '/tmp' }, 'posix-sh').wire.text
+    expect(wire).toContain("|| exit $?\n")
+    expect(wire).not.toContain('&&')
   })
 
   it('cwd 진입이 성공하면 본문이 정상 실행된다 — 오탐 가드', async () => {

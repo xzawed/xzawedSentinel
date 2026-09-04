@@ -1,19 +1,24 @@
 # 실셸 왕복용 sshd. **이미지에 키를 굽지 않는다** — 인가키는 컨테이너가 뜬 뒤
-# `docker cp` 로 넣는다. 이미지에 구우면 픽스처 개인키가 레지스트리로 새는 경로가 생기고,
-# 빌드 컨텍스트에 키 파일이 있어야 해서 B-25(.gitignore 누락)와 얽힌다.
+# `docker cp` 로 넣고, **호스트키는 기동 시점에 만든다.**
+#
+# 호스트키를 빌드 레이어에서 만들면 **그 이미지의 모든 컨테이너가 같은 키를 쓴다**(실측).
+# 그러면 "다른 호스트" 를 세워도 키가 같아 T5 의 교차 등록이 불일치가 아니라 **일치**가
+# 되고, 그 테스트는 조용히 반대를 증명한다. 실제 서버 무리는 각자 다른 키를 갖는다.
 FROM alpine:3
 
 # `dash` 는 alpine 에서 **`/usr/bin/dash`** 다 — `/bin/dash` 가 아니다(실측).
-# 계획의 `adduser -s /bin/dash` 는 존재하지 않는 셸을 지정한다.
 RUN apk add --no-cache openssh-server dash bash \
- && ssh-keygen -A \
  && adduser -D -s /bin/ash tester \
  && passwd -u tester \
  && mkdir -p /home/tester/.ssh \
  && chown -R tester:tester /home/tester/.ssh \
  && chmod 700 /home/tester/.ssh \
  && printf 'PermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAcceptEnv *\n' \
-      >> /etc/ssh/sshd_config
+      >> /etc/ssh/sshd_config \
+ && printf '#!/bin/sh\n[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null\nexec /usr/sbin/sshd -D -e\n' \
+      > /usr/local/bin/start-sshd \
+ && chmod +x /usr/local/bin/start-sshd
 
 EXPOSE 22
-CMD ["/usr/sbin/sshd", "-D", "-e"]
+# 키가 없으면 만들고 시작한다 — `rotateKeys()` 는 키를 지우고 재시작하므로 새 키가 난다.
+CMD ["/usr/local/bin/start-sshd"]

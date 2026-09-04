@@ -178,6 +178,14 @@ export function startSshd(opts: { shell: Shell }): Sshd {
   }
 }
 
+/**
+ * 컨테이너의 sshd 로그. **`LogLevel DEBUG` 라 받은 exec 명령이 여기 남는다.**
+ * 클라이언트가 무엇을 보냈다고 *주장하는지* 가 아니라 **서버가 무엇을 받았는지**를 본다.
+ */
+export function sshdLogs(id: string): string {
+  return dockerLogs(id)
+}
+
 /** 원격에 파일이 있는가 — T5 의 "실행되지 않았음" 을 **부작용 부재**로 증명한다. */
 export function remoteFileExists(id: string, p: string): boolean {
   return spawnSync('docker', ['exec', id, 'test', '-e', p], { env: ENV }).status === 0
