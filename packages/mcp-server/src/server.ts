@@ -183,6 +183,11 @@ export function installStdoutGuard(sink?: {
 
 export type BootHooks = {
   readonly connect: (registrar: ToolRegistrar) => Promise<void>
+  /**
+   * stdout 가드. 기본값이 진짜 가드다. 진입점에 두면 **아무 테스트도 그것이 실제로
+   * 걸리는지 못 본다**(라운드40 R40-07) — 부팅의 일부여야 잰다.
+   */
+  readonly installGuard?: () => () => void
   readonly buildDeps?: (cfg: SentinelConfig, io: BootIo) => { deps: PipelineDeps; trust: (id: string) => TrustState }
   readonly registrar?: ToolRegistrar
 }
@@ -216,6 +221,9 @@ function defaultBuildDeps(
  */
 export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
   try {
+    // **가장 먼저 건다.** 조립 중에 의존성이 한 줄이라도 stdout 에 쓰면 전송이 죽는다.
+    ;(hooks.installGuard ?? installStdoutGuard)()
+
     const cfg = bootConfig(io)
 
     for (const rule of cfg.policy.autoAllow) {

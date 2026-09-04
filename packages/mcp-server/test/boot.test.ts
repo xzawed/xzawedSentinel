@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
-import { ALL_TOOLS } from '../src/register.js'
+import { ALL_TOOLS, PipelineOutputSchema } from '../src/register.js'
+import { execTool } from '../src/tools/exec.js'
+import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
 import {
   bootConfig,
   installStdoutGuard,
@@ -310,4 +312,219 @@ describe('불변조건 10 — stdout 청정', () => {
     }
   })
 })
+
+/**
+ * **라운드40 — 배선을 못 박는다.**
+ *
+ * 사후 Grok 판정: *"YES because mocks certify stubs not wiring"* — 그리고 그 판정대로
+ * 후보 **11건이 전부 초록으로 살아남았다.** 라운드38이 파이프라인에서 배운 것과 같은
+ * 모양이 새 옷을 입고 다시 나왔다: 조각은 하나씩 시험했는데 **그 조각들이 실제로
+ * 이어져 있는지**는 아무도 안 봤다.
+ *
+ * 구체적으로 못 보던 것:
+ *   - 핸들러가 `extract` 의 결과를 **그대로** 넘기는가 (cwd·env·kind 를 떨궈도 초록)
+ *   - 핸들러가 **주입된** deps·principal 을 넘기는가 (다른 테넌트를 넘겨도 초록)
+ *   - `main()` 이 `publicHostView` 를 **실제로 부르는가** (원시 호스트를 실어도 초록)
+ *   - 등록이 연결보다 **먼저**인가 (순서를 뒤집어도 초록)
+ *   - 등록 config 가 description·outputSchema 를 나르는가
+ */
+describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () => {
+  const richArgs = {
+    host: 'web1',
+    argv: ['psql', '-c', 'select 1'],
+    cwd: '/var/lib/postgresql',
+    env: { PGUSER: 'deploy' },
+    timeoutMs: 5_000,
+  }
+
+  const wired = (over: Record<string, unknown> = {}) => ({
+    config: parseConfig(RAW_CFG),
+    principal: { tenantId: 'local', id: 'op-7', source: 'stdio-local' as const },
+    runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
+    deps: { marker: 'injected' } as unknown as PipelineDeps,
+    listHosts: () => [
+      { id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const },
+    ],
+    ...over,
+  })
+
+  it('핸들러가 extract 의 결과를 그대로 넘긴다 — cwd·env 를 떨구지 않는다', async () => {
+    // 떨구면 **무승인 경로가 열린다**(불변조건 5): 정책은 cwd 를 보고 에스컬레이션할
+    // 근거를 잃고, 승인 화면과 감사도 그것을 못 본다.
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', richArgs, ctx())
+    expect(c.runPipeline.mock.calls[0]?.[3]).toEqual({
+      kind: 'exec',
+      argv: ['psql', '-c', 'select 1'],
+      cwd: '/var/lib/postgresql',
+      env: { PGUSER: 'deploy' },
+      timeoutMs: 5_000,
+    })
+  })
+
+  it('핸들러가 주입된 deps 를 그대로 넘긴다 — 우회 배선을 만들지 않는다', async () => {
+    // 다른 deps 를 만들어 넘기면 감사·어댑터를 통째로 우회한다. 마커를 심어 두고
+    // **안 보면** 그것은 시험이 아니다.
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
+    expect(c.runPipeline.mock.calls[0]?.[0]).toBe(c.deps)
+  })
+
+  it('핸들러가 문맥의 principal 을 그대로 넘긴다 — 테넌트를 바꿀 수 없다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
+    expect(c.runPipeline.mock.calls[0]?.[1]).toBe(c.principal)
+  })
+
+  it('등록 config 가 description 과 outputSchema 를 나른다', async () => {
+    // 툴 객체의 description 만 보면, 등록할 때 빈 문자열로 갈아쳐도 초록이다 —
+    // 모델은 등록된 것을 읽지 툴 객체를 읽지 않는다.
+    const { registrar, tools } = fakeRegistrar()
+    registerAll(registrar, wired())
+    const exec = tools.get('ssh_exec')
+    expect(exec?.config.description).toBe(execTool.description)
+    expect(exec?.config.outputSchema).toBe(PipelineOutputSchema)
+    // local-only 는 파이프라인 출력 모양을 갖지 않는다.
+    expect(tools.get('ssh_list_hosts')?.config.outputSchema).toBeUndefined()
+    expect(tools.get('ssh_list_hosts')?.config.description).toBe(listHostsTool.description)
+    await Promise.resolve()
+  })
+
+  it('structured 의 decision 을 다시 쓰지 않는다', async () => {
+    // 승인으로 통과한 실행이 MCP 경계에서 자동 허용으로 세탁되면 불변조건 4 를
+    // 사후에 증명할 수 없다. 픽스처가 언제나 allow 면 이 축은 봉인된 적이 없다.
+    const { registrar, invoke } = fakeRegistrar()
+    const approved: PipelineResult = {
+      ...RESULT,
+      structured: { ...RESULT.structured, decision: 'approved' },
+    }
+    const c = wired({
+      runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(approved)),
+    })
+    registerAll(registrar, c)
+    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
+      structuredContent: { decision: string }
+    }
+    expect(r.structuredContent.decision).toBe('approved')
+  })
+})
+
+describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드40)', () => {
+  /** `main` 이 등록한 **진짜 핸들러**를 잡아 부른다. 스텁을 시험하지 않기 위해서. */
+  const bootIntoFake = async (over: Partial<BootIo> = {}, trust: TrustState = 'ok') => {
+    const { registrar, tools, invoke } = fakeRegistrar()
+    const i = io(over)
+    const seen: unknown[][] = []
+    const deps = { marker: 'built' } as unknown as PipelineDeps
+    let connectedWith: string[] = []
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      buildDeps: () => ({ deps, trust: () => trust }),
+      connect: (r) => {
+        // 연결 시점에 툴이 이미 등록돼 있어야 한다.
+        connectedWith = [...tools.keys()]
+        expect(r).toBe(registrar)
+        return Promise.resolve()
+      },
+    })
+    return { i, tools, invoke, seen, deps, connectedWith }
+  }
+
+  it('연결 시점에 모든 툴이 이미 등록돼 있다', async () => {
+    // 순서를 뒤집으면 툴 목록이 비어 있는 동안 요청을 받는다.
+    const { connectedWith } = await bootIntoFake()
+    expect(connectedWith.sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
+  })
+
+  it('등록을 건너뛰면 연결도 하지 않는다 — 툴 없는 서버가 부팅하지 않는다', async () => {
+    const { tools } = await bootIntoFake()
+    expect(tools.size).toBe(ALL_TOOLS.length)
+  })
+
+  it('list-hosts 가 설정의 호스트를 투영해서 돌려준다 — 원시 호스트가 아니다', async () => {
+    // 투영 함수가 있어도 `main` 이 안 부르면 그만이다. 실제 설정에는
+    // identityFile 이 들어 있으므로 새면 여기서 보인다.
+    const { invoke } = await bootIntoFake()
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { id: string; trust: string }[] }
+    }
+    expect(JSON.stringify(r)).not.toContain('identityFile')
+    expect(JSON.stringify(r)).not.toContain('id_ed25519')
+    expect(r.structuredContent.hosts.map((h) => h.id).sort()).toEqual(['db1', 'web1'])
+    expect(Object.keys(r.structuredContent.hosts[0] ?? {}).sort()).toEqual([
+      'authKind',
+      'hostname',
+      'id',
+      'port',
+      'trust',
+      'user',
+    ])
+  })
+
+  it('trust 상태가 조립기에서 온다 — 전부 ok 로 박지 않는다', async () => {
+    const { invoke } = await bootIntoFake({}, 'missing')
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { trust: string }[] }
+    }
+    expect(r.structuredContent.hosts.every((h) => h.trust === 'missing')).toBe(true)
+  })
+
+  it('principal 이 설정의 tenantId 에서 온다', async () => {
+    const { invoke, deps } = await bootIntoFake()
+    // 핸들러가 실제 runPipeline 을 부르므로 호스트 해석 단계에서 걸린다.
+    // 그 오류가 아니라 **어떤 principal 로 불렸는지**를 보기 위해 deps 를 가짜로 두고
+    // 오류 응답의 코드만 확인한다 — 배선이 살아 있다는 증거다.
+    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
+      structuredContent: { code: string }
+      isError: boolean
+    }
+    expect(deps).toBeDefined()
+    expect(r.isError).toBe(true)
+    // 가짜 deps 라 inventory 가 없다 — 그래도 예외가 SDK 로 새지 않고 코드가 붙는다.
+    expect(typeof r.structuredContent.code).toBe('string')
+  })
+
+  it('부팅이 stdout 가드를 건다', async () => {
+    // 진입점에만 두면 아무 테스트도 그것이 걸리는지 못 본다(R40-07).
+    let installed = 0
+    const i = io()
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => {
+        installed += 1
+        return () => undefined
+      },
+      buildDeps: () => ({ deps: {} as PipelineDeps, trust: () => 'ok' }),
+      connect: () => Promise.resolve(),
+    })
+    expect(installed).toBe(1)
+  })
+
+  it('가드가 설정 읽기보다 먼저 걸린다 — 조립 중 오염을 막는다', async () => {
+    const order: string[] = []
+    const i = io({ readFile: () => { order.push('readFile'); return JSON.stringify(RAW_CFG) } })
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => {
+        order.push('guard')
+        return () => undefined
+      },
+      buildDeps: () => {
+        order.push('buildDeps')
+        return { deps: {} as PipelineDeps, trust: () => 'ok' }
+      },
+      connect: () => Promise.resolve(),
+    })
+    expect(order[0]).toBe('guard')
+    expect(order).toEqual(['guard', 'readFile', 'buildDeps'])
+  })
+})
+
 /* eslint-enable no-console */

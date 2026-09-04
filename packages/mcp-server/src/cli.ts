@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
-import { installStdoutGuard, main, type BootIo } from './server.js'
+import { main, type BootIo } from './server.js'
 
 /**
  * **실행 진입점.** 여기만 `process` 를 만진다 — `server.ts` 는 전부 주입으로 받으므로
@@ -25,8 +25,8 @@ const io: BootIo = {
   exit: (code) => process.exit(code),
 }
 
-// 부팅보다 먼저 건다. 조립 중에 의존성이 한 줄이라도 stdout 에 쓰면 전송이 죽는다.
-installStdoutGuard()
+// stdout 가드는 `main` 이 **가장 먼저** 건다. 여기 두면 아무 테스트도 그것이
+// 실제로 걸리는지 못 본다(라운드40 R40-07).
 
 const args = process.argv.slice(2)
 if (args.length > 0) {
@@ -38,17 +38,17 @@ if (args.length > 0) {
   io.exit(2)
 }
 
-const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
 
 await main(io, {
-  registrar: server,
+  // 등록기는 `main` 이 만든다 — 여기서 미리 만들면 가드보다 먼저 생긴다.
+
   // **`serveStdio` 는 서버가 아니라 팩토리를 받는다**(실측: McpServerFactory =
   // (ctx) => McpServer). 인스턴스를 그대로 넘기면 타입이 거부한다 — 계획 스니펫은
   // '6. serveStdio' 한 줄이라 이 모양을 적지 않았다.
   // 이 함수는 동기다(실측: await-thenable 이 잡았다). 연결은 여기서 끝나고 이후
   // 프로세스는 전송이 살아 있는 동안 돈다.
-  connect: () => {
-    serveStdio(() => server)
+  connect: (registrar) => {
+    serveStdio(() => registrar as McpServer)
     return Promise.resolve()
   },
 })
