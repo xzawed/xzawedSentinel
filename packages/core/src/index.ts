@@ -1,0 +1,73 @@
+/**
+ * **공개 표면 (스펙 §10-1).**
+ *
+ * `package.json` 의 `exports` 가 `"."` 하나뿐이므로 deep import 도 함께 닫힌다 —
+ * `@sentinel-ssh/core/dist/policy/vet.js` 는 밖에서 열 수 없다.
+ *
+ * **`vet` 을 export 하지 않는다.** 그것이 진짜 열쇠다 — `vet(evil, …)` 로 `Vetted` 를
+ * 만들어 `adapter.exec` 에 넘기면 정책과 감사를 통째로 건너뛴다. `Vetted` 는 **타입만**
+ * 나가고, 값은 이 패키지 안에서만 만들어진다. `as Vetted` 단언은 WeakMap 토큰이 없어
+ * 런타임에 걸린다.
+ *
+ * ⚠ 이 규칙이 **막지 못하는 것**도 스펙이 적어 뒀다: **감사 없는 실행.** 어댑터는
+ * `vetRecordOf` 멤버십만 보고 `audit.begin` 증명을 요구하지 않는다. 패키지 **안**의
+ * 잘못된 배선이 `vet` → `adapter.exec` 를 `begin` 없이 부르는 것은 여전히 가능하다.
+ * 그 층을 지키는 것은 **파이프라인 단일 진입점**과 Task 12 의 T4(핸들러 본문에서
+ * `adapter.*` 직접 호출 0건)이며, **둘 다 마찰이지 봉인이 아니다.**
+ */
+
+// ── 파이프라인 — 유일한 진입점 ──────────────────────────────────────
+export { runPipeline } from './pipeline.js'
+export type {
+  ApprovalRequest,
+  Approver,
+  PipelineDeps,
+  PipelineResult,
+  StructuredResult,
+} from './pipeline.js'
+
+// ── 오류 ────────────────────────────────────────────────────────────
+export { SentinelError } from './errors.js'
+export type { SentinelErrorCode } from './errors.js'
+
+// ── 설정 · 부팅 배선 ────────────────────────────────────────────────
+export { canonicalJson, configPath, deepFreeze, epochOf, parseConfig, argPatternRuleCount } from './config/load.js'
+export { isValidTenantId, pathUnderIssue } from './config/schema.js'
+export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
+export { checkStatePermissions } from './config/permissions.js'
+
+export { createFileInventory } from './inventory/file-inventory.js'
+export type { HostInventory, ResolvedHost } from './inventory/types.js'
+
+export { localPrincipal } from './principal.js'
+export type { Principal } from './principal.js'
+
+export { createPolicyEngine } from './policy/engine.js'
+export type { Decision, PolicyEngine } from './policy/engine.js'
+export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
+
+// ── 감사 ────────────────────────────────────────────────────────────
+export { GENESIS, createFileAuditSink, createMemoryAuditSink, verifyChain } from './audit/chain.js'
+export type { Anchor, AuditEvent, AuditRecord, AuditSink, Clock } from './audit/chain.js'
+export { REDACT_KEYS, redact } from './audit/redact.js'
+
+// ── SSH ─────────────────────────────────────────────────────────────
+// `createSsh2Adapter` 는 **export 한다** — 부팅 배선이 어댑터를 조립해 주입해야 한다.
+// `exec` 가 `Vetted` 를 요구하므로, 공개 API 만 가진 코드는 넘길 값을 만들지 못한다.
+export { createSsh2Adapter } from './ssh/exec.js'
+export type { SshAdapter } from './ssh/exec.js'
+export { createFileTrustStore, createMemoryTrustStore } from './ssh/trust-store.js'
+export type { HostKeyStore, TrustEntry } from './ssh/trust-store.js'
+export { makeHostVerifier } from './ssh/host-verifier.js'
+export type { HostVerifier, VerifyOutcome } from './ssh/host-verifier.js'
+export { parseKeyType, sha256Fingerprint } from './ssh/key-blob.js'
+export type { RawResult } from './ssh/collect.js'
+
+// ── 출력 · taint ────────────────────────────────────────────────────
+export { createTaintSession } from './taint/session.js'
+export type { TaintRef, TaintSession, TaintSource } from './taint/session.js'
+
+// ── 타입만 ──────────────────────────────────────────────────────────
+export type { Intent, Operation, ShellFamily, WireCommand } from './types.js'
+/** 값 생성 경로는 나가지 않는다 — `vet` 은 여기 없다. */
+export type { Vetted } from './policy/vet.js'

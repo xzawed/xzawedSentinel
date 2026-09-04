@@ -10,10 +10,13 @@ import { assemble } from '../src/wire/assemble.js'
 import { parseConfig } from '../src/config/load.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
+import { createPolicyEngine } from '../src/policy/engine.js'
 import { vet, vetRecordOf } from '../src/policy/vet.js'
 import { openChannel, type ClientLike } from '../src/ssh/exec.js'
 import { createFileAuditSink, createMemoryAuditSink } from '../src/audit/chain.js'
 import { makeEnvelope } from '../src/output/envelope.js'
+import { createTaintSession } from '../src/taint/session.js'
+import { runPipeline, type PipelineDeps } from '../src/pipeline.js'
 import type { HostVerifier } from '../src/ssh/host-verifier.js'
 
 /**
@@ -84,6 +87,21 @@ const silentClient = (fire: 'close' | 'none'): ClientLike => {
   return self
 }
 const connectCfg = () => ({ host: 'h', port: 22, username: 'u', hostVerifier: () => true })
+
+// ── Task 11 파이프라인 픽스처 ──
+const pipeCfg = parseConfig({
+  tenantId: 'local',
+  hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
+  policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
+})
+const pipeDeps = (over: Partial<PipelineDeps> = {}): PipelineDeps => ({
+  inventory: createFileInventory(pipeCfg),
+  policy: createPolicyEngine(pipeCfg),
+  adapter: { exec: () => Promise.reject(new SentinelError('INTERNAL', '여기 도달하지 않는다')) },
+  audit: createMemoryAuditSink(() => new Date(0)),
+  taint: createTaintSession(),
+  ...over,
+})
 const noOutcome: HostVerifier = { verify: () => false, outcome: () => undefined }
 
 // ── Vetted 픽스처 ──
@@ -273,6 +291,46 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           body: 'aabbccddeeff',
           nonceSource: () => 'aabbccddeeff',
         }),
+    ],
+
+    // 파이프라인 — Task 11. 정책·승인의 세 결말.
+    [
+      '정책이 거부 판정을 냈다',
+      'POLICY_DENIED',
+      () => {
+        // ⚠ A단계 실제 배선에서는 **도달하지 않는다** — `inventory.resolve` 가 다른
+        // 테넌트를 먼저 `HOST_NOT_FOUND` 로 막기 때문이다(engine.ts 의 B-5 주석).
+        // 그래도 표에 넣는 이유는 **그 코드를 던지는 자리가 src 에 있기 때문**이다.
+        const d = pipeDeps()
+        return runPipeline(
+          {
+            ...d,
+            policy: { epoch: d.policy.epoch, evaluate: () => ({ kind: 'denied', reason: '테넌트' }) },
+          },
+          localPrincipal('local'),
+          'web1',
+          { kind: 'exec', argv: ['df', '-h'] },
+          new AbortController().signal,
+        )
+      },
+    ],
+    [
+      '승인이 필요한데 승인자가 없다 (A단계 절단)',
+      'APPROVAL_UNAVAILABLE',
+      () =>
+        runPipeline(pipeDeps(), localPrincipal('local'), 'web1', { kind: 'exec', argv: ['rm', '-rf', '/'] }, new AbortController().signal),
+    ],
+    [
+      '승인자가 거부',
+      'APPROVAL_DENIED',
+      () =>
+        runPipeline(
+          pipeDeps({ approver: { request: () => Promise.resolve('decline' as const) } }),
+          localPrincipal('local'),
+          'web1',
+          { kind: 'exec', argv: ['rm', '-rf', '/'] },
+          new AbortController().signal,
+        ),
     ],
 
     // 인벤토리 — 해석

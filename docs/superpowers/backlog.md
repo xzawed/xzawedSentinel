@@ -26,24 +26,62 @@
 
 ## Task 10 · Task 11 — 봉투 · 파이프라인
 
-### B-2 · `DONE-PARTIAL` · Task 11 · execute 이후 예외 시 `audit.end` 정리
+### B-2 · `DONE` · execute 이후 예외 시 `audit.end` — 파이프라인 절반까지 착지
 봉투 쪽 절반은 착지했다 — `INTERNAL` 을 `SentinelErrorCode` 에 넣고 `makeEnvelope` 가 그것으로 던진다.
 **잔여는 파이프라인 절반**이다: `adapter.exec` 이나 `makeEnvelope` 가 던지면 감사에 `begin` 만 남는다.
 호스트키 미등록·연결 실패는 **기대 경로**라 드물지 않다.
 처리: 파이프라인 6~8단계를 통째로 try 로 감싸 실패 경로에도 `auditIncomplete:true`·`error:code` 의 `end` 를 남긴다.
 테스트: `execute` 이후 던지는 어댑터로 파이프라인을 돌리면 `end` 가 남는가.
-### B-29 · Task 11 · 패키지 매니페스트가 없는 엔트리를 주장
+### B-29 · `DONE` · 패키지 매니페스트가 없는 엔트리를 주장 — `src/index.ts` 착지
 `exports` 가 `./dist/index.js` 를 가리키는데 `src/index.ts` 가 없다 → `ERR_MODULE_NOT_FOUND`.
 처리: `index.ts` 를 만들 때 스펙 §10-1 export 표면 규칙(`vet` 비export)도 함께 건다.
 
-### B-35 · Task 11 · Task 12 · MCP 응답 변환 지점
+### B-35 · `DONE-PARTIAL` · Task 12 · MCP 응답 변환 지점 — **필드 집합은 §6-5 12필드로 확정**(Task 11 착지)
 `structuredContent`·`isError`·`outputSchema` 를 만드는 코드가 없다. 스펙도 §6-5 12필드 vs §7-1 5필드로 갈린다.
 처리: `toMcpResult()`·`errorToMcpResult()`. `exit ≠ 0` 은 `isError:false`(정상 결과), `timedOut` 만 true.
 
-### B-38 · Task 11 · `hosts.list()` 가 `identityFile` 을 반환
+### B-38 · Task 12 · `hosts.list()` 가 `identityFile` 을 반환 (Task 11 에서 이관 — 툴이 거기 생긴다)
 키 경로가 모델 컨텍스트로 나간다. 처리: `auth` 를 빼거나 `{kind:'key'}` 만 남긴다.
 
-### B-39 · Task 11 · 승인 화면 위생 규칙 부재
+### B-39 · Task 12 · 승인 화면 위생 규칙 부재 (Task 11 에서 이관 — 렌더러가 거기 생긴다)
+
+### B-85 · Task 12 · B단계 · `fail()` 의 `detail` 이 감사 체인의 무검사 싱크다
+라운드38 #16: `SentinelError(code, msg, detail)` 의 `detail` 이 `securityEvent` 를 거쳐 체인에
+그대로 들어가고, `redact()` 는 **키 이름만** 보므로 `text`·`argvCanonical` 같은 키는 마스킹되지
+않는다. `op.wire` 를 detail 에 실으면 `PGPASSWORD=hunter2` 가 해시된 체인과 `local.jsonl` 에
+평문으로 남는다. **B-33 의 네 번째 싱크**다.
+지금은 **테스트로만 막혀 있다** — 그 mutant 는 죽지만, 다른 오류가 같은 짓을 하면 다시 샌다.
+처리: 전달 화이트리스트(파이프라인이 넘길 `detail` 키를 열거) 또는 `REDACT_KEYS` 확장. 후자는
+`text` 가 너무 일반적인 키라 정상 내용까지 가릴 위험이 있다 — 전자가 유력하다.
+`detail` 이 실제 payload 를 나르기 시작하는 것은 B단계 Approver 이므로 **거기서 판단한다.**
+테스트: 와이어 텍스트를 detail 에 실은 임의의 오류로 거부시켜 체인에 비밀이 없는가.
+
+### B-87 · Task 12 · 미지원 셸 계열 게이트가 둘이다 (라운드38 R38-01)
+파이프라인의 `host.config.shellFamily !== 'posix-sh'` 와 `assemble` 첫 줄의 같은 검사가
+**관측상 동일**하다 — 같은 코드·같은 감사·같은 무실행. 실측 3회:
+
+    ① assemble 게이트만 제거   : 초록 (파이프라인이 잡는다)
+    ② 파이프라인 게이트만 제거 : 초록 (assemble 이 잡는다)
+    ③ 둘 동시 제거             : 빨강 ('미지원 셸 계열이면 실행 전에 거부한다' 가 죽는다)
+
+즉 **어느 쪽도 개별로 죽일 수 없다.** 이 저장소는 "죽일 수 없는 방어는 방어가 아니다" 로
+둘을 지운 전례가 있고(`redact` 의 `toJSON` 분기, 봉투의 `candidate !== ''`), 동시에
+`CLAUDE.md` 는 `assemble` 을 단일 결정점으로 선언한다.
+설정 스키마가 `z.literal('posix-sh')` 라 config 로는 도달하지 않지만 **인벤토리는 이음매**다.
+처리: 파이프라인 쪽 중복을 지울지 심층 방어로 남길지 결정한다. **제품 코드 결정이라
+라운드38에서 손대지 않았다.** 계약 자체(미지원 셸이면 실행 없음·`begin` 없음·`security` 흔적)는
+이미 테스트가 못 박고 있다.
+### B-86 · Task 13 · 사후 적대 검증의 수단이 단일 공급자에 묶여 있다
+라운드38에서 Grok 이 **3회 연속 실패하고 4회차에 붙었다** — 900초 타임아웃 ×2, 그리고 HTTP 500
+"model is currently at capacity due to high demand". `grok_auth_check` 는 `ok:true` 였으므로
+인증이 아니라 **공급자 용량**이다. 범위를 4축→2축→1축으로 줄여도 앞의 둘은 900초를 다 썼다.
+`CLAUDE.md` 「일하는 방식」 3 은 Claude 가 설계·구현·검증을 겸하는 것의 **유일한 완화**로
+Grok 을 지목하는데, 그 완화가 **한 공급자의 가용성에 걸려 있다.**
+처리: 대체 경로를 정할지(다른 공급자 · 재시도 정책 · 빚으로 미루는 규정) **사용자 결정**이 필요하다.
+**우회로는 실측으로 확인됐다**: `grok models` 에 `grok-4.6`(기본)과 `grok-4.5` 둘이 있고,
+기본이 포화일 때 `model: 'grok-4.5'` 로 위임하니 통과했다(라운드38 4회차). 다음 라운드는
+**기본이 두 번 실패하면 다른 모델로 갈아탄다.** 그래도 두 모델 다 같은 공급자라 의존 자체는
+남는다 — 재시도 정책을 규정에 적을지, 다른 공급자를 둘지는 **사용자 결정**이다.
 원격 출력·모델 인자가 개행·ANSI·마크업으로 **마지막 게이트를 위조**할 수 있다.
 처리: `forMessage` 와 `repo-hygiene` 의 C0 집합이 이미 같은 위협을 본다 — **정의를 세 군데로 갈라놓지 말 것.**
 B-33 과 같은 자리다.
@@ -141,9 +179,13 @@ Dockerfile 이 `COPY test_key.pub` 을 하고 하네스가 개인키로 로그�
 처리: 하네스가 없으면 만들게 하거나(멱등) 별도 setup 스크립트를 둔다.
 테스트: 키 파일을 지우고 `npm run test:integration` 이 도는가.
 
-### B-72 · Task 11 · Task 12 · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
+### B-72 · `DONE-PARTIAL` · Task 12 · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
 트리에 Task 11 이 `**Files:**` 로 선언한 `packages/core/src/index.ts`, Task 12 의
 `packages/mcp-server/test/register.test.ts`, B-7 이 요구하는 `tool-types.ts` 가 없다.
+**Task 11 몫은 닫혔다**(2026-09-03): 트리에 `src/index.ts` 와 빠져 있던 `policy/engine.ts` 를 넣었다.
+실측으로 대조했다 — `packages/core/src` 의 `.ts` 25개 전부가 이제 트리에 있다. **잔여는 Task 12 몫**
+(`packages/mcp-server/test/register.test.ts` · `tool-types.ts`).
+
 `wbs-status` 유도기는 `**Files:**` 블록만 읽으므로 착지 판정은 멀쩡하다 — 그러나 **사람이 먼저 보는
 지도와 기계가 세는 분모가 갈려 있다.**
 
