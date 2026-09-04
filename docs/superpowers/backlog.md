@@ -56,6 +56,24 @@
 `detail` 이 실제 payload 를 나르기 시작하는 것은 B단계 Approver 이므로 **거기서 판단한다.**
 테스트: 와이어 텍스트를 detail 에 실은 임의의 오류로 거부시켜 체인에 비밀이 없는가.
 
+### B-90 · Task 13 · 통합 테스트는 `dist` 와 `src` 를 섞으면 안 된다 (라운드41 실측)
+`@sentinel-ssh/core`(dist)에서 `createSsh2Adapter` 를, `packages/core/src` 에서 `vet` 을 가져오면
+**서로 다른 모듈 인스턴스**가 된다 — `Vetted` 의 WeakMap 이 갈리고 `SentinelError` 의 클래스도
+갈려 `vetRecordOf` 가 `NOT_VETTED` 를 던지고 `instanceof` 가 거짓이 된다.
+실측: 그 상태로 통합 테스트 40개가 **통째로 죽었다.**
+
+**경계가 설계대로 작동한 것이지 결함이 아니다.** 다만 다음 사람이 같은 함정에 빠질 수 있다.
+처리: 이 클래스를 기계로 잡을지 판단한다 — `test/**` 에서 `@sentinel-ssh/core` import 를
+금지하는 린트 규칙이 후보다. 지금은 `client.ts` 주석이 유일한 방어다.
+
+### B-91 · Task 13 · 호스트 셸이 인용기 왕복의 숨은 변수다
+라운드41 실측: `MSYS_NO_PATHCONV=1` 없이는 Git Bash 가 `/bin/ash` 를
+`C:/Program Files/Git/usr/bin/ash` 로 바꿔 `docker run` 이 죽는다. 하네스는 모든 docker
+호출에 그것을 걸지만, **CI 는 다른 셸에서 돈다** — 거기서는 다른 변환이 있을 수 있다.
+처리: CI 를 붙일 때(현재 `.github/` 없음) 리눅스 러너에서 같은 스위트를 돌려 대조한다.
+함께 볼 것: `docker logs` 가 sshd 출력을 **stderr** 로 낸다는 것(준비 대기가 stdout 만 읽으면
+영원히 기다린다) · `docker restart` 가 `-P` 게시 포트를 **재할당**한다는 것.
+
 ### B-88 · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
 stdout 가드와 등록기 생성은 `main` 으로 옮겨 시험 가능해졌다. 남은 것은 `serveStdio` 배선과
 서브커맨드 거절 — 그것은 **실제로 프로세스를 띄워야** 잴 수 있다.
@@ -170,23 +188,23 @@ A1 이 손에 쥐는 것은 "Claude Code 에 붙여 `ssh_exec df -h` 가 돌아�
 ### B-9 · Task 13 · T1 코퍼스 공백
 NFC/NFD 파일명 · 4096 경계(4095/4096/4097) · 빈 문자열 · `AcceptEnv` 유무 매트릭스.
 
-### B-20 · Task 13 · `.dockerignore` 가 `packages/` 를 제외
+### B-20 · `DONE` · Task 13 · `.dockerignore` 가 `packages/` 를 제외
 sshd 픽스처엔 옳지만 나중에 앱 이미지를 같은 컨텍스트로 빌드하면 조용히 깨진다. 주석을 남긴다.
 
-### B-22 · Task 13 · `tsconfig.test.json` 이 `test/` 를 안 덮는다
+### B-22 · `DONE` · Task 13 · `tsconfig.test.json` 이 `test/` 를 안 덮는다
 `include` 가 `packages/*/test/**` 뿐이라 `test/integration`·`test/docker` 가 어느 tsconfig 에도 없다.
 
-### B-25 · Task 13 · 픽스처 개인키가 `.gitignore` 에 없다
+### B-25 · `DONE` · Task 13 · 픽스처 개인키가 `.gitignore` 에 없다
 착수 **전에** `test/docker/test_key` 를 넣는다. 커밋 명령이 전부 `git add -A` 다.
 
-### B-56 · Task 13 · `engines.node` 가 실제 하한보다 낮다
+### B-56 · `DONE` · Task 13 · `engines.node` 가 실제 하한보다 낮다
 루트가 `>=20` 이라고 적지만 vitest 가 끌어오는 **vite 8 이 `^20.19.0 || >=22.12.0`** 을
 요구한다(실측). 20.0~20.18 로 클론하면 `npm run check` 가 지원 범위 밖에서 돌고,
 `engine-strict` 가 없어 EXIT=0 이라 **조용히 통과한다.**
 처리: `engines.node` 를 `>=20.19` 로 올린다. Node 버전 축을 다루는 하네스 태스크가 여기다.
 테스트: Node 20.18 에서 EBADENGINE 이 뜨는가 — CI 매트릭스(B-30)와 같이 본다.
 
-### B-71 · Task 13 · 픽스처 SSH 키쌍을 **누가 언제 만드는지**가 없다
+### B-71 · `DONE` · Task 13 · 픽스처 SSH 키쌍을 **누가 언제 만드는지**가 없다
 Dockerfile 이 `COPY test_key.pub` 을 하고 하네스가 개인키로 로그인해야 하는데, 그 키쌍의 생성 단계가
 계획·백로그 어디에도 없다. B-25 는 `test/docker/test_key` 를 `.gitignore` 에 넣으라고만 하므로
 **새 클론과 CI 에는 키가 아예 없는 상태**가 되고 통합 테스트가 첫 실행부터 못 돈다.
