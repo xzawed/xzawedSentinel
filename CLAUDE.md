@@ -39,8 +39,10 @@ npx vitest run --project unit packages/core/test/vet.test.ts   # 단일 파일
 npx vitest run --project unit -t '중첩 수량자'                  # 단일 테스트
 ```
 
-**`npm run test:integration` 이 EXIT=1 인 것은 정상이다** — `test/integration/` 은 Task 13이
-만든다. 그때까지 빨간 것이 맞다. `npm run check` 는 이것을 포함하지 않는다.
+**`npm run test:integration` 은 이제 초록이다** — Task 13이 만들었다. **Docker 가 필요하고**
+없으면 그 프로젝트만 스킵된다(`npm test` 는 영향받지 않는다). `npm run check` 는 이것을
+포함하지 않는다 — 컨테이너를 띄우느라 몇 분이 걸리기 때문이다. **보안 경계를 건드렸으면
+따로 돌린다.**
 
 테스트 개수는 여기 적지 않는다. **`npm test` 가 진실원이다.**
 
@@ -106,6 +108,10 @@ A단계 13태스크 중 **1~13 완료** — **A단계 구현이 완료됐다.** 
 
 ## 환경
 
-Windows + Git Bash. `dash`(`/usr/bin/dash`)·`bash` 는 잴 수 있고 **busybox ash 는 없다** —
-그 축은 Task 13 Docker 하네스가 유일한 경로다. 셸 동작을 적을 때는 **어느 셸로 쟀는지
-함께 적는다.** 보안 경계가 POSIX 인용기라 실제 셸로만 증명된다.
+Windows + Git Bash. 호스트에서 `dash`·`bash` 는 직접 잴 수 있고 **busybox ash 는 없다** —
+그 축은 **Task 13 Docker 하네스**로 닿는다(`test/docker/`). 셸 동작을 적을 때는 **어느 셸로
+쟀는지 함께 적는다.** 보안 경계가 POSIX 인용기라 실제 셸로만 증명된다.
+
+**docker 를 부를 때는 `MSYS_NO_PATHCONV=1` 이 필수다** — Git Bash 가 `/bin/ash` 를
+`C:/Program Files/Git/usr/bin/ash` 로 바꿔 버린다. 하네스는 모든 호출에 그것을 건다.
+그 밖의 환경 함정은 `HANDOFF.md` 「셸·컨테이너 검증 환경」에 있다.

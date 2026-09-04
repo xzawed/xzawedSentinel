@@ -19,8 +19,10 @@ npm run check                    # 전부 초록이 정상
 
 `package-lock.json` 은 커밋돼 있다. **의존 상향은 반드시 별도 커밋으로만 한다**(B-17).
 
-`npm run test:integration` 이 EXIT=1 인 것은 정상이다 — `test/integration/` 은 A단계
-마지막 태스크가 만든다. `npm run check` 는 이것을 포함하지 않는다.
+`npm run test:integration` 은 **Docker 를 요구한다.** 없으면 그 프로젝트만 스킵되고
+`npm test`(unit)는 영향받지 않는다. `npm run check` 는 이것을 포함하지 않는다 —
+컨테이너를 띄우느라 몇 분이 걸린다. 이미지와 픽스처 키쌍은 하네스가 **처음 돌 때 자동으로**
+만든다(별도 준비 없음). 키쌍은 `test/docker/.keys/` 이고 `.gitignore` 가 막는다.
 
 ### 검증된 버전 조합
 
@@ -31,21 +33,43 @@ npm run check                    # 전부 초록이 정상
 | eslint | 9.39.5 · typescript-eslint 8.67.0 · @types/node 22.20.1 |
 
 vitest 를 2.x 로 내리면 `test.projects` 문법이 깨지고 npm audit critical 1건이 되살아난다(B-17).
-`engines.node` 는 `>=20` 이라고 적혀 있지만 vitest 가 끌어오는 vite 8 이 실질 하한을
-20.19 로 올린다 — B-56 이 그 자리다.
+`engines.node` 는 `^20.19.0 || >=22.12.0` 이다 — vitest 가 끌어오는 vite 8 의 실제 하한이고,
+그 전에는 `>=20` 이라 20.0~20.18 에서 **조용히 통과**했다(B-56, 실측으로 고쳤다).
 
-### 셸 의존 검증 환경
+### 셸·컨테이너 검증 환경
 
-보안 경계가 POSIX 인용기라 **실제 셸**로만 증명된다. 이 PC(Windows + Git Bash) 실측:
+보안 경계가 POSIX 인용기라 **실제 셸**로만 증명된다. 호스트(Windows + Git Bash) 실측:
 
-| 셸 | 여기서 | 비고 |
+| 셸 | 호스트에서 | 컨테이너에서 |
 |---|---|---|
-| `dash` | ✅ `/usr/bin/dash` | 데비안·우분투 기본 `/bin/sh` |
-| `bash` | ✅ `/usr/bin/bash` | |
-| `busybox ash` | ❌ 없음 | **Docker 하네스 태스크가 유일한 경로** |
-| Docker | ✅ 29.7.2 | 하네스 이미지는 아직 없음 |
+| `dash` | ✅ `/usr/bin/dash` | ✅ `/usr/bin/dash` — **alpine 은 `/bin/dash` 가 아니다** |
+| `bash` | ✅ `/usr/bin/bash` | ✅ `/bin/bash` |
+| `busybox ash` | ❌ 없음 | ✅ `/bin/ash` — busybox 1.37.0 |
+| Docker | ✅ Desktop 29.7.2 (linux/x86_64) | — |
 
 셸 동작을 문서에 적을 때는 **어느 셸의 어느 버전으로 쟀는지 함께 적는다**(5축 감사 M-2).
+
+#### Docker 함정 — 전부 실측이고, 전부 조용히 틀린다
+
+이 넷은 **실패하지 않고 엉뚱한 것을 시험하게 만든다.** 하네스가 이미 다 처리하지만,
+새로 무언가를 만들 때 같은 함정에 빠지지 않도록 남긴다.
+
+| 함정 | 증상 | 대응 |
+|---|---|---|
+| **Git Bash 경로 변환** | `/bin/ash` → `C:/Program Files/Git/usr/bin/ash` 로 바뀌어 `docker run` 이 죽는다 | **모든 docker 호출에 `MSYS_NO_PATHCONV=1`** |
+| **`docker logs` 는 stderr** | sshd 출력이 stdout 에 없어 준비 대기가 **영원히** 기다린다 | `spawnSync` 로 stdout+stderr 를 **둘 다** 읽는다 |
+| **`docker restart` 가 `-P` 포트를 재할당** | "호스트키가 바뀌었다" 시험이 조용히 "연결이 안 된다" 시험이 되고 `SSH_CONNECT_FAILED` 가 나온다 | 재시작 뒤 **포트를 다시 읽는다** |
+| **빌드 레이어의 `ssh-keygen -A`** | 그 이미지의 **모든 컨테이너가 같은 호스트키**를 써서, 교차 등록이 불일치가 아니라 **일치**가 된다 | 키는 **기동 시점**에 만든다 |
+
+그 밖에 알아 둘 것:
+
+- **OpenSSH 10.3 은 exec 명령 텍스트를 로그하지 않는다** — `LogLevel DEBUG3` 로도 안 남는다.
+  "서버가 무엇을 받았나" 는 서버 로그로 못 본다. `ssh2.Client.prototype.exec` 감시가 대안이다.
+- **sshd 는 `$0` 을 basename 으로 준다** — `/usr/bin/dash` 가 아니라 `dash`.
+- **통합 테스트는 `dist` 와 `src` 를 섞으면 안 된다**(B-90). `@sentinel-ssh/core` 와
+  `packages/core/src` 를 함께 import 하면 `Vetted` 의 WeakMap 과 `SentinelError` 클래스가
+  **서로 다른 모듈 인스턴스**가 되어 `NOT_VETTED` 가 나고 `instanceof` 가 거짓이 된다.
+  경계가 설계대로 작동한 것이다 — `test/integration/` 은 전부 `src` 경로를 쓴다.
 
 ## 2. 어디까지 왔고, 다음에 무엇을 하나
 
