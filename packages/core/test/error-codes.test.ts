@@ -293,6 +293,19 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
         }),
     ],
 
+    // 파이프라인 — B-24. 요청 timeoutMs 의 정의역은 설정의 defaultTimeoutMs 와 같다.
+    [
+      '요청 timeoutMs 가 32비트를 넘는다 (setTimeout 이 1ms 로 접는 값)',
+      'TIMEOUT_OUT_OF_RANGE',
+      () =>
+        runPipeline(
+          pipeDeps(),
+          localPrincipal('local'),
+          'web1',
+          { kind: 'exec', argv: ['df', '-h'], timeoutMs: 2_147_483_648 },
+          new AbortController().signal,
+        ),
+    ],
     // 파이프라인 — Task 11. 정책·승인의 세 결말.
     [
       '정책이 거부 판정을 냈다',

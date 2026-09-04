@@ -1,4 +1,5 @@
 import type { AuditSink } from './audit/chain.js'
+import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
 import { makeEnvelope } from './output/envelope.js'
@@ -156,6 +157,32 @@ export async function runPipeline(
     return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
   }
 
+  /**
+   * **요청 timeoutMs 의 정의역 (B-24 · 라운드39 R39-06).**
+   *
+   * 설정의 `defaultTimeoutMs` 는 스키마가 이미 막고 있었고, 막히지 않던 것은 **요청이
+   * 들고 오는 값**뿐이었다. 실측: `2_147_483_648` 이 어댑터까지 그대로 갔고
+   * `setTimeout` 이 그것을 **1ms 로 접었다** — 거대한 값을 넣으면 타임아웃이 사라진다.
+   *
+   * MCP 툴 스키마도 같은 범위를 걸지만 **그것 하나에 기대지 않는다.** B단계에서 다른
+   * 전송이 붙는 날 열린다. 술어는 `config/schema.ts` 가 갖는다 — 정의는 하나다.
+   */
+  /**
+   * **한 번만 읽는다.** 검사할 때와 쓸 때 두 번 읽으면 그 사이에 값이 갈릴 수 있다 —
+   * `intent` 는 호출자가 준 객체이고 getter 를 가질 수 있다. 첫 읽기로 통과하고 둘째
+   * 읽기에서 2^31 을 돌려주면 검사가 통째로 무의미해진다. 읽기 자체가 던질 수도 있어
+   * 그것도 여기서 코드로 감싼다(R37-01 이 같은 식을 try 밖에 두는 것을 막았다).
+   */
+  let requestedTimeoutMs: number | undefined
+  try {
+    requestedTimeoutMs = intent.timeoutMs
+  } catch (e) {
+    return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+  }
+  if (requestedTimeoutMs !== undefined && !isValidTimeoutMs(requestedTimeoutMs)) {
+    return fail(new SentinelError('TIMEOUT_OUT_OF_RANGE', 'timeoutMs 가 허용 범위 밖이다'))
+  }
+
   abortCheck()
   const desc = describe(intent, host.config.id)
 
@@ -283,7 +310,7 @@ export async function runPipeline(
   }
 
   try {
-    const timeoutMs = intent.timeoutMs ?? host.config.defaultTimeoutMs
+    const timeoutMs = requestedTimeoutMs ?? host.config.defaultTimeoutMs
     const rawResult = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
 
     // ── 7. truncate 는 어댑터가 읽는 시점에 이미 했다. 여기서는 합산만 한다.
