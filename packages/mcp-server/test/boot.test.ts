@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
@@ -422,25 +425,27 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
     const i = io(over)
     const seen: unknown[][] = []
     const deps = { marker: 'built' } as unknown as PipelineDeps
-    let connectedWith: string[] = []
+    const connectCalls: string[][] = []
     await main(i, {
       registrar,
       installGuard: () => () => undefined,
       buildDeps: () => ({ deps, trust: () => trust }),
       connect: (r) => {
-        // 연결 시점에 툴이 이미 등록돼 있어야 한다.
-        connectedWith = [...tools.keys()]
+        // 연결 시점에 툴이 이미 등록돼 있어야 한다. **매 호출을 기록한다** —
+        // 마지막 값만 보면 연결을 두 번 부르는 mutant 가 눈감는다(실측).
+        connectCalls.push([...tools.keys()])
         expect(r).toBe(registrar)
         return Promise.resolve()
       },
     })
-    return { i, tools, invoke, seen, deps, connectedWith }
+    return { i, tools, invoke, seen, deps, connectCalls }
   }
 
   it('연결 시점에 모든 툴이 이미 등록돼 있다', async () => {
     // 순서를 뒤집으면 툴 목록이 비어 있는 동안 요청을 받는다.
-    const { connectedWith } = await bootIntoFake()
-    expect(connectedWith.sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
+    const { connectCalls } = await bootIntoFake()
+    expect(connectCalls).toHaveLength(1)
+    expect(connectCalls[0]?.sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
   })
 
   it('등록을 건너뛰면 연결도 하지 않는다 — 툴 없는 서버가 부팅하지 않는다', async () => {
@@ -524,6 +529,106 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
     })
     expect(order[0]).toBe('guard')
     expect(order).toEqual(['guard', 'readFile', 'buildDeps'])
+  })
+})
+
+
+/**
+ * **실배선 조립기 `defaultBuildDeps` 를 실제로 돌린다 (라운드40 R40-03b).**
+ *
+ * 위의 모든 `main` 테스트는 `buildDeps` 를 주입한다 — 편하지만, 그러면 **제품이
+ * 실제로 쓰는 조립기는 아무도 돌리지 않는다.** mutation 이 그것을 드러냈다:
+ * `trust: () => 'ok'` 로 박아도 초록이었다. 등록되지 않은 호스트가 등록됐다고
+ * 보이는 것은 운영자에게 거짓말이다 — 그는 실행이 하드 실패할 것을 모른다.
+ *
+ * 그래서 여기서는 임시 디렉터리에 **진짜 신뢰 저장소 파일**을 놓고 부팅시킨다.
+ */
+describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => {
+  const stage = () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'sentinel-boot-'))
+    const cfgPath = path.join(root, 'config.json')
+    writeFileSync(cfgPath, JSON.stringify(RAW_CFG))
+    const stateDir = path.join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    // web1 만 등록한다. db1 은 등록되지 않은 채로 둔다.
+    writeFileSync(
+      path.join(stateDir, 'local.json'),
+      JSON.stringify([
+        {
+          hostId: 'web1',
+          hostname: '10.0.0.11',
+          port: 22,
+          keyType: 'ssh-ed25519',
+          keyBlobBase64: 'AAAA',
+          addedAt: '2026-09-04T00:00:00.000Z',
+          addedBy: 'op',
+        },
+      ]),
+    )
+    return { root, cfgPath }
+  }
+
+  it('신뢰 저장소에 있는 호스트만 trust: ok 다', async () => {
+    const { root, cfgPath } = stage()
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({
+      env: { SENTINEL_SSH_CONFIG: cfgPath },
+      homedir: () => root,
+      readFile: (p) => readFileSync(p, 'utf8'),
+    })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    })
+    expect(i.exits).toEqual([])
+
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { id: string; trust: string }[] }
+    }
+    const byId = new Map(r.structuredContent.hosts.map((h) => [h.id, h.trust]))
+    expect(byId.get('web1')).toBe('ok')
+    // 등록되지 않은 호스트를 ok 로 보여주면 운영자는 하드 실패를 예상하지 못한다.
+    expect(byId.get('db1')).toBe('missing')
+    // 실배선 경로에서도 키 경로는 나가지 않는다.
+    expect(JSON.stringify(r)).not.toContain('id_ed25519')
+  })
+
+  it('신뢰 저장소 파일이 없으면 전부 missing 이다 — ok 로 실패하지 않는다', async () => {
+    const { root, cfgPath } = stage()
+    rmSync(path.join(root, 'state', 'local.json'))
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({
+      env: { SENTINEL_SSH_CONFIG: cfgPath },
+      homedir: () => root,
+      readFile: (p) => readFileSync(p, 'utf8'),
+    })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    })
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { trust: string }[] }
+    }
+    expect(r.structuredContent.hosts.every((h) => h.trust === 'missing')).toBe(true)
+  })
+
+  it('신뢰 저장소가 깨져 있으면 부팅이 실패한다 — 폴백 없음 (불변조건 9)', async () => {
+    const { root, cfgPath } = stage()
+    writeFileSync(path.join(root, 'state', 'local.json'), '{}')
+    const i = io({
+      env: { SENTINEL_SSH_CONFIG: cfgPath },
+      homedir: () => root,
+      readFile: (p) => readFileSync(p, 'utf8'),
+    })
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('\n')).toContain('HOST_KEY_UNKNOWN')
   })
 })
 
