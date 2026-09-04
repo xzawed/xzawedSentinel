@@ -4,6 +4,7 @@ import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
+import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS } from '../src/config/schema.js'
 import { localPrincipal } from '../src/principal.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { vetRecordOf } from '../src/policy/vet.js'
@@ -76,6 +77,8 @@ const deps = (over: Partial<PipelineDeps> = {}): PipelineDeps => {
   }
 }
 
+const HOST = { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }
+const cfgRaw = () => ({ tenantId: 'local', hosts: [HOST], policy: { autoAllow: [] } })
 const P = localPrincipal('local')
 const EXEC = { kind: 'exec', argv: ['df', '-h'] } as const
 const DENIED = { kind: 'exec', argv: ['rm', '-rf', '/'] } as const
@@ -726,18 +729,29 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(d.audit.read('operator-7')).toEqual([])
   })
 
-  it('timeoutMs 계산이 던져도 결말이 남고 코드가 붙는다', async () => {
+  it('timeoutMs 를 읽다 던져도 코드가 붙고 begin 이 열리지 않는다', async () => {
     /**
      * 계획 스니펫은 이 계산을 `try` **밖**에 뒀고, 그것을 되돌리는 mutant 를 나는
-     * 처음에 **의미상 no-op 이라고 판단해 셈에서 뺐다** — `intent.timeoutMs ??
-     * host.config.defaultTimeoutMs` 는 던질 수 없다고 봤다. 프로브가 그 판단을 뒤집었다:
-     * 던지는 getter 를 가진 intent 면 밖으로 뺀 판본은 **`begin` 만 남기고 코드 없는
-     * 오류를 흘린다.** 지금 판본은 `begin,end` 를 남기고 `INTERNAL` 을 붙인다(실측).
+     * 처음에 **의미상 no-op 이라고 판단해 셈에서 뺐다** — 그 식은 던질 수 없다고 봤다.
+     * 프로브가 뒤집었다: 던지는 getter 를 가진 intent 면 밖으로 뺀 판본은 `begin` 만
+     * 남기고 코드 없는 오류를 흘린다.
      *
-     * A단계 실배선에서는 `Intent` 가 JSON 파싱으로만 오므로 getter 가 생기지 않는다.
-     * 그래도 지운다면 조용히 열린다 — 도달 불가능한 분기의 테스트를 남기는 이유다.
+     * **B-24 로 계약이 한 번 더 옮겼다(라운드39).** 요청 timeoutMs 의 정의역을 검사하려면
+     * `begin` 앞에서 값을 읽어야 하고, **한 번만** 읽어야 한다(두 번 읽으면 getter 가
+     * 검사와 사용 사이에 값을 갈아끼울 수 있다). 그래서 읽기가 `begin` 앞으로 왔고,
+     * 던지는 getter 는 이제 **실행 전 거부**가 된다 — `begin` 이 아예 열리지 않는다.
+     * 이전 계약(`begin,end` + `auditIncomplete`)보다 **강하다**: 결말을 채워야 할 `begin`
+     * 자체가 없다. 지키는 성질은 그대로다 — 코드 없는 오류가 새지 않고, 실행이 없다.
      */
-    const d = deps()
+    let called = false
+    const d = deps({
+      adapter: {
+        exec: () => {
+          called = true
+          return Promise.resolve(raw())
+        },
+      },
+    })
     const evil = {
       kind: 'exec',
       argv: ['df', '-h'],
@@ -746,8 +760,34 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
       },
     }
     expect(await codeOf(run(d, evil))).toBe('INTERNAL')
-    expect(types(d)).toEqual(['begin', 'end'])
-    expect(endOf(d).auditIncomplete).toBe(true)
+    expect(called).toBe(false)
+    expect(types(d)).toEqual(['security'])
+  })
+
+  it('timeoutMs 를 두 번 읽지 않는다 — 검사와 사용 사이에 갈아끼울 수 없다', async () => {
+    // 첫 읽기는 합법값, 그 뒤로는 2^31 을 주는 getter. 파이프라인이 한 번만 읽으면
+    // 어댑터는 합법값을 받는다. 두 번 읽으면 setTimeout 이 1ms 로 접는 값이 간다.
+    let reads = 0
+    let passed: number | undefined
+    const d = deps({
+      adapter: {
+        exec: (_h, _v, _s, o) => {
+          passed = o.timeoutMs
+          return Promise.resolve(raw())
+        },
+      },
+    })
+    const sneaky = {
+      kind: 'exec',
+      argv: ['df', '-h'],
+      get timeoutMs(): number {
+        reads += 1
+        return reads === 1 ? 5_000 : 2_147_483_648
+      },
+    }
+    await run(d, sneaky)
+    expect(reads).toBe(1)
+    expect(passed).toBe(5_000)
   })
   it('성공했는데 end 쓰기가 거절되면 auditIncomplete 가 true 다', async () => {
     // 성공 경로에서 결말 쓰기가 거절되면(체인 파손·디스크·테넌트 가드) 체인에는
@@ -881,5 +921,85 @@ describe('runPipeline — 아무도 읽지 않던 출력 (라운드38 · Grok)',
     expect(d.taint.recent(5)).toEqual([])
     // 결말은 남는다 — 실패했다고 증적이 사라지지는 않는다.
     expect(types(d)).toEqual(['begin', 'end'])
+  })
+})
+
+/**
+ * **B-24 — `timeoutMs` 상한을 core 가 스스로 건다 (라운드39 R39-06).**
+ *
+ * 실측이 이렇게 나왔다:
+ *
+ *     timeoutMs 2^31 이 어댑터까지 가는가    2147483648
+ *       ⇒ core 가 스스로 상한을 거는가       아니다 — MCP 스키마가 유일한 방어
+ *       setTimeout 이 그 값을 어떻게 다루는가  1
+ *       (TimeoutOverflowWarning ... Timeout duration was set to 1.)
+ *
+ * 거대한 값을 넣으면 타임아웃이 **길어지는 게 아니라 사라진다** — Node `setTimeout` 이
+ * 32비트를 넘는 값을 1ms 로 접기 때문에 **모든 명령이 즉시 `timedOut`** 이 된다.
+ * 정반대로 동작한다.
+ *
+ * 호스트의 `defaultTimeoutMs` 는 설정 스키마가 이미 같은 범위로 막고 있었다. 막히지
+ * 않던 것은 **요청이 들고 오는 `intent.timeoutMs`** 뿐이다. 방어가 MCP 층의 zod 하나면
+ * B단계에서 다른 전송이 붙는 날 열린다 — 그래서 여기서 건다.
+ */
+describe('runPipeline — timeoutMs 정의역 (B-24)', () => {
+  const withTimeout = (timeoutMs: number) => ({ ...EXEC, timeoutMs })
+  /** 어댑터가 실제로 받은 값을 본다 — 거부라면 아예 안 불려야 한다. */
+  const spy = () => {
+    const seen: number[] = []
+    const adapter: SshAdapter = {
+      exec: (_h, _v, _s, o) => {
+        seen.push(o.timeoutMs)
+        return Promise.resolve(raw())
+      },
+    }
+    return { seen, adapter }
+  }
+
+  it.each([
+    ['2^31 (setTimeout 이 1ms 로 접는 값)', 2_147_483_648],
+    ['상한 + 1', MAX_TIMEOUT_MS + 1],
+    ['하한 - 1', MIN_TIMEOUT_MS - 1],
+    ['0', 0],
+    ['음수', -1],
+  ])('%s 는 실행 전에 거부된다', async (_label, timeoutMs) => {
+    const { seen, adapter } = spy()
+    const d = deps({ adapter })
+    expect(await codeOf(run(d, withTimeout(timeoutMs)))).toBe('TIMEOUT_OUT_OF_RANGE')
+    expect(seen).toEqual([])
+    // 실행 전 거부이므로 `begin` 이 없고 흔적만 남는다.
+    expect(types(d)).toEqual(['security'])
+  })
+
+  it.each([
+    ['하한', MIN_TIMEOUT_MS],
+    ['상한', MAX_TIMEOUT_MS],
+  ])('%s 은 통과하고 그 값 그대로 어댑터에 간다', async (_label, timeoutMs) => {
+    const { seen, adapter } = spy()
+    await run(deps({ adapter }), withTimeout(timeoutMs))
+    expect(seen).toEqual([timeoutMs])
+  })
+
+  it('정수가 아니면 거부된다', async () => {
+    const { seen, adapter } = spy()
+    expect(await codeOf(run(deps({ adapter }), withTimeout(1500.5)))).toBe('TIMEOUT_OUT_OF_RANGE')
+    expect(seen).toEqual([])
+  })
+
+  it('지정하지 않으면 호스트 기본값이 쓰이고 그것은 이미 범위 안이다', async () => {
+    const { seen, adapter } = spy()
+    await run(deps({ adapter }), EXEC)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBeGreaterThanOrEqual(MIN_TIMEOUT_MS)
+    expect(seen[0]).toBeLessThanOrEqual(MAX_TIMEOUT_MS)
+  })
+
+  it('상한은 설정 스키마와 같은 상수다 — 정의가 두 군데로 갈리지 않는다', () => {
+    // 설정의 `defaultTimeoutMs` 가 쓰는 범위와 요청의 `timeoutMs` 가 쓰는 범위가
+    // 갈리면, 설정으로는 못 넣는 값을 요청으로 넣을 수 있게 된다.
+    expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MAX_TIMEOUT_MS }] })).not.toThrow()
+    expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MAX_TIMEOUT_MS + 1 }] })).toThrow()
+    expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MIN_TIMEOUT_MS }] })).not.toThrow()
+    expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MIN_TIMEOUT_MS - 1 }] })).toThrow()
   })
 })

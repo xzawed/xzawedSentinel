@@ -1,0 +1,257 @@
+import path from 'node:path'
+import {
+  SentinelError,
+  configPath,
+  createFileAuditSink,
+  createFileInventory,
+  createFileTrustStore,
+  createPolicyEngine,
+  createSsh2Adapter,
+  createTaintSession,
+  isRiskyArgv0,
+  localPrincipal,
+  parseConfig,
+  runPipeline,
+  type PipelineDeps,
+  type PipelineResult,
+  type Principal,
+  type SentinelConfig,
+} from '@sentinel-ssh/core'
+import { ALL_TOOLS, PipelineOutputSchema, errorToMcpResult, toMcpResult } from './register.js'
+import type { ToolDef } from './tool-types.js'
+import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
+
+/**
+ * SDK 의 `McpServer.registerTool` 이 만족하는 **최소 모양**.
+ *
+ * 진짜 `McpServer` 를 테스트에서 프로토콜째 돌리는 것은 무겁다. 그래서 등록기를 이
+ * 인터페이스로 받아 페이크로 콜백 **본체**를 직접 부른다. 다만 페이크로만 시험하면
+ * 진짜 SDK 와 어긋나도 초록이므로, 테스트 하나가 실제 `McpServer` 를 여기에 넣는다.
+ */
+export type ToolRegistrar = {
+  registerTool(
+    name: string,
+    config: {
+      description?: string
+      inputSchema?: never
+      outputSchema?: never
+      [k: string]: unknown
+    },
+    cb: (args: never, ctx: never) => unknown,
+  ): unknown
+}
+
+/** 핸들러가 받는 문맥. **시그널은 `ctx.mcpReq.signal` 이다** — `ctx.signal` 은 없다(실측). */
+export type HandlerCtx = { readonly mcpReq: { readonly signal: AbortSignal } }
+
+export type RegisterContext = {
+  readonly config: SentinelConfig
+  readonly principal: Principal
+  /** 주입으로 받는다 — 핸들러가 `SshAdapter` 를 직접 볼 수 없게 하는 DI 경계다. */
+  readonly runPipeline: (
+    deps: PipelineDeps,
+    principal: Principal,
+    hostRef: string,
+    intent: ReturnType<Extract<ToolDef['policy'], { mode: 'pipeline' }>['extract']>,
+    signal: AbortSignal,
+  ) => Promise<PipelineResult>
+  readonly listHosts: () => readonly PublicHostView[]
+  /** **필수다.** 선택이면 잊을 수 있고, 잊으면 파이프라인 툴이 런타임에야 깨진다. */
+  readonly deps: PipelineDeps
+  readonly tools?: readonly ToolDef[]
+}
+
+/**
+ * **모든 툴을 등록한다. 핸들러는 여기서만 만들어진다.**
+ *
+ * `ToolDef` 에 `handler` 를 두지 않은 이유가 이것이다 — 툴이 핸들러를 직접 들면
+ * 게이트를 우회할 자리가 생긴다. 레퍼런스 프로젝트는 게이트 호출을 규율에 맡겼고
+ * `ssh_db_query` 에서 그 호출이 통째로 빠져 **비게이트·무감사 RCE** 가 됐다.
+ *
+ * 모드 유니온은 `never` 로 닫는다 — 새 모드를 더하면 **컴파일이 깨진다.** 캐스트로
+ * 뚫고 들어온 값은 런타임이 던진다. 조용히 건너뛰면 툴이 사라지고(무력화), 조용히
+ * 등록하면 게이트 없는 툴이 생긴다. 둘 다 안 된다.
+ */
+export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): void {
+  for (const def of ctx.tools ?? ALL_TOOLS) {
+    const policy = def.policy
+    let cb: (args: unknown, c: HandlerCtx) => Promise<unknown>
+
+    if (policy.mode === 'pipeline') {
+      cb = async (args, c) => {
+        try {
+          const intent = policy.extract(args)
+          const host = hostRefOf(args)
+          return toMcpResult(
+            await ctx.runPipeline(ctx.deps, ctx.principal, host, intent, c.mcpReq.signal),
+          )
+        } catch (e) {
+          // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
+          return errorToMcpResult(e)
+        }
+      }
+    } else if (policy.mode === 'local-only') {
+      cb = () => {
+        try {
+          const hosts = ctx.listHosts()
+          return Promise.resolve({
+            structuredContent: { hosts },
+            content: [{ type: 'text' as const, text: JSON.stringify({ hosts }, null, 2) }],
+            isError: false,
+          })
+        } catch (e) {
+          return Promise.resolve(errorToMcpResult(e))
+        }
+      }
+    } else {
+      // 폐쇄 유니온의 런타임 절반. 타입상 도달 불가이므로 `never` 가 된다.
+      const unreachable: never = policy
+      throw new SentinelError(
+        'INTERNAL',
+        `알 수 없는 policy 모드: ${String((unreachable as { mode?: unknown }).mode)}`,
+      )
+    }
+
+    registrar.registerTool(
+      def.name,
+      {
+        description: def.description,
+        inputSchema: def.inputSchema as never,
+        ...(policy.mode === 'pipeline' ? { outputSchema: PipelineOutputSchema as never } : {}),
+      },
+      cb,
+    )
+  }
+}
+
+/** `host` 는 `Intent` 에 들어가지 않으므로 따로 꺼낸다. 스키마가 이미 `string` 을 보장했다. */
+function hostRefOf(args: unknown): string {
+  const host = (args as { host?: unknown }).host
+  if (typeof host !== 'string' || host === '') {
+    throw new SentinelError('HOST_NOT_FOUND', 'host 인자가 없다')
+  }
+  return host
+}
+
+// ── 부팅 ────────────────────────────────────────────────────────────
+
+export type BootIo = {
+  readonly env: NodeJS.ProcessEnv
+  readonly homedir: () => string
+  readonly readFile: (p: string) => string
+  readonly stderr: (s: string) => void
+  readonly exit: (code: number) => never
+}
+
+export function bootConfig(io: BootIo): SentinelConfig {
+  const p = configPath(io.env, io.homedir())
+  return parseConfig(JSON.parse(io.readFile(p)))
+}
+
+/**
+ * **stdout 청정 가드 (불변조건 10).**
+ *
+ * 한 줄이면 stdio MCP 가 죽는다. `no-restricted-properties` 린트는 **우리 코드만** 보고
+ * 의존성의 `console.log` 는 못 막는다(B-19). 그래서 런타임에 `console.log`·`info`·`debug`
+ * 를 stderr 로 돌린다 — 삼키지 않는다. 진단을 없애면 다음 사람이 눈이 먼다.
+ *
+ * `process.stdout.write` 자체는 막지 않는다 — **전송이 그것을 쓴다.**
+ */
+/* eslint-disable no-console -- 이 함수가 no-console 의 런타임 절반이다.
+   린트는 **우리 코드만** 보고 의존성의 console.log 는 못 막는다(B-19). 그 나머지를
+   덮으려면 여기서 console.log 를 실제로 갈아치워야 한다 — 규칙을 집행하는 코드가
+   규칙에 걸리는 자리다. 범위를 이 함수 하나로 좁힌다. */
+export function installStdoutGuard(sink?: {
+  stdout: (s: string) => void
+  stderr: (s: string) => void
+}): () => void {
+  const write = sink?.stderr ?? ((s: string) => process.stderr.write(s))
+  const saved = { log: console.log, info: console.info, debug: console.debug }
+  const toStderr = (...a: unknown[]): void => {
+    write(`${a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}\n`)
+  }
+  console.log = toStderr
+  console.info = toStderr
+  console.debug = toStderr
+  return () => {
+    console.log = saved.log
+    console.info = saved.info
+    console.debug = saved.debug
+  }
+}
+/* eslint-enable no-console */
+
+export type BootHooks = {
+  readonly connect: (registrar: ToolRegistrar) => Promise<void>
+  /**
+   * stdout 가드. 기본값이 진짜 가드다. 진입점에 두면 **아무 테스트도 그것이 실제로
+   * 걸리는지 못 본다**(라운드40 R40-07) — 부팅의 일부여야 잰다.
+   */
+  readonly installGuard?: () => () => void
+  readonly buildDeps?: (cfg: SentinelConfig, io: BootIo) => { deps: PipelineDeps; trust: (id: string) => TrustState }
+  readonly registrar?: ToolRegistrar
+}
+
+function defaultBuildDeps(
+  cfg: SentinelConfig,
+  io: BootIo,
+): { deps: PipelineDeps; trust: (id: string) => TrustState } {
+  const stateDir = path.join(path.dirname(configPath(io.env, io.homedir())), 'state')
+  const store = createFileTrustStore(stateDir)
+  const inventory = createFileInventory(cfg)
+  const deps: PipelineDeps = {
+    inventory,
+    policy: createPolicyEngine(cfg),
+    // 어댑터가 저장소와 테넌트를 받아 **자기 안에서** verifier 를 만든다 — 우리가
+    // 만들어 넘기면 검증자를 갈아끼울 자리가 하나 더 생긴다.
+    adapter: createSsh2Adapter({ store, tenantId: cfg.tenantId }),
+    audit: createFileAuditSink(path.join(stateDir, 'audit'), () => new Date()),
+    taint: createTaintSession(),
+  }
+  const known = new Set(store.list(cfg.tenantId).map((e) => e.hostId))
+  return { deps, trust: (id) => (known.has(id) ? 'ok' : 'missing') }
+}
+
+/**
+ * **부팅 전체가 하나의 그물이다 (불변조건 9 · 라운드39 R39-05).**
+ *
+ * 계획은 `process.exit(1)` 을 설정 파싱에만 걸었다. 신뢰 저장소 권한 검사 · 감사 파일
+ * 열기 · 어댑터 조립은 전부 던질 수 있는 I/O 이고, 거기서 던지면 fail-closed 가 아니라
+ * 그냥 스택트레이스다. **부분 로드도 폴백 체인도 없다** — 무엇이 실패하든 종료한다.
+ */
+export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
+  try {
+    // **가장 먼저 건다.** 조립 중에 의존성이 한 줄이라도 stdout 에 쓰면 전송이 죽는다.
+    ;(hooks.installGuard ?? installStdoutGuard)()
+
+    const cfg = bootConfig(io)
+
+    for (const rule of cfg.policy.autoAllow) {
+      if (isRiskyArgv0(rule.argv0)) {
+        io.stderr(`[경고] auto-allow 에 위험한 argv0 가 있다: ${rule.argv0}\n`)
+      }
+    }
+
+    const built = (hooks.buildDeps ?? defaultBuildDeps)(cfg, io)
+    const registrar = hooks.registrar ?? new (await import('@modelcontextprotocol/server')).McpServer({
+      name: 'sentinel-ssh',
+      version: '0.1.0',
+    })
+
+    registerAll(registrar, {
+      config: cfg,
+      // **툴 인자에서 principal 을 받지 않는다.** 전송이 만든다.
+      principal: localPrincipal(cfg.tenantId),
+      runPipeline,
+      deps: built.deps,
+      listHosts: () => cfg.hosts.map((h) => publicHostView(h, built.trust(h.id))),
+    })
+
+    await hooks.connect(registrar)
+  } catch (e) {
+    const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
+    const message = e instanceof Error ? e.message : String(e)
+    io.stderr(`[${code}] 부팅 실패: ${message}\n`)
+    io.exit(1)
+  }
+}

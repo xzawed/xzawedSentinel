@@ -14,6 +14,8 @@ export type SentinelErrorCode =
   | 'HOST_KEY_MISMATCH'
   | 'SSH_CONNECT_FAILED'
   | 'TIMEOUT'
+  /** 요청의 `timeoutMs` 가 정의역 밖이다 (B-24). 설정의 `defaultTimeoutMs` 와 같은 범위다. */
+  | 'TIMEOUT_OUT_OF_RANGE'
   | 'ABORTED'
   | 'TRANSFER_DISABLED'
   | 'PATH_OUTSIDE_ROOT'

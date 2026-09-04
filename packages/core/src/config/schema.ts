@@ -243,7 +243,24 @@ export function isValidTenantId(t: string): boolean {
  * 여유 60초가 그 차이다.
  */
 const CLIENT_IDLE_MS = 1_800_000
-const MAX_TIMEOUT_MS = CLIENT_IDLE_MS - 60_000 // 1,740,000 (29분)
+/**
+ * **export 하는 이유 (B-24 · 라운드39).** 요청이 들고 오는 `intent.timeoutMs` 도 같은
+ * 범위를 써야 하고, MCP 툴 스키마도 같은 범위를 써야 한다. 리터럴을 세 군데에 다시
+ * 적으면 하나만 고쳐진다 — 그러면 **설정으로는 못 넣는 값을 요청으로 넣을 수 있게 된다.**
+ */
+export const MAX_TIMEOUT_MS = CLIENT_IDLE_MS - 60_000 // 1,740,000 (29분)
+export const MIN_TIMEOUT_MS = 1_000
+
+/**
+ * `intent.timeoutMs` 가 쓸 수 있는 값인가. **`defaultTimeoutMs` 와 같은 술어**다.
+ *
+ * 상한이 없으면 32비트를 넘는 값에서 Node `setTimeout` 이 **1ms 로 접는다**(실측:
+ * TimeoutOverflowWarning). 그러면 타임아웃이 길어지는 게 아니라 사라지고 모든 명령이
+ * 즉시 `timedOut` 이 된다 — 정반대로 동작한다.
+ */
+export function isValidTimeoutMs(ms: number): boolean {
+  return Number.isInteger(ms) && ms >= MIN_TIMEOUT_MS && ms <= MAX_TIMEOUT_MS
+}
 
 export const AuthSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent') }).strict(),
@@ -258,7 +275,7 @@ export const HostSchema = z
     user: z.string().min(1),
     auth: AuthSchema,
     shellFamily: z.literal('posix-sh').default('posix-sh'),
-    defaultTimeoutMs: z.number().int().min(1_000).max(MAX_TIMEOUT_MS).default(120_000),
+    defaultTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).default(120_000),
     maxOutputBytes: z.number().int().min(1_024).max(10_485_760).default(102_400),
   })
   .strict()

@@ -36,11 +36,11 @@
 `exports` 가 `./dist/index.js` 를 가리키는데 `src/index.ts` 가 없다 → `ERR_MODULE_NOT_FOUND`.
 처리: `index.ts` 를 만들 때 스펙 §10-1 export 표면 규칙(`vet` 비export)도 함께 건다.
 
-### B-35 · `DONE-PARTIAL` · Task 12 · MCP 응답 변환 지점 — **필드 집합은 §6-5 12필드로 확정**(Task 11 착지)
+### B-35 · `DONE` · MCP 응답 변환 지점 — toMcpResult·errorToMcpResult 착지 — **필드 집합은 §6-5 12필드로 확정**(Task 11 착지)
 `structuredContent`·`isError`·`outputSchema` 를 만드는 코드가 없다. 스펙도 §6-5 12필드 vs §7-1 5필드로 갈린다.
 처리: `toMcpResult()`·`errorToMcpResult()`. `exit ≠ 0` 은 `isError:false`(정상 결과), `timedOut` 만 true.
 
-### B-38 · Task 12 · `hosts.list()` 가 `identityFile` 을 반환 (Task 11 에서 이관 — 툴이 거기 생긴다)
+### B-38 · `DONE` · `hosts.list()` 가 `identityFile` 을 반환 (Task 11 에서 이관 — 툴이 거기 생긴다)
 키 경로가 모델 컨텍스트로 나간다. 처리: `auth` 를 빼거나 `{kind:'key'}` 만 남긴다.
 
 ### B-39 · Task 12 · 승인 화면 위생 규칙 부재 (Task 11 에서 이관 — 렌더러가 거기 생긴다)
@@ -55,6 +55,20 @@
 `text` 가 너무 일반적인 키라 정상 내용까지 가릴 위험이 있다 — 전자가 유력하다.
 `detail` 이 실제 payload 를 나르기 시작하는 것은 B단계 Approver 이므로 **거기서 판단한다.**
 테스트: 와이어 텍스트를 detail 에 실은 임의의 오류로 거부시켜 체인에 비밀이 없는가.
+
+### B-88 · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
+stdout 가드와 등록기 생성은 `main` 으로 옮겨 시험 가능해졌다. 남은 것은 `serveStdio` 배선과
+서브커맨드 거절 — 그것은 **실제로 프로세스를 띄워야** 잴 수 있다.
+처리: Task 13 하네스가 `node dist/cli.js` 를 띄워 (1) stdout 에 JSON-RPC 외의 바이트가 없는가
+(2) 인자를 주면 exit(2) 인가 (3) 설정이 깨져 있으면 exit(1) 인가를 스모크한다.
+
+### B-89 · B단계 · `sentinel-ssh trust add` 서브커맨드가 없다
+A단계 계획이 CLI 서브커맨드로 규정했지만(MCP 툴이 아니다 — 모델이 자기에게 확인시키는 것은
+확인이 아니다) 구현은 Task 12 범위 밖으로 남았다. 지금 `cli.ts` 는 인자를 받으면 **exit(2) 로
+거절한다** — 조용히 무시하면 운영자가 등록했다고 믿는다.
+처리: TTY 확인 · `hostname:port` · 키 타입 · SHA-256 지문 표시 · stdin `y` 요구 · 불일치 시
+두 지문 병기와 `--replace` 요구. TTY 가 아니면 거부한다(`echo y |` 를 막는다).
+테스트: 파이프 입력이 거부되는가 · 지문이 stderr 에 나오는가.
 
 ### B-87 · Task 12 · 미지원 셸 계열 게이트가 둘이다 (라운드38 R38-01)
 파이프라인의 `host.config.shellFamily !== 'posix-sh'` 와 `assemble` 첫 줄의 같은 검사가
@@ -90,11 +104,11 @@ B-33 과 같은 자리다.
 
 ## Task 12 — MCP 서버 배선
 
-### B-24 · Task 12 · `timeoutMs` 상한 없음
+### B-24 · `DONE` · Task 12 · `timeoutMs` 상한 없음
 32비트를 넘기면 Node `setTimeout` 이 즉시 발화해 **모든 명령이 1ms 타임아웃**이 된다(정반대 동작).
 처리: `.min(1_000).max(1_740_000)`. 상한은 클라이언트 idle − 60초.
 
-### B-36 · Task 12 · `env` 접두가 원격 프로세스 목록에 노출
+### B-36 · `DONE` · Task 12 · `env` 접두가 원격 프로세스 목록에 노출
 debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의존이다.
 코드는 안 고친다(SSH `env` 채널은 `AcceptEnv` 의존이라 §4-3 이 기각). 처리: **툴 `description` 본문**에 경고.
 
@@ -102,13 +116,13 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 제어열이 이스케이프 없이 통과하고 100,000자 `issue` 를 만들 수 있다.
 처리: `forMessage`(코드포인트 절단 + `JSON.stringify`)를 설정 오류 경로에도 쓴다.
 
-### B-7 · Task 12 · `register.ts` ↔ `tools/*` 순환 import
+### B-7 · `DONE` · Task 12 · `register.ts` ↔ `tools/*` 순환 import
 증상이 `undefined` 참조라 원인 추적이 어렵다. 처리: `ToolDef` 를 `tool-types.ts` 로 선제 분리.
 
 ### B-11 · Task 12 · 부팅 경로 스모크 테스트 없음
 `riskyArgv0Warnings` 출력과 설정 실패 `exit(1)` 이 서술에만 있다. 둘 다 fail-closed 라 회귀하면 조용히 열린다.
 
-### B-19 · Task 12 · stdout 룰이 일부만 막는다
+### B-19 · `DONE-PARTIAL` · Task 13 · Task 12 · stdout 룰이 일부만 막는다
 `no-restricted-properties` 는 `fs.writeSync(1,…)`·동적 접근을 놓친다.
 처리: 서버 stdout 을 캡처해 **프로토콜 프레임 외 0바이트**를 단언하는 스모크.
 
@@ -121,7 +135,7 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 프로세스가 살아 있는 동안의 중간 레코드 변조는 꼬리·크기 캐시로는 안 잡히고, 그 자리가 부팅 1회 전수 검증이다.
 처리: 서버·CLI 시작 시 테넌트마다 `verifyChain(read(t), anchor, t)` 를 부르고 실패하면 **부팅을 멈춘다**.
 테스트: 중간 줄을 같은 크기로 바꾼 파일로 부팅하면 거부되는가.
-### B-68 · Task 12 · MCP SDK 패키지명이 실존하는지 확인된 적이 없다
+### B-68 · `DONE` · Task 12 · MCP SDK 패키지명이 실존하는지 확인된 적이 없다
 스펙 확정 결정 D10 과 계획이 `@modelcontextprotocol/server@2.0.0` 을 못 박고 Step 2 가 그 이름으로
 `npm install` 을 지시하는데, 그 이름이 실제 배포 패키지인지 잰 적이 없다.
 처리: 착수 전에 실측한다. 다르면 스펙 §2 확정 결정표까지 정정이 올라간다.
@@ -179,12 +193,12 @@ Dockerfile 이 `COPY test_key.pub` 을 하고 하네스가 개인키로 로그�
 처리: 하네스가 없으면 만들게 하거나(멱등) 별도 setup 스크립트를 둔다.
 테스트: 키 파일을 지우고 `npm run test:integration` 이 도는가.
 
-### B-72 · `DONE-PARTIAL` · Task 12 · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
+### B-72 · `DONE` · 계획의 File Structure 트리가 선언 산출물을 빠뜨린다
 트리에 Task 11 이 `**Files:**` 로 선언한 `packages/core/src/index.ts`, Task 12 의
 `packages/mcp-server/test/register.test.ts`, B-7 이 요구하는 `tool-types.ts` 가 없다.
-**Task 11 몫은 닫혔다**(2026-09-03): 트리에 `src/index.ts` 와 빠져 있던 `policy/engine.ts` 를 넣었다.
-실측으로 대조했다 — `packages/core/src` 의 `.ts` 25개 전부가 이제 트리에 있다. **잔여는 Task 12 몫**
-(`packages/mcp-server/test/register.test.ts` · `tool-types.ts`).
+**Task 11·12 몫 모두 닫혔다**(2026-09-04): 트리에 `src/index.ts` 와 빠져 있던 `policy/engine.ts` 를 넣었다.
+실측으로 대조했다 — `packages/core/src` 25개 · `packages/mcp-server/src` 9개 **전부**가 트리에 있다. 잔여였던 Task 12 몫
+도 함께 닫았다.
 
 `wbs-status` 유도기는 `**Files:**` 블록만 읽으므로 착지 판정은 멀쩡하다 — 그러나 **사람이 먼저 보는
 지도와 기계가 세는 분모가 갈려 있다.**

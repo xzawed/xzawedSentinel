@@ -1,0 +1,18 @@
+{
+  "name": "@sentinel-ssh/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": { "sentinel-ssh": "./dist/cli.js" },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "@sentinel-ssh/core": "0.1.0",
+    "zod": "^4.4.3"
+  }
+}

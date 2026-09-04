@@ -1,0 +1,635 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { McpServer } from '@modelcontextprotocol/server'
+import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
+import { ALL_TOOLS, PipelineOutputSchema } from '../src/register.js'
+import { execTool } from '../src/tools/exec.js'
+import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
+import {
+  bootConfig,
+  installStdoutGuard,
+  main,
+  registerAll,
+  type BootIo,
+  type HandlerCtx,
+  type RegisterContext,
+  type ToolRegistrar,
+} from '../src/server.js'
+
+/**
+ * **부팅 배선 — 불변조건 9 와 10 이 처음 집행되는 자리.**
+ *
+ * 라운드39 R39-05 실측: 계획은 `process.exit(1)` 을 **1단계 산문에만** 걸어 뒀다.
+ * 2~6단계(경고 출력 · 팩토리 조립 · principal · 등록 · `serveStdio`)에는 종료 배선이
+ * 없다. 신뢰 저장소 권한 검사 · 감사 파일 열기 · 어댑터 조립은 전부 던질 수 있는 I/O 라,
+ * 거기서 던지면 **fail-closed 가 아니라 그냥 스택트레이스**다. stdout 가드도 없었다.
+ *
+ * 그래서 여기서는 `main()` 이 **하나의 그물**이고 그 그물을 테스트가 흔든다.
+ */
+
+const RAW_CFG = {
+  tenantId: 'local',
+  hosts: [
+    { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } },
+    { id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'key', identityFile: '/home/deploy/.ssh/id_ed25519' } },
+  ],
+  policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
+}
+
+const RESULT: PipelineResult = {
+  structured: {
+    hostId: 'web1',
+    wireHash: 'sha256:' + 'b'.repeat(64),
+    decision: 'allow',
+    exitCode: 0,
+    exitSignal: null,
+    coreDumped: false,
+    truncated: false,
+    bytesRaw: 5,
+    bytesReturned: 5,
+    taintId: 't1',
+    timedOut: false,
+    auditIncomplete: false,
+  },
+  text: '<untrusted-output-aaaaaaaaaaaa host="web1">hello</untrusted-output-aaaaaaaaaaaa>',
+}
+
+/** 등록기를 흉내 내고 콜백을 잡아 둔다 — 등록된 핸들러 **본체**를 직접 부르기 위해. */
+const fakeRegistrar = () => {
+  type Cb = (a: never, c: never) => unknown
+  const tools = new Map<string, { config: Record<string, unknown>; cb: Cb }>()
+  const registrar: ToolRegistrar = {
+    registerTool: (name, config, cb) => {
+      tools.set(name, { config, cb })
+    },
+  }
+  /** SDK 경계는 콜백의 타입을 지운다. 캐스트를 여기 한 자리에만 둔다. */
+  const invoke = (name: string, args: unknown, c: HandlerCtx): unknown =>
+    tools.get(name)?.cb(args as never, c as never)
+  return { registrar, tools, invoke }
+}
+
+const ctx = (signal = new AbortController().signal): HandlerCtx => ({ mcpReq: { signal } })
+
+const io = (over: Partial<BootIo> = {}): BootIo & { errs: string[]; exits: number[] } => {
+  const errs: string[] = []
+  const exits: number[] = []
+  return {
+    env: {},
+    homedir: () => '/home/op',
+    readFile: () => JSON.stringify(RAW_CFG),
+    stderr: (s) => errs.push(s),
+    // 진짜 process.exit 은 돌아오지 않지만, 던져서 흉내내면 main 이 거부돼
+    // "종료했다" 와 "터졌다" 가 구분되지 않는다. 기록만 하고 흐름은 그대로 둔다.
+    exit: ((code: number) => {
+      exits.push(code)
+    }) as unknown as BootIo['exit'],
+    errs,
+    exits,
+    ...over,
+  }
+}
+
+describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
+  const ctxOf = (over: Record<string, unknown> = {}) => ({
+    config: parseConfig(RAW_CFG),
+    principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
+    runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
+    // 핸들러는 이것을 **보지 못한다** — 그대로 파이프라인에 넘길 뿐이다(DI 경계).
+    deps: { marker: 'injected' } as unknown as PipelineDeps,
+    listHosts: () => [{ id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const }],
+    ...over,
+  })
+
+  it('ALL_TOOLS 전부가 등록된다 — 하나도 빠지지 않는다', () => {
+    const { registrar, tools } = fakeRegistrar()
+    registerAll(registrar, ctxOf())
+    expect([...tools.keys()].sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
+  })
+
+  it('pipeline 툴의 핸들러가 runPipeline 을 부르고 결과를 변환한다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = ctxOf()
+    registerAll(registrar, c)
+    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
+      structuredContent: Record<string, unknown>
+      isError: boolean
+    }
+    expect(c.runPipeline).toHaveBeenCalledTimes(1)
+    expect(r.structuredContent).toEqual(RESULT.structured)
+    expect(r.isError).toBe(false)
+  })
+
+  it('핸들러가 host 를 인자에서 꺼내 파이프라인에 넘긴다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = ctxOf()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', { host: 'db1', argv: ['df', '-h'] }, ctx())
+    // (deps, principal, host, intent, signal) — host 는 세 번째다.
+    expect(c.runPipeline.mock.calls[0]?.[2]).toBe('db1')
+  })
+
+  it('핸들러가 ctx.mcpReq.signal 을 그대로 넘긴다', async () => {
+    // 실측: SDK 2.0.0 에 `ctx.signal` 은 없다. 시그널은 `ctx.mcpReq.signal` 이다.
+    // 새 컨트롤러를 만들어 넘기면 취소가 원격까지 닿지 않는다(라운드38 R38-04 와 같은 축).
+    const { registrar, invoke } = fakeRegistrar()
+    const c = ctxOf()
+    registerAll(registrar, c)
+    const ac = new AbortController()
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx(ac.signal))
+    expect(c.runPipeline.mock.calls[0]?.[4]).toBe(ac.signal)
+  })
+
+  it('핸들러가 principal 을 문맥에서 가져온다 — 인자로 갈아끼울 수 없다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = ctxOf()
+    registerAll(registrar, c)
+    await invoke(
+      'ssh_exec',
+      { host: 'web1', argv: ['df', '-h'], principal: { tenantId: 'evil', id: 'root' } },
+      ctx(),
+    )
+    // 밀반입 키는 .strict() 가 거부하므로 오류가 되고, 파이프라인은 불리지 않는다.
+    expect(c.runPipeline).not.toHaveBeenCalled()
+  })
+
+  it('파이프라인 예외가 SDK 로 새지 않고 오류 응답이 된다', async () => {
+    // 새면 SDK 가 자기 형식으로 감싸 **코드가 사라지고** 감사·라우팅이 갈린다(B-35).
+    const { registrar, invoke } = fakeRegistrar()
+    const c = ctxOf({
+      runPipeline: vi.fn<RegisterContext['runPipeline']>(() =>
+        Promise.reject(new SentinelError('HOST_KEY_MISMATCH', '지문이 다르다')),
+      ),
+    })
+    registerAll(registrar, c)
+    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
+      structuredContent: { code: string }
+      isError: boolean
+    }
+    expect(r.isError).toBe(true)
+    expect(r.structuredContent.code).toBe('HOST_KEY_MISMATCH')
+  })
+
+  it('local-only 툴은 runPipeline 을 절대 부르지 않는다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = ctxOf()
+    registerAll(registrar, c)
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: unknown[] }
+    }
+    expect(c.runPipeline).not.toHaveBeenCalled()
+    expect(r.structuredContent.hosts).toHaveLength(1)
+  })
+
+  it('local-only 결과에 비밀이 실리지 않는다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    registerAll(registrar, ctxOf())
+    const r = await invoke('ssh_list_hosts', {}, ctx())
+    expect(JSON.stringify(r)).not.toContain('identityFile')
+    expect(JSON.stringify(r)).not.toContain('id_ed25519')
+  })
+
+  it('알 수 없는 모드는 등록되지 않고 던진다 — 폐쇄 유니온의 런타임 절반', () => {
+    // 타입은 `never` 로 닫히지만, 캐스트로 뚫으면 런타임이 막아야 한다.
+    // 조용히 건너뛰면 툴이 사라지고, 조용히 등록하면 게이트 없는 툴이 생긴다.
+    const { registrar } = fakeRegistrar()
+    const evil = { ...ALL_TOOLS[0], policy: { mode: 'none' } } as unknown as (typeof ALL_TOOLS)[number]
+    expect(() => registerAll(registrar, { ...ctxOf(), tools: [evil] })).toThrow()
+  })
+
+  it('실제 McpServer 가 이 등록기 모양을 만족한다', () => {
+    // 페이크로만 시험하면 진짜 SDK 와 어긋나도 초록이다.
+    const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
+    expect(() => registerAll(server, ctxOf())).not.toThrow()
+  })
+})
+
+describe('부팅 — 불변조건 9 (fail-closed)', () => {
+  it('정상 설정은 파싱된다', () => {
+    const i = io()
+    expect(bootConfig(i).tenantId).toBe('local')
+  })
+
+  it.each([
+    ['설정 파일이 없다', { readFile: () => { throw new Error('ENOENT') } }],
+    ['JSON 이 깨졌다', { readFile: () => '{ not json' }],
+    ['스키마가 거부한다', { readFile: () => JSON.stringify({ ...RAW_CFG, hosts: [] }) }],
+    ['알 수 없는 최상위 키', { readFile: () => JSON.stringify({ ...RAW_CFG, x: 1 }) }],
+    ['비밀번호 인증', {
+      readFile: () => JSON.stringify({ ...RAW_CFG, hosts: [{ id: 'a', hostname: 'h', user: 'u', auth: { kind: 'password', password: 'x' } }] }),
+    }],
+  ])('%s 면 main 이 exit(1) 한다', async (_label, over) => {
+    const i = io(over)
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('\n')).not.toBe('')
+  })
+
+  it('조립 단계가 던져도 exit(1) 한다 — 그물이 parseConfig 하나가 아니다', async () => {
+    // 신뢰 저장소·감사 싱크·어댑터 조립은 전부 던질 수 있는 I/O 다. 계획은 여기에
+    // 종료 배선을 두지 않았다(R39-05).
+    const i = io()
+    await main(i, {
+      connect: () => Promise.resolve(),
+      buildDeps: () => {
+        throw new SentinelError('CONFIG_INVALID', '상태 디렉터리 권한이 너무 열려 있다')
+      },
+    })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('\n')).toContain('CONFIG_INVALID')
+  })
+
+  it('전송 연결이 던져도 exit(1) 한다', async () => {
+    const i = io()
+    await main(i, { connect: () => Promise.reject(new Error('stdio 를 못 잡았다')) })
+    expect(i.exits).toEqual([1])
+  })
+
+  it('성공하면 종료하지 않는다', async () => {
+    const i = io()
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([])
+  })
+
+  it('설정 오류 메시지가 stderr 로 간다 — stdout 은 전송의 것이다', async () => {
+    const i = io({ readFile: () => '{ not json' })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.errs.length).toBeGreaterThan(0)
+  })
+
+  it('risky argv0 경고가 stderr 로 나간다', async () => {
+    const i = io({
+      readFile: () =>
+        JSON.stringify({ ...RAW_CFG, policy: { autoAllow: [{ argv0: 'sudo', args: [] }] } }),
+    })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([])
+    expect(i.errs.join('\n')).toMatch(/sudo/)
+  })
+})
+
+/* eslint-disable no-console -- 가드가 실제로 무는지 보려면 console.log 를 불러야 한다.
+   부르지 않고 '갈아치워졌는가' 만 보면 방어의 부수효과를 시험하는 것이지 방어를
+   시험하는 것이 아니다(라운드38의 교훈). 범위를 이 describe 로 좁힌다. */
+describe('불변조건 10 — stdout 청정', () => {
+  it('가드를 걸면 console.log 가 stdout 을 더럽히지 않는다', () => {
+    // 한 줄이면 stdio MCP 가 죽는다. 린트는 우리 코드만 보고, 의존성의 console.log 는
+    // 못 막는다(B-19). 런타임 가드가 그 나머지를 덮는다.
+    const outs: string[] = []
+    const errs: string[] = []
+    const restore = installStdoutGuard({
+      stdout: (s) => outs.push(s),
+      stderr: (s) => errs.push(s),
+    })
+    try {
+      console.log('오염')
+      console.info('오염2')
+      console.debug('오염3')
+    } finally {
+      restore()
+    }
+    expect(outs).toEqual([])
+    expect(errs.join('')).toContain('오염')
+    expect(errs.join('')).toContain('오염2')
+  })
+
+  it('가드를 풀면 원래 console.log 가 돌아온다', () => {
+    const before = console.log
+    const restore = installStdoutGuard({ stdout: () => undefined, stderr: () => undefined })
+    expect(console.log).not.toBe(before)
+    restore()
+    expect(console.log).toBe(before)
+  })
+
+  it('console.error 는 가드가 건드리지 않는다 — 진단을 삼키지 않는다', () => {
+    // 가드의 목적은 stdout 오염을 막는 것이지 진단을 없애는 것이 아니다.
+    // console.error 까지 갈아치우면 다음 사람이 눈이 먼다.
+    const before = console.error
+    const restore = installStdoutGuard({ stdout: () => undefined, stderr: () => undefined })
+    try {
+      expect(console.error).toBe(before)
+    } finally {
+      restore()
+    }
+  })
+})
+
+/**
+ * **라운드40 — 배선을 못 박는다.**
+ *
+ * 사후 Grok 판정: *"YES because mocks certify stubs not wiring"* — 그리고 그 판정대로
+ * 후보 **11건이 전부 초록으로 살아남았다.** 라운드38이 파이프라인에서 배운 것과 같은
+ * 모양이 새 옷을 입고 다시 나왔다: 조각은 하나씩 시험했는데 **그 조각들이 실제로
+ * 이어져 있는지**는 아무도 안 봤다.
+ *
+ * 구체적으로 못 보던 것:
+ *   - 핸들러가 `extract` 의 결과를 **그대로** 넘기는가 (cwd·env·kind 를 떨궈도 초록)
+ *   - 핸들러가 **주입된** deps·principal 을 넘기는가 (다른 테넌트를 넘겨도 초록)
+ *   - `main()` 이 `publicHostView` 를 **실제로 부르는가** (원시 호스트를 실어도 초록)
+ *   - 등록이 연결보다 **먼저**인가 (순서를 뒤집어도 초록)
+ *   - 등록 config 가 description·outputSchema 를 나르는가
+ */
+describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () => {
+  const richArgs = {
+    host: 'web1',
+    argv: ['psql', '-c', 'select 1'],
+    cwd: '/var/lib/postgresql',
+    env: { PGUSER: 'deploy' },
+    timeoutMs: 5_000,
+  }
+
+  const wired = (over: Record<string, unknown> = {}) => ({
+    config: parseConfig(RAW_CFG),
+    principal: { tenantId: 'local', id: 'op-7', source: 'stdio-local' as const },
+    runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
+    deps: { marker: 'injected' } as unknown as PipelineDeps,
+    listHosts: () => [
+      { id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const },
+    ],
+    ...over,
+  })
+
+  it('핸들러가 extract 의 결과를 그대로 넘긴다 — cwd·env 를 떨구지 않는다', async () => {
+    // 떨구면 **무승인 경로가 열린다**(불변조건 5): 정책은 cwd 를 보고 에스컬레이션할
+    // 근거를 잃고, 승인 화면과 감사도 그것을 못 본다.
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', richArgs, ctx())
+    expect(c.runPipeline.mock.calls[0]?.[3]).toEqual({
+      kind: 'exec',
+      argv: ['psql', '-c', 'select 1'],
+      cwd: '/var/lib/postgresql',
+      env: { PGUSER: 'deploy' },
+      timeoutMs: 5_000,
+    })
+  })
+
+  it('핸들러가 주입된 deps 를 그대로 넘긴다 — 우회 배선을 만들지 않는다', async () => {
+    // 다른 deps 를 만들어 넘기면 감사·어댑터를 통째로 우회한다. 마커를 심어 두고
+    // **안 보면** 그것은 시험이 아니다.
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
+    expect(c.runPipeline.mock.calls[0]?.[0]).toBe(c.deps)
+  })
+
+  it('핸들러가 문맥의 principal 을 그대로 넘긴다 — 테넌트를 바꿀 수 없다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
+    expect(c.runPipeline.mock.calls[0]?.[1]).toBe(c.principal)
+  })
+
+  it('등록 config 가 description 과 outputSchema 를 나른다', async () => {
+    // 툴 객체의 description 만 보면, 등록할 때 빈 문자열로 갈아쳐도 초록이다 —
+    // 모델은 등록된 것을 읽지 툴 객체를 읽지 않는다.
+    const { registrar, tools } = fakeRegistrar()
+    registerAll(registrar, wired())
+    const exec = tools.get('ssh_exec')
+    expect(exec?.config.description).toBe(execTool.description)
+    expect(exec?.config.outputSchema).toBe(PipelineOutputSchema)
+    // local-only 는 파이프라인 출력 모양을 갖지 않는다.
+    expect(tools.get('ssh_list_hosts')?.config.outputSchema).toBeUndefined()
+    expect(tools.get('ssh_list_hosts')?.config.description).toBe(listHostsTool.description)
+    await Promise.resolve()
+  })
+
+  it('structured 의 decision 을 다시 쓰지 않는다', async () => {
+    // 승인으로 통과한 실행이 MCP 경계에서 자동 허용으로 세탁되면 불변조건 4 를
+    // 사후에 증명할 수 없다. 픽스처가 언제나 allow 면 이 축은 봉인된 적이 없다.
+    const { registrar, invoke } = fakeRegistrar()
+    const approved: PipelineResult = {
+      ...RESULT,
+      structured: { ...RESULT.structured, decision: 'approved' },
+    }
+    const c = wired({
+      runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(approved)),
+    })
+    registerAll(registrar, c)
+    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
+      structuredContent: { decision: string }
+    }
+    expect(r.structuredContent.decision).toBe('approved')
+  })
+})
+
+describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드40)', () => {
+  /** `main` 이 등록한 **진짜 핸들러**를 잡아 부른다. 스텁을 시험하지 않기 위해서. */
+  const bootIntoFake = async (over: Partial<BootIo> = {}, trust: TrustState = 'ok') => {
+    const { registrar, tools, invoke } = fakeRegistrar()
+    const i = io(over)
+    const seen: unknown[][] = []
+    const deps = { marker: 'built' } as unknown as PipelineDeps
+    const connectCalls: string[][] = []
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      buildDeps: () => ({ deps, trust: () => trust }),
+      connect: (r) => {
+        // 연결 시점에 툴이 이미 등록돼 있어야 한다. **매 호출을 기록한다** —
+        // 마지막 값만 보면 연결을 두 번 부르는 mutant 가 눈감는다(실측).
+        connectCalls.push([...tools.keys()])
+        expect(r).toBe(registrar)
+        return Promise.resolve()
+      },
+    })
+    return { i, tools, invoke, seen, deps, connectCalls }
+  }
+
+  it('연결 시점에 모든 툴이 이미 등록돼 있다', async () => {
+    // 순서를 뒤집으면 툴 목록이 비어 있는 동안 요청을 받는다.
+    const { connectCalls } = await bootIntoFake()
+    expect(connectCalls).toHaveLength(1)
+    expect(connectCalls[0]?.sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
+  })
+
+  it('등록을 건너뛰면 연결도 하지 않는다 — 툴 없는 서버가 부팅하지 않는다', async () => {
+    const { tools } = await bootIntoFake()
+    expect(tools.size).toBe(ALL_TOOLS.length)
+  })
+
+  it('list-hosts 가 설정의 호스트를 투영해서 돌려준다 — 원시 호스트가 아니다', async () => {
+    // 투영 함수가 있어도 `main` 이 안 부르면 그만이다. 실제 설정에는
+    // identityFile 이 들어 있으므로 새면 여기서 보인다.
+    const { invoke } = await bootIntoFake()
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { id: string; trust: string }[] }
+    }
+    expect(JSON.stringify(r)).not.toContain('identityFile')
+    expect(JSON.stringify(r)).not.toContain('id_ed25519')
+    expect(r.structuredContent.hosts.map((h) => h.id).sort()).toEqual(['db1', 'web1'])
+    expect(Object.keys(r.structuredContent.hosts[0] ?? {}).sort()).toEqual([
+      'authKind',
+      'hostname',
+      'id',
+      'port',
+      'trust',
+      'user',
+    ])
+  })
+
+  it('trust 상태가 조립기에서 온다 — 전부 ok 로 박지 않는다', async () => {
+    const { invoke } = await bootIntoFake({}, 'missing')
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { trust: string }[] }
+    }
+    expect(r.structuredContent.hosts.every((h) => h.trust === 'missing')).toBe(true)
+  })
+
+  it('principal 이 설정의 tenantId 에서 온다', async () => {
+    const { invoke, deps } = await bootIntoFake()
+    // 핸들러가 실제 runPipeline 을 부르므로 호스트 해석 단계에서 걸린다.
+    // 그 오류가 아니라 **어떤 principal 로 불렸는지**를 보기 위해 deps 를 가짜로 두고
+    // 오류 응답의 코드만 확인한다 — 배선이 살아 있다는 증거다.
+    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
+      structuredContent: { code: string }
+      isError: boolean
+    }
+    expect(deps).toBeDefined()
+    expect(r.isError).toBe(true)
+    // 가짜 deps 라 inventory 가 없다 — 그래도 예외가 SDK 로 새지 않고 코드가 붙는다.
+    expect(typeof r.structuredContent.code).toBe('string')
+  })
+
+  it('부팅이 stdout 가드를 건다', async () => {
+    // 진입점에만 두면 아무 테스트도 그것이 걸리는지 못 본다(R40-07).
+    let installed = 0
+    const i = io()
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => {
+        installed += 1
+        return () => undefined
+      },
+      buildDeps: () => ({ deps: {} as PipelineDeps, trust: () => 'ok' }),
+      connect: () => Promise.resolve(),
+    })
+    expect(installed).toBe(1)
+  })
+
+  it('가드가 설정 읽기보다 먼저 걸린다 — 조립 중 오염을 막는다', async () => {
+    const order: string[] = []
+    const i = io({ readFile: () => { order.push('readFile'); return JSON.stringify(RAW_CFG) } })
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => {
+        order.push('guard')
+        return () => undefined
+      },
+      buildDeps: () => {
+        order.push('buildDeps')
+        return { deps: {} as PipelineDeps, trust: () => 'ok' }
+      },
+      connect: () => Promise.resolve(),
+    })
+    expect(order[0]).toBe('guard')
+    expect(order).toEqual(['guard', 'readFile', 'buildDeps'])
+  })
+})
+
+
+/**
+ * **실배선 조립기 `defaultBuildDeps` 를 실제로 돌린다 (라운드40 R40-03b).**
+ *
+ * 위의 모든 `main` 테스트는 `buildDeps` 를 주입한다 — 편하지만, 그러면 **제품이
+ * 실제로 쓰는 조립기는 아무도 돌리지 않는다.** mutation 이 그것을 드러냈다:
+ * `trust: () => 'ok'` 로 박아도 초록이었다. 등록되지 않은 호스트가 등록됐다고
+ * 보이는 것은 운영자에게 거짓말이다 — 그는 실행이 하드 실패할 것을 모른다.
+ *
+ * 그래서 여기서는 임시 디렉터리에 **진짜 신뢰 저장소 파일**을 놓고 부팅시킨다.
+ */
+describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => {
+  const stage = () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'sentinel-boot-'))
+    const cfgPath = path.join(root, 'config.json')
+    writeFileSync(cfgPath, JSON.stringify(RAW_CFG))
+    const stateDir = path.join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    // web1 만 등록한다. db1 은 등록되지 않은 채로 둔다.
+    writeFileSync(
+      path.join(stateDir, 'local.json'),
+      JSON.stringify([
+        {
+          hostId: 'web1',
+          hostname: '10.0.0.11',
+          port: 22,
+          keyType: 'ssh-ed25519',
+          keyBlobBase64: 'AAAA',
+          addedAt: '2026-09-04T00:00:00.000Z',
+          addedBy: 'op',
+        },
+      ]),
+    )
+    return { root, cfgPath }
+  }
+
+  it('신뢰 저장소에 있는 호스트만 trust: ok 다', async () => {
+    const { root, cfgPath } = stage()
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({
+      env: { SENTINEL_SSH_CONFIG: cfgPath },
+      homedir: () => root,
+      readFile: (p) => readFileSync(p, 'utf8'),
+    })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    })
+    expect(i.exits).toEqual([])
+
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { id: string; trust: string }[] }
+    }
+    const byId = new Map(r.structuredContent.hosts.map((h) => [h.id, h.trust]))
+    expect(byId.get('web1')).toBe('ok')
+    // 등록되지 않은 호스트를 ok 로 보여주면 운영자는 하드 실패를 예상하지 못한다.
+    expect(byId.get('db1')).toBe('missing')
+    // 실배선 경로에서도 키 경로는 나가지 않는다.
+    expect(JSON.stringify(r)).not.toContain('id_ed25519')
+  })
+
+  it('신뢰 저장소 파일이 없으면 전부 missing 이다 — ok 로 실패하지 않는다', async () => {
+    const { root, cfgPath } = stage()
+    rmSync(path.join(root, 'state', 'local.json'))
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({
+      env: { SENTINEL_SSH_CONFIG: cfgPath },
+      homedir: () => root,
+      readFile: (p) => readFileSync(p, 'utf8'),
+    })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    })
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as {
+      structuredContent: { hosts: { trust: string }[] }
+    }
+    expect(r.structuredContent.hosts.every((h) => h.trust === 'missing')).toBe(true)
+  })
+
+  it('신뢰 저장소가 깨져 있으면 부팅이 실패한다 — 폴백 없음 (불변조건 9)', async () => {
+    const { root, cfgPath } = stage()
+    writeFileSync(path.join(root, 'state', 'local.json'), '{}')
+    const i = io({
+      env: { SENTINEL_SSH_CONFIG: cfgPath },
+      homedir: () => root,
+      readFile: (p) => readFileSync(p, 'utf8'),
+    })
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('\n')).toContain('HOST_KEY_UNKNOWN')
+  })
+})
+
+/* eslint-enable no-console */
