@@ -152,14 +152,15 @@ packages/mcp-server/
   package.json
   tsconfig.json
   src/
-    register.ts                    registerPipelineTool / registerLocalTool
-                                   + PipelineResult → structuredContent·isError 변환 (B-35)
+    tool-types.ts                  PolicyMeta · ToolDef — **타입만**. register↔tools 순환을 끊는다 (B-7)
+    register.ts                    ALL_TOOLS + PipelineResult → structuredContent·isError 변환 (B-35)
     tools/
-      exec.ts                      ssh_exec
-      list-hosts.ts                ssh_list_hosts
-    cli.ts                         sentinel-ssh trust add|list|remove (§3-1)
-                                   호스트키 등록의 **유일한** 경로 — MCP 툴이 아니다
-    server.ts                      부팅 + serveStdio
+      exec.ts                      ssh_exec (ExecArgs 스키마 · extract)
+      list-hosts.ts                ssh_list_hosts + publicHostView 화이트리스트 투영 (B-38)
+    server.ts                      registerAll · bootConfig · installStdoutGuard · main
+    cli.ts                         진입점. serveStdio 배선 (trust 서브커맨드는 B-89)
+    index.ts                       공개 표면
+  test/                            *.test.ts (unit)
 test/
   docker/
     Dockerfile.sshd                dash/bash/ash 매트릭스용 sshd 이미지
@@ -352,309 +353,36 @@ test/
 
 ## Task 12: MCP 서버 배선
 
-> **백로그**: [B-7](../backlog.md) `register.ts` ↔ `tools/*` 순환을 `tool-types.ts`로 선제 분리 · [B-11](../backlog.md) risky argv0 경고 / 설정 실패 `exit(1)` 스모크 테스트 · [B-12](../backlog.md) Windows 상태 파일 권한 경고를 여기에 붙일지 결정. · [B-19](../backlog.md) `no-restricted-properties` 는 stdout 오염의 일부만 막는다 · [B-24](../backlog.md) `timeoutMs` 에 상한이 없다 · [B-37](../backlog.md) 설정 오류 메시지가 값을 되싣고 길이 상한이 없다 · [B-41](../backlog.md) C1 구조 가드 열거 범위를 워크스페이스 전체로 넓힌다 · [B-36](../backlog.md) 툴 description 에 `env` 프로세스 목록 노출 경고 · [B-68](../backlog.md) MCP SDK 패키지명 실측 · [B-69](../backlog.md) CLI `bin`·배포 형태·CHANGELOG · [B-70](../backlog.md) 운영자 설치·설정 가이드 · [B-83](../backlog.md) 부팅 시 감사 체인 1회 전체 검증 배선 (B-46 잔여) · [B-72](../backlog.md) File Structure 트리 누락 · [B-38](../backlog.md) `hosts.list()` 가 `identityFile` 을 반환한다 (Task 11 에서 이관) · [B-39](../backlog.md) 승인 화면 위생 (Task 11 에서 이관) · [B-85](../backlog.md) `fail()` 의 `detail` 이 감사 체인의 무검사 싱크다 (라운드38 #16) · [B-87](../backlog.md) 미지원 셸 계열 게이트가 둘이다 (라운드38 R38-01)
+> **백로그**: [B-7](../backlog.md) **DONE** — `tool-types.ts` 로 순환을 실제로 끊었다(계획은 지시만 하고 스니펫은 안 했다) · [B-24](../backlog.md) **DONE** — 상한을 core 가 스스로 걸고 MCP 스키마가 같은 상수를 쓴다 · [B-35](../backlog.md) **DONE** — `toMcpResult`·`errorToMcpResult` 착지 · [B-36](../backlog.md) **DONE** — description 의 env 경고를 테스트가 고정한다 · [B-38](../backlog.md) **DONE** — `publicHostView` 화이트리스트 투영 · [B-68](../backlog.md) **DONE** — SDK 패키지명·시그니처 실측 · [B-19](../backlog.md) **DONE-PARTIAL** — 런타임 stdout 가드 착지, 프로세스 스모크는 [B-88](../backlog.md) · [B-11](../backlog.md) · [B-12](../backlog.md) · [B-37](../backlog.md) · [B-41](../backlog.md) · [B-69](../backlog.md) · [B-70](../backlog.md) · [B-83](../backlog.md) · [B-72](../backlog.md) · [B-39](../backlog.md) · [B-85](../backlog.md) · [B-87](../backlog.md)
 
-**Files:**
-- Create: `packages/mcp-server/package.json`, `packages/mcp-server/tsconfig.json`
-- Create: `packages/mcp-server/src/register.ts`, `packages/mcp-server/src/tools/exec.ts`, `packages/mcp-server/src/tools/list-hosts.ts`, `packages/mcp-server/src/cli.ts`, `packages/mcp-server/src/server.ts`
-- Test: `packages/mcp-server/test/register.test.ts`
+> ## ⚠ 착지했다 — 실물 코드가 진실원이다
+> 
+> 계획 스니펫 300줄은 **삭제했다.** Task 7~11 과 같은 이유다 — 라운드39가 `NO` 판정을
+> 냈으므로 남겨 두면 다음 사람이 복사할 **틀린 코드**다. 특히 SDK 축이 넷 틀렸다(실측):
+> `serveStdio` 는 루트가 아니라 `/stdio` 에 있고 **서버가 아니라 팩토리**를 받으며,
+> `registerTool` 은 모듈 export 가 아니라 메서드이고, `ZodRawShape` 오버로드는
+> **`@deprecated`** 이며, 시그널은 `ctx.signal` 이 아니라 **`ctx.mcpReq.signal`** 이다.
+> 무엇이 왜 틀렸는지는 [라운드39 리뷰](../reviews/2026-09-04-grok-round39-task12-pre.md)가,
+> 착지 뒤의 오라클 공백은 [라운드40 리뷰](../reviews/2026-09-04-grok-round40-task12-post.md)가 갖는다.
 
-**Interfaces:**
-- Consumes: `runPipeline`, `Intent`, `HostInventory`, `HostKeyStore` (core)
-- Produces:
-  - `type PolicyMeta = { mode: 'pipeline'; extract: (args: unknown) => Intent } | { mode: 'local-only' }`
-  - `type ToolDef = { name: string; description: string; inputSchema: ZodRawShape; policy: PolicyMeta }`
-    — **4필드다.** 초판은 여기에 `outputSchema` 와 `handler` 를 적었는데 Step 3 스니펫에는
-    없었다(라운드19 P3-08). 출력 모양은 파이프라인 툴 전부가 같으므로 툴별 필드가 아니라
-    **하나의 `PipelineOutputSchema`** 에서 파생시킨다. `handler` 는 `policy` 로부터
-    `registerPipelineTool` 이 만든다 — 툴이 직접 들고 있으면 게이트를 우회할 자리가 생긴다.
-  - `const PipelineOutputSchema: ZodRawShape` · `function toMcpResult(r): {…}` ·
-    `function errorToMcpResult(e): {…}` — **`PipelineResult` → MCP 응답 변환의 실체**(B-35).
-    `core` 는 MCP 를 모르므로(§5-3) 이 경계가 유일한 자리다.
-  - `function registerPipelineTool(server, def, ctx): void` — 핸들러를 만들어 등록한다.
-    `{ structuredContent, content:[{type:'text',text}], isError }`. `exit ≠ 0` 은
-    `isError:false` 다 — 명령 실패는 정상 결과다(§8). `timedOut` 만 `isError:true`.
-
-> **툴 description 에 `env` 경고를 넣는다 (B-36 · §9-18).** `env` 로 넘긴 값은 원격 셸에
-> 따라 그 머신의 프로세스 목록에 노출된다(debian dash 에서 재현). **비밀을 `env` 로 넘기지
-> 않는다** 를 description 본문에 적는다 — 모델이 읽는 유일한 계약 문서다.
-
-> **버전 민감 — RED에서 확인할 것.** `@modelcontextprotocol/server@2.0.0`의 정확한
-> `registerTool`/`serveStdio` 시그니처와 zod 4 연동은 문서 기준이며 실측하지 않았다.
-> Step 2에서 실패 메시지를 보고 시그니처를 맞춘 뒤 진행한다. 어긋나면 **이 태스크만**
-> 수정하면 된다 — `core`는 MCP를 모른다.
-
-- [ ] **Step 1: 실패하는 테스트 작성**
-
-`packages/mcp-server/test/register.test.ts`:
-```ts
-import { describe, expect, it } from 'vitest'
-import { execTool } from '../src/tools/exec.js'
-import { listHostsTool } from '../src/tools/list-hosts.js'
-import { ALL_TOOLS } from '../src/register.js'
-
-describe('툴 등록 계약', () => {
-  it('모든 툴이 policy 메타를 갖는다 — 폐쇄 유니온', () => {
-    for (const t of ALL_TOOLS) {
-      expect(['pipeline', 'local-only']).toContain(t.policy.mode)
-    }
-  })
-
-  it('원격 effect 툴은 pipeline 모드다', () => {
-    expect(execTool.policy.mode).toBe('pipeline')
-  })
-
-  it('로컬 메타 툴은 local-only 다', () => {
-    expect(listHostsTool.policy.mode).toBe('local-only')
-  })
-
-  it('A단계 MCP 툴 표면은 정확히 두 개다 — 툴 개수가 곧 공격 표면이다', () => {
-    expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual(['ssh_exec', 'ssh_list_hosts'])
-  })
-
-  it('호스트키 등록은 MCP 툴로 노출되지 않는다', () => {
-    // A단계에는 elicitation 이 없어 사람에게 물을 경로가 없다. 모델이 자기
-    // 자신에게 확인시키는 것은 확인이 아니므로 CLI 서브커맨드로만 제공한다.
-    expect(ALL_TOOLS.some((t) => t.name.includes('host_key'))).toBe(false)
-  })
-
-  it('툴 이름은 언더스코어 규약을 따른다', () => {
-    for (const t of ALL_TOOLS) {
-      expect(t.name).toMatch(/^ssh_[a-z_]+$/)
-    }
-  })
-
-  it('이름이 중복되지 않는다', () => {
-    const names = ALL_TOOLS.map((t) => t.name)
-    expect(new Set(names).size).toBe(names.length)
-  })
-})
-
-describe('exec 툴의 extract', () => {
-  it('argv 를 Intent 로 옮긴다', () => {
-    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
-    const intent = execTool.policy.extract({ host: 'web1', argv: ['df', '-h'] })
-    expect(intent).toEqual({ kind: 'exec', argv: ['df', '-h'] })
-  })
-
-  it('cwd/env/timeoutMs 를 그대로 옮긴다', () => {
-    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
-    const intent = execTool.policy.extract({
-      host: 'web1',
-      argv: ['ls'],
-      cwd: '/tmp',
-      env: { A: '1' },
-      timeoutMs: 5000,
-    })
-    expect(intent).toEqual({ kind: 'exec', argv: ['ls'], cwd: '/tmp', env: { A: '1' }, timeoutMs: 5000 })
-  })
-
-  it('없는 필드는 undefined 로 남기지 않는다 — exactOptionalPropertyTypes', () => {
-    if (execTool.policy.mode !== 'pipeline') throw new Error('unreachable')
-    const intent = execTool.policy.extract({ host: 'web1', argv: ['ls'] })
-    expect(Object.keys(intent)).toEqual(['kind', 'argv'])
-  })
-})
-```
-
-- [ ] **Step 2: 테스트가 실패하는지 확인 + SDK 시그니처 실측**
-
-```bash
-npm install -w @sentinel-ssh/mcp-server @modelcontextprotocol/server@^2.0.0 zod@^4.2.0
-npx vitest run --project unit packages/mcp-server/test/register.test.ts
-```
-Expected: FAIL — 모듈 없음. 이어서 `node -e "import('@modelcontextprotocol/server').then(m => console.error(Object.keys(m)))"` 로 실제 export를 확인하고 Step 3의 배선을 맞춘다.
-
-- [ ] **Step 3: 툴 정의 구현**
-
-`packages/mcp-server/src/register.ts`:
-```ts
-import { z } from 'zod'
-import type { Intent } from '@sentinel-ssh/core'
-
-/**
- * 폐쇄 유니온. `'none'` / `'skip'` 같은 탈출구가 없다 — 레퍼런스는 게이트 호출을
- * 규율에 맡겼고 ssh_db_query 에서 그 호출이 통째로 빠져 비게이트 RCE 가 됐다.
- */
-export type PolicyMeta =
-  | { readonly mode: 'pipeline'; readonly extract: (args: unknown) => Intent }
-  | { readonly mode: 'local-only' }
-
-export type ToolDef = {
-  readonly name: string
-  readonly description: string
-  readonly inputSchema: z.ZodRawShape
-  readonly policy: PolicyMeta
-}
-
-export const ALL_TOOLS: readonly ToolDef[] = []  // Step 4에서 채운다
-
-/**
- * **B-35 — `PipelineResult` → MCP 응답 변환. 이 함수가 그 "어디에도 없던" 변환 지점이다.**
- *
- * 라운드19 P3-08 이 실측했다: 계획의 Interfaces 는 `ToolDef` 를 6필드(`outputSchema` ·
- * `handler` 포함)로 선언하는데 실제 스니펫은 4필드였고, `isError` 를 세우는 코드는
- * **산문에만** 있었다. 스펙 §6-5(12필드)와 §7-1 예시(5필드)도 갈려 있다.
- *
- * `outputSchema` 를 `ToolDef` 에 두지 않는 이유: 파이프라인 툴의 출력 모양은 **전부 같다**
- * (`PipelineResult`). 툴마다 다른 것은 입력뿐이다. 툴별 필드를 두면 12필드 스펙과
- * 5필드 예시가 갈린 것과 같은 이원화가 다시 생긴다 — 하나로 파생시킨다.
- *
- * **`isError` 규칙 (스펙 §8).** 헷갈리기 쉬운 자리라 표로 고정한다:
- *
- * | 상황 | isError | 이유 |
- * |---|---|---|
- * | `exitCode !== 0` | **false** | 명령 실패는 **정상 결과**다. `grep` 이 못 찾은 것은 오류가 아니다 |
- * | `timedOut` | **true** | 결과가 불완전하다 — 모델이 성공으로 읽으면 안 된다 |
- * | 연결·호스트키·정책 거부 (예외) | **true** | 아래 catch 에서 만든다 |
- * | `auditIncomplete` | false | 결과 자체는 유효하다. 구조화 필드로만 알린다 |
- */
-export const PipelineOutputSchema = {
-  hostId: z.string(),
-  wireHash: z.string(),
-  decision: z.string(),
-  exitCode: z.number().nullable(),
-  exitSignal: z.string().nullable(),
-  coreDumped: z.boolean(),
-  truncated: z.boolean(),
-  bytesRaw: z.number(),
-  bytesReturned: z.number(),
-  taintId: z.string().nullable(),
-  timedOut: z.boolean(),
-  auditIncomplete: z.boolean(),
-}
-
-export function toMcpResult(r: PipelineResult): {
-  structuredContent: PipelineResult['structured']
-  content: { type: 'text'; text: string }[]
-  isError: boolean
-} {
-  return {
-    structuredContent: r.structured,
-    content: [{ type: 'text', text: r.text }],
-    isError: r.structured.timedOut,
-  }
-}
-
-/** 예외 → MCP 오류 응답. 코드가 없는 예외는 감사·라우팅이 깨지므로 그대로 드러낸다. */
-export function errorToMcpResult(e: unknown): {
-  content: { type: 'text'; text: string }[]
-  isError: true
-} {
-  const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
-  return { content: [{ type: 'text', text: `[${code}] ${String(e)}` }], isError: true }
-}
-```
-
-`packages/mcp-server/src/tools/exec.ts`:
-```ts
-import { z } from 'zod'
-import type { Intent } from '@sentinel-ssh/core'
-import type { ToolDef } from '../register.js'
-
-export const execTool: ToolDef = {
-  name: 'ssh_exec',
-  description:
-    '원격 호스트에서 명령을 실행한다. argv 배열로 받으며 셸 메타문자는 해석되지 않는다. ' +
-    'allowlist 에 등재된 명령만 승인 없이 실행된다. ' +
-    // B-36 · 스펙 §9-18. description 은 **모델이 읽는 유일한 계약 문서**다.
-    // 지시문이 계획 산문에만 있으면 복사되는 코드에는 안 들어간다(라운드19 R19-03).
-    'env 로 넘긴 값은 원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다 ' +
-    '(debian dash 에서 재현). 비밀번호·토큰·키를 env 로 넘기지 마라.',
-  inputSchema: {
-    host: z.string().describe('설정에 등재된 호스트 id (정확 일치)'),
-    argv: z.array(z.string()).min(1).describe('실행할 명령. 각 원소가 하나의 인자가 된다'),
-    cwd: z.string().optional().describe('작업 디렉터리. 지정하면 항상 승인이 필요하다'),
-    env: z.record(z.string(), z.string()).optional().describe('환경변수. 지정하면 항상 승인이 필요하다. 비밀을 넣지 마라 — 원격 프로세스 목록에 노출된다'),
-    // B-24 · 라운드19 P3-07. 상한이 없으면 두 가지가 깨진다.
-    //  (1) `timeoutMs` 는 해시 밖이므로 승인된 grant 를 임의 timeout 으로 재생할 수 있고,
-    //      채널을 오래 붙잡는 것 자체가 자원이다.
-    //  (2) **32비트를 넘기면 Node `setTimeout` 이 즉시 발화한다** — 실측: zod 는
-    //      2147483648 을 통과시키고 setTimeout 은 TimeoutOverflowWarning 과 함께 1ms 로
-    //      접는다. 그러면 **모든 명령이 1ms 만에 timedOut** 이 된다. 거대한 값을 넣으면
-    //      타임아웃이 길어지는 게 아니라 사라진다 — 정반대로 동작한다.
-    // 상한은 호스트 기본값이 이미 쓰는 MAX_TIMEOUT_MS(클라이언트 idle − 60초)와 같다.
-    timeoutMs: z.number().int().min(1_000).max(1_740_000).optional()
-      .describe('실행 상한(ms). 1,000 ~ 1,740,000'),
-  },
-  policy: {
-    mode: 'pipeline',
-    extract: (args: unknown): Intent => {
-      const a = args as {
-        argv: string[]
-        cwd?: string
-        env?: Record<string, string>
-        timeoutMs?: number
-      }
-      return {
-        kind: 'exec',
-        argv: a.argv,
-        ...(a.cwd === undefined ? {} : { cwd: a.cwd }),
-        ...(a.env === undefined ? {} : { env: a.env }),
-        ...(a.timeoutMs === undefined ? {} : { timeoutMs: a.timeoutMs }),
-      }
-    },
-  },
-}
-```
-
-`packages/mcp-server/src/tools/list-hosts.ts` — `mode: 'local-only'`. 반환은 `id`/`hostname`/`port`/`user`/`auth.kind`/`trust: 'ok' | 'missing'`만. **비밀은 절대 싣지 않는다.**
-
-`packages/mcp-server/src/cli.ts` — **MCP 툴이 아니라 CLI 서브커맨드**다 (`sentinel-ssh trust add|list|remove`). 대상 호스트에 연결해 제시된 키를 받고 **`hostname:port` · 키 타입 · SHA-256 지문**을 stderr에 출력한 뒤, **stdin에서 `y`를 받아야** 신뢰 저장소에 저장한다. 기존 엔트리와 다른 키면 두 지문을 나란히 보여주고 `--replace` 를 요구한다. TTY가 아니면(파이프 입력) **거부한다** — `echo y | sentinel-ssh trust add` 를 막는다. PTY를 씌운 자동화는 통과하며(스펙 §9-16) 그건 운영자가 자기 통제를 끄는 경우다.
-
-- [ ] **Step 4: `ALL_TOOLS` 채우고 서버 부팅 배선**
-
-`packages/mcp-server/src/register.ts` 하단:
-```ts
-import { execTool } from './tools/exec.js'
-import { listHostsTool } from './tools/list-hosts.js'
-
-export const ALL_TOOLS: readonly ToolDef[] = [execTool, listHostsTool]
-```
-
-`packages/mcp-server/src/server.ts`는 다음만 한다:
-1. `configPath(process.env, os.homedir())` → 읽기 → `parseConfig` — **실패 시 `console.error` 후 `process.exit(1)`**
-2. `riskyArgv0Warnings(cfg.policy.autoAllow)`를 `console.error`로 출력
-3. `createFileInventory` / `createPolicyEngine` / `createFileTrustStore` / `createFileAuditSink` / `createTaintSession` / `createSsh2Adapter` 조립
-4. `localPrincipal(cfg.tenantId)` 생성 — **툴 인자에서 principal 을 받지 않는다**
-5. 각 `ToolDef`를 SDK에 등록. `mode: 'pipeline'`이면 핸들러는 아래 **세 줄**이다 — 핸들러는 `SshAdapter`를 주입받지 못한다(DI 경계).
-
-   ```ts
-   try {
-     return toMcpResult(await runPipeline(deps, principal, args.host, def.policy.extract(args), ctx.signal))
-   } catch (e) {
-     return errorToMcpResult(e)   // ← 이것이 없으면 SDK 가 예외를 자기 형식으로 감싸
-   }                              //    코드가 사라지고 감사·라우팅이 갈린다 (B-35)
-   ```
-
-   초판은 이것을 "`runPipeline` **한 줄**" 로 규정했다. 그 서술이 **변환 지점을 없앤 원인**이다
-   (라운드19 P3-08) — 한 줄이면 `structuredContent` 도 `isError` 도 만들 자리가 없다.
-6. `serveStdio`
-
-- [ ] **Step 5: 테스트 통과 + 타입체크**
-
-Run: `npx vitest run --project unit packages/mcp-server/test/register.test.ts && npm run check`
-Expected: 8 tests PASS
-
-- [ ] **Step 6: 커밋**
-
-```bash
-git add -A
-git commit -m "feat(mcp-server): 툴 배선 — 폐쇄 유니온 policy 메타
-
-핸들러는 runPipeline 한 줄이며 SshAdapter 를 주입받지 못한다(DI 경계).
-policy 메타는 pipeline | local-only 폐쇄 유니온이라 'none' 탈출구가 없다.
-레퍼런스는 게이트 호출을 규율에 맡겼고 ssh_db_query 에서 그 호출이
-통째로 빠져 비게이트 무감사 RCE 가 됐다.
-
-principal 은 전송 어댑터가 만들고 툴 인자로 받지 않는다."
-```
+**실물:**
+- `packages/mcp-server/package.json`
+- `packages/mcp-server/tsconfig.json`
+- `packages/mcp-server/src/tool-types.ts`
+- `packages/mcp-server/src/register.ts`
+- `packages/mcp-server/src/tools/exec.ts`
+- `packages/mcp-server/src/tools/list-hosts.ts`
+- `packages/mcp-server/src/server.ts`
+- `packages/mcp-server/src/cli.ts`
+- `packages/mcp-server/src/index.ts`
+- `packages/mcp-server/test/register.test.ts`
+- `packages/mcp-server/test/boot.test.ts`
 
 ---
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다 · [B-71](../backlog.md) 픽스처 SSH 키쌍 생성 절차 · [B-86](../backlog.md) 사후 적대 검증의 수단이 단일 공급자에 묶여 있다 (라운드38 — **사용자 결정 필요**)
+> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다 · [B-71](../backlog.md) 픽스처 SSH 키쌍 생성 절차 · [B-86](../backlog.md) 사후 적대 검증의 수단이 단일 공급자에 묶여 있다 (라운드38 — **사용자 결정 필요**) · [B-88](../backlog.md) `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
 
 > **B-18 이 이 줄에 없었다 (라운드19 TR-3, 확정).** 저장소 전체에서 계획 안의 B-18 히트는
 > Task 1 Step 5 각주 한 곳뿐이었고, 그 태스크는 `[x]` 로 닫혀 있어 아무도 다시 읽지 않는다.
