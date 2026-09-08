@@ -49,6 +49,7 @@ const raw = (over: Partial<RawResult> = {}): RawResult => ({
   exitSignal: null,
   coreDumped: false,
   timedOut: false,
+  aborted: false,
   ...over,
 })
 
@@ -1001,5 +1002,79 @@ describe('runPipeline — timeoutMs 정의역 (B-24)', () => {
     expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MAX_TIMEOUT_MS + 1 }] })).toThrow()
     expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MIN_TIMEOUT_MS }] })).not.toThrow()
     expect(() => parseConfig({ ...cfgRaw(), hosts: [{ ...HOST, defaultTimeoutMs: MIN_TIMEOUT_MS - 1 }] })).toThrow()
+  })
+})
+
+/**
+ * **라운드44 — 태스크 경계 이음매.** 각 태스크는 자기 안에서 옳지만 만나는 자리에서
+ * 서로 다른 것을 가정하고 있었다. 아래 넷은 전부 실측으로 재현한 뒤 못 박은 것이다.
+ */
+describe('라운드44 — 이음매', () => {
+  /**
+   * **S44-01 · 수집 중 abort 가 정상 성공으로 세탁된다.**
+   *
+   * 실측: `collectChannel` 의 abort 결과는 "exit-status 없이 닫힘" 과 **필드가 전부 같다**
+   * (`exitCode:null · timedOut:false · truncated:false`). 타임아웃만 `timedOut` 으로
+   * 구별된다. 그런데 **연결 전** abort 는 `ABORTED` 를 던진다 — 같은 취소가 어디서
+   * 일어났느냐에 따라 감사가 "정상 종료" 와 "취소" 로 갈렸다.
+   *
+   * 파이프라인의 마지막 abort 확인은 `begin` **앞**이 마지막이므로(R37-01) 그 뒤의
+   * 취소는 아무도 보지 않는다. 라운드43이 닫은 것과 같은 클래스다 —
+   * **구별돼야 할 것이 정상으로 기록되는 것.**
+   */
+  it('수집 중 abort 는 ABORTED 다 — 정상 종료로 기록되지 않는다', async () => {
+    const d = deps({ adapter: okAdapter({ aborted: true }) })
+    expect(await codeOf(run(d))).toBe('ABORTED')
+  })
+
+  it('수집 중 abort 도 begin 과 end 를 짝지어 남긴다 (불변조건 1)', async () => {
+    const d = deps({ adapter: okAdapter({ aborted: true }) })
+    await codeOf(run(d))
+    expect(types(d)).toEqual(['begin', 'end'])
+    const end = d.audit.read('local').find((r) => r.type === 'end')
+    expect(end).toMatchObject({ auditIncomplete: true, error: 'ABORTED' })
+  })
+
+  it('abort 가 아니면 종전대로 성공한다 (오탐 가드)', async () => {
+    const d = deps({ adapter: okAdapter({ aborted: false }) })
+    await expect(run(d)).resolves.toBeDefined()
+  })
+
+  /**
+   * **S44-02 · `coreDumped` 가 감사에 없다.** 모델은 코어덤프를 보는데 증적은 못 본다.
+   * `structuredContent` 에는 실린다 — 두 싱크가 같은 실행을 다르게 기록한다.
+   */
+  it('coreDumped 가 감사 end 에도 실린다', async () => {
+    const d = deps({ adapter: okAdapter({ coreDumped: true, exitCode: null, exitSignal: 'SEGV' }) })
+    const r = await run(d)
+    expect(r.structured.coreDumped, '모델 쪽').toBe(true)
+    const end = d.audit.read('local').find((x) => x.type === 'end')
+    expect(end, '증적 쪽 — 여기가 비어 있었다').toMatchObject({ coreDumped: true })
+  })
+
+  /**
+   * **S44-03(오라클 공백) · `truncated` 와 `timedOut` 이 뒤바뀌어도 초록이었다.**
+   *
+   * 실측: 파이프라인의 세 대입(감사 · structured · 봉투)에서 두 필드를 통째로 맞바꿔도
+   * 유닛 1051건이 전부 통과했다. 기존 픽스처가 **둘 다 true** 로 두거나 키만 세었기
+   * 때문이다. 두 값이 **다른** 조합을 양방향으로 건다.
+   */
+  it.each([
+    { truncated: true, timedOut: false },
+    { truncated: false, timedOut: true },
+  ])('truncated=$truncated · timedOut=$timedOut 이 세 싱크에 같은 값으로 간다', async (c) => {
+    const d = deps({ adapter: okAdapter(c) })
+    const r = await run(d)
+    expect(r.structured.truncated, 'structured.truncated').toBe(c.truncated)
+    expect(r.structured.timedOut, 'structured.timedOut').toBe(c.timedOut)
+    const end = d.audit.read('local').find((x) => x.type === 'end')
+    expect(end).toMatchObject({ truncated: c.truncated, timedOut: c.timedOut })
+    /**
+     * **세 번째 싱크 — 봉투.** 초판은 이 줄이 없어서 `makeEnvelope({ truncated:
+     * rawResult.timedOut })` mutant 가 **살아남았다**(실측: 1,065건 전부 초록).
+     * B-99 본문은 "세 대입" 이라고 적었는데 테스트는 둘만 잠그고 있었다 —
+     * 방어를 절반만 걸어 놓고 다 걸었다고 적은 자리다.
+     */
+    expect(r.text, '봉투의 truncated 속성').toContain(`truncated="${String(c.truncated)}"`)
   })
 })

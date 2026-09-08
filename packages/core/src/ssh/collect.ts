@@ -8,6 +8,19 @@ export type RawResult = {
   readonly exitSignal: string | null
   readonly coreDumped: boolean
   readonly timedOut: boolean
+  /**
+   * **취소로 끝났다.** 라운드44 S44-01.
+   *
+   * 실측: 이 필드가 없을 때 수집 중 abort 는 "exit-status 없이 닫힘" 과 **필드가 전부
+   * 같았다**(`exitCode:null · timedOut:false · truncated:false`). 그런데 **연결 전**
+   * abort 는 `ABORTED` 를 던진다 — 같은 취소가 어디서 일어났느냐로 감사가 "정상 종료" 와
+   * "취소" 로 갈렸다.
+   *
+   * 던지지 않고 **필드로** 알리는 이유: R31-02 가 "abort 는 반드시 결말이 난다" 를
+   * 계약으로 못 박았고(`close()` 가 던져도), 그것을 깨면 Promise 가 영원히 대기하는
+   * 경로가 되살아난다. 판정은 파이프라인이 한다.
+   */
+  readonly aborted: boolean
 }
 
 /** ssh2 `ClientChannel` 중 우리가 쓰는 표면만. 테스트에서 페이크로 대체 가능하게 좁혔다. */
@@ -173,6 +186,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
     let exitSignal: string | null = latch?.seen === true ? latch.signal : null
     let coreDumped = latch?.seen === true ? latch.coreDumped : false
     let timedOut = false
+    let aborted = false
     let settled = false
 
     const timers: NodeJS.Timeout[] = []
@@ -211,7 +225,10 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
       closeThenFinish()
     }, opts.timeoutMs)
 
-    const onAbort = (): void => closeThenFinish()
+    const onAbort = (): void => {
+      aborted = true
+      closeThenFinish()
+    }
     if (opts.signal.aborted) {
       queueMicrotask(onAbort)
     } else {
@@ -233,6 +250,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
         exitSignal,
         coreDumped,
         timedOut,
+        aborted,
       })
     }
 

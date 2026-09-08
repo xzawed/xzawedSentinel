@@ -5,6 +5,7 @@ import {
   createFileAuditSink,
   createFileInventory,
   createFileTrustStore,
+  argPatternRuleCount,
   createPolicyEngine,
   createSsh2Adapter,
   createTaintSession,
@@ -230,6 +231,24 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       if (isRiskyArgv0(rule.argv0)) {
         io.stderr(`[경고] auto-allow 에 위험한 argv0 가 있다: ${rule.argv0}\n`)
       }
+    }
+
+    /**
+     * **스펙 §9-14 가 약속한 완화다.** 중첩 수량자는 부팅에서 거부하지만 교대 중복
+     * `(a|aa)+` 는 게이트를 통과하고 실측상 지수다(인자 40B 에서 20초 초과). 근본 해결
+     * (RE2 · 매칭 시간 예산)은 슬라이스 1 밖이라, 남은 완화가 **운영자에게 위험도를
+     * 보여 주는 것**이다.
+     *
+     * 라운드44 §9 재확인이 잡았다: `argPatternRuleCount` 는 있었지만 **아무도 부르지
+     * 않는 죽은 코드**였고 스펙만 "경고한다" 고 말했다.
+     */
+    const nPattern = argPatternRuleCount(cfg)
+    if (nPattern > 0) {
+      io.stderr(
+        `[경고] argPattern 을 쓰는 auto-allow 규칙이 ${String(nPattern)}개다 — ` +
+          '교대 중복 패턴은 부팅 게이트를 통과하며 최악의 경우 지수 시간이다(스펙 §9-14). ' +
+          '패턴을 단순하게 유지하라\n',
+      )
     }
 
     const built = (hooks.buildDeps ?? defaultBuildDeps)(cfg, io)

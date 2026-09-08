@@ -92,6 +92,79 @@ exit-status · close 를 연달아 **동기로** 발화시키는데, 어댑터�
 mutant 4종 사멸 확인. 실측: 수정 전 전체 스위트 12회 중 8회 빨강 → 수정 후 10회 중 0회.
 등가 mutant 4종(M7·M9·M12·M13)은 반박했다 — 리뷰 R43-B·R43-C.
 
+### B-96 · `DONE` · 라운드44 · 수집 중 abort 가 정상 성공으로 세탁됐다
+실측: `collectChannel` 의 abort 결과가 "exit-status 없이 닫힘" 과 **필드가 전부 같았다**
+(`exitCode:null · timedOut:false · truncated:false`). 타임아웃만 `timedOut` 으로 구별됐다.
+그런데 **연결 전** abort 는 `ABORTED` 를 던진다 — 같은 취소가 어디서 일어났느냐로 증적이
+"정상 종료" 와 "취소" 로 갈렸다. `begin` 앞이 마지막 abort 확인이라(R37-01) 그 뒤는 무방비.
+**라운드43(B-92)과 같은 클래스** — 구별돼야 할 것이 정상으로 기록되는 것.
+처리: `RawResult.aborted` 를 두고 `onAbort` 가 세운다. 파이프라인이 `exec` 직후 보고 `ABORTED`
+를 던져 기존 catch 가 `auditIncomplete`+`error` 로 `end` 를 남긴다. **던지지 않고 필드로
+알리는 이유**: R31-02 의 "abort 는 반드시 결말이 난다" 계약을 깨면 영구 대기 경로가 되살아난다.
+테스트: 수집기 abort 가 `aborted` 를 세우는가 + 타임아웃·정상종료 오탐 가드 · 파이프라인이
+`ABORTED` 로 끝내고 begin/end 를 짝짓는가. mutant 2종 사멸.
+
+### B-97 · `DONE` · 라운드44 · `coreDumped` 가 감사 end 에 없다
+`structuredContent` 에는 실리고 `AuditEvent.end` 에는 필드 자체가 없었다 — **모델은
+코어덤프를 보는데 증적은 못 본다.** 두 싱크가 같은 실행을 다르게 기록한다.
+처리: `AuditEvent.end` 에 `coreDumped?: boolean`. 테스트: 감사 end 가 그것을 싣는가. mutant 사멸.
+
+### B-98 · `DONE` · 라운드44 · 오류 메시지가 운영자의 개인키 경로를 모델에게 준다
+실측: `identityFile` ENOENT 를 `${String(e)}` 로 되싣어 `open 'C:\...\id_ed25519_PRODUCTION'`
+가 메시지에 들어갔고, `errorToMcpResult` 는 `e.message` 를 그대로 텍스트로 만든다(상한만 건다).
+즉 **개인키 경로가 모델 컨텍스트로 나간다.**
+처리: errno 만 싣는다 — `identityFile 을 읽을 수 없다 (ENOENT) — 설정의 auth.identityFile 을 확인하라`.
+운영자에게 필요한 것은 왜 못 읽었는가지 경로가 아니다(경로는 자기 설정에 있다).
+테스트: 메시지에 경로 토큰이 없고 errno 는 있는가. mutant 사멸.
+
+### B-99 · `DONE` · 라운드44 · `truncated` ↔ `timedOut` 을 맞바꿔도 초록이었다 (오라클 공백)
+파이프라인의 세 대입(감사·structured·봉투)에서 두 필드를 **통째로 맞바꿔도** 유닛 1,051건이
+전부 통과했다(실측). 기존 픽스처가 둘 다 `true` 로 두거나 **키만** 셌기 때문이다. 잘린 출력이
+타임아웃으로, 타임아웃이 잘림으로 감사에 남아도 아무도 울지 않았다.
+처리: 두 값이 **다른** 조합을 양방향으로 거는 테스트. mutant 사멸.
+
+**초판 테스트는 세 싱크 중 둘만 잠갔다**(라운드45 대조, 2026-09-09): 감사와 `structured` 는
+걸었는데 **봉투를 안 걸어서** `makeEnvelope({ truncated: rawResult.timedOut })` mutant 가
+1,065건 전부 초록으로 살아남았다. 본문은 "세 대입" 이라고 적어 놓고 방어는 절반이었다 —
+**이 저장소가 반복해서 겪은 형태**다. 봉투 속성 단언을 추가해 죽였다.
+
+### B-94 · 라운드44 · 실행 이후 예외의 catch 가 **아는** 결과를 지운다
+`adapter.exec` 성공 뒤 `taint.next`·`makeEnvelope` 가 던지면 catch 가
+`exitCode:null · bytesRaw:0 · timedOut:false · taintId:null` 을 하드코딩한다. 주석은 "결과 필드는
+모르므로 비운다" 인데 **이 절반에 대해서는 거짓**이다 — `rawResult` 가 스코프에 있다.
+실측: `timedOut:true·truncated:true·bytesRawStdout:99` 뒤에 `taint.next` 를 던지게 하면
+end 가 전부 0/false 로 남는다. 짝짓기 자체는 유지된다.
+처리: try 를 둘로 쪼개 실행 이후 catch 가 `rawResult` 를 실어 보낸다. **불변조건 1의 짝짓기
+경로를 건드리는 제품 결정**이라 라운드44에서 손대지 않았다. 실 도달 확률은 낮다
+(봉투 nonce 충돌 ~3.7e-60 · `taint.next` 는 freeze+push).
+테스트: 실행 뒤 던지는 taint 로 돌리면 end 가 실제 결과를 싣는가.
+
+### B-95 · 라운드44 · `bytesReturned` 가 본문 join 바이트를 안 센다
+stderr 가 비어 있지 않으면 본문은 `stdout + "
+" + stderr` 인데 `bytesReturned` 는
+`stdout.length + stderr.length` 다 — 봉투가 **자기 본문 길이보다 1 작은 값**을 선언한다.
+처리: `bytesReturned` 가 "원격이 낸 바이트" 인지 "본문 길이" 인지 **스펙 판단**이 먼저다.
+전자면 현행이 옳고 join 은 표현이므로 봉투 주석에 적는다. 후자면 join 을 센다.
+테스트: stderr 가 있는 결과에서 봉투 속성과 실제 본문 길이가 일치하는가.
+
+### B-101 · `DONE` · 라운드44 · 스펙 §9-14 가 약속한 부팅 경고가 없었다
+§9-14 는 "부팅 시 `argPattern` 규칙 수를 경고해 운영자가 위험도를 보게 한다" 고 적는데,
+`argPatternRuleCount`(`load.ts`)는 **아무도 부르지 않는 죽은 코드**였다. 교대 중복 `(a|aa)+` 는
+부팅 게이트를 통과하고 실측상 지수라(인자 40B 에서 20초 초과) 그 경고가 남은 완화의 전부인데,
+**스펙이 없는 완화를 주장하고 있었다.**
+처리: `main()` 이 규칙 수를 stderr 로 경고한다. 테스트: 규칙이 있으면 경고하는가 ·
+없으면 안 하는가(오탐 가드). mutant 사멸.
+
+### B-100 · 라운드44 · §9-17(원격 셸 함수 하이재킹)이 시험 가능해졌는데 시험되지 않았다
+스펙 §9-17 은 `cd()` 함수가 `CDPATH=` 가드와 `|| exit $?` 를 **동시에** 무력화한다고 적고
+재현 스니펫까지 싣는다. Task 13 이 실 sshd 하네스를 놓았으므로 이제 `BASH_ENV`·`~/.bashrc` 로
+그것을 실제로 걸어 볼 수 있는데 `test/integration/` 에 그 케이스가 없다.
+한계 주장 자체는 참이므로 결함은 아니다 — 그러나 **"막지 못한다" 를 실측으로 못 박지 않으면
+다음 사람이 막힌다고 믿을 수 있다.** [B-18] 잔여(`CDPATH` 축)·[B-21] 과 같은 자리다.
+처리: 로그인 셸에 `cd()` 를 정의한 컨테이너로 T1 을 한 번 더 돌려 **가드가 실제로 뚫리는지**
+본다. 뚫리면 그것이 §9-17 의 증거고, 안 뚫리면 스펙이 과장한 것이다.
+테스트: 함수를 심은 원격에서 `cwd` 지정 실행이 어떻게 되는가.
+
 ### B-91 · Task 13 · 호스트 셸이 인용기 왕복의 숨은 변수다
 라운드41 실측: `MSYS_NO_PATHCONV=1` 없이는 Git Bash 가 `/bin/ash` 를
 `C:/Program Files/Git/usr/bin/ash` 로 바꿔 `docker run` 이 죽는다. 하네스는 모든 docker
@@ -100,11 +173,27 @@ mutant 4종 사멸 확인. 실측: 수정 전 전체 스위트 12회 중 8회 �
 함께 볼 것: `docker logs` 가 sshd 출력을 **stderr** 로 낸다는 것(준비 대기가 stdout 만 읽으면
 영원히 기다린다) · `docker restart` 가 `-P` 게시 포트를 **재할당**한다는 것.
 
-### B-88 · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
+### B-88 · `DONE` · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
 stdout 가드와 등록기 생성은 `main` 으로 옮겨 시험 가능해졌다. 남은 것은 `serveStdio` 배선과
 서브커맨드 거절 — 그것은 **실제로 프로세스를 띄워야** 잴 수 있다.
-처리: Task 13 하네스가 `node dist/cli.js` 를 띄워 (1) stdout 에 JSON-RPC 외의 바이트가 없는가
-(2) 인자를 주면 exit(2) 인가 (3) 설정이 깨져 있으면 exit(1) 인가를 스모크한다.
+처리: `test/integration/cli-smoke.test.ts` 가 `node dist/cli.js` 를 띄워 세 조건을 잰다.
+`dist` 를 **import 하지 않고 자식 프로세스로만** 띄우므로 [B-90] 함정에 걸리지 않고,
+Docker 도 필요 없다.
+
+실측(2026-09-08):
+
+    (1) 정상 기동 stdout   2,774바이트 · 2프레임 전부 JSON-RPC · 위반 0 · stderr 0바이트
+    (2) 인자를 주면         EXIT=2 · stdout 0바이트
+    (3) 설정이 깨져 있으면   EXIT=1 · stdout 0바이트
+
+**공허하지 않다**(오염 mutant 2종이 5건 중 4건을 죽인다): 가드 이후 원시 stdout 쓰기 ·
+가드 미설치 + `console.log`. 서버가 안 뜨면 "위반 0건" 이 자동으로 참이 되므로
+**프레임이 2개 이상 실제로 왔는지를 먼저 단언**한다.
+
+곁가지 실측 둘 — [B-19] 잔여의 실물 근거다:
+- 가드는 `console.log`·`info`·`debug` 만 stderr 로 돌린다. **`process.stdout.write` 는 그대로 샌다**(재현됨).
+- 가드는 `main` **안에서** 설치되므로 `cli.ts` 가 `main` 이전에 내는 출력은 무방비다.
+  지금 그 경로는 stderr 만 쓰지만 잠재 함정이다.
 
 ### B-89 · B단계 · `sentinel-ssh trust add` 서브커맨드가 없다
 A단계 계획이 CLI 서브커맨드로 규정했지만(MCP 툴이 아니다 — 모델이 자기에게 확인시키는 것은
@@ -163,16 +252,23 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 ### B-7 · `DONE` · Task 12 · `register.ts` ↔ `tools/*` 순환 import
 증상이 `undefined` 참조라 원인 추적이 어렵다. 처리: `ToolDef` 를 `tool-types.ts` 로 선제 분리.
 
-### B-11 · `DONE-PARTIAL` · Task 12 · 부팅 경로 스모크 테스트 없음
+### B-11 · `DONE` · Task 12 · 부팅 경로 스모크 테스트 없음
 `riskyArgv0Warnings` 출력과 설정 실패 `exit(1)` 이 서술에만 있다. 둘 다 fail-closed 라 회귀하면 조용히 열린다.
 
 **본문이 낡았다**(실측 대조, 2026-09-08): `packages/mcp-server/test/boot.test.ts` 에
 `부팅이 stdout 가드를 건다` · `가드가 설정 읽기보다 먼저 걸린다` · `신뢰 저장소가 깨져 있으면
-부팅이 실패한다` 가 이미 있다. **잔여는 프로세스 수준**이다 — 그것은 [B-88] 이 소유한다.
+부팅이 실패한다` 가 이미 있다. **잔여는 프로세스 수준**이었고 그것을 [B-88] 이 소유했다. **B-88 이 닫히면서 이 항목도
+닫힌다**(라운드45 대조, 2026-09-09) — `test/integration/cli-smoke.test.ts` 가 실제 프로세스로
+stdout 청정·exit(2)·exit(1) 을 잰다. 잔여를 진 항목이 닫혔는데 이쪽이 `DONE-PARTIAL` 로
+남아 있으면 **잔여가 없는 잔여**가 목록에 산다.
 
 ### B-19 · `DONE-PARTIAL` · Task 13 · Task 12 · stdout 룰이 일부만 막는다
 `no-restricted-properties` 는 `fs.writeSync(1,…)`·동적 접근을 놓친다.
 처리: 서버 stdout 을 캡처해 **프로토콜 프레임 외 0바이트**를 단언하는 스모크.
+
+**스모크는 착지했다** ([B-88], `test/integration/cli-smoke.test.ts`) — 이제 원시 쓰기가
+새는 것이 **실측으로 확인된다**(그 mutant 가 죽는다). **잔여는 예방 쪽**이다: 린트가
+`process.stdout.write` 를 잡지 못하는 것은 그대로이고, 스모크는 사후 탐지지 금지가 아니다.
 
 ### B-41 · Task 12 · C1 구조 가드 열거 범위가 `packages/core` 고정
 `packages/mcp-server/` 가 생기면 그 안의 제2 해석기가 **파일 열거 단계에서** 안 보인다.
@@ -283,6 +379,26 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 
 ## A단계 밖 — 1-C · C단계 · GOVERNANCE
 
+### B-102 · 1-C · **README 두 벌이 제품이 존재하지 않는다고 말한다** (라운드45 실측)
+`README.md` 의 「Status — this does not run yet」 절과 `README.ko.md` 의 짝이 이렇게 적는다:
+
+    **There is no MCP server.** `packages/mcp-server/` does not exist; SSH execution
+    (`ssh2`), audit, and approval are all unimplemented. Only `packages/core` exists…
+    Nothing loads a config file from disk yet; the only `fs` calls are the trust store…
+
+**네 문장 전부 거짓이다.** `packages/mcp-server/` 는 존재하고 `bin` 엔트리까지 있으며,
+ssh2 어댑터·감사 해시 체인·설정 로더가 전부 착지했다(Task 8~13). 승인만 참으로 남았다.
+
+**이것이 외부 표면이다** — 저장소를 처음 여는 사람이 보는 첫 문단이 "제품이 없다" 고 말한다.
+그리고 같은 절이 **"진행 상태의 진실원은 `CLAUDE.md` 「지금」 이고 여기 복사하지 않는다 —
+두 벌이면 하나가 낡는다"** 고 적어 놓고 **바로 그 문단이 상태를 주장하다 낡았다.**
+
+[B-75] 가 예고한 자리다(README 쌍의 **내용** 동기에 게이트가 없다 — `doc-integrity` 는 절
+개수와 링크 과녁만 본다). [B-67] 은 같은 클래스의 첫 사례였다.
+처리: Status 절을 실물에 맞춘다. **두 벌 다** 고친다(영문이 기본, 한글이 짝).
+그리고 [B-75] 를 실제로 닫을지 판단한다 — 이번이 두 번째 재발이다.
+테스트: README 가 `packages/mcp-server` 부재를 주장하는데 그 디렉터리가 존재하면 빨강인가.
+
 ### B-93 · 1-C · 계획의 `**DONE**` 표기와 백로그 상태를 아무도 대조하지 않는다
 실측(2026-09-08): 계획 포인터 줄이 [B-18] 을 `**DONE**` 으로 찍는 동안 백로그는 표기가 없어
 **OPEN** 이었다. 그리고 실물은 **둘 다 아니었다**(하위 케이스 둘 중 하나만 닫힘).
@@ -296,6 +412,20 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 처리: 계획 포인터 줄의 `**DONE**` 표기와 백로그 헤딩의 상태 토큰을 **양방향으로 대조**한다.
 둘 다 기계로 뽑히므로 유도 가능하다 — 손목록이 아니다.
 테스트: 계획에 `DONE` 을 찍고 백로그를 OPEN 으로 두면 빨강인가 · 그 반대도 빨강인가.
+
+**명세가 좁혀졌다** (라운드45 실측, 2026-09-09). 손으로 한 번 돌려 보니 갈림이 3건 나왔는데
+성격이 갈렸다:
+
+    B-2   Task 10 줄 DONE-PARTIAL · Task 11 줄 DONE   → 설계대로 (태스크별 스냅샷)
+    B-35  Task 11 줄 DONE-PARTIAL · Task 12 줄 DONE   → 설계대로
+    B-72  도장이 DONE-PARTIAL 하나뿐 · 백로그는 DONE  → **진짜 갈림** (정정함)
+
+즉 **계획 포인터 줄은 그 태스크 시점의 스냅샷**이므로 한 ID에 도장이 여럿인 것 자체는
+정상이다. 게이트는 **마지막 도장만** 백로그와 대조해야 한다 — 전부 대조하면 정상 이력이
+전부 빨강이 되고, 그러면 게이트가 꺼진다.
+
+그리고 반대 방향은 대조 대상이 아니다: 백로그 `DONE` 34개가 계획에 도장이 없는데
+(B-5·B-10·B-12 등) 그것은 **계획 밖에서 닫힌 항목**이라 정상이다.
 
 ### B-16 · 1-C · 백로그 기계 게이트
 **부분 착지**: `doc-integrity.test.ts` 가 결번·중복과 소유↔포인터 양방향을 본다.

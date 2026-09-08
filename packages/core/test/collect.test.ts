@@ -384,6 +384,47 @@ describe('collectChannel — 종료 · 타임아웃 · abort', () => {
     expect(r.timedOut).toBe(false)
   })
 
+  /**
+   * **라운드44 S44-01 — 취소를 정상 종료와 구별할 수 있어야 한다.**
+   *
+   * 이 필드가 없을 때 abort 결과는 "exit-status 없이 닫힘" 과 **모든 필드가 같았고**
+   * (`exitCode:null · timedOut:false · truncated:false`), 파이프라인은 그것을
+   * **정상 성공으로 감사에 남겼다.** 반면 연결 전 abort 는 `ABORTED` 를 던진다 —
+   * 같은 취소가 어디서 일어났느냐로 증적이 갈렸다.
+   *
+   * 파이프라인 쪽 테스트는 페이크 어댑터로 `aborted:true` 를 넣으므로 **여기가
+   * 유일하게 실제 수집기의 abort 경로를 보는 자리**다. 지우면 그 mutant 가 살아난다
+   * (실측: 지웠더니 1059건 전부 초록이었다).
+   */
+  it('abort 는 aborted 를 세운다 — 정상 종료와 구별된다', async () => {
+    const ch = fakeChannel()
+    const ac = new AbortController()
+    const p = collectChannel(ch, opts({ signal: ac.signal }))
+    ac.abort()
+    await expect(p).resolves.toMatchObject({ aborted: true })
+  })
+
+  it('타임아웃은 aborted 가 아니다 (오탐 가드)', async () => {
+    const r = await collectChannel(fakeChannel(), opts({ timeoutMs: 10 }))
+    expect(r.timedOut).toBe(true)
+    expect(r.aborted, '타임아웃을 취소로 오해하면 안 된다').toBe(false)
+  })
+
+  it('정상 종료는 aborted 가 아니다 (오탐 가드)', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(0)
+    ch.end()
+    await expect(p).resolves.toMatchObject({ aborted: false, exitCode: 0 })
+  })
+
+  it('이미 abort 된 signal 도 aborted 를 세운다', async () => {
+    const ac = new AbortController()
+    ac.abort()
+    const r = await collectChannel(fakeChannel(), opts({ signal: ac.signal }))
+    expect(r.aborted).toBe(true)
+  })
+
   it('이미 abort 된 signal 이면 아무것도 읽지 않는다', async () => {
     const ch = fakeChannel()
     const ac = new AbortController()
