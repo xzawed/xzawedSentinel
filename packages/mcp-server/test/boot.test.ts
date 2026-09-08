@@ -259,6 +259,39 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     expect(i.errs.length).toBeGreaterThan(0)
   })
 
+  /**
+   * **스펙 §9-14 가 약속한 완화다.** "부팅 시 `argPattern` 규칙 수를 경고해 운영자가
+   * 위험도를 보게 한다" — 교대 중복 `(a|aa)+` 는 부팅 게이트를 통과하는데 실측상 지수라
+   * (인자 40B 에서 20초 초과) 근본 해결이 슬라이스 1 밖이기 때문이다.
+   *
+   * **그 경고를 내는 코드가 없었다**(라운드44 §9 재확인). `argPatternRuleCount` 는
+   * `load.ts` 에 있었지만 아무도 부르지 않는 **죽은 코드**였고, 스펙만 있다고 말했다.
+   */
+  it('argPattern 규칙이 있으면 그 수를 경고한다 (스펙 §9-14)', async () => {
+    const i = io({
+      readFile: () =>
+        JSON.stringify({
+          ...RAW_CFG,
+          policy: {
+            autoAllow: [
+              { argv0: 'grep', args: [{ argPattern: 'a+' }] },
+              { argv0: 'sed', args: [{ argPattern: 'b+' }] },
+            ],
+          },
+        }),
+    })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([])
+    expect(i.errs.join('\n'), 'argPattern 규칙 수 경고가 없다').toMatch(/argPattern/)
+    expect(i.errs.join('\n'), '몇 개인지 말해야 한다').toMatch(/2/)
+  })
+
+  it('argPattern 규칙이 없으면 경고하지 않는다 (오탐 가드)', async () => {
+    const i = io({ readFile: () => JSON.stringify(RAW_CFG) })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.errs.join('\n')).not.toMatch(/argPattern/)
+  })
+
   it('risky argv0 경고가 stderr 로 나간다', async () => {
     const i = io({
       readFile: () =>
