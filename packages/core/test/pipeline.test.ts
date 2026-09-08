@@ -1062,12 +1062,19 @@ describe('라운드44 — 이음매', () => {
   it.each([
     { truncated: true, timedOut: false },
     { truncated: false, timedOut: true },
-  ])('truncated=$truncated · timedOut=$timedOut 이 감사와 structured 에 같은 값으로 간다', async (c) => {
+  ])('truncated=$truncated · timedOut=$timedOut 이 세 싱크에 같은 값으로 간다', async (c) => {
     const d = deps({ adapter: okAdapter(c) })
     const r = await run(d)
     expect(r.structured.truncated, 'structured.truncated').toBe(c.truncated)
     expect(r.structured.timedOut, 'structured.timedOut').toBe(c.timedOut)
     const end = d.audit.read('local').find((x) => x.type === 'end')
     expect(end).toMatchObject({ truncated: c.truncated, timedOut: c.timedOut })
+    /**
+     * **세 번째 싱크 — 봉투.** 초판은 이 줄이 없어서 `makeEnvelope({ truncated:
+     * rawResult.timedOut })` mutant 가 **살아남았다**(실측: 1,065건 전부 초록).
+     * B-99 본문은 "세 대입" 이라고 적었는데 테스트는 둘만 잠그고 있었다 —
+     * 방어를 절반만 걸어 놓고 다 걸었다고 적은 자리다.
+     */
+    expect(r.text, '봉투의 truncated 속성').toContain(`truncated="${String(c.truncated)}"`)
   })
 })

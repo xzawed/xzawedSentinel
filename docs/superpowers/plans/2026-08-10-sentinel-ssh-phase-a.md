@@ -333,7 +333,7 @@ test/
 ---
 ## Task 11: 파이프라인 — 단일 진입점
 
-> **백로그**: [B-2](../backlog.md) **DONE** — `begin` 이후가 통째로 `try` 안이고 실패 경로에도 `auditIncomplete:true`·`error:code` 의 `end` 가 남는다 · [B-29](../backlog.md) **DONE** — `src/index.ts` 착지, `vet` 비export · [B-33](../backlog.md) **DONE** — 승인 요청이 **세 번째 싱크**이고 `describe()` 하나가 집합을 정의한다 · [B-35](../backlog.md) **DONE-PARTIAL** — 필드 집합을 **§6-5 의 12필드**로 확정(§11 이 스스로 §6-5 를 해소 지점으로 지목한다), 변환 코드는 Task 12 · [B-72](../backlog.md) **DONE-PARTIAL** — 트리에 `index.ts`·`policy/engine.ts` 를 넣었다, Task 12 몫은 남았다 · [B-38](../backlog.md) · [B-39](../backlog.md) **소유가 Task 12 로 옮겨졌다** — `hosts.list()` 도 승인 렌더러도 Task 11 에 없다. 파이프라인은 `ApprovalRequest` 의 **모양**만 정한다
+> **백로그**: [B-2](../backlog.md) **DONE** — `begin` 이후가 통째로 `try` 안이고 실패 경로에도 `auditIncomplete:true`·`error:code` 의 `end` 가 남는다 · [B-29](../backlog.md) **DONE** — `src/index.ts` 착지, `vet` 비export · [B-33](../backlog.md) **DONE** — 승인 요청이 **세 번째 싱크**이고 `describe()` 하나가 집합을 정의한다 · [B-35](../backlog.md) **DONE-PARTIAL** — 필드 집합을 **§6-5 의 12필드**로 확정(§11 이 스스로 §6-5 를 해소 지점으로 지목한다), 변환 코드는 Task 12 · [B-72](../backlog.md) **DONE** — 트리에 `index.ts`·`policy/engine.ts` 를 넣었고 Task 12 몫도 닫혔다(2026-09-04) · [B-38](../backlog.md) · [B-39](../backlog.md) **소유가 Task 12 로 옮겨졌다** — `hosts.list()` 도 승인 렌더러도 Task 11 에 없다. 파이프라인은 `ApprovalRequest` 의 **모양**만 정한다
 
 > ## ⚠ 착지했다 — 실물 코드가 진실원이다
 > 

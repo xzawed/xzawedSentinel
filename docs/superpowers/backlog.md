@@ -123,6 +123,11 @@ mutant 4종 사멸 확인. 실측: 수정 전 전체 스위트 12회 중 8회 �
 타임아웃으로, 타임아웃이 잘림으로 감사에 남아도 아무도 울지 않았다.
 처리: 두 값이 **다른** 조합을 양방향으로 거는 테스트. mutant 사멸.
 
+**초판 테스트는 세 싱크 중 둘만 잠갔다**(라운드45 대조, 2026-09-09): 감사와 `structured` 는
+걸었는데 **봉투를 안 걸어서** `makeEnvelope({ truncated: rawResult.timedOut })` mutant 가
+1,065건 전부 초록으로 살아남았다. 본문은 "세 대입" 이라고 적어 놓고 방어는 절반이었다 —
+**이 저장소가 반복해서 겪은 형태**다. 봉투 속성 단언을 추가해 죽였다.
+
 ### B-94 · 라운드44 · 실행 이후 예외의 catch 가 **아는** 결과를 지운다
 `adapter.exec` 성공 뒤 `taint.next`·`makeEnvelope` 가 던지면 catch 가
 `exitCode:null · bytesRaw:0 · timedOut:false · taintId:null` 을 하드코딩한다. 주석은 "결과 필드는
@@ -247,12 +252,15 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 ### B-7 · `DONE` · Task 12 · `register.ts` ↔ `tools/*` 순환 import
 증상이 `undefined` 참조라 원인 추적이 어렵다. 처리: `ToolDef` 를 `tool-types.ts` 로 선제 분리.
 
-### B-11 · `DONE-PARTIAL` · Task 12 · 부팅 경로 스모크 테스트 없음
+### B-11 · `DONE` · Task 12 · 부팅 경로 스모크 테스트 없음
 `riskyArgv0Warnings` 출력과 설정 실패 `exit(1)` 이 서술에만 있다. 둘 다 fail-closed 라 회귀하면 조용히 열린다.
 
 **본문이 낡았다**(실측 대조, 2026-09-08): `packages/mcp-server/test/boot.test.ts` 에
 `부팅이 stdout 가드를 건다` · `가드가 설정 읽기보다 먼저 걸린다` · `신뢰 저장소가 깨져 있으면
-부팅이 실패한다` 가 이미 있다. **잔여는 프로세스 수준**이다 — 그것은 [B-88] 이 소유한다.
+부팅이 실패한다` 가 이미 있다. **잔여는 프로세스 수준**이었고 그것을 [B-88] 이 소유했다. **B-88 이 닫히면서 이 항목도
+닫힌다**(라운드45 대조, 2026-09-09) — `test/integration/cli-smoke.test.ts` 가 실제 프로세스로
+stdout 청정·exit(2)·exit(1) 을 잰다. 잔여를 진 항목이 닫혔는데 이쪽이 `DONE-PARTIAL` 로
+남아 있으면 **잔여가 없는 잔여**가 목록에 산다.
 
 ### B-19 · `DONE-PARTIAL` · Task 13 · Task 12 · stdout 룰이 일부만 막는다
 `no-restricted-properties` 는 `fs.writeSync(1,…)`·동적 접근을 놓친다.
@@ -371,6 +379,26 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 
 ## A단계 밖 — 1-C · C단계 · GOVERNANCE
 
+### B-102 · 1-C · **README 두 벌이 제품이 존재하지 않는다고 말한다** (라운드45 실측)
+`README.md` 의 「Status — this does not run yet」 절과 `README.ko.md` 의 짝이 이렇게 적는다:
+
+    **There is no MCP server.** `packages/mcp-server/` does not exist; SSH execution
+    (`ssh2`), audit, and approval are all unimplemented. Only `packages/core` exists…
+    Nothing loads a config file from disk yet; the only `fs` calls are the trust store…
+
+**네 문장 전부 거짓이다.** `packages/mcp-server/` 는 존재하고 `bin` 엔트리까지 있으며,
+ssh2 어댑터·감사 해시 체인·설정 로더가 전부 착지했다(Task 8~13). 승인만 참으로 남았다.
+
+**이것이 외부 표면이다** — 저장소를 처음 여는 사람이 보는 첫 문단이 "제품이 없다" 고 말한다.
+그리고 같은 절이 **"진행 상태의 진실원은 `CLAUDE.md` 「지금」 이고 여기 복사하지 않는다 —
+두 벌이면 하나가 낡는다"** 고 적어 놓고 **바로 그 문단이 상태를 주장하다 낡았다.**
+
+[B-75] 가 예고한 자리다(README 쌍의 **내용** 동기에 게이트가 없다 — `doc-integrity` 는 절
+개수와 링크 과녁만 본다). [B-67] 은 같은 클래스의 첫 사례였다.
+처리: Status 절을 실물에 맞춘다. **두 벌 다** 고친다(영문이 기본, 한글이 짝).
+그리고 [B-75] 를 실제로 닫을지 판단한다 — 이번이 두 번째 재발이다.
+테스트: README 가 `packages/mcp-server` 부재를 주장하는데 그 디렉터리가 존재하면 빨강인가.
+
 ### B-93 · 1-C · 계획의 `**DONE**` 표기와 백로그 상태를 아무도 대조하지 않는다
 실측(2026-09-08): 계획 포인터 줄이 [B-18] 을 `**DONE**` 으로 찍는 동안 백로그는 표기가 없어
 **OPEN** 이었다. 그리고 실물은 **둘 다 아니었다**(하위 케이스 둘 중 하나만 닫힘).
@@ -384,6 +412,20 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 처리: 계획 포인터 줄의 `**DONE**` 표기와 백로그 헤딩의 상태 토큰을 **양방향으로 대조**한다.
 둘 다 기계로 뽑히므로 유도 가능하다 — 손목록이 아니다.
 테스트: 계획에 `DONE` 을 찍고 백로그를 OPEN 으로 두면 빨강인가 · 그 반대도 빨강인가.
+
+**명세가 좁혀졌다** (라운드45 실측, 2026-09-09). 손으로 한 번 돌려 보니 갈림이 3건 나왔는데
+성격이 갈렸다:
+
+    B-2   Task 10 줄 DONE-PARTIAL · Task 11 줄 DONE   → 설계대로 (태스크별 스냅샷)
+    B-35  Task 11 줄 DONE-PARTIAL · Task 12 줄 DONE   → 설계대로
+    B-72  도장이 DONE-PARTIAL 하나뿐 · 백로그는 DONE  → **진짜 갈림** (정정함)
+
+즉 **계획 포인터 줄은 그 태스크 시점의 스냅샷**이므로 한 ID에 도장이 여럿인 것 자체는
+정상이다. 게이트는 **마지막 도장만** 백로그와 대조해야 한다 — 전부 대조하면 정상 이력이
+전부 빨강이 되고, 그러면 게이트가 꺼진다.
+
+그리고 반대 방향은 대조 대상이 아니다: 백로그 `DONE` 34개가 계획에 도장이 없는데
+(B-5·B-10·B-12 등) 그것은 **계획 밖에서 닫힌 항목**이라 정상이다.
 
 ### B-16 · 1-C · 백로그 기계 게이트
 **부분 착지**: `doc-integrity.test.ts` 가 결번·중복과 소유↔포인터 양방향을 본다.
