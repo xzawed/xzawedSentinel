@@ -118,15 +118,60 @@ function utf8BoundaryBefore(buf: Buffer, end: number): number {
   return i - 1 + need <= end ? end : i - 1
 }
 
-export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<RawResult> {
+type MutableExitLatch = {
+  seen: boolean
+  code: number | null
+  signal: string | null
+  coreDumped: boolean
+}
+
+/** `latchExit` 가 기록한 종료 정보. 읽는 쪽은 못 바꾼다. */
+export type ExitLatch = Readonly<MutableExitLatch>
+
+/**
+ * 채널을 **손에 넣은 그 순간** `exit` 을 듣기 시작한다.
+ *
+ * **`exit` 은 스트림 이벤트가 아니다.** `data`·`end`·`close` 는 스트림이라 리스너가
+ * 늦게 붙어도 버퍼가 흘러 살아남지만, `exit` 은 평범한 EventEmitter 이벤트라
+ * **붙기 전에 발화하면 영원히 잃는다.**
+ *
+ * 실측(통합 스위트가 3회 중 1~2회 산발적으로 빨강이던 자리): ssh2 는 `client.exec` 의
+ * 콜백 · 데이터 · EOF · exit-status · close 를 **한 소켓 읽기 안에서 연달아 동기로**
+ * 발화시킨다. 어댑터는 `await openChannel(...)` 로 채널을 받으므로 `collectChannel` 이
+ * 리스너를 붙이는 것은 그보다 **한 마이크로태스크 뒤**다. 그 사이를 exit 이 지나간다.
+ * 계측이 확정했다 — exec 콜백 시점 리스너는 `code=0` 을 잡았고 같은 실행에서
+ * `collectChannel` 은 그것을 놓쳤다. 증상은 `exitCode: null`:
+ * **정상 종료한 명령이 "종료 정보 없음" 으로 감사와 봉투에 남는다.**
+ *
+ * 그러므로 유예 시간을 늘리는 것으로는 못 고친다(실측: 250ms 로 늘려도 그대로 빨강).
+ * 고칠 자리는 **부착 시점**이지 대기 시간이 아니다.
+ */
+export function latchExit(ch: ChannelLike): ExitLatch {
+  const latch: MutableExitLatch = { seen: false, code: null, signal: null, coreDumped: false }
+  ch.on('exit', ((code: unknown, signal: unknown, core: unknown) => {
+    latch.seen = true
+    latch.code = typeof code === 'number' ? code : null
+    latch.signal = typeof signal === 'string' ? signal : null
+    latch.coreDumped = core === true
+  }))
+  return latch
+}
+
+/**
+ * `latch` 는 **호출부가 채널을 얻은 즉시** 걸어 둔 것이다(`latchExit`). 넘기지 않으면
+ * 종전대로 이 함수가 직접 듣는다 — 그 경로는 부착 이전 exit 을 복구할 수 없다.
+ */
+export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: ExitLatch): Promise<RawResult> {
   return new Promise<RawResult>((resolve) => {
     // B-45. 예산은 **하나**다. 두 Cap 이 각자 maxBytes 를 들면 총량이 2배가 된다.
     const budget = new Budget(opts.maxBytes)
     const out = new Cap(budget)
     const err = new Cap(budget)
-    let exitCode: number | null = null
-    let exitSignal: string | null = null
-    let coreDumped = false
+    // **래치가 이미 본 것을 그대로 물려받는다.** 이 대입이 없으면 부착 이전 exit 이
+    // 소실되고 정상 종료가 `exitCode: null` 로 남는다(`latchExit` 주석의 실측).
+    let exitCode: number | null = latch?.seen === true ? latch.code : null
+    let exitSignal: string | null = latch?.seen === true ? latch.signal : null
+    let coreDumped = latch?.seen === true ? latch.coreDumped : false
     let timedOut = false
     let settled = false
 
@@ -191,6 +236,20 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions): Promise<R
       })
     }
 
+    /**
+     * **래치가 본 것을 `sawExit` 에는 싣지 않는다** (라운드43 T1-01, Grok 지적 → 채택).
+     *
+     * `sawExit` 는 `onEnd` 에서 "지금 끝낼까, 한 매크로태스크 더 기다릴까" 만 정한다.
+     * 여기에 래치를 실으면 부착 이전 exit 경로가 **즉시 결말**로 바뀌고, 그 틱에 아직
+     * 오고 있던 stdout 이 `Cap` 에 못 들어간다(실측: 래치 경로 `bytes=0` vs 유예 경로
+     * `bytes=5`). `bytesRawStdout` 은 감사 레코드에 실리므로 **조용한 바이트 손실은
+     * 고치려던 결함보다 나쁘다.**
+     *
+     * ⚠ 이 손실 자체는 새것이 아니다 — 구 코드도 `exit` 이 `close` 보다 먼저 오면
+     * 똑같이 버렸다(실측 C행). 실제 ssh2 채널은 스트림이라 `close` 시점에 `data` 가 이미
+     * 배출되므로 현실에서는 안 난다. 그래도 **더 관대한 쪽**을 고른다 — 이 수정이
+     * 바꾸는 것은 "종료값을 잃지 않는다" 하나여야 하고, 타이밍은 건드리지 않는다.
+     */
     let sawExit = false
 
     // 결말 뒤에 도착한 청크는 버린다. 결과 버퍼는 이미 스냅샷이지만, 계속 담으면

@@ -56,6 +56,50 @@
 `detail` 이 실제 payload 를 나르기 시작하는 것은 B단계 Approver 이므로 **거기서 판단한다.**
 테스트: 와이어 텍스트를 detail 에 실은 임의의 오류로 거부시켜 체인에 비밀이 없는가.
 
+### B-90 · Task 13 · 통합 테스트는 `dist` 와 `src` 를 섞으면 안 된다 (라운드41 실측)
+`@sentinel-ssh/core`(dist)에서 `createSsh2Adapter` 를, `packages/core/src` 에서 `vet` 을 가져오면
+**서로 다른 모듈 인스턴스**가 된다 — `Vetted` 의 WeakMap 이 갈리고 `SentinelError` 의 클래스도
+갈려 `vetRecordOf` 가 `NOT_VETTED` 를 던지고 `instanceof` 가 거짓이 된다.
+실측: 그 상태로 통합 테스트 40개가 **통째로 죽었다.**
+
+**경계가 설계대로 작동한 것이지 결함이 아니다.** 다만 다음 사람이 같은 함정에 빠질 수 있다.
+처리: 이 클래스를 기계로 잡을지 판단한다 — `test/**` 에서 `@sentinel-ssh/core` import 를
+금지하는 린트 규칙이 후보다. 지금은 `client.ts` 주석이 유일한 방어다.
+
+### B-92 · `DONE` · Task 13 · `exit` 이벤트를 늦게 들어 정상 종료가 `exitCode: null` 이 됐다 (라운드43)
+통합 스위트가 **3회 중 1~2회 산발적으로** 빨갰다. 매번 자리가 달랐고(코퍼스 왕복 · 호스트키 회전 ·
+별개 포트) 증상은 하나였다 — `expected null to be +0`.
+
+계측으로 확정했다: `client.exec` 콜백 **안에서** 건 리스너는 `exit code=0` 을 잡았고, 같은 실행에서
+`collectChannel` 은 그것을 **놓쳤다**. ssh2 파서가 한 소켓 읽기 안에서 exec 콜백 · 데이터 · EOF ·
+exit-status · close 를 연달아 **동기로** 발화시키는데, 어댑터는 `await openChannel(...)` 이라
+수집기가 리스너를 붙이는 것은 **한 마이크로태스크 뒤**다. `data`·`end`·`close` 는 스트림이라
+버퍼가 흘러 살아남지만 **`exit` 은 평범한 EventEmitter 이벤트라 영원히 잃는다.**
+
+**유예 시간 문제가 아니다** — 실측으로 250ms 로 늘려도 그대로 빨갰다(0ms 는 통과). 고칠 자리는
+**부착 시점**이다.
+
+영향: 정상 종료(0)한 명령이 감사 체인과 봉투에 **"종료 정보 없음"** 으로 남는다. 불변조건 8의
+출력 쪽 — 원격이 실제로 낸 값과 우리가 기록한 값이 갈린다.
+
+처리: `latchExit(ch)` 를 `openChannel` 의 exec 콜백 **안에서** 걸고(`resolve` 보다 먼저),
+`collectChannel(ch, opts, latch)` 가 **값 셋만** 물려받는다. `sawExit` 에는 싣지 않는다 —
+라운드43 T1-01 이 잡았다: 실으면 `onEnd` 가 즉시 결말을 내고 그 틱의 stdout 이 사라진다
+(`bytesRawStdout` 은 감사 레코드다). 손실 자체는 새것이 아니지만(구 코드도 exit 이 close 보다
+먼저 오면 같다) **더 관대한 쪽**을 골랐다.
+테스트: exec 콜백 직후 **동기로** exit 을 쏘는 페이크로 래치가 잡는가(`ssh-exec.test.ts`) ·
+부착 이전 발화 exit 이 보존되는가 · **close 뒤 같은 틱 stdout 을 안 버리는가**(`collect.test.ts`).
+mutant 4종 사멸 확인. 실측: 수정 전 전체 스위트 12회 중 8회 빨강 → 수정 후 10회 중 0회.
+등가 mutant 4종(M7·M9·M12·M13)은 반박했다 — 리뷰 R43-B·R43-C.
+
+### B-91 · Task 13 · 호스트 셸이 인용기 왕복의 숨은 변수다
+라운드41 실측: `MSYS_NO_PATHCONV=1` 없이는 Git Bash 가 `/bin/ash` 를
+`C:/Program Files/Git/usr/bin/ash` 로 바꿔 `docker run` 이 죽는다. 하네스는 모든 docker
+호출에 그것을 걸지만, **CI 는 다른 셸에서 돈다** — 거기서는 다른 변환이 있을 수 있다.
+처리: CI 를 붙일 때(현재 `.github/` 없음) 리눅스 러너에서 같은 스위트를 돌려 대조한다.
+함께 볼 것: `docker logs` 가 sshd 출력을 **stderr** 로 낸다는 것(준비 대기가 stdout 만 읽으면
+영원히 기다린다) · `docker restart` 가 `-P` 게시 포트를 **재할당**한다는 것.
+
 ### B-88 · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
 stdout 가드와 등록기 생성은 `main` 으로 옮겨 시험 가능해졌다. 남은 것은 `serveStdio` 배선과
 서브커맨드 거절 — 그것은 **실제로 프로세스를 띄워야** 잴 수 있다.
@@ -119,8 +163,12 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 ### B-7 · `DONE` · Task 12 · `register.ts` ↔ `tools/*` 순환 import
 증상이 `undefined` 참조라 원인 추적이 어렵다. 처리: `ToolDef` 를 `tool-types.ts` 로 선제 분리.
 
-### B-11 · Task 12 · 부팅 경로 스모크 테스트 없음
+### B-11 · `DONE-PARTIAL` · Task 12 · 부팅 경로 스모크 테스트 없음
 `riskyArgv0Warnings` 출력과 설정 실패 `exit(1)` 이 서술에만 있다. 둘 다 fail-closed 라 회귀하면 조용히 열린다.
+
+**본문이 낡았다**(실측 대조, 2026-09-08): `packages/mcp-server/test/boot.test.ts` 에
+`부팅이 stdout 가드를 건다` · `가드가 설정 읽기보다 먼저 걸린다` · `신뢰 저장소가 깨져 있으면
+부팅이 실패한다` 가 이미 있다. **잔여는 프로세스 수준**이다 — 그것은 [B-88] 이 소유한다.
 
 ### B-19 · `DONE-PARTIAL` · Task 13 · Task 12 · stdout 룰이 일부만 막는다
 `no-restricted-properties` 는 `fs.writeSync(1,…)`·동적 접근을 놓친다.
@@ -140,11 +188,15 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 `npm install` 을 지시하는데, 그 이름이 실제 배포 패키지인지 잰 적이 없다.
 처리: 착수 전에 실측한다. 다르면 스펙 §2 확정 결정표까지 정정이 올라간다.
 
-### B-69 · Task 12 · CLI `bin` · 배포 형태 · CHANGELOG 가 미정
+### B-69 · `DONE-PARTIAL` · Task 12 · CLI `bin` · 배포 형태 · CHANGELOG 가 미정
 계획이 호스트키 등록의 **유일한** 경로로 `sentinel-ssh trust add` 를 못 박고 오류 메시지도 그 명령을
 안내하는데, 그것을 실행 가능하게 만드는 `bin` 엔트리 명세가 어디에도 없다(루트·core 둘 다 `private`).
 npm 배포인지 npx 인지 로컬 링크인지, 버전·태그·CHANGELOG 절차가 통째로 빈칸이다.
 처리: Task 12 매니페스트를 쓸 때 함께 정한다.
+
+**`bin` 은 착지했다**(실측 대조, 2026-09-08): `packages/mcp-server/package.json` 이
+`"bin": { "sentinel-ssh": "./dist/cli.js" }` 를 갖는다. **잔여는 배포 형태와 `CHANGELOG.md`**
+(저장소에 없다).
 
 ### B-70 · Task 12 · 운영자 설치·설정 가이드가 없다
 A1 이 손에 쥐는 것은 "Claude Code 에 붙여 `ssh_exec df -h` 가 돌아온다" 인데, `~/.sentinel-ssh/config.json`
@@ -155,10 +207,18 @@ A1 이 손에 쥐는 것은 "Claude Code 에 붙여 `ssh_exec df -h` 가 돌아�
 
 ## Task 13 — Docker 통합 테스트
 
-### B-18 · Task 13 · 유닛은 셸이 무엇을 복원하는지 증명하지 못한다
+### B-18 · `DONE-PARTIAL` · Task 13 · 유닛은 셸이 무엇을 복원하는지 증명하지 못한다
 `shellSplit` 은 저자가 쓴 셸 모델이다. dash·bash·ash 가 다르면 전부 초록인 채로 틀린다.
-**T1 이 닫는 유일한 항목**이며 반드시 포함할 것: `cwd` 부재 + 최상위 `||` 일 때 **본문 0회 실행** ·
-원격 프로필에 `CDPATH` 가 설정된 상태의 상대 `cwd`.
+**T1 이 닫는 유일한 항목**이며 반드시 포함할 것: 존재하지 않는 `cwd` + 최상위 `||` 일 때
+**본문 0회 실행** · 원격 프로필에 `CDPATH` 가 설정된 상태의 상대 `cwd`.
+
+**둘 중 하나만 닫혔다**(실측 대조, 2026-09-08). 첫째는 `test/integration/quote-roundtrip.test.ts`
+의 `cwd 진입 실패면 본문이 %s 여도 실행되지 않는다` 가 실셸로 닫았다. **둘째는 열려 있다** —
+`CDPATH` 는 `test/` 전체에서 와이어 스냅샷 문자열로만 나타나고 원격 프로필에 실제로 설정한
+테스트가 없으며, 통합 테스트의 `cwd` 는 전부 절대경로다. **잔여는 [B-21] 과 같은 자리다.**
+
+계획 포인터 줄이 이 항목을 `DONE` 으로 찍고 있었고 백로그는 표기가 없어 OPEN 이었다 —
+**두 문서가 갈린 채 게이트를 통과했다**(`doc-integrity` 는 `DONE` 항목을 건너뛴다). [B-93] 이 그 자리다.
 
 ### B-21 · Task 13 · `CDPATH` 매트릭스를 하네스에 넣는다
 `CDPATH= ` 접두로 고쳤으나 **실제로 `CDPATH` 가 설정된 sshd** 에 대고 확인한 적이 없다.
@@ -170,24 +230,25 @@ A1 이 손에 쥐는 것은 "Claude Code 에 붙여 `ssh_exec df -h` 가 돌아�
 ### B-9 · Task 13 · T1 코퍼스 공백
 NFC/NFD 파일명 · 4096 경계(4095/4096/4097) · 빈 문자열 · `AcceptEnv` 유무 매트릭스.
 
-### B-20 · Task 13 · `.dockerignore` 가 `packages/` 를 제외
+### B-20 · `DONE` · Task 13 · `.dockerignore` 가 `packages/` 를 제외
 sshd 픽스처엔 옳지만 나중에 앱 이미지를 같은 컨텍스트로 빌드하면 조용히 깨진다. 주석을 남긴다.
 
-### B-22 · Task 13 · `tsconfig.test.json` 이 `test/` 를 안 덮는다
+### B-22 · `DONE` · Task 13 · `tsconfig.test.json` 이 `test/` 를 안 덮는다
 `include` 가 `packages/*/test/**` 뿐이라 `test/integration`·`test/docker` 가 어느 tsconfig 에도 없다.
 
-### B-25 · Task 13 · 픽스처 개인키가 `.gitignore` 에 없다
+### B-25 · `DONE` · Task 13 · 픽스처 개인키가 `.gitignore` 에 없다
 착수 **전에** `test/docker/test_key` 를 넣는다. 커밋 명령이 전부 `git add -A` 다.
 
-### B-56 · Task 13 · `engines.node` 가 실제 하한보다 낮다
+### B-56 · `DONE` · Task 13 · `engines.node` 가 실제 하한보다 낮다
 루트가 `>=20` 이라고 적지만 vitest 가 끌어오는 **vite 8 이 `^20.19.0 || >=22.12.0`** 을
 요구한다(실측). 20.0~20.18 로 클론하면 `npm run check` 가 지원 범위 밖에서 돌고,
 `engine-strict` 가 없어 EXIT=0 이라 **조용히 통과한다.**
 처리: `engines.node` 를 `>=20.19` 로 올린다. Node 버전 축을 다루는 하네스 태스크가 여기다.
 테스트: Node 20.18 에서 EBADENGINE 이 뜨는가 — CI 매트릭스(B-30)와 같이 본다.
 
-### B-71 · Task 13 · 픽스처 SSH 키쌍을 **누가 언제 만드는지**가 없다
-Dockerfile 이 `COPY test_key.pub` 을 하고 하네스가 개인키로 로그인해야 하는데, 그 키쌍의 생성 단계가
+### B-71 · `DONE` · Task 13 · 픽스처 SSH 키쌍을 **누가 언제 만드는지**가 없다
+~~Dockerfile 이 `COPY test_key.pub` 을 하고~~ (**착지분에서 사실이 아니다** — Dockerfile 은 키를 굽지
+않고 하네스가 `docker cp` 로 넣는다) 하네스가 개인키로 로그인해야 하는데, 그 키쌍의 생성 단계가
 계획·백로그 어디에도 없다. B-25 는 `test/docker/test_key` 를 `.gitignore` 에 넣으라고만 하므로
 **새 클론과 CI 에는 키가 아예 없는 상태**가 되고 통합 테스트가 첫 실행부터 못 돈다.
 처리: 하네스가 없으면 만들게 하거나(멱등) 별도 setup 스크립트를 둔다.
@@ -221,6 +282,20 @@ A단계는 `intent.cwd !== undefined` 로 존재만 본다. 값 판정이 생기
 ---
 
 ## A단계 밖 — 1-C · C단계 · GOVERNANCE
+
+### B-93 · 1-C · 계획의 `**DONE**` 표기와 백로그 상태를 아무도 대조하지 않는다
+실측(2026-09-08): 계획 포인터 줄이 [B-18] 을 `**DONE**` 으로 찍는 동안 백로그는 표기가 없어
+**OPEN** 이었다. 그리고 실물은 **둘 다 아니었다**(하위 케이스 둘 중 하나만 닫힘).
+세 자리가 서로 다른 말을 하는데 `npm run check` 는 초록이었다.
+
+`doc-integrity.test.ts` 의 포인터 검사는 **존재**만 본다 — 게다가 `DONE` 항목은 아예 건너뛴다
+(`if (/`DONE`/.test(header)) continue`). 즉 **계획이 `DONE` 이라고 적는 순간 그 항목은
+어떤 게이트도 보지 않는 영역으로 들어간다.** B-16 이 '`PLANNED` 인데 소유 태스크가 커밋됨' 을
+소유하지만 이것은 반대 방향(계획이 닫았다고 주장하는데 백로그는 안 닫힘)이라 아무도 소유하지 않는다.
+
+처리: 계획 포인터 줄의 `**DONE**` 표기와 백로그 헤딩의 상태 토큰을 **양방향으로 대조**한다.
+둘 다 기계로 뽑히므로 유도 가능하다 — 손목록이 아니다.
+테스트: 계획에 `DONE` 을 찍고 백로그를 OPEN 으로 두면 빨강인가 · 그 반대도 빨강인가.
 
 ### B-16 · 1-C · 백로그 기계 게이트
 **부분 착지**: `doc-integrity.test.ts` 가 결번·중복과 소유↔포인터 양방향을 본다.

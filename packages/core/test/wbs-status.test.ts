@@ -104,13 +104,17 @@ const landedTasks = (): number[] => {
   return done.sort((a, b) => a - b)
 }
 
-/** 착지하지 않은 최소 태스크 번호 = 다음 한 걸음. */
-const nextTask = (): number => {
+/**
+ * 착지하지 않은 최소 태스크 번호 = 다음 한 걸음. **전부 착지했으면 `null`.**
+ *
+ * 초판은 여기서 던졌고 메시지가 `'미착수 태스크가 없다 — A단계 완료?'` 였다.
+ * 그 순간이 실제로 왔다(Task 13 착지). 던지는 대신 **완료를 값으로 표현한다** —
+ * 던지면 게이트가 빨간 이유가 "단계가 끝났다" 인지 "파서가 깨졌다" 인지 구별되지 않는다.
+ */
+const nextTask = (): number | null => {
   const all = [...declaredArtifacts().keys()].sort((a, b) => a - b)
   const done = new Set(landedTasks())
-  const n = all.find((t) => !done.has(t))
-  if (n === undefined) throw new Error('미착수 태스크가 없다 — A단계 완료?')
-  return n
+  return all.find((t) => !done.has(t)) ?? null
 }
 
 describe('WBS 상태 — 계획 ∩ 파일시스템이 유일한 진실원', () => {
@@ -141,16 +145,21 @@ describe('WBS 상태 — 계획 ∩ 파일시스템이 유일한 진실원', () 
   })
 
   it('착지 판정이 실제로 갈린다 (탐지기 자기검증)', () => {
-    // 전부 착지거나 전부 미착수면 판별력이 0이다.
+    // 초판은 `done.length < declared.size` 로 판별력을 주장했다. **A단계가 끝나면서
+    // 그 전제가 거짓이 됐다** — 전부 착지한 것은 정상이지 탐지기 고장이 아니다.
+    // 판별력은 "아직 안 끝났다" 가 아니라 **뒤집힘**으로 증명해야 한다.
     const done = landedTasks()
     expect(done.length).toBeGreaterThan(0)
-    expect(done.length).toBeLessThan(declared.size)
 
     // 존재하는 경로 하나를 가짜로 바꾸면 그 태스크가 미착지로 뒤집혀야 한다.
     const [task, paths] = [...declared].find(([t]) => done.includes(t)) ?? []
     expect(task).toBeDefined()
     expect(paths?.every((p) => existsSync(path.join(ROOT, p)))).toBe(true)
     expect(existsSync(path.join(ROOT, `${paths?.[0] ?? ''}.없는파일`))).toBe(false)
+    // 없는 경로를 섞은 선언은 **반드시** 미착지로 판정돼야 한다.
+    expect([...(paths ?? []), 'test/없는디렉터리/없는파일.ts'].every((p) =>
+      existsSync(path.join(ROOT, p)),
+    )).toBe(false)
   })
 
   // ── 2. 「지금」 이 유도값과 같다 ────────────────────────────────────
@@ -166,9 +175,17 @@ describe('WBS 상태 — 계획 ∩ 파일시스템이 유일한 진실원', () 
       Array.from({ length: to - from + 1 }, (_, i) => from + i),
     )
 
+    const next = nextTask()
     const nxt = /다음은 \*\*Task (\d+)\*\*/.exec(body)
-    expect(nxt, 'CLAUDE.md 「지금」 에서 다음 태스크를 못 읽었다').not.toBeNull()
-    expect(Number(nxt?.[1])).toBe(nextTask())
+    if (next === null) {
+      // **전부 착지했다.** 있지도 않은 다음 태스크를 가리키면 안 된다 — 그 한 줄이
+      // 매 세션 적재되므로, 틀리면 전 세션이 없는 일을 하러 간다.
+      expect(nxt, '전부 착지했는데 「지금」 이 다음 태스크를 주장한다').toBeNull()
+      expect(body, '완료를 명시해야 한다').toMatch(/A단계[^\n]*완료/)
+    } else {
+      expect(nxt, 'CLAUDE.md 「지금」 에서 다음 태스크를 못 읽었다').not.toBeNull()
+      expect(Number(nxt?.[1])).toBe(next)
+    }
   })
 
   it('GOVERNANCE 로드맵의 착지 주장이 유도값과 정확히 같다', () => {

@@ -1,0 +1,18 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'exec cwd' 1`] = `"CDPATH= cd -- '/tmp' && 'pwd'"`;
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'exec env' 1`] = `"A='x'\\''y' 'sh' '-c' 'printf %s "$A"'"`;
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'exec 글롭' 1`] = `"'printf' '%s\\0' '*' '?' '[a-z]'"`;
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'exec 단순' 1`] = `"'printf' '%s\\0' 'a' 'b'"`;
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'exec 인용' 1`] = `"'printf' '%s\\0' 'a'\\''b' '$(id)'"`;
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'shell cwd' 1`] = `
+"CDPATH= cd -- '/tmp' || exit $?
+pwd"
+`;
+
+exports[`T2 ① 와이어 바이트 스냅샷 > 'shell 단순' 1`] = `"echo hi"`;

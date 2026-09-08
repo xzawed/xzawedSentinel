@@ -163,12 +163,13 @@ packages/mcp-server/
   test/                            *.test.ts (unit)
 test/
   docker/
-    Dockerfile.sshd                dash/bash/ash 매트릭스용 sshd 이미지
-    harness.ts                     컨테이너 기동/키 주입/포트 할당
+    Dockerfile.sshd                sshd 이미지. **키를 굽지 않는다** — docker cp 로 주입
+    harness.ts                     기동·키쌍 생성·셸 신원 확인·회전(재시작+포트 재획득)
   integration/
-    quote-roundtrip.test.ts        T1 · T1b
-    wire-snapshot.test.ts          T2
-    host-key.test.ts               T5
+    client.ts                      최소 클라이언트 + splitNul. **전부 src 경로**(B-90)
+    quote-roundtrip.test.ts        T1 · T1b — 실셸 왕복 + 틀린 인용기 대조군
+    wire-snapshot.test.ts          T2 — 바이트 스냅샷 · ssh2 이음매 · 실셸 대조
+    host-key.test.ts               T5 — 카나리로 부작용 부재를 증명한다
 ```
 
 각 파일은 하나의 책임만 진다. `pipeline.ts`만이 `inventory.resolve()`를 호출한다 — 이것이 C1(해석 불일치) 재발 방지의 구조적 지점이다.
@@ -382,141 +383,53 @@ test/
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) T5 "다른 키 타입 협상" 케이스 · [B-9](../backlog.md) 코퍼스 공백(NFC/NFD · 4096 경계 · 빈 문자열 · `AcceptEnv` 매트릭스). · [B-18](../backlog.md) **유닛은 셸이 실제로 무엇을 복원하는지 증명하지 못한다 — T1 이 닫는 유일한 항목이며, 그 안에 라운드7 치명(최상위 `||` 결합)과 `CDPATH` 회귀 가드 체크박스 2건이 들어 있다** · [B-20](../backlog.md) `.dockerignore` 가 `packages/` 를 제외한다 · [B-21](../backlog.md) `CDPATH` 매트릭스를 하네스에 넣는다 · [B-22](../backlog.md) `tsconfig.test.json` 이 `test/integration`·`test/docker` 를 안 덮는다 · [B-25](../backlog.md) 픽스처 SSH 개인키가 `.gitignore` 에 없다 · [B-56](../backlog.md) `engines.node` 가 실제 하한(vite 8 의 20.19)보다 낮아 조용히 통과한다 · [B-71](../backlog.md) 픽스처 SSH 키쌍 생성 절차 · [B-86](../backlog.md) 사후 적대 검증의 수단이 단일 공급자에 묶여 있다 (라운드38 — **사용자 결정 필요**) · [B-88](../backlog.md) `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
+> **백로그**: [B-8](../backlog.md) · [B-9](../backlog.md) · [B-18](../backlog.md) **DONE-PARTIAL** — 실셸이 무엇을 복원하는지 T1 이 증명한다. **잔여: `CDPATH` 설정 + 상대 `cwd`** ([B-21] 과 같은 자리) · [B-20](../backlog.md) **DONE** — `.dockerignore` 는 이미 옳았다 · [B-21](../backlog.md) · [B-22](../backlog.md) **DONE** — `tsconfig.test.json` 이 `test/**` 를 덮는다 · [B-25](../backlog.md) **DONE** — `.keys/` 를 `.gitignore` 에 넣었다 · [B-56](../backlog.md) **DONE** — `engines.node` 를 vite 실제 하한으로 · [B-71](../backlog.md) **DONE** — 키쌍을 하네스가 컨테이너 안에서 만든다 · [B-86](../backlog.md) · [B-88](../backlog.md) · [B-90](../backlog.md) `dist`/`src` 혼용 금지 · [B-91](../backlog.md) 호스트 셸이 숨은 변수다 · [B-92](../backlog.md) **DONE** — `exit` 을 늦게 들어 정상 종료가 `exitCode: null` 이 됐다 (라운드43)
 
-> **B-18 이 이 줄에 없었다 (라운드19 TR-3, 확정).** 저장소 전체에서 계획 안의 B-18 히트는
-> Task 1 Step 5 각주 한 곳뿐이었고, 그 태스크는 `[x]` 로 닫혀 있어 아무도 다시 읽지 않는다.
-> **포인터 줄이 백로그 상태 갱신의 유일한 경로**이므로, 포인터가 없는 항목은 그 기계에
-> 진입할 방법 자체가 없다 — `PLANNED` 인 채로 증발 중이었다. 이제
-> `doc-integrity.test.ts` 의 포인터 양방향 검사가 이 클래스를 전수로 잡는다.
+> ## ⚠ 착지했다 — 실물 코드가 진실원이다
+> 
+> 계획 스니펫 130줄은 **삭제했다.** Task 7~12 와 같은 이유다 — 라운드41이 `NO` 판정을
+> 냈으므로 남겨 두면 다음 사람이 복사할 **틀린 코드**다. 특히 **T1 오라클 자체가 틀렸다**:
+> `printf %s0` 은 구분자가 아니라 **종결자**를 찍어 꼬리 빈 조각이 항상 생기고,
+> 계획 코퍼스 19개 중 **17개가 판별력 0** 이었다(실측). alpine 의 dash 는 `/usr/bin/dash`
+> 이고, 호스트키 회전에는 **재시작**이 필요하며, `docker restart` 는 게시 포트를
+> **재할당**한다. 무엇이 왜 틀렸는지는
+> [라운드41 리뷰](../reviews/2026-09-04-grok-round41-task13-pre.md)가, 착지 뒤의 오라클
+> 공백은 [라운드42 리뷰](../reviews/2026-09-04-grok-round42-task13-post.md)가 갖는다.
 
-인용기가 보안 경계이므로(스펙 §4-1), **실제 sshd 왕복**으로 증명한다. 유닛 테스트만으로는 "우리가 만든 문자열"만 검증하고 "셸이 복원한 argv"는 검증하지 못한다.
-
-**Files:**
-- Create: `test/docker/Dockerfile.sshd`, `test/docker/harness.ts`
-- Test: `test/integration/quote-roundtrip.test.ts`, `test/integration/wire-snapshot.test.ts`, `test/integration/host-key.test.ts`
-
-**Interfaces:**
-- Consumes: Task 1~12 전부
-- Produces: `function startSshd(opts: { shell: 'dash' | 'bash' | 'ash' }): Promise<{ host, port, hostKeyBlob, stop() }>`
-
-- [ ] **Step 1: sshd 하네스 작성**
-
-`test/docker/Dockerfile.sshd`:
-```dockerfile
-FROM alpine:3.21
-RUN apk add --no-cache openssh-server dash bash \
- && ssh-keygen -A \
- && adduser -D -s /bin/dash tester \
- && passwd -u tester \
- && mkdir -p /home/tester/.ssh && chmod 700 /home/tester/.ssh
-COPY test_key.pub /home/tester/.ssh/authorized_keys
-RUN chown -R tester:tester /home/tester/.ssh && chmod 600 /home/tester/.ssh/authorized_keys
-EXPOSE 22
-CMD ["/usr/sbin/sshd", "-D", "-e"]
-```
-
-`test/docker/harness.ts`는 `docker run -p 0:22`로 컨테이너를 띄우고 `docker port`로 할당 포트를 읽는다. 로그인 셸은 `docker exec ... sed -i 's#/bin/dash#/bin/<shell>#' /etc/passwd`로 바꾼다. `stop()`은 컨테이너를 제거한다.
-
-**호스트키 blob 획득** — `.pub` 파일은 `<algo> <base64> <comment>` 형식이고, **가운데 base64가 곧 와이어 blob**이다:
-
-```ts
-const pub = await dockerExec(id, 'cat', '/etc/ssh/ssh_host_ed25519_key.pub')
-const hostKeyBlob = Buffer.from(pub.trim().split(/\s+/)[1] as string, 'base64')
-// 이 blob 이 hostVerifier 가 받는 바이트와 같다 → 신뢰 저장소에 그대로 넣는다
-```
-
-키 회전 테스트는 `docker exec ... sh -c 'rm -f /etc/ssh/ssh_host_* && ssh-keygen -A' && docker restart`로 만든다.
-
-- [ ] **Step 2: T1 — 인용기 왕복 퍼즈**
-
-`test/integration/quote-roundtrip.test.ts`:
-```ts
-import { describe, expect, it } from 'vitest'
-
-// ⚠ 포맷 문자열은 **네 글자** `% s \ 0` 이지 NUL 바이트가 아니다.
-//   JS 소스에 '%s\0' 이라고 쓰면 실제 NUL 이 들어가 assemble 이 UNQUOTABLE_ARG 로
-//   거부한다(Task 1·2). printf 가 해석할 백슬래시-제로여야 한다.
-const PRINTF_FMT = '%s\\0'
-
-// 각 셸에 대해:
-//   argv = ['printf', PRINTF_FMT, ...corpus]
-//   → assemble → 실제 sshd 로 exec
-//   → stdout 을 NUL(0x00) 로 split → corpus 와 바이트 동일한가
-//   (assemble 이 NUL 을 거부하는 것은 이 테스트가 아니라 Task 2 단위 테스트가 본다)
-//
-// 코퍼스 (필수):
-//   "a'b'c", "'", "''", "$(id)", "`id`", "a; reboot", "a | b", "*", "~",
-//   "a\nb", "a\tb", "  spaced  ", "한글", "\\", "\"quoted\"", "x".repeat(3000),
-//   "--", "-rf", "", "\0 은 별도 — assemble 이 거부하는지"
-```
-셸 매트릭스 `dash` / `bash` / `ash` 각각에 대해 전체 코퍼스를 돌린다.
-
-**T1b** — 같은 파일에서 `cwd`·`env`가 붙은 wire도 왕복시킨다. argv-only 왕복은 `cd --`/대입 접두 조립 버그(레퍼런스 C2 재현)를 잡지 못한다.
-
-- [ ] **Step 3: T2 — 최종 와이어 스냅샷**
-
-`test/integration/wire-snapshot.test.ts`. 프로덕션 코드에 훅을 넣지 않는다 — 테스트가 `SshAdapter`를 **데코레이터로 감싸** 실제로 보낸 문자열을 기록한다:
-
-```ts
-function recordingAdapter(inner: SshAdapter): { adapter: SshAdapter; sent: string[] } {
-  const sent: string[] = []
-  return {
-    sent,
-    adapter: {
-      exec: (host, vetted, signal, opts) => {
-        sent.push(vetted.wire.text)   // ssh2 에 넘어가는 바로 그 바이트
-        return inner.exec(host, vetted, signal, opts)
-      },
-    },
-  }
-}
-```
-
-각 툴 호출 후 `sent` 를 스냅샷으로 고정한다. 레퍼런스가 "정책이 본 것 ≠ 실행된 것"으로 무너진 클래스의 회귀 가드다.
-
-- [ ] **Step 4: T5 — 호스트키**
-
-`test/integration/host-key.test.ts`:
-- 신뢰 저장소가 빈 상태로 실행 → `HOST_KEY_UNKNOWN`, **명령이 실행되지 않았음**을 원격 부작용 부재로 확인
-- 등록 후 실행 → 성공
-- 컨테이너 호스트키를 재생성(`ssh-keygen -A -f`) 후 재실행 → `HOST_KEY_MISMATCH`, 자동 갱신 없음
-- 같은 컨테이너를 다른 포트로 노출 → 별개 엔트리이므로 다시 `HOST_KEY_UNKNOWN`
-
-- [ ] **Step 5: 통합 테스트 실행**
-
-Run: `npm run test:integration`
-Expected: 전 셸 매트릭스 PASS. Docker가 없으면 이 프로젝트만 스킵되고 `npm test`(unit)는 영향받지 않는다.
-
-- [ ] **Step 6: 커밋**
-
-```bash
-git add -A
-git commit -m "test: Docker sshd 통합 — 인용기 왕복·와이어 스냅샷·호스트키
-
-인용기가 보안 경계이므로 실제 sshd 왕복으로 증명한다. 유닛 테스트는
-'우리가 만든 문자열'만 검증하고 '셸이 복원한 argv'는 검증하지 못한다.
-
-- T1: printf '%s\\0' 왕복으로 인자 경계 보존을 dash/bash/ash 에서 확인
-- T1b: cwd/env 접두가 붙은 wire 도 왕복 (C2 재현 방지)
-- T2: 실제로 보낸 문자열 스냅샷
-- T5: 미등록/변경/포트분리 호스트키 하드 실패"
-```
+**실물:**
+- `test/docker/Dockerfile.sshd`
+- `test/docker/harness.ts`
+- `test/integration/client.ts`
+- `test/integration/quote-roundtrip.test.ts`
+- `test/integration/wire-snapshot.test.ts`
+- `test/integration/host-key.test.ts`
 
 ---
 
 ## A단계 완료 게이트
 
-Task 13까지 끝나면 아래를 적용한다:
+**Task 13이 착지했다. 여기가 지금 남은 일 전부다.**
 
-- [ ] 모든 태스크 DoD 충족
-- [ ] `npm run check` 전체 통과
-- [ ] `npm run test:integration` 통과 (셸 3종)
-- [ ] **수동 검증 노트 작성 및 커밋** — `docs/superpowers/phase-notes/2026-XX-XX-phase-a.md` (**stdout 청정 확인 필수** — 불변조건 10)
-- [ ] **Grok 적대 검증 라운드** — 대상은 이번엔 **구현 코드와 테스트**다. 핵심 질문: *"테스트 오라클이 구현의 실수를 그대로 고정하고 있지 않은가"*
-- [ ] 치명 0건
-- [ ] 스펙 §9 알려진 한계가 현재 코드 기준으로 정확한지 재확인
-- [ ] B단계 계획 작성 (A가 만든 실제 시그니처 위에서)
+- [x] **모든 태스크 DoD 충족** — 13/13 착지. 판정은 `wbs-status.test.ts` 가 계획의
+      선언 산출물과 파일시스템을 대조해 유도한다(손으로 적지 않는다).
+- [x] **`npm run check` 전체 통과** — 1042 passed | 2 skipped (1044)
+- [x] **`npm run test:integration` 통과 (셸 3종)** — T1 43 · T2 21 · T5 5 = 69 passed.
+      dash / bash / **busybox ash** 전부. 더 이상 EXIT=1 이 아니다.
+- [ ] **수동 검증 노트 작성 및 커밋** — `docs/superpowers/phase-notes/` (**stdout 청정 확인
+      필수** — 불변조건 10). 런타임 가드는 착지했지만 **프로세스 수준 확인은 아직**이다:
+      `node dist/cli.js` 를 실제로 띄워 stdout 에 JSON-RPC 외의 바이트가 없는지 봐야 한다
+      ([B-88](../backlog.md)이 그 자리다).
+- [ ] **Grok 적대 검증 라운드 — 단계 전체 훑기.** 태스크별 사후 라운드는 끝났다
+      (30·32·34·36·38·40·42, 모두 같은 축: *"테스트 오라클이 구현의 실수를 고정하고 있지
+      않은가"*). **남은 것은 태스크 경계를 가로지르는 것**이다 — 파이프라인↔MCP↔어댑터의
+      이음매, 그리고 태스크마다 따로 고친 것들이 서로 어긋나지 않는지.
+- [ ] **치명 0건** — 위 훑기가 끝나야 주장할 수 있다.
+- [ ] **스펙 §9 알려진 한계가 현재 코드 기준으로 정확한지 재확인** — A단계 동안 §9 의
+      전제가 여럿 바뀌었다(승인 부재 · timeoutMs 상한 · 실셸 검증 도달).
+- [ ] **B단계 계획 작성** — A가 만든 **실제 시그니처** 위에서. 계획 스니펫이 아니라
+      실물이 진실원이다(라운드37·39·41이 모두 스니펫에 `NO` 를 냈다).
+- [ ] **CI 부재** — `.github/` 가 없다. 리눅스 러너에서 같은 스위트를 돌려 호스트 셸 축을
+      대조하는 것이 [B-91](../backlog.md) 이다.
 
 **A단계 산출물의 정직한 설명**: allowlist에 등재된 명령만 실행되고, 그 외에는 거부되며, 호스트키가 실제로 검증되고, 모든 실행이 변조 탐지 가능한 감사 체인에 남고, 모든 출력이 신뢰 불가로 봉인되는 MCP 서버. **승인은 아직 없다** — B단계다.
 

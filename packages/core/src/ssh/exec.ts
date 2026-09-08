@@ -3,7 +3,7 @@ import { Client } from 'ssh2'
 import { SentinelError } from '../errors.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
-import { collectChannel, type ChannelLike, type RawResult } from './collect.js'
+import { collectChannel, type ChannelLike, type RawResult, latchExit, type ExitLatch } from './collect.js'
 import { makeHostVerifier, type HostVerifier } from './host-verifier.js'
 import type { HostKeyStore } from './trust-store.js'
 
@@ -36,6 +36,14 @@ export type ConnectConfig = {
 }
 
 /**
+ * 채널과, **그 채널을 손에 넣은 순간 걸어 둔** 종료 래치.
+ *
+ * 래치를 `openChannel` 안에서 만드는 것이 요점이다 — 호출부로 돌아간 뒤에 만들면
+ * 이미 늦다(`collect.ts` 의 `latchExit` 주석에 실측 근거).
+ */
+export type Opened = { readonly channel: ChannelLike; readonly latch: ExitLatch }
+
+/**
  * 연결 → `exec` 까지를 **분리한 조각**. 이유는 검증 가능성이다.
  *
  * 계획은 "어댑터 검증은 Task 13(Docker)" 이라고 적었고 그것은 *실제 sshd 동작*에 대해서는
@@ -60,8 +68,8 @@ export function openChannel(
   verifier: HostVerifier,
   wireText: string,
   opts: { readonly signal: AbortSignal; readonly timeoutMs: number },
-): Promise<ChannelLike> {
-  return new Promise<ChannelLike>((resolve, reject) => {
+): Promise<Opened> {
+  return new Promise<Opened>((resolve, reject) => {
     let settled = false
 
     /**
@@ -89,11 +97,11 @@ export function openChannel(
       reject(e)
     }
 
-    const succeed = (ch: ChannelLike): void => {
+    const succeed = (opened: Opened): void => {
       if (settled) return
       settled = true
       opts.signal.removeEventListener('abort', onAbort)
-      resolve(ch)
+      resolve(opened)
     }
 
     const onAbort = (): void => fail(new SentinelError('ABORTED', '연결 중 취소됐다'))
@@ -139,8 +147,18 @@ export function openChannel(
       .on('ready', (() => {
         // 어댑터는 **재조립하지 않는다.** `vetted.wire.text` 를 그대로 보낸다(불변조건 8).
         client.exec(wireText, (err, ch) => {
-          if (err) fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
-          else succeed(ch)
+          if (err) {
+            fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
+            return
+          }
+          /**
+           * **`resolve` 보다 먼저 듣는다.** `succeed` 는 Promise 를 이행시킬 뿐이고
+           * 기다리던 쪽은 **마이크로태스크 뒤에야** 재개된다. 그런데 ssh2 의 파서는
+           * 이 콜백이 반환된 뒤에도 **같은 소켓 읽기 안에서 동기로** 계속 돌며
+           * exit-status 를 발화시킨다 — 그 사이에 리스너가 없으면 영원히 잃는다.
+           * 그러므로 래치는 반드시 **여기서** 건다.
+           */
+          succeed({ channel: ch, latch: latchExit(ch) })
         })
       }))
       .on('error', ((err: Error) => fail(hostKeyError(err.message))))
@@ -202,7 +220,7 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
       }
 
       const client = new Client() as unknown as ClientLike
-      const channel = await openChannel(
+      const { channel, latch } = await openChannel(
         client,
         {
           host: host.config.hostname,
@@ -218,11 +236,15 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
       )
 
       try {
-        return await collectChannel(channel, {
-          maxBytes: host.config.maxOutputBytes,
-          timeoutMs: opts.timeoutMs,
-          signal,
-        })
+        return await collectChannel(
+          channel,
+          {
+            maxBytes: host.config.maxOutputBytes,
+            timeoutMs: opts.timeoutMs,
+            signal,
+          },
+          latch,
+        )
       } finally {
         client.end()
       }
