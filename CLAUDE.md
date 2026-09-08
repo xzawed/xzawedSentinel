@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 핵심은 "실행하게 한다"가 아니라 **"무엇이 실행되는지를 모델이 바꿀 수 없게 한다"** 이다.
 
 ```
-Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ 봉투 ─▶ taint
+Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ taint ─▶ 봉투
          (동결)      (allowlist)  (WeakMap)  (ssh2)
 ```
 

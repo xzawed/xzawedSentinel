@@ -15,47 +15,67 @@ bytes that actually run**. A command string is assembled in exactly one place an
 frozen there, so what policy, audit, and approval inspected is exactly what reaches
 the wire.
 
-## Status — this does not run yet
+## Status — it runs; approval does not exist yet
 
-**There is no MCP server.** `packages/mcp-server/` does not exist; SSH execution
-(`ssh2`), audit, and approval are all unimplemented. Only `packages/core` exists —
-config schema validation, quoting/assembly, host resolution, allowlist matching,
-the policy engine, the `Vetted` boundary, and a host-key trust store behind a real
-`hostVerifier`. Nothing loads a config file from disk yet; the only `fs` calls are
-the trust store reading and writing its own state. It is not installable, and it is
-not meant to be yet: this is a private personal project under active development.
+The MCP server is built and starts over stdio, registering `ssh_exec` and
+`ssh_list_hosts`. A command is assembled, matched against the allowlist, vetted,
+and written to a hash-linked audit chain **before anything runs**. Only then does
+it execute over `ssh2` — the host key is verified against a local trust store as
+the connection opens, and an unknown or changed key is a hard failure. The output
+is capped, marked in the taint session, and returned sealed in an untrusted-output
+envelope, after which the chain records how it ended.
+
+The audit chain detects tampering by linking, but it is not yet a finished
+evidentiary log: nothing verifies the whole chain at boot, there is no file lock so
+it assumes a single writer, and there is no signature or external timestamp.
+
+**There is no approver.** A command that misses the allowlist escalates rather than
+being denied outright — but with nothing wired to answer that escalation, the
+escalation *is* a denial. So the honest description today is: it runs allowlisted
+commands and refuses everything else.
+
+It is not published to npm and is not meant to be yet: this is a private personal
+project under active development.
 
 The single source of truth for progress is the **「지금」 ("Now")** section of
 [CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one
-of them goes stale.
+of them goes stale, and this section is the one that went stale.
 
 ## How it works
 
 ```
 Intent
+  -> resolve     host id -> host, from the frozen inventory
   -> assemble    the only quoter; the result is frozen
   -> policy      allowlist match -> allow / needs-approval / denied
+  -> approve     nothing answers needs-approval yet, so it becomes a refusal
   -> vet         module-private WeakMap boundary
-  -> execute     ssh2                              (not built yet)
-  -> envelope    size-capped, truncated output     (not built yet)
-  -> taint       session marking                   (not built yet)
+  -> epoch       re-checked against live policy/inventory just before running
+  -> audit.begin written before anything runs
+  -> execute     ssh2; the host key is verified as the connection opens
+  -> truncate    output capped at read time, not after buffering it all
+  -> taint       session marking
+  -> envelope    nonce-sealed, carries the taint id
+  -> audit.end   how it ended, paired with the begin
 ```
 
-That is the design end to end; everything from `execute` rightward is unbuilt.
-The four properties below are the ones that already hold in code.
+That is the pipeline end to end, and every stage is built. The missing piece is not
+a stage but an *answerer*: nothing responds to `needs-approval`. The four properties
+below are the load-bearing ones.
 
 - **One quoter.** `assemble` is the only place a command string is built, and the
   resulting `Operation` is frozen three levels deep — the `Operation`, its `wire`,
   and the `argvCanonical` array. Swapping bytes after validation is not possible.
 - **One way to become `Vetted`.** `vet` is the sole constructor, and the real
   boundary is a module-private `WeakMap` — the type brand is only friction.
-  Adapters **will** accept `Vetted` and must never re-assemble it; the SSH adapter
-  is the first that has to obey this, and it does not exist yet.
+  Adapters accept `Vetted` and must never re-assemble it; the `ssh2` adapter obeys
+  this — it hands `vetted.wire.text` to `exec` unchanged.
 - **Dangerous config is rejected at validation time.** Non-canonical `pathUnder`,
   nested quantifiers, dead rules, a `tenantId` that would escape the state
   directory, an `argPattern` that will not compile, duplicate host ids. Invariant 9
-  requires that refusal to terminate the process; the boot path that does the
-  terminating arrives with the server.
+  requires that refusal to terminate the process, and it does: a bad config exits(1)
+  with **nothing** on stdout. (It does not yet say *which* rule was bad — the
+  validation issues are carried but not printed. That is a known gap.)
 - **A failed allowlist match escalates to approval — it is not a denial.** The
   policy engine returns `allow` / `needs-approval` / `denied`, and demoting the
   middle one to a silent allow is forbidden.
@@ -73,14 +93,15 @@ npm install --ignore-scripts   # --ignore-scripts is mandatory (supply chain)
 npm run check                  # typecheck + lint + test
 ```
 
-`npm run test:integration` exiting with status 1 is **expected** —
-`test/integration/` does not exist yet; the last task of Phase A will create it.
-`npm run check` does not include it.
+`npm run test:integration` runs the real round trips: three login shells (`dash`,
+`bash`, busybox `ash`) against a container-hosted `sshd`, plus a process-level
+smoke of the CLI. **It needs Docker**, and `npm run check` does not include it
+because bringing containers up takes minutes. Run it whenever you touch a security
+boundary — the quoter is only actually proven by a real shell.
 
-The toolchain needs Node 20.19+ in practice (vite 8, pulled in by vitest), even
-though `package.json` still says `>=20`. Only v24.14.1 is verified. The verified
-toolchain and the procedure for picking this up on another machine are in
-[HANDOFF.md](HANDOFF.md).
+`engines.node` is `^20.19.0 || >=22.12.0`, which is what vite 8 (pulled in by
+vitest) really requires. The verified toolchain and the procedure for picking this
+up on another machine are in [HANDOFF.md](HANDOFF.md).
 
 ## Documentation
 
