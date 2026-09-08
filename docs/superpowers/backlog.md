@@ -100,11 +100,27 @@ mutant 4종 사멸 확인. 실측: 수정 전 전체 스위트 12회 중 8회 �
 함께 볼 것: `docker logs` 가 sshd 출력을 **stderr** 로 낸다는 것(준비 대기가 stdout 만 읽으면
 영원히 기다린다) · `docker restart` 가 `-P` 게시 포트를 **재할당**한다는 것.
 
-### B-88 · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
+### B-88 · `DONE` · Task 13 · `cli.ts` 를 어느 테스트도 import 하지 않는다 (라운드40 R40-07)
 stdout 가드와 등록기 생성은 `main` 으로 옮겨 시험 가능해졌다. 남은 것은 `serveStdio` 배선과
 서브커맨드 거절 — 그것은 **실제로 프로세스를 띄워야** 잴 수 있다.
-처리: Task 13 하네스가 `node dist/cli.js` 를 띄워 (1) stdout 에 JSON-RPC 외의 바이트가 없는가
-(2) 인자를 주면 exit(2) 인가 (3) 설정이 깨져 있으면 exit(1) 인가를 스모크한다.
+처리: `test/integration/cli-smoke.test.ts` 가 `node dist/cli.js` 를 띄워 세 조건을 잰다.
+`dist` 를 **import 하지 않고 자식 프로세스로만** 띄우므로 [B-90] 함정에 걸리지 않고,
+Docker 도 필요 없다.
+
+실측(2026-09-08):
+
+    (1) 정상 기동 stdout   2,774바이트 · 2프레임 전부 JSON-RPC · 위반 0 · stderr 0바이트
+    (2) 인자를 주면         EXIT=2 · stdout 0바이트
+    (3) 설정이 깨져 있으면   EXIT=1 · stdout 0바이트
+
+**공허하지 않다**(오염 mutant 2종이 5건 중 4건을 죽인다): 가드 이후 원시 stdout 쓰기 ·
+가드 미설치 + `console.log`. 서버가 안 뜨면 "위반 0건" 이 자동으로 참이 되므로
+**프레임이 2개 이상 실제로 왔는지를 먼저 단언**한다.
+
+곁가지 실측 둘 — [B-19] 잔여의 실물 근거다:
+- 가드는 `console.log`·`info`·`debug` 만 stderr 로 돌린다. **`process.stdout.write` 는 그대로 샌다**(재현됨).
+- 가드는 `main` **안에서** 설치되므로 `cli.ts` 가 `main` 이전에 내는 출력은 무방비다.
+  지금 그 경로는 stderr 만 쓰지만 잠재 함정이다.
 
 ### B-89 · B단계 · `sentinel-ssh trust add` 서브커맨드가 없다
 A단계 계획이 CLI 서브커맨드로 규정했지만(MCP 툴이 아니다 — 모델이 자기에게 확인시키는 것은
@@ -173,6 +189,10 @@ debian dash 에서 재현. bash 는 exec 최적화로 사라진다 — 셸 의�
 ### B-19 · `DONE-PARTIAL` · Task 13 · Task 12 · stdout 룰이 일부만 막는다
 `no-restricted-properties` 는 `fs.writeSync(1,…)`·동적 접근을 놓친다.
 처리: 서버 stdout 을 캡처해 **프로토콜 프레임 외 0바이트**를 단언하는 스모크.
+
+**스모크는 착지했다** ([B-88], `test/integration/cli-smoke.test.ts`) — 이제 원시 쓰기가
+새는 것이 **실측으로 확인된다**(그 mutant 가 죽는다). **잔여는 예방 쪽**이다: 린트가
+`process.stdout.write` 를 잡지 못하는 것은 그대로이고, 스모크는 사후 탐지지 금지가 아니다.
 
 ### B-41 · Task 12 · C1 구조 가드 열거 범위가 `packages/core` 고정
 `packages/mcp-server/` 가 생기면 그 안의 제2 해석기가 **파일 열거 단계에서** 안 보인다.
