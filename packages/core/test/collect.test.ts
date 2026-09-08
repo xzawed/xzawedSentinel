@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
-import { collectChannel, type ChannelLike } from '../src/ssh/collect.js'
+import { collectChannel, latchExit, type ChannelLike } from '../src/ssh/collect.js'
 
 /**
  * 출력 수집기. **바이트 상한은 읽는 시점에 적용한다** — 파이프라인의 truncate 단계에서
@@ -448,5 +448,90 @@ describe('collectChannel — 종료 · 타임아웃 · abort', () => {
     ;(ch as unknown as { emit: (e: string) => void }).emit('close')
     ;(ch as unknown as { emit: (e: string) => void }).emit('end')
     await expect(p).resolves.toMatchObject({ exitCode: 0 })
+  })
+})
+
+/**
+ * **exit 은 스트림 이벤트가 아니다 — 늦게 들으면 영원히 잃는다.**
+ *
+ * 실측(통합 스위트, 3회 중 1~2회 산발 실패): ssh2 는 `client.exec` 콜백 · 데이터 · EOF ·
+ * exit-status · close 를 **한 소켓 읽기 안에서 연달아 동기로** 발화시킨다. 어댑터는
+ * `await openChannel(...)` 로 채널을 받으므로 `collectChannel` 이 리스너를 붙이는 것은
+ * 그보다 **한 마이크로태스크 뒤**다. 그 사이에 `exit` 이 지나가면:
+ *
+ *     data · end · close  → 스트림이라 버퍼가 흘러 **살아남는다**
+ *     exit                → 평범한 EventEmitter 이벤트라 **소실된다**
+ *
+ * 결과는 `exitCode: null` — 정상 종료한 명령이 "종료 정보 없음" 으로 감사에 남는다.
+ * 계측으로 확정했다: exec 콜백 시점 리스너는 `code=0` 을 잡았고 `collectChannel` 은
+ * 같은 실행에서 그것을 놓쳤다.
+ *
+ * **이 파일의 기존 테스트는 전부 `collectChannel` 을 부른 **뒤에** exit 을 발화시킨다** —
+ * 즉 오라클이 편한 순서만 보고 있었다. 아래가 반대 순서를 못 박는다.
+ */
+describe('collectChannel — 부착 이전에 발화한 exit', () => {
+  it('리스너를 붙이기 전에 발화한 exit 을 잃지 않는다', async () => {
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    // 채널을 얻은 직후, 수집기가 붙기 **전에** 서버가 exit-status 를 보낸다.
+    ch.exit(0)
+    const p = collectChannel(ch, opts(), latch)
+    ch.out('hello')
+    ch.end()
+    await expect(p).resolves.toMatchObject({ exitCode: 0, exitSignal: null, coreDumped: false })
+  })
+
+  it('부착 이전 신호 종료도 보존한다 — code 는 null 이지만 signal 이 남아야 한다', async () => {
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    ch.exit(null, 'TERM', true)
+    const p = collectChannel(ch, opts(), latch)
+    ch.end()
+    await expect(p).resolves.toMatchObject({ exitCode: null, exitSignal: 'TERM', coreDumped: true })
+  })
+
+  it('부착 이후에 오는 exit 은 여전히 잡힌다 — 래치가 기존 경로를 가리지 않는다', async () => {
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    const p = collectChannel(ch, opts(), latch)
+    ch.out('hi')
+    ch.exit(7)
+    ch.end()
+    await expect(p).resolves.toMatchObject({ exitCode: 7 })
+  })
+
+  it('래치 없이도 종전대로 동작한다 (호출부가 안 넘겨도 회귀 없음)', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.exit(3)
+    ch.end()
+    await expect(p).resolves.toMatchObject({ exitCode: 3 })
+  })
+
+  it('래치가 exit 을 봤어도 close 뒤 같은 틱의 stdout 을 버리지 않는다', async () => {
+    /**
+     * 라운드43 T1-01(Grok). 래치를 `sawExit` 에 실으면 `onEnd` 가 **즉시** 결말을 내고
+     * 그 틱에 아직 오고 있던 바이트가 사라진다 — `bytesRawStdout` 은 감사 레코드다.
+     * `let sawExit = latch?.seen === true` 로 되돌리는 mutant 가 여기서 죽는다.
+     */
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    ch.exit(0)
+    const p = collectChannel(ch, opts(), latch)
+    ;(ch as unknown as { emit: (e: string) => void }).emit('close')
+    ch.out('HELLO')
+    const r = await p
+    expect(r.exitCode, '종료값은 살아 있어야 한다').toBe(0)
+    expect(r.stdout.toString(), 'close 뒤 같은 틱의 바이트를 버렸다').toBe('HELLO')
+    expect(r.bytesRawStdout).toBe(5)
+  })
+
+  it('래치가 exit 을 보기 전에는 seen 이 거짓이다 (래치 자기검증)', () => {
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    expect(latch.seen).toBe(false)
+    ch.exit(0)
+    expect(latch.seen).toBe(true)
+    expect(latch.code).toBe(0)
   })
 })

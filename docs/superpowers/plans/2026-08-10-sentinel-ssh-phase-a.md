@@ -383,7 +383,7 @@ test/
 
 ## Task 13: Docker 통합 테스트 (T1 · T1b · T2 · T5)
 
-> **백로그**: [B-8](../backlog.md) · [B-9](../backlog.md) · [B-18](../backlog.md) **DONE** — 실셸이 무엇을 복원하는지 T1 이 증명한다 · [B-20](../backlog.md) **DONE** — `.dockerignore` 는 이미 옳았다 · [B-21](../backlog.md) · [B-22](../backlog.md) **DONE** — `tsconfig.test.json` 이 `test/**` 를 덮는다 · [B-25](../backlog.md) **DONE** — `.keys/` 를 `.gitignore` 에 넣었다 · [B-56](../backlog.md) **DONE** — `engines.node` 를 vite 실제 하한으로 · [B-71](../backlog.md) **DONE** — 키쌍을 하네스가 컨테이너 안에서 만든다 · [B-86](../backlog.md) · [B-88](../backlog.md) · [B-90](../backlog.md) `dist`/`src` 혼용 금지 · [B-91](../backlog.md) 호스트 셸이 숨은 변수다
+> **백로그**: [B-8](../backlog.md) · [B-9](../backlog.md) · [B-18](../backlog.md) **DONE-PARTIAL** — 실셸이 무엇을 복원하는지 T1 이 증명한다. **잔여: `CDPATH` 설정 + 상대 `cwd`** ([B-21] 과 같은 자리) · [B-20](../backlog.md) **DONE** — `.dockerignore` 는 이미 옳았다 · [B-21](../backlog.md) · [B-22](../backlog.md) **DONE** — `tsconfig.test.json` 이 `test/**` 를 덮는다 · [B-25](../backlog.md) **DONE** — `.keys/` 를 `.gitignore` 에 넣었다 · [B-56](../backlog.md) **DONE** — `engines.node` 를 vite 실제 하한으로 · [B-71](../backlog.md) **DONE** — 키쌍을 하네스가 컨테이너 안에서 만든다 · [B-86](../backlog.md) · [B-88](../backlog.md) · [B-90](../backlog.md) `dist`/`src` 혼용 금지 · [B-91](../backlog.md) 호스트 셸이 숨은 변수다 · [B-92](../backlog.md) **DONE** — `exit` 을 늦게 들어 정상 종료가 `exitCode: null` 이 됐다 (라운드43)
 
 > ## ⚠ 착지했다 — 실물 코드가 진실원이다
 > 

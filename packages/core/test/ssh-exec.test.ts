@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { SentinelError } from '../src/errors.js'
-import { openChannel, type ClientLike, type ConnectConfig } from '../src/ssh/exec.js'
+import { openChannel, type ClientLike, type ConnectConfig, type Opened } from '../src/ssh/exec.js'
 import type { ChannelLike } from '../src/ssh/collect.js'
 import type { HostVerifier, VerifyOutcome } from '../src/ssh/host-verifier.js'
 
@@ -84,7 +84,7 @@ const open = (
   client: ClientLike,
   v: HostVerifier,
   over: { signal?: AbortSignal; timeoutMs?: number } = {},
-): Promise<ChannelLike> =>
+): Promise<Opened> =>
   openChannel(client, cfg(), v, "'df' '-h'", {
     signal: over.signal ?? new AbortController().signal,
     timeoutMs: over.timeoutMs ?? 5_000,
@@ -260,5 +260,81 @@ describe('openChannel — 호스트키 판정을 오류 코드로 옮긴다', ()
     const p = open(c, verifierWith({ kind: 'malformed' }))
     c.fire('error', new Error('handshake failed'))
     expect(await codeOf(p)).toBe('HOST_KEY_UNKNOWN')
+  })
+})
+
+/**
+ * **래치는 `exec` 콜백 안에서 걸려야 한다 — 그 뒤는 이미 늦다.**
+ *
+ * ssh2 의 파서는 한 소켓 읽기 안에서 `exec` 콜백을 부른 **뒤에도 동기로 계속 돌며**
+ * exit-status 를 발화시킨다. `openChannel` 이 Promise 를 이행시켜도 기다리던 쪽은
+ * 마이크로태스크 뒤에야 재개되므로, 그 사이에 리스너가 없으면 `exit` 은 영원히 사라지고
+ * 정상 종료가 `exitCode: null` 로 감사에 남는다(통합 스위트가 산발적으로 빨갛던 자리).
+ *
+ * 아래 페이크가 그 순간을 그대로 재현한다 — `cb(...)` 반환 **직후 동기로** exit 을 쏜다.
+ * 래치를 `await` 뒤로 옮기는 mutant 는 여기서 죽는다.
+ */
+function fakeClientWithSyncExit(code: number): Fake {
+  const em = new EventEmitter()
+  const log: string[] = []
+  const cfg: { current?: ConnectConfig } = {}
+  const self = {
+    on(event: string, listener: (...a: never[]) => void) {
+      em.on(event, listener as (...a: unknown[]) => void)
+      return self
+    },
+    connect(c: ConnectConfig) {
+      log.push('connect')
+      cfg.current = c
+      return self
+    },
+    exec(cmd: string, cb: (err: Error | undefined, ch: ChannelLike) => void) {
+      log.push(`exec:${cmd}`)
+      const chan = new EventEmitter()
+      ;(chan as unknown as { stderr: EventEmitter }).stderr = new EventEmitter()
+      ;(chan as unknown as { close: () => void }).close = () => undefined
+      cb(undefined, chan as unknown as ChannelLike)
+      // ── 파서 루프가 같은 틱에서 계속 도는 지점 ──
+      chan.emit('exit', code)
+    },
+    destroy() {
+      log.push('destroy')
+    },
+    end() {
+      log.push('end')
+    },
+    fire(event: string, ...args: unknown[]) {
+      em.emit(event, ...args)
+    },
+    log,
+    cfg,
+  }
+  return self
+}
+
+describe('openChannel — 종료 래치 부착 시점', () => {
+  it('exec 콜백 직후 동기로 온 exit 을 래치가 잡는다', async () => {
+    const c = fakeClientWithSyncExit(0)
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    const opened = await p
+    expect(opened.latch.seen, '래치가 exit 을 못 봤다 — 부착이 너무 늦다').toBe(true)
+    expect(opened.latch.code).toBe(0)
+  })
+
+  it('0 이 아닌 종료 코드도 그대로 잡는다', async () => {
+    const c = fakeClientWithSyncExit(42)
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    expect((await p).latch.code).toBe(42)
+  })
+
+  it('exit 이 안 오면 래치는 비어 있다 (자기검증 — 항상 참을 내지 않는다)', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    const opened = await p
+    expect(opened.latch.seen).toBe(false)
+    expect(opened.latch.code).toBeNull()
   })
 })
