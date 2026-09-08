@@ -92,6 +92,56 @@ exit-status · close 를 연달아 **동기로** 발화시키는데, 어댑터�
 mutant 4종 사멸 확인. 실측: 수정 전 전체 스위트 12회 중 8회 빨강 → 수정 후 10회 중 0회.
 등가 mutant 4종(M7·M9·M12·M13)은 반박했다 — 리뷰 R43-B·R43-C.
 
+### B-96 · `DONE` · 라운드44 · 수집 중 abort 가 정상 성공으로 세탁됐다
+실측: `collectChannel` 의 abort 결과가 "exit-status 없이 닫힘" 과 **필드가 전부 같았다**
+(`exitCode:null · timedOut:false · truncated:false`). 타임아웃만 `timedOut` 으로 구별됐다.
+그런데 **연결 전** abort 는 `ABORTED` 를 던진다 — 같은 취소가 어디서 일어났느냐로 증적이
+"정상 종료" 와 "취소" 로 갈렸다. `begin` 앞이 마지막 abort 확인이라(R37-01) 그 뒤는 무방비.
+**라운드43(B-92)과 같은 클래스** — 구별돼야 할 것이 정상으로 기록되는 것.
+처리: `RawResult.aborted` 를 두고 `onAbort` 가 세운다. 파이프라인이 `exec` 직후 보고 `ABORTED`
+를 던져 기존 catch 가 `auditIncomplete`+`error` 로 `end` 를 남긴다. **던지지 않고 필드로
+알리는 이유**: R31-02 의 "abort 는 반드시 결말이 난다" 계약을 깨면 영구 대기 경로가 되살아난다.
+테스트: 수집기 abort 가 `aborted` 를 세우는가 + 타임아웃·정상종료 오탐 가드 · 파이프라인이
+`ABORTED` 로 끝내고 begin/end 를 짝짓는가. mutant 2종 사멸.
+
+### B-97 · `DONE` · 라운드44 · `coreDumped` 가 감사 end 에 없다
+`structuredContent` 에는 실리고 `AuditEvent.end` 에는 필드 자체가 없었다 — **모델은
+코어덤프를 보는데 증적은 못 본다.** 두 싱크가 같은 실행을 다르게 기록한다.
+처리: `AuditEvent.end` 에 `coreDumped?: boolean`. 테스트: 감사 end 가 그것을 싣는가. mutant 사멸.
+
+### B-98 · `DONE` · 라운드44 · 오류 메시지가 운영자의 개인키 경로를 모델에게 준다
+실측: `identityFile` ENOENT 를 `${String(e)}` 로 되싣어 `open 'C:\...\id_ed25519_PRODUCTION'`
+가 메시지에 들어갔고, `errorToMcpResult` 는 `e.message` 를 그대로 텍스트로 만든다(상한만 건다).
+즉 **개인키 경로가 모델 컨텍스트로 나간다.**
+처리: errno 만 싣는다 — `identityFile 을 읽을 수 없다 (ENOENT) — 설정의 auth.identityFile 을 확인하라`.
+운영자에게 필요한 것은 왜 못 읽었는가지 경로가 아니다(경로는 자기 설정에 있다).
+테스트: 메시지에 경로 토큰이 없고 errno 는 있는가. mutant 사멸.
+
+### B-99 · `DONE` · 라운드44 · `truncated` ↔ `timedOut` 을 맞바꿔도 초록이었다 (오라클 공백)
+파이프라인의 세 대입(감사·structured·봉투)에서 두 필드를 **통째로 맞바꿔도** 유닛 1,051건이
+전부 통과했다(실측). 기존 픽스처가 둘 다 `true` 로 두거나 **키만** 셌기 때문이다. 잘린 출력이
+타임아웃으로, 타임아웃이 잘림으로 감사에 남아도 아무도 울지 않았다.
+처리: 두 값이 **다른** 조합을 양방향으로 거는 테스트. mutant 사멸.
+
+### B-94 · 라운드44 · 실행 이후 예외의 catch 가 **아는** 결과를 지운다
+`adapter.exec` 성공 뒤 `taint.next`·`makeEnvelope` 가 던지면 catch 가
+`exitCode:null · bytesRaw:0 · timedOut:false · taintId:null` 을 하드코딩한다. 주석은 "결과 필드는
+모르므로 비운다" 인데 **이 절반에 대해서는 거짓**이다 — `rawResult` 가 스코프에 있다.
+실측: `timedOut:true·truncated:true·bytesRawStdout:99` 뒤에 `taint.next` 를 던지게 하면
+end 가 전부 0/false 로 남는다. 짝짓기 자체는 유지된다.
+처리: try 를 둘로 쪼개 실행 이후 catch 가 `rawResult` 를 실어 보낸다. **불변조건 1의 짝짓기
+경로를 건드리는 제품 결정**이라 라운드44에서 손대지 않았다. 실 도달 확률은 낮다
+(봉투 nonce 충돌 ~3.7e-60 · `taint.next` 는 freeze+push).
+테스트: 실행 뒤 던지는 taint 로 돌리면 end 가 실제 결과를 싣는가.
+
+### B-95 · 라운드44 · `bytesReturned` 가 본문 join 바이트를 안 센다
+stderr 가 비어 있지 않으면 본문은 `stdout + "
+" + stderr` 인데 `bytesReturned` 는
+`stdout.length + stderr.length` 다 — 봉투가 **자기 본문 길이보다 1 작은 값**을 선언한다.
+처리: `bytesReturned` 가 "원격이 낸 바이트" 인지 "본문 길이" 인지 **스펙 판단**이 먼저다.
+전자면 현행이 옳고 join 은 표현이므로 봉투 주석에 적는다. 후자면 join 을 센다.
+테스트: stderr 가 있는 결과에서 봉투 속성과 실제 본문 길이가 일치하는가.
+
 ### B-91 · Task 13 · 호스트 셸이 인용기 왕복의 숨은 변수다
 라운드41 실측: `MSYS_NO_PATHCONV=1` 없이는 Git Bash 가 `/bin/ash` 를
 `C:/Program Files/Git/usr/bin/ash` 로 바꿔 `docker run` 이 죽는다. 하네스는 모든 docker

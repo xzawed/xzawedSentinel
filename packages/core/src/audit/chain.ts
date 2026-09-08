@@ -54,6 +54,11 @@ export type AuditEvent =
       readonly wireHash: string
       readonly exitCode: number | null
       readonly exitSignal: string | null
+      /**
+       * 라운드44 S44-02. 없을 때 **모델은 코어덤프를 보는데 증적은 못 봤다** —
+       * `structuredContent` 에는 실리고 여기엔 없었다. 두 싱크가 같은 실행을 다르게 기록한다.
+       */
+      readonly coreDumped?: boolean
       readonly bytesRaw: number
       readonly bytesReturned: number
       readonly truncated: boolean

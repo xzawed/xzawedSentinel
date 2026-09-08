@@ -313,6 +313,16 @@ export async function runPipeline(
     const timeoutMs = requestedTimeoutMs ?? host.config.defaultTimeoutMs
     const rawResult = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
 
+    /**
+     * **취소는 성공이 아니다** (라운드44 S44-01).
+     *
+     * `begin` 앞이 마지막 abort 확인이므로(R37-01) 그 뒤의 취소는 아무도 보지 않았고,
+     * 수집기가 돌려준 부분 결과가 **정상 종료로 감사에 남았다.** 연결 전 abort 는
+     * 이미 `ABORTED` 를 던진다 — 같은 취소가 같은 코드로 끝나야 이음매가 하나다.
+     * 여기서 던지면 아래 catch 가 `auditIncomplete` + `error:'ABORTED'` 로 end 를 남긴다.
+     */
+    if (rawResult.aborted) throw new SentinelError('ABORTED', '수집 중 요청이 취소됐다')
+
     // ── 7. truncate 는 어댑터가 읽는 시점에 이미 했다. 여기서는 합산만 한다.
     const bytesRaw = rawResult.bytesRawStdout + rawResult.bytesRawStderr
     const body =
@@ -349,6 +359,7 @@ export async function runPipeline(
         wireHash: op.hash,
         exitCode: rawResult.exitCode,
         exitSignal: rawResult.exitSignal,
+        coreDumped: rawResult.coreDumped,
         bytesRaw,
         bytesReturned,
         truncated: rawResult.truncated,

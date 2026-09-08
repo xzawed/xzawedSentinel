@@ -1,7 +1,11 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { SentinelError } from '../src/errors.js'
-import { openChannel, type ClientLike, type ConnectConfig, type Opened } from '../src/ssh/exec.js'
+import path from 'node:path'
+import { createSsh2Adapter, openChannel, type ClientLike, type ConnectConfig, type Opened } from '../src/ssh/exec.js'
+import { assemble } from '../src/wire/assemble.js'
+import { vet } from '../src/policy/vet.js'
+import { localPrincipal } from '../src/principal.js'
 import type { ChannelLike } from '../src/ssh/collect.js'
 import type { HostVerifier, VerifyOutcome } from '../src/ssh/host-verifier.js'
 
@@ -336,5 +340,65 @@ describe('openChannel — 종료 래치 부착 시점', () => {
     const opened = await p
     expect(opened.latch.seen).toBe(false)
     expect(opened.latch.code).toBeNull()
+  })
+})
+
+/**
+ * **라운드44 S44-04 — 오류 메시지가 운영자의 개인키 경로를 모델에게 준다.**
+ *
+ * `readFileSync` 실패를 `${String(e)}` 로 되싣으면 ENOENT 문구에 **전체 경로**가 들어간다.
+ * 그리고 `errorToMcpResult` 는 `e.message` 를 그대로 텍스트로 만든다(상한만 건다) —
+ * 즉 그 경로가 **모델 컨텍스트로 나간다.** 실측으로 재현했다:
+ *
+ *     message=identityFile 을 읽을 수 없다: Error: ENOENT: ... open 'C:\operators\secret-dir\id_...'
+ *
+ * 운영자에게 필요한 것은 **왜 못 읽었는가**(ENOENT/EACCES)이지 경로가 아니다 —
+ * 경로는 자기 설정에 이미 있다.
+ */
+describe('identityFile 오류 메시지 — 경로를 흘리지 않는다 (S44-04)', () => {
+  const SECRET = path.join('nowhere-secret-dir', 'id_ed25519_PRODUCTION')
+
+  const failRead = async (): Promise<SentinelError> => {
+    const adapter = createSsh2Adapter({
+      store: { get: () => undefined, put: () => undefined, list: () => [] },
+      tenantId: 'local',
+    })
+    const host = {
+      config: {
+        id: 'web1',
+        hostname: '10.0.0.11',
+        port: 22,
+        user: 'deploy',
+        auth: { kind: 'key' as const, identityFile: SECRET },
+        shellFamily: 'posix-sh' as const,
+        maxOutputBytes: 1024,
+        defaultTimeoutMs: 5_000,
+      },
+    } as never
+    const op = assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
+    const vetted = vet(op, host, {
+      principal: localPrincipal('local'),
+      decision: 'allow',
+      policyEpoch: 'p',
+    })
+    try {
+      await adapter.exec(host, vetted, new AbortController().signal, { timeoutMs: 1_000 })
+    } catch (e) {
+      return e as SentinelError
+    }
+    throw new Error('던지지 않았다')
+  }
+
+  it('메시지에 identityFile 경로가 없다', async () => {
+    const e = await failRead()
+    expect(e.message).not.toContain('nowhere-secret-dir')
+    expect(e.message).not.toContain('id_ed25519_PRODUCTION')
+  })
+
+  it('그래도 운영자가 원인을 알 수 있다 — errno 와 설정 키를 말한다', async () => {
+    const e = await failRead()
+    expect(e.code).toBe('SSH_CONNECT_FAILED')
+    expect(e.message).toContain('ENOENT')
+    expect(e.message).toContain('identityFile')
   })
 })

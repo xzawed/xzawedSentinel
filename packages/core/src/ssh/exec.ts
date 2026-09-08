@@ -203,7 +203,20 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
         try {
           auth = { privateKey: fs.readFileSync(file) }
         } catch (e) {
-          throw new SentinelError('SSH_CONNECT_FAILED', `identityFile 을 읽을 수 없다: ${String(e)}`)
+          /**
+           * **경로를 되싣지 않는다** (라운드44 S44-04).
+           *
+           * `${String(e)}` 는 ENOENT 문구에 **전체 경로**를 담고, `errorToMcpResult` 는
+           * `e.message` 를 그대로 텍스트로 만든다 — 즉 운영자의 개인키 경로가
+           * **모델 컨텍스트로 나간다**(실측으로 재현했다).
+           *
+           * 운영자에게 필요한 것은 **왜 못 읽었는가**다. 경로는 자기 설정에 이미 있다.
+           */
+          const why = (e as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN'
+          throw new SentinelError(
+            'SSH_CONNECT_FAILED',
+            `identityFile 을 읽을 수 없다 (${why}) — 설정의 auth.identityFile 을 확인하라`,
+          )
         }
       } else {
         // ssh2 는 `agent` 가 문자열이 아니면 **조용히 버리고** 인증 방법을 'none' 으로
