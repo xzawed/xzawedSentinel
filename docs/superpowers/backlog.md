@@ -169,7 +169,11 @@ stderr 가 비어 있지 않으면 본문은 `stdout + "
 라운드41 실측: `MSYS_NO_PATHCONV=1` 없이는 Git Bash 가 `/bin/ash` 를
 `C:/Program Files/Git/usr/bin/ash` 로 바꿔 `docker run` 이 죽는다. 하네스는 모든 docker
 호출에 그것을 걸지만, **CI 는 다른 셸에서 돈다** — 거기서는 다른 변환이 있을 수 있다.
-처리: CI 를 붙일 때(현재 `.github/` 없음) 리눅스 러너에서 같은 스위트를 돌려 대조한다.
+처리: CI 를 붙일 때 리눅스 러너에서 같은 스위트를 돌려 대조한다.
+**[B-30] 이 착지하면서 그 대조가 상시로 돈다**(2026-09-09) — `integration` 잡이 우분투
+러너에서 같은 하네스를 돌린다. 로컬에서 리눅스 왕복을 미리 재려 했으나 **컨테이너에
+네트워크가 없어 docker CLI 를 넣지 못했다** — 그러므로 이 축의 첫 실측은 CI 실행 자체다.
+`MSYS_NO_PATHCONV` 는 리눅스에서 무해한 no-op 이라 하네스는 그대로 돈다.
 함께 볼 것: `docker logs` 가 sshd 출력을 **stderr** 로 낸다는 것(준비 대기가 stdout 만 읽으면
 영원히 기다린다) · `docker restart` 가 `-P` 게시 포트를 **재할당**한다는 것.
 
@@ -474,8 +478,31 @@ fail-closed 는 옳지만 **왜 닫혔는지 말하지 않는 fail-closed 는 �
 ### B-55 · 1-C · 포인터가 틀린 태스크를 가리킴
 그 태스크가 닫힐 때 항목도 닫힌 것처럼 보인다. **부분 착지**: `doc-integrity` 가 양방향 검사.
 
-### B-30 · 1-C · CI 없음
+### B-30 · `DONE` · 1-C · CI 없음
 `.github/` 부재. 모든 불변조건의 집행자가 `npm run check` 를 치는 사람이다.
+
+처리(2026-09-09): `.github/workflows/ci.yml` — 세 잡.
+
+    check       ubuntu · node 20.19 · 22.12 · 24 매트릭스 · npm ci --ignore-scripts · npm run check
+    integration ubuntu · docker 존재를 **먼저 단언**하고 typecheck 후 test:integration
+    audit       npm audit --omit=dev --audit-level=high
+
+Node 축을 **경계에서** 고정한다 — `engines` 가 `^20.19.0 || >=22.12.0` 이라 두 갈래의 하한
+각각을 본다. 중간값만 돌리면 하한을 내려도 아무도 울지 않는다([B-56] 이 그 자리였다).
+
+`integration` 잡이 `docker version` 을 먼저 부르는 이유: 하네스는 docker 가 없으면
+**조용히 스킵**한다(`dockerAvailable()`). 그러면 잡이 초록인데 아무것도 시험하지 않은
+상태가 된다 — 이 저장소를 태운 형태다. 없으면 거기서 죽인다.
+
+실측 (node:22 · node:20.19 컨테이너, 2026-09-09):
+
+    node 20.19  npm run check  →  1070 passed  (스킵 0)
+    node 22     npm run check  →  1070 passed  (스킵 0)
+    node 22     CLI 스모크      →  5 passed
+    node 22     audit --omit=dev → found 0 vulnerabilities
+
+**Windows 에서 스킵되던 2건이 리눅스에서 실제로 돈다** — 감사 파일과 신뢰 저장소의
+`0600` 모드다. 보안 속성인데 그때까지 **아무도 잰 적이 없었다.**
 
 ### B-14 · `DEFERRED` · 1-C · 인시던트 런북 부재
 호스트키 불일치 시 운영자가 무엇을 해야 하는지가 어디에도 없다.
@@ -489,10 +516,24 @@ B-31 이 세운 "규칙과 인자가 같은 계약" 이 두 번째 표면에 적
 coverage 설정이 없다. 3축 감사가 "커버리지 1회면 몇 초에 나왔을 `canonicalJson` 의 `.filter` 구멍을
 mutant 45개로 찾았다" 고 적었는데 항목이 되지 못했다. Task 7~13 이 코드량을 3배로 만들기 전에 붙이는 것이 싸다.
 
-### B-74 · 1-C · `npm audit` 과 의존 상향에 집행자가 없다
+### B-74 · `DONE-PARTIAL` · 1-C · `npm audit` 과 의존 상향에 집행자가 없다
 `HANDOFF` 가 "의존 상향은 별도 커밋으로만" · "vitest 를 내리면 critical 1건이 되살아난다" 고 적지만
 둘 다 사람 기억으로 집행된다 — `npm run check` 에 audit 단계가 없고 dependabot/renovate 설정도 없다.
 Task 8(ssh2) · Task 12(MCP SDK)가 의존을 둘 더 들이므로 그 전에 축을 세우는 것이 맞다.
+
+**절반 착지**(2026-09-09, [B-30] 과 함께): CI 의 `audit` 잡이 `--omit=dev --audit-level=high`
+를 건다. **런타임 의존(ssh2 · zod · MCP SDK)은 0건이므로 이 게이트는 실제로 문다.**
+
+**잔여는 dev 축이다.** 실측으로 셋 있다 — 전부 `fix available`:
+
+    vitest          moderate  GHSA-82fw-gwwq-j7x9  (@vitest/mocker 경유 경로 탐색)
+    @vitest/mocker  moderate  같은 advisory
+    js-yaml         high      GHSA-2883-xcg3-v3hh  (maxTotalMergeKeys CPU)
+
+`vitest` 는 4.1.10 이고 4.1.11 이 나와 있다(범위 `^4.1.10` 안). 락파일만 올리면 되지만
+`npm audit fix` 와 `npm update --package-lock-only` 가 **둘 다 npm 오류로 죽었다**(실측).
+의존 상향은 HANDOFF 규칙상 **별도 커밋**이므로 여기서 하지 않았다. dev 축까지 게이트를
+넓히는 것은 그 상향이 끝난 뒤다 — 첫날부터 빨간 게이트는 곧 꺼진다.
 
 ### B-75 · 1-C · README 쌍의 **내용** 동기에 게이트가 없다
 `doc-integrity` 의 README 쌍 검사는 `## ` 절 개수와 상대링크 과녁 집합만 본다. 두 벌의 **주장**이

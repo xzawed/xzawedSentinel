@@ -1,0 +1,90 @@
+# CI — 이 저장소의 불변조건을 집행하는 유일한 기계 (B-30)
+#
+# 그전까지 **모든 불변조건의 집행자는 `npm run check` 를 치는 사람**이었다. 그리고 그
+# 사람의 OS 는 Windows 하나였다 — 즉 두 축이 한 번도 검사되지 않았다:
+#
+#   ① 파일 모드 0600  Windows 에서 `it.skipIf(win32)` 로 건너뛴다. 감사 파일과 신뢰
+#                     저장소의 권한은 보안 속성인데 **아무도 잰 적이 없었다.**
+#                     실측(2026-09-09, node:22 컨테이너): 리눅스에서 1070/1070 통과 —
+#                     스킵 0. 이 워크플로가 그 둘을 처음으로 상시 집행한다.
+#   ② 호스트 셸       인용기 왕복 하네스가 Git Bash 에서만 돌았다. `MSYS_NO_PATHCONV`
+#                     같은 변환이 러너마다 다르다는 것이 [B-91] 이다.
+#
+# **`npm ci --ignore-scripts` 는 협상 대상이 아니다** — 공급망 규칙이고 로컬과 같아야 한다.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# 같은 ref 에 새 푸시가 오면 이전 실행을 죽인다. main 은 죽이지 않는다 — 병합 커밋의
+# 결과는 남아 있어야 한다.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # ── 유닛 · 타입 · lint ────────────────────────────────────────────────
+  # Node 축을 **경계에서** 고정한다. `engines` 가 `^20.19.0 || >=22.12.0` 이므로 두 가지의
+  # 하한 각각과 현행 LTS 를 본다 — 중간값만 돌리면 하한을 내려도 아무도 울지 않는다([B-56]).
+  check:
+    name: check (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20.19', '22.12', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+
+  # ── 실셸 왕복 + CLI 프로세스 스모크 ──────────────────────────────────
+  # 인용기는 **실제 셸로만** 증명된다. 러너에 docker 가 있으므로 하네스가 그대로 돈다.
+  # `typecheck` 를 먼저 도는 이유: `cli-smoke.test.ts` 가 `dist/cli.js` 를 프로세스로
+  # 띄운다. `test:integration` 은 빌드하지 않으므로 여기서 빌드하지 않으면 그 파일이 없다.
+  integration:
+    name: integration (real sshd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: docker 가 실제로 있는지 먼저 확인한다
+        # 하네스는 docker 가 없으면 **조용히 스킵**한다(`dockerAvailable()`). 그러면 이 잡이
+        # 초록인데 아무것도 시험하지 않은 상태가 된다 — 이 저장소를 태운 형태다.
+        run: docker version --format '{{.Server.Version}}'
+      - run: npm run typecheck
+      - run: npm run test:integration
+
+  # ── 출하되는 것의 취약점 ──────────────────────────────────────────────
+  # **`--omit=dev` 로 좁힌 것은 의도다.** 지금 dev 쪽에 advisory 가 셋 있고(vitest 계열,
+  # 전부 fix available) 그것을 상향하는 것은 별도 커밋의 일이다(HANDOFF 규칙).
+  # 여기서 전체를 걸면 첫날부터 빨갛고, 빨간 게이트는 곧 꺼진다.
+  # **런타임 의존(ssh2 · zod · MCP SDK)은 지금 0건이므로 이 게이트는 실제로 문다.**
+  # dev 축은 [B-74] 의 잔여로 남는다.
+  audit:
+    name: audit (runtime deps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm audit --omit=dev --audit-level=high
