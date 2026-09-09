@@ -290,4 +290,47 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(targetsOf(EN)).toContain('CLAUDE.md')
     expect(targetsOf(EN)).not.toContain(KO) // 상호 링크는 빠져 있어야 한다
   })
+
+  /**
+   * **README 가 있는 것을 없다고 말하지 않는다** (B-102 · B-67 의 재발 방지).
+   *
+   * 실제로 두 번 났다. 두 번째는 이랬다 — 두 벌 모두
+   * "`packages/mcp-server/` does not exist; SSH execution, audit, and approval are
+   * all unimplemented" 라고 적고 있었는데 Task 8~13 이 전부 착지한 뒤였다.
+   * **외부 표면의 첫 문단이 제품이 없다고 말한 것이다.**
+   *
+   * 이 게이트는 그 형태 하나만 전수로 잡는다 — **존재를 부정하는 문장에 실린 저장소
+   * 경로가 실제로 존재하면 빨강.** 내용 동기 전반은 여전히 판단이고 그것은 B-75 가 진다.
+   * 좁지만 기계가 세는 자리를 하나 만드는 것이, 판단에 맡겨 두 번 놓친 것보다 낫다.
+   */
+  const DENIAL = /`([^`]+)`[^.\n]{0,40}?(?:does not exist|존재하지 않는다|존재하지 않고)/g
+
+  /** 저장소 안쪽으로 보이는 경로만 본다 — 산문 속 백틱 토큰은 대상이 아니다. */
+  const REPO_PATH = /^(?:packages|test|docs|src)\//
+
+  const deniedPaths = (f: string): string[] =>
+    [...read(f).matchAll(DENIAL)]
+      .map((m) => m[1] ?? '')
+      .filter((p) => REPO_PATH.test(p))
+
+  it.each([EN, KO])('%s 가 존재하는 경로를 없다고 말하지 않는다', (f) => {
+    const lying = deniedPaths(f).filter((p) => existsSync(path.join(ROOT, p)))
+    expect(lying, `없다고 주장하지만 실재하는 경로: ${lying.join(', ')}`).toEqual([])
+  })
+
+  it('존재 부정 탐지기가 실제로 문다 (자기 검사)', () => {
+    // 술어가 오타로 죽어 있으면 위 검사는 공허하게 초록이다. **실제로 났던 문장**을 쓴다.
+    const probes = [
+      'There is no MCP server. `packages/mcp-server/` does not exist; SSH execution',
+      'MCP 서버가 없다. `packages/mcp-server/` 는 존재하지 않고 SSH 실행',
+    ]
+    for (const probe of probes) {
+      const hit = [...probe.matchAll(DENIAL)].map((m) => m[1] ?? '').filter((p) => REPO_PATH.test(p))
+      expect(hit, `술어가 "${probe.slice(0, 36)}…" 를 놓친다`).toContain('packages/mcp-server/')
+    }
+    // 오탐 가드 — 경로가 아닌 백틱 토큰은 잡지 않는다.
+    const benign = 'an `Approver` does not exist yet'
+    expect([...benign.matchAll(DENIAL)].map((m) => m[1] ?? '').filter((p) => REPO_PATH.test(p)))
+      .toEqual([])
+  })
 })
