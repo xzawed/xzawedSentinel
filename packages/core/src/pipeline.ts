@@ -273,17 +273,6 @@ export async function runPipeline(
     }
     finalDecision = 'approved'
   }
-  /**
-   * **`via` 의 소비처는 Task 2 밖이다.** `AuditEvent.begin`(`audit/chain.ts`)의 필드
-   * 집합을 넓히는 것은 이 태스크의 파일 목록(`pipeline.ts`·`index.ts`·`pipeline.test.ts`)
-   * 밖이라 범위 밖이다. 그래도 grant 조회·발급 자체(용도 계수 `use()` 포함)는 이미
-   * 실행되고 그 부작용은 1-B 테스트가 잠근다 — 다음 태스크가 감사·응답에 배선할 때
-   * 참조할 값을 여기서 지우면 "실제로 grant 를 탔는지" 를 record 로 증명할 길이 없어진다.
-   */
-  if (via !== undefined) {
-    // Task 3+ 가 audit.begin / StructuredResult 에 grantId·grantUse·minted 를 싣는다.
-  }
-
   // ── 5. vet ────────────────────────────────────────────────────────
   const vetted = vet(op, host, {
     principal,
@@ -329,6 +318,9 @@ export async function runPipeline(
     decision: finalDecision,
     policyEpoch: deps.policy.epoch,
     inventoryEpoch: host.inventoryEpoch,
+    ...(via === undefined
+      ? {}
+      : { grantId: via.grantId, grantUse: via.grantUse, viaGrant: !via.minted }),
   })
 
   /**

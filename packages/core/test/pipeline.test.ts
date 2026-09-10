@@ -1319,4 +1319,19 @@ describe('1-B — 세션 grant', () => {
     await run(d, EXEC) // EXEC = df -h, cfg 의 autoAllow 에 있다
     expect(calls.length).toBe(0)
   })
+
+  it('민트와 탑승이 감사에서 구별된다', async () => {
+    const d = deps({
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 }) },
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    const begins = d.audit.read('local').filter((r) => r.type === 'begin')
+    expect(begins).toHaveLength(2)
+    expect(begins[0], '민트').toMatchObject({ viaGrant: false, grantUse: 1 })
+    expect(begins[1], '탑승').toMatchObject({ viaGrant: true, grantUse: 2 })
+    expect(begins[0]?.grantId).toBe(begins[1]?.grantId)
+  })
 })

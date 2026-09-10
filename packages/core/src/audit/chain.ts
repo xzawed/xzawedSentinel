@@ -44,6 +44,13 @@ export type AuditEvent =
       readonly decision: 'allow' | 'approved'
       readonly policyEpoch: string
       readonly inventoryEpoch: string
+      /**
+       * 승인 1회에 실행 N회가 체인에서 보여야 한다. `decision: 'approved'` 만으로는
+       * **민트와 탑승이 구별되지 않아** 감사가 "사람이 N번 승인했다" 로 읽힌다.
+       */
+      readonly grantId?: string
+      readonly grantUse?: number
+      readonly viaGrant?: boolean
     }
   | {
       readonly type: 'end'
