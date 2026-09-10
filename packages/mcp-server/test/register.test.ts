@@ -69,7 +69,15 @@ describe('툴 등록 계약', () => {
 
   it('ssh_exec_shell 의 description 이 항상 승인임을 말한다', () => {
     const t = ALL_TOOLS.find((x) => x.name === 'ssh_exec_shell')
-    expect(t?.description).toMatch(/항상.*승인/)
+    /**
+     * **극성을 못 뒤집게 고정한다.** `/항상.*승인/` 은 "항상 승인이 필요하다" 와
+     * "항상 승인이 필요하지 않다" 를 **둘 다** 통과시킨다 — 모델이 읽는 유일한 계약
+     * 문서의 문구가 정반대로 바뀌어도 초록이면, 그 초록은 증거가 아니다(코드 리뷰
+     * 지적). 정확한 문구를 못 박고, 뒤집힌 문구의 부재도 같이 본다.
+     */
+    expect(t?.description).toContain('항상 사람 승인이 필요하며 세션 승인으로 건너뛸 수 없다')
+    expect(t?.description).not.toMatch(/승인이 필요하지 않/)
+    expect(t?.description).not.toMatch(/건너뛸 수 있다/)
   })
 
   it('호스트키 등록은 MCP 툴로 노출되지 않는다', () => {
@@ -212,10 +220,26 @@ describe('exec-shell 툴의 계약', () => {
     ).toBe(false)
   })
 
-  it('description 이 항상 승인·grant 무관·env 노출 경고를 담는다', () => {
-    expect(execShellTool.description).toMatch(/항상.*승인/)
-    expect(execShellTool.description).toMatch(/세션 승인/)
-    expect(execShellTool.description).toMatch(/프로세스 목록|ps/)
+  it('description 이 항상 승인·grant 무관·env 노출 경고를 담는다 — 극성이 고정된다', () => {
+    /**
+     * **negation-blind 금지 (코드 리뷰 지적).** `/항상.*승인/`·`/세션 승인/`·
+     * `/프로세스 목록|ps/` 는 전부 뒤집힌 문구("건너뛸 수 있다" · "노출되지 않는다")도
+     * 통과시킨다 — description 이 모델에게 정반대의 보안 규칙을 말해도 이 스위트가
+     * 못 잡는다는 뜻이다. description 은 모델이 읽는 유일한 계약 문서라 그 실패가
+     * 조용하면 안 된다. 정확한 문구를 `toContain` 으로 못 박고, 뒤집힌 문구의
+     * 부재를 `not.toMatch` 로 같이 본다.
+     */
+    const d = execShellTool.description
+
+    // 항상 승인 + grant 로 건너뛸 수 없다는 절.
+    expect(d).toContain('항상 사람 승인이 필요하며 세션 승인으로 건너뛸 수 없다')
+    expect(d).not.toMatch(/승인이 필요하지 않/)
+    expect(d).not.toMatch(/건너뛸 수 있다/)
+
+    // env → 프로세스 목록 노출 경고.
+    expect(d).toContain('원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다')
+    expect(d).not.toMatch(/노출되지 않는다/)
+    expect(d).not.toMatch(/노출되지 않/)
   })
 })
 
