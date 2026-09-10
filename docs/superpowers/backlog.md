@@ -606,6 +606,53 @@ pipeline Intent 로 위장하지 않는다.
 (자동 allow 가 아닌가).
 근거: [라운드49 T49-01](reviews/2026-09-10-grok-round49-slice1t-pre.md).
 
+### B-116 · 1-T · §4 에 술어만 있고 **동결된 값이 없다** (라운드50 T50-01)
+불변조건 8 이 참인 이유는 문장이 아니라 `assemble` 의 3단 동결이다. 초판 스펙은 화면과
+`forwardOut` 이 함께 읽을 목적지 하나를 얼리지 않았고 §10 은 `forwardOut` 을 언급조차
+안 했다 — 표시 계약만 있고 물릴 값이 없는 것, [B-110] 과 같은 구조.
+곁가지 실측 둘: ssh2 는 목적지 포트를 `writeUInt32BE`(ToUint32)로 써서 `2**32+22` 가
+포트 22 가 된다 · 요청 측에는 IP 리터럴 게이트가 없어 호스트명이 화면과 SSH 패킷에
+똑같이 실린다(배스천의 `getaddrinfo` 가 움직인다).
+처리: 스펙 §5-0 `TunnelResource` 신설 — 요청 직후 한 곳에서 정규화·검증·동결하고
+`tunnelAllows`·화면·grant·레지스트리·`forwardOut` 이 **같은 객체**를 읽는다.
+시험은 "두 값이 같은가" 가 아니라 **"같은 객체를 읽는가"**(mutant 7).
+근거: [라운드50](reviews/2026-09-10-grok-round50-slice1t-spec.md).
+
+### B-117 · 1-T · 초판 §7 은 표였고 상태 기계가 아니었다 (라운드50 T50-02)
+실측: `server.close()` 두 번째는 `"Server is not running."` — 감사에 close 가 두 줄.
+`clearTimeout` 안 한 타이머는 나중에 그대로 발화. 리스너가 떴는데 레지스트리·타이머·
+감사가 아직인 창의 SSH 끊김은 **닫을 대상이 없는 리스너**를 남긴다.
+처리: §7-1 — `pending → open → closing → closed` · 첫 전이가 `reason` 래치 · 두 번째
+close 는 무동작(감사도 없음) · `closing` 진입 시 `clearTimeout` + 세대 증가 ·
+`pending` 실패는 `failed` 로 한 줄.
+
+### B-118 · 1-T · "IP 리터럴" 이 정의되지 않았고 TTL 이 32비트를 넘을 수 있다 (라운드50 T50-03)
+실측(node v22.18.0): `net.isIP` 가 `::ffff:7f00:1` · `::FFFF:127.0.0.1` · `::0` ·
+`0:0:0:0:0:0:0:0` · `fe80::1%eth0` 을 **전부 통과**시킨다. 초판은 점4개 표기 하나만
+거부했다 — 문자열 비교 allowlist 는 등재한 표기 하나만 막는다.
+그리고 `setTimeout(2_147_483_648)` 은 **1ms 로 접힌다**(관측 0ms). 리스너만 즉시 닫히고
+grant 는 요청 기간 내내 살아 **승인 없이 다시 여는 창**이 된다.
+처리: §3-3-1(정규형과 문자열이 같아야 통과 · mapped/unspecified/zone id/호스트명 거부) ·
+§3-3-2(TTL 상한 24시간) · `maxConcurrent`·`maxTtlMs` 를 필수로(불변조건 9).
+
+### B-119 · 1-T · `policyEpoch` 가 `cfg.tunnels` 를 안 덮는다 (라운드50 T50-04)
+`policyEpoch = epochOf(cfg.policy)` 이고 `cfg.policy` 는 `autoAllow` 뿐이다. 목적지를
+allowlist 에서 지워도 값이 안 바뀌어 **살아 있는 grant 가 그 목적지를 계속 연다** —
+1-B 가 epoch 를 넣은 이유가 터널에서 무력화된다.
+처리: 터널 scope 는 `tunnelEpoch = epochOf(cfg.tunnels)`. 더불어 민트는 목적지 기본값을
+채운 뒤에만 — `canonicalJson` 이 `undefined` 를 버려 `dstHost` 미충전 scope 둘은 HMAC 이
+같고 그것은 목적지 없는 호스트 단위 창이다.
+
+### B-120 · 1-T · 재사용·clamp·상한의 TOCTOU (라운드50 T50-05)
+clamp 가 §10 순서에 없었다. 기존 `createElicitApprover` 는 TTL 이 **팩토리 인자**라
+화면이 항상 5분을 보여준다(`server.ts:34`) — 터널 타이머가 1시간이어도. 재사용 키에
+`principalId` 가 없어 **A 가 승인받아 연 리스너를 B 가 받고**, 재사용은 listen 을 안 하니
+`tunnel.open` 이 없어 **두 번째 점유자가 감사에 존재하지 않았다.**
+처리: §9-1-1(clamp → 화면 → grant → 타이머, 넷이 같은 숫자) · §9-1-2(키에 principal ·
+잔여 expMs 가 유일한 TTL · `tunnel.reuse` 감사 신설) · §9-1-3(상한 2차 검사 + 같은 자원
+직렬화) · §5-2(exec 승인 화면을 재사용하지 않는다 — `ApprovalRequest` 의 `sourceKind` 가
+`'exec'|'shell'` 이라 목적지를 실을 자리조차 없다).
+
 ### B-109 · `DONE` · 1-M · 모니터링 프리셋과 운영자 가이드가 없다 — **코드 0줄**
 소유자의 주 용도가 모니터링인데(2026-09-10) **그것은 승인 문제가 아니라 설정 문제다** —
 `df` · `free` · `systemctl status` · `journalctl` · `curl localhost:*/metrics` 가 allowlist 에
