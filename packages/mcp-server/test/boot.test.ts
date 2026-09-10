@@ -71,7 +71,18 @@ const fakeRegistrar = () => {
   return { registrar, tools, invoke }
 }
 
-const ctx = (signal = new AbortController().signal): HandlerCtx => ({ mcpReq: { signal } })
+/**
+ * 이 파일의 시나리오는 승인 경로를 타지 않는다(전부 `df -h` allow 이거나 local-only) —
+ * `elicitInput` 이 불리면 그 자체가 실패다.
+ */
+const ctx = (signal = new AbortController().signal): HandlerCtx => ({
+  mcpReq: {
+    signal,
+    elicitInput: () => {
+      throw new Error('이 테스트는 elicitInput 을 부르지 않는다')
+    },
+  },
+})
 
 const io = (over: Partial<BootIo> = {}): BootIo & { errs: string[]; exits: number[] } => {
   const errs: string[] = []

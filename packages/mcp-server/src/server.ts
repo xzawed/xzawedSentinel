@@ -42,8 +42,26 @@ export type ToolRegistrar = {
   ): unknown
 }
 
-/** 핸들러가 받는 문맥. **시그널은 `ctx.mcpReq.signal` 이다** — `ctx.signal` 은 없다(실측). */
-export type HandlerCtx = { readonly mcpReq: { readonly signal: AbortSignal } }
+/**
+ * 핸들러가 받는 문맥. **시그널은 `ctx.mcpReq.signal` 이다** — `ctx.signal` 은 없다(실측).
+ *
+ * `elicitInput` 은 SDK 의 `ServerContext['mcpReq']` 에 실제로 있는 필드다(컴파일러로
+ * 확인) — Task 4 의 elicitation `Approver`(`approver/elicit.ts`)가 이것으로 사람에게
+ * 승인을 묻는다.
+ */
+export type HandlerCtx = {
+  readonly mcpReq: {
+    readonly signal: AbortSignal
+    readonly elicitInput: (params: {
+      message: string
+      requestedSchema: {
+        type: 'object'
+        properties: Record<string, unknown>
+        required?: string[]
+      }
+    }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+  }
+}
 
 export type RegisterContext = {
   readonly config: SentinelConfig
