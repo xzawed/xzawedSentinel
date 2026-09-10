@@ -1356,3 +1356,63 @@ describe('1-B — 세션 grant', () => {
     expect(begins[0]?.grantId).toBe(begins[1]?.grantId)
   })
 })
+
+describe('runPipeline — detail 화이트리스트 (B-85)', () => {
+  it('승인 경로의 오류 detail 이 감사 체인에 비밀을 남기지 않는다', async () => {
+    /**
+     * `pipeline.ts:113` 의 `securityEvent(code, detail)` 이 `SentinelError.detail` 을
+     * 그대로 체인에 넣는다. `redact()` 는 **키 이름만** 보므로 `text`·`script` 같은 키는
+     * 마스킹되지 않는다. 승인 경로가 그 detail 에 payload 를 싣기 시작하는 첫 자리다.
+     */
+    const SECRET = 'PGPASSWORD=hunter2'
+    const throwing: Approver = {
+      request: () =>
+        Promise.reject(
+          new SentinelError('INTERNAL', '승인 중 오류', { script: SECRET, text: SECRET }),
+        ),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))
+    const chain = JSON.stringify(d.audit.read('local'))
+    expect(chain, '와이어 비밀이 감사 체인에 평문으로 남았다').not.toContain('hunter2')
+  })
+
+  /**
+   * **다섯 번째 계획 결함 (라운드45 R45-01) — 실물 코드의 구멍, 브리프 테스트만의 문제가
+   * 아니었다.**
+   *
+   * 위 테스트는 애초에 `pipeline.ts` 를 고치기 전부터 **초록**이었다(실측: `chainLen=0`).
+   * `await deps.approver.request(...)` 가 어떤 try/catch 에도 감싸이지 않아서, 그 거부가
+   * `fail()`/`securityEvent()` 를 거치지 않고 `runPipeline` 밖으로 그대로 샜기 때문이다 —
+   * 화이트리스트가 막을 게 애초에 감사에 닿지 않았다. 그래서 **흔적 자체**를 별도로 단언한다:
+   * `Approver` 구현이 거부하면(정상 응답이 아니라 진짜 reject) 감사 체인에 `security`
+   * 레코드가 **남아야** 한다 — 다른 모든 거부 경로(`APPROVAL_DENIED` 등)와 같은 지위다.
+   */
+  it('승인자가 reject 해도 감사 체인에 흔적이 남는다 — 불변조건 1의 짝', async () => {
+    const throwing: Approver = {
+      request: () => Promise.reject(new SentinelError('INTERNAL', '승인 중 오류')),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('INTERNAL')
+    const rows = d.audit.read('local')
+    expect(rows, '거부인데 감사에 아무 흔적도 없다').toHaveLength(1)
+    expect(rows[0]).toMatchObject({ type: 'security', code: 'INTERNAL' })
+  })
+
+  /**
+   * **코드는 보존돼야 한다 — 새 try/catch 가 기존 코드를 뭉개면 안 된다.**
+   *
+   * 다른 모든 호출부(`resolve`·`assemble`·`timeoutMs` 읽기)와 같은 모양: 잡은 값이 이미
+   * `SentinelError` 면 **그 코드 그대로** `fail()` 에 넘긴다 — `INTERNAL` 로 뭉개지 않는다.
+   * 오늘은 `deps.approver.request(...)` 에 이 파이프라인의 `signal` 이 전달되지 않으므로
+   * 승인자가 `ABORTED` 로 거부하는 생산 경로는 없다(확인함: `pipeline.ts` 가 approver 호출에
+   * `signal` 을 싣지 않는다) — 그래도 장래에 그런 구현이 생기면 코드가 살아남아야 한다.
+   */
+  it('승인자가 던진 SentinelError 의 코드를 보존한다 — INTERNAL 로 뭉개지 않는다', async () => {
+    const aborting: Approver = {
+      request: () => Promise.reject(new SentinelError('ABORTED', '승인 중 취소')),
+    }
+    const d = deps({ approver: aborting, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('ABORTED')
+  })
+})

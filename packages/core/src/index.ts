@@ -36,7 +36,7 @@ export { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, isValidTenantId, isValidTimeoutMs, path
 export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
 export { checkStatePermissions } from './config/permissions.js'
 
-export { createFileInventory } from './inventory/file-inventory.js'
+export { createFileInventory, forMessage } from './inventory/file-inventory.js'
 export type { HostInventory, ResolvedHost } from './inventory/types.js'
 
 export { localPrincipal } from './principal.js'

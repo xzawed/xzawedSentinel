@@ -104,6 +104,52 @@ const codeOf = (e: unknown): SentinelErrorCode =>
   e instanceof SentinelError ? e.code : 'INTERNAL'
 
 /**
+ * **`detail` 화이트리스트 (B-85).**
+ *
+ * `redact()`(`audit/redact.ts`)는 **키 이름**만 본다 — `password`·`secret` 같은 이름은
+ * 마스킹하지만, `script`·`text` 처럼 무해해 보이는 이름이 실제로 와이어 비밀(`PGPASSWORD=…`)을
+ * 나르면 그대로 통과한다. 승인 경로가 그 detail 에 요청 모양 데이터를 싣는 첫 생산 경로다
+ * (`pipeline.ts` 자신의 `await deps.approver.request(...)` 가 이제 그 값을 여기로 들여온다).
+ *
+ * 화이트리스트는 반대 방향으로 막는다: **core 가 실제로 만드는 detail 키만 통과시키고
+ * 나머지는 버린다.** 새 호출부가 무슨 이름으로 무엇을 넣든, 이 목록에 없는 키는 감사에
+ * 닿지 않는다 — 이름을 가리는 것이 아니라 키 자체를 버리므로 새 이름을 상상해서 막을
+ * 필요가 없다.
+ *
+ * 아래 다섯 키는 core 전체에서 `detail` 을 만드는 실제 네 자리 전부에서 왔다 (실측,
+ * 2026-09-10 기준 — grep `new SentinelError\(` 로 detail 있는 구성만):
+ *   - `chain` · `event`         ← `audit/chain.ts:134-137` (`AUDIT_WRITE_FAILED`)
+ *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
+ *                                  `ssh/trust-store.ts:160-162` (`HOST_KEY_UNKNOWN`)
+ *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
+ *
+ * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
+ * 넓히는 순서면 그 사이 한 번은 이 방어 없이 새어 나간다.
+ */
+const DETAIL_KEYS: ReadonlySet<string> = new Set([
+  'chain',
+  'event',
+  'issues',
+  'vettedFor',
+  'executingOn',
+])
+
+function whitelistDetail(
+  detail: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (detail === undefined) return undefined
+  const out: Record<string, unknown> = {}
+  let any = false
+  for (const k of Object.keys(detail)) {
+    if (DETAIL_KEYS.has(k)) {
+      out[k] = detail[k]
+      any = true
+    }
+  }
+  return any ? out : undefined
+}
+
+/**
  * 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()` 를 호출하는 유일한 파일**이고
  * **보안 불변조건 1(무감사 실행 금지)이 실제로 집행되는 지점**이다.
  *
@@ -122,13 +168,14 @@ export async function runPipeline(
    * 막지 않는다** — best-effort 다. 실행 이후의 결말(`end`)과는 지위가 다르다.
    */
   const securityEvent = (code: string, detail?: Record<string, unknown>): void => {
+    const safeDetail = whitelistDetail(detail)
     try {
       deps.audit.append(principal.tenantId, {
         type: 'security',
         principalId: principal.id,
         tenantId: principal.tenantId,
         code,
-        ...(detail === undefined ? {} : { detail }),
+        ...(safeDetail === undefined ? {} : { detail: safeDetail }),
       })
     } catch {
       // best-effort. 실행 전이므로 이 실패가 툴을 막지 않는다.
@@ -250,19 +297,41 @@ export async function runPipeline(
     if (existing !== undefined) {
       via = { grantId: existing.id, grantUse: deps.grants?.use(existing.id) ?? 1, minted: false }
     } else {
-      const answer = await deps.approver.request({
-        principal,
-        hostId: host.config.id,
-        sourceKind: desc.sourceKind,
-        argvCanonical: desc.argvCanonical,
-        ...(desc.script === undefined ? {} : { script: desc.script }),
-        cwd: desc.cwd,
-        envKeys: desc.envKeys,
-        wireHash: op.hash,
-        reason: decision.reason,
-        recentTaints: deps.taint.recent(3),
-        scope,
-      })
+      /**
+       * **`Approver.request()` 의 거부도 `fail()` 을 거친다 (B-85, 라운드45 R45-01).**
+       *
+       * `Approver` 계약은 `Promise<ApprovalAnswer>` 다 — `reject` 도 계약이 허용하는
+       * 결과다. 그런데 이 호출은 이 try 가 생기기 전까지 아무 곳에도 감싸이지 않았다.
+       * `elicit.ts` 가 `elicitInput` 자신의 실패를 내부에서 `{kind:'decline'}` 으로
+       * 바꾸는 것은 **그 한 구현의 그 한 실패 경로**만 덮는다 — `Approver` 계약 자체를
+       * 구현하는 다른 어떤 것(장래의 out-of-band 승인자·버그·전송 결함)이 `reject` 하면
+       * 그 예외는 여기서 `fail()` 을 거치지 않고 `runPipeline` 밖으로 그대로 샜다.
+       * 그 말은 **아무것도 실행되지 않았는데 감사 기록도 없다** — 다른 모든 거부 경로
+       * (`APPROVAL_DENIED`·`APPROVAL_UNAVAILABLE`·`POLICY_DENIED` …)와 다르게 흔적이
+       * 없는 유일한 축이었다. 불변조건 1 의 짝 — "모든 거부가 흔적을 남긴다" — 이
+       * 이 한 자리에서 깨졌다.
+       *
+       * 다른 모든 호출부(`resolve`·`assemble`·`intent.timeoutMs` 읽기)와 같은 모양으로
+       * 맞춘다: `SentinelError` 는 코드를 보존하고, 아니면 `INTERNAL` 로 감싼다.
+       */
+      let answer: ApprovalAnswer
+      try {
+        answer = await deps.approver.request({
+          principal,
+          hostId: host.config.id,
+          sourceKind: desc.sourceKind,
+          argvCanonical: desc.argvCanonical,
+          ...(desc.script === undefined ? {} : { script: desc.script }),
+          cwd: desc.cwd,
+          envKeys: desc.envKeys,
+          wireHash: op.hash,
+          reason: decision.reason,
+          recentTaints: deps.taint.recent(3),
+          scope,
+        })
+      } catch (e) {
+        return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+      }
       if (answer.kind !== 'accept') {
         return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
       }

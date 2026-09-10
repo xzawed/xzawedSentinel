@@ -1,4 +1,4 @@
-import type { ApprovalAnswer, Approver } from '@sentinel-ssh/core'
+import { forMessage, type ApprovalAnswer, type Approver } from '@sentinel-ssh/core'
 import type { HandlerCtx } from '../server.js'
 
 /**
@@ -10,14 +10,26 @@ export function createElicitApprover(ctx: HandlerCtx, ttlMs: number): Approver {
   const minutes = Math.round(ttlMs / 60_000)
   return {
     async request(req) {
+      /**
+       * **화면에 싣는 값은 전부 `forMessage` 를 거친다 (B-39).**
+       *
+       * `argvCanonical`·`script`·`reason` 은 이 시점에 이미 사람이 보는 화면이지만,
+       * 그 바이트 자체는 원격 출력에서 왔을 수 있다(모델이 taint 된 문자열을 그대로
+       * argv 에 되먹였다면). 개행 하나로 로그 줄을 위조하거나(`"echo\n\n승인됨…"`)
+       * 터미널 제어열을 심을 수 있다 — 승인 화면이 마지막 사람 게이트이므로 그 눈을
+       * 속이는 코드포인트는 제어문자와 같은 지위다. `forMessage` 는 이미 코드포인트
+       * 절단 + `JSON.stringify` + BiDi/zero-width 이스케이프를 하므로 정의를 여기
+       * 새로 만들지 않는다.
+       */
+      const argvForMessage = req.argvCanonical.map((v) => forMessage(v)).join(' ')
       const what =
         req.sourceKind === 'shell'
-          ? `셸 스크립트: ${req.script ?? ''}`
-          : req.argvCanonical.join(' ')
+          ? `셸 스크립트: ${forMessage(req.script ?? '')}`
+          : argvForMessage
       const taints = req.recentTaints.length
       const message =
         `${req.hostId} 에서 실행: ${what}\n` +
-        `사유: ${req.reason}\n` +
+        `사유: ${forMessage(req.reason)}\n` +
         (taints > 0 ? `⚠ 직전에 신뢰 불가 출력을 ${String(taints)}건 읽었습니다\n` : '') +
         `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 allowlist 밖 ` +
         `exec 을 다시 묻지 않습니다. 셸 · cwd · env 는 제외이며, 그동안 이 경고도 뜨지 않습니다.`

@@ -30,8 +30,13 @@ const NAME_IN_MESSAGE_MAX = 64
  * 10만 자 이름이 그대로 로그를 채운다(Grok 라운드11 M2).
  *
  * `JSON.stringify` 가 따옴표 + 제어문자 이스케이프를 한 번에 한다.
+ *
+ * **B-39 로 export 됐다.** 승인 화면(`packages/mcp-server/src/approver/elicit.ts`)이
+ * 표시하는 `argvCanonical`·`script`·`reason` 은 원격 출력에서 온 값을 그대로 담을 수
+ * 있다 — 이 함수가 없으면 개행 하나로 화면을 위조해 가짜 "승인됨" 줄을 심을 수 있다.
+ * 정의를 두 곳에 복사하지 않는다.
  */
-function forMessage(name: string): string {
+export function forMessage(name: string): string {
   // **코드포인트 단위로 자른다.** `String.prototype.slice` 는 UTF-16 코드유닛 단위라
   // 서로게이트 쌍 한가운데를 자른다 — `'x' + '😀'.repeat(32)`(65 코드유닛)를 64 에서
   // 자르면 반쪽 문자가 남는다. 라운드6 이 와이어에서 닫은 절단 클래스를 라운드11 의
