@@ -8,7 +8,9 @@ import { ALL_TOOLS, PipelineOutputSchema } from '../src/register.js'
 import { execTool } from '../src/tools/exec.js'
 import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
 import {
+  GRANT_TTL_MS,
   bootConfig,
+  defaultBuildDeps,
   installStdoutGuard,
   main,
   registerAll,
@@ -102,6 +104,33 @@ const io = (over: Partial<BootIo> = {}): BootIo & { errs: string[]; exits: numbe
     ...over,
   }
 }
+
+/**
+ * **필드마다 구분되는 객체를 심는다 (Task 5, 네 번째 계획 결함).**
+ *
+ * 예전에는 `{ marker: 'injected' }` 하나로 뭉쳐 두고 `toBe(c.deps)` 로 통짜 참조를
+ * 봤다. `approver` 가 요청 범위로 들어오면서 핸들러는 반드시 **새 객체**를 만들어
+ * 넘겨야 하므로 그 비교는 항상 깨진다. 그래서 이제는 실제 의존성 여섯 개를 각각
+ * 다른 객체로 심어 두고, 테스트가 **필드마다** 참조 동일성을 본다. 모듈 스코프에
+ * 두는 이유는 "라운드40" 배선 묶음과 Task 5 수명 묶음이 같은 픽스처를 쓰기 때문이다.
+ */
+const wired = (over: Record<string, unknown> = {}) => ({
+  config: parseConfig(RAW_CFG),
+  principal: { tenantId: 'local', id: 'op-7', source: 'stdio-local' as const },
+  runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
+  deps: {
+    inventory: { marker: 'inventory' },
+    policy: { marker: 'policy' },
+    adapter: { marker: 'adapter' },
+    audit: { marker: 'audit' },
+    taint: { marker: 'taint' },
+    grants: { marker: 'grants' },
+  } as unknown as PipelineDeps,
+  listHosts: () => [
+    { id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const },
+  ],
+  ...over,
+})
 
 describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
   const ctxOf = (over: Record<string, unknown> = {}) => ({
@@ -384,17 +413,6 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
     timeoutMs: 5_000,
   }
 
-  const wired = (over: Record<string, unknown> = {}) => ({
-    config: parseConfig(RAW_CFG),
-    principal: { tenantId: 'local', id: 'op-7', source: 'stdio-local' as const },
-    runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
-    deps: { marker: 'injected' } as unknown as PipelineDeps,
-    listHosts: () => [
-      { id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const },
-    ],
-    ...over,
-  })
-
   it('핸들러가 extract 의 결과를 그대로 넘긴다 — cwd·env 를 떨구지 않는다', async () => {
     // 떨구면 **무승인 경로가 열린다**(불변조건 5): 정책은 cwd 를 보고 에스컬레이션할
     // 근거를 잃고, 승인 화면과 감사도 그것을 못 본다.
@@ -411,14 +429,27 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
     })
   })
 
-  it('핸들러가 주입된 deps 를 그대로 넘긴다 — 우회 배선을 만들지 않는다', async () => {
-    // 다른 deps 를 만들어 넘기면 감사·어댑터를 통째로 우회한다. 마커를 심어 두고
-    // **안 보면** 그것은 시험이 아니다.
+  it('핸들러가 주입된 의존성을 필드별로 그대로 넘긴다 — 우회 배선을 만들지 않는다', async () => {
+    /**
+     * **Task 5 이전에는 `toBe(c.deps)` 통짜 참조 하나로 봤다.** `approver` 가 요청
+     * 범위로 들어오면서 핸들러는 `{ ...ctx.deps, approver }` 처럼 **매 요청 새 객체**를
+     * 만들 수밖에 없다 — 그래서 통짜 비교는 이제 항상 깨진다.
+     *
+     * 대신 실제 주입 의존성(`inventory`·`policy`·`adapter`·`audit`·`taint`·`grants`)이
+     * **하나하나 같은 객체**인지를 본다. 이것이 원래의 단일 `toBe` 보다 더 엄격하다 —
+     * `toMatchObject` 는 구조가 비슷한 다른 adapter 나 audit 싱크로 몰래 갈아끼워도
+     * 통과시키지만(그것이 바로 이 테스트가 잡으려는 우회다), 필드별 `toBe` 는 못
+     * 봐 넘긴다. `approver` 만 새로 붙었는지 별도로 확인한다.
+     */
     const { registrar, invoke } = fakeRegistrar()
     const c = wired()
     registerAll(registrar, c)
     await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
-    expect(c.runPipeline.mock.calls[0]?.[0]).toBe(c.deps)
+    const passed = c.runPipeline.mock.calls[0]?.[0] as PipelineDeps
+    for (const k of ['inventory', 'policy', 'adapter', 'audit', 'taint', 'grants'] as const) {
+      expect(passed[k], `${k} 이 주입된 것과 다른 객체다 — 우회 배선`).toBe(c.deps[k])
+    }
+    expect(passed.approver, '요청 범위 approver 가 안 붙었다').toBeDefined()
   })
 
   it('핸들러가 문맥의 principal 을 그대로 넘긴다 — 테넌트를 바꿀 수 없다', async () => {
@@ -673,6 +704,116 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
     })
     expect(i.exits).toEqual([1])
     expect(i.errs.join('\n')).toContain('HOST_KEY_UNKNOWN')
+  })
+})
+
+/**
+ * **Task 5 — grants 는 프로세스 수명, approver 는 요청 수명.**
+ *
+ * 반대로 배선하면 기능이 조용히 죽는다: `grants` 를 요청마다 새로 만들면 한 요청이
+ * 딴 세션 grant 가 다음 요청에서 절대 안 보이고, `approver` 를 부팅에서 만들면
+ * (애초에 그때는 `ctx` 가 없어 타입이 막지만) 첫 요청의 화면에 고정된다.
+ */
+describe('grants·approver 수명 배선 (Task 5)', () => {
+  it('grant 저장소가 부팅에서 만들어져 요청 사이에 살아 있다', async () => {
+    const { registrar } = fakeRegistrar()
+    const i = io()
+    const built: PipelineDeps[] = []
+    await main(i, {
+      registrar,
+      connect: () => Promise.resolve(),
+      buildDeps: (cfg, bio) => {
+        const r = defaultBuildDeps(cfg, bio)
+        built.push(r.deps)
+        return r
+      },
+    })
+    expect(built[0]?.grants, 'grants 가 주입되지 않았다').toBeDefined()
+  })
+
+  /**
+   * **직접 만든 mutation 확인.** `createGrantStore(...)` 를 부팅(`defaultBuildDeps`)
+   * 이 아니라 요청 경로(`registerAll` 의 cb)에서 만들도록 되돌리면, 두 요청이 서로
+   * 다른 grant 저장소를 받는다 — 위 필드별 `toBe(c.deps.grants)` 검사가 그것을 잡는다.
+   * 여기서는 그 축을 `wired()` 수준에서 한 번 더, 두 번째 호출로 재확인한다.
+   */
+  it('요청 두 번이 같은 grants 인스턴스를 받는다 — 요청마다 새로 만들지 않는다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())
+    const g0 = (c.runPipeline.mock.calls[0]?.[0] as PipelineDeps).grants
+    const g1 = (c.runPipeline.mock.calls[1]?.[0] as PipelineDeps).grants
+    expect(g0, 'grants 가 주입되지 않았다').toBeDefined()
+    expect(g1).toBe(g0)
+    expect(g0).toBe(c.deps.grants)
+  })
+
+  it('요청마다 다른 ctx 에 매인 approver 가 새로 만들어진다 — 첫 요청 ctx 로 고정되지 않는다', async () => {
+    const approvalReq = {
+      principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
+      hostId: 'web1',
+      sourceKind: 'exec' as const,
+      argvCanonical: ['df', '-h'],
+      cwd: null,
+      envKeys: [],
+      wireHash: 'sha256:' + 'a'.repeat(64),
+      reason: '테스트',
+      recentTaints: [],
+      scope: {
+        tenantId: 'local',
+        principalId: 'local',
+        hostId: 'web1',
+        sourceKind: 'exec' as const,
+        policyEpoch: 'p1',
+        inventoryEpoch: 'i1',
+      },
+    }
+
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+
+    const seen1: string[] = []
+    const ctx1: HandlerCtx = {
+      mcpReq: {
+        signal: new AbortController().signal,
+        elicitInput: () => {
+          seen1.push('elicit1')
+          return Promise.resolve({ action: 'decline' as const })
+        },
+      },
+    }
+    const seen2: string[] = []
+    const ctx2: HandlerCtx = {
+      mcpReq: {
+        signal: new AbortController().signal,
+        elicitInput: () => {
+          seen2.push('elicit2')
+          return Promise.resolve({ action: 'decline' as const })
+        },
+      },
+    }
+
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx1)
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx2)
+
+    const approver1 = (c.runPipeline.mock.calls[0]?.[0] as PipelineDeps).approver
+    const approver2 = (c.runPipeline.mock.calls[1]?.[0] as PipelineDeps).approver
+    expect(approver1, '첫 요청에 approver 가 안 붙었다').toBeDefined()
+    expect(approver2, '둘째 요청에 approver 가 안 붙었다').toBeDefined()
+    expect(approver1).not.toBe(approver2)
+
+    await approver1?.request(approvalReq)
+    await approver2?.request(approvalReq)
+    expect(seen1, '첫 approver 가 첫 요청의 ctx 를 안 썼다').toEqual(['elicit1'])
+    expect(seen2, '둘째 approver 가 둘째 요청의 ctx 를 안 썼다').toEqual(['elicit2'])
+  })
+
+  it('GRANT_TTL_MS 가 한 곳에만 있는 양수 상수다 (스펙 G5)', () => {
+    expect(typeof GRANT_TTL_MS).toBe('number')
+    expect(GRANT_TTL_MS).toBeGreaterThan(0)
   })
 })
 
