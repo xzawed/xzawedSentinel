@@ -1097,6 +1097,56 @@ describe('1-B — 세션 grant', () => {
     }
   }
 
+  /**
+   * **F3 (whole-branch 리뷰, Critical) — 세션 grant 는 호스트를 넘지 않는다 (G2).**
+   *
+   * `pipeline.ts` 는 `scope.hostId: host.config.id` 로 범위를 세운다. 이 값을 상수로
+   * 바꾸는 mutation 은 전체 스위트를 그대로 초록으로 둔다 — `grant.test.ts` 는
+   * `createGrantStore` 를 **직접** 불러 store 층의 hostId 축만 보고,
+   * `pipeline.ts` 가 **무엇을 scope 에 넣어 store 에 넘기는지**는 아무도 보지 않는다
+   * (policyEpoch·inventoryEpoch 두 축이 이미 겪은 것과 같은 구조적 맹점 — 위
+   * "policyEpoch 이 바뀌면…"·"inventoryEpoch 이 바뀌면…" 테스트가 그 둘을 닫았고,
+   * 세 정체성 축 — hostId·tenantId·principalId — 은 그때 열린 채로 남았다).
+   *
+   * 이 구멍이 실제로 열리면: `web1` 에서 승인한 세션이 인벤토리의 **다른 모든
+   * 호스트**의 창을 조용히 연다 — G2 가 설계의 안전 여유 중 하중을 지는 절반이다.
+   *
+   * `cfg()` 의 `db1` 은 이미 인벤토리에 있다(위 파일 상단) — 새 설정을 안 만들어도
+   * 된다.
+   */
+  it('세션 승인은 호스트를 넘지 않는다 — 다른 호스트는 다시 묻는다 (G2 · hostId 축)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] }) // web1 (run() 의 기본 호스트)
+    expect(calls.length, 'web1 자체 승인이 안 물었다').toBe(1)
+    await runPipeline(d, P, 'db1', { kind: 'exec', argv: ['a1'] }, new AbortController().signal)
+    expect(calls.length, 'web1 에서 연 세션 grant 가 db1 에서도 통했다 — G2 붕괴').toBe(2)
+  })
+
+  /**
+   * **F3 후속 — principalId 축도 같은 구조적 맹점을 갖는다.**
+   *
+   * `tenantId` 축은 이 스위트에서 구조적으로 볼 수 없다: A단계 인벤토리는 설정
+   * 전체가 단일 `tenantId` 이고(`cfg().tenantId`), `inventory.resolve()` 가 principal
+   * 의 tenantId 불일치를 `HOST_NOT_FOUND` 로 먼저 끊는다(위 "denied 는 grant 로
+   * 뚫리지 않는다" 테스트 주석과 같은 실측) — 그래서 "같은 호스트·다른 tenantId" 를
+   * 만드는 조합 자체가 파이프라인에 도달하지 못한다. `principalId` 는 다르다 —
+   * 같은 테넌트 안에서 두 principal 이 같은 호스트를 쓰는 것은 A단계에서도 만들 수
+   * 있는 조합이라 여기서 직접 잠근다.
+   */
+  it('세션 승인은 principal 을 넘지 않는다 — 다른 principal 은 다시 묻는다 (principalId 축)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, '첫 principal 의 승인이 안 물었다').toBe(1)
+    const other: Principal = { tenantId: 'local', id: 'other-principal', source: 'stdio-local' }
+    await runPipeline(d, other, 'web1', { kind: 'exec', argv: ['a1'] }, new AbortController().signal)
+    expect(
+      calls.length,
+      '한 principal 이 연 세션 grant 가 다른 principal 에서도 통했다 — principalId 축 붕괴',
+    ).toBe(2)
+  })
+
   it('세션 승인 뒤 같은 호스트의 다른 exec 은 다시 묻지 않는다', async () => {
     const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
     const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
@@ -1355,6 +1405,43 @@ describe('1-B — 세션 grant', () => {
     expect(begins[1], '탑승').toMatchObject({ viaGrant: true, grantUse: 2 })
     expect(begins[0]?.grantId).toBe(begins[1]?.grantId)
   })
+
+  /**
+   * **F5 (whole-branch 리뷰, Important) — 민트 사건 자체가 TTL·taint 를 남긴다.**
+   *
+   * 스펙 §7: "승인 사건(민트) 자체도 레코드로 남긴다: 누가 · 어느 호스트 · TTL ·
+   * 그때의 `recentTaints`." `grantId`/`grantUse`/`viaGrant` 만으로는 감사자가
+   * "얼마나 넓은 창이 · 무엇을 읽은 직후 열렸는가" 를 사후에 복원하지 못한다.
+   * §12.2 는 창 안에서 taint 경고가 침묵하는 것의 유일한 완화가 승인 화면과 이
+   * 감사 기록이라고 적는다 — 그래서 **민트에만** 싣고 탑승에는 없어야 한다
+   * (있으면 탑승이 "이 실행이 창을 열었다" 로 오독된다).
+   */
+  it('민트는 TTL 과 그 시점의 taint id 를 감사에 남기고, 탑승은 남기지 않는다', async () => {
+    const d = deps({
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 }) },
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+    // 민트 전에 taint 를 하나 만들어 둔다 — 오염된 출력을 읽은 직후 창이 열린
+    // 상황을 재현한다.
+    await run(d, EXEC) // df -h, allowlist 통과 — taint t1 을 남긴다
+    await run(d, { kind: 'exec', argv: ['a1'] }) // 민트
+    await run(d, { kind: 'exec', argv: ['a2'] }) // 탑승
+
+    const begins = d.audit.read('local').filter((r) => r.type === 'begin')
+    expect(begins).toHaveLength(3)
+    const mint = begins[1]
+    const ride = begins[2]
+
+    expect(mint, '민트에 TTL 이 없다').toMatchObject({ grantTtlMs: 300_000 })
+    expect(mint?.mintTaintIds, '민트에 그 시점의 taint id 가 없다').toEqual(['t1'])
+
+    expect(ride?.grantTtlMs, '탑승인데 TTL 이 실렸다 — 탑승이 민트로 위장된다').toBeUndefined()
+    expect(
+      ride?.mintTaintIds,
+      '탑승인데 mintTaintIds 가 실렸다 — 탑승이 민트로 위장된다',
+    ).toBeUndefined()
+  })
 })
 
 describe('runPipeline — detail 화이트리스트 (B-85)', () => {
@@ -1463,5 +1550,38 @@ describe('runPipeline — detail 화이트리스트 (B-85)', () => {
     }
     const d = deps({ approver: aborting, grants: createGrantStore(() => 1_000), now: () => 1_000 })
     expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('ABORTED')
+  })
+
+  /**
+   * **F4 (whole-branch 리뷰, Important) — try/catch 의 범위가 고친 것보다 좁았다.**
+   *
+   * `deps.approver.request` 를 감싼 것과 **같은 논거**가 `deps.policy.evaluate` ·
+   * `deps.inventory.epoch` · 이 브랜치의 새 축인 `deps.grants.find/mint/use` 에도
+   * 그대로 적용된다 — 전부 주입 경계이고, 구현이 무엇을 던질지 이 파일이 통제하지
+   * 못한다. 이 넷 중 `grants.find` 가 던지면 다른 모든 실행 전 거부(`APPROVAL_DENIED`
+   * · `POLICY_DENIED` · `APPROVAL_UNAVAILABLE` …)와 달리 `fail()`/`securityEvent()`
+   * 를 거치지 않고 새어 나갔다 — 아무것도 실행되지 않았는데 감사 흔적도 없다.
+   */
+  it('grants.find 가 던지면 SentinelError 이고 감사 체인에 흔적이 남는다 (F4)', async () => {
+    const throwingGrants: GrantStore = {
+      mint: () => {
+        throw new Error('mint 는 여기서 안 불린다')
+      },
+      find: () => {
+        throw new Error('grants.find 내부 오류 — 코드 없는 bare Error')
+      },
+      use: () => {
+        throw new Error('use 는 여기서 안 불린다')
+      },
+    }
+    const d = deps({
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 }) },
+      grants: throwingGrants,
+      now: () => 1_000,
+    })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('INTERNAL')
+    const rows = d.audit.read('local')
+    expect(rows, 'grants.find 가 던졌는데 감사에 아무 흔적도 없다').toHaveLength(1)
+    expect(rows[0]).toMatchObject({ type: 'security', code: 'INTERNAL' })
   })
 })

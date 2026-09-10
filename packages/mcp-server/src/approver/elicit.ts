@@ -1,4 +1,5 @@
-import { forMessage, type ApprovalAnswer, type Approver } from '@sentinel-ssh/core'
+import type { ApprovalAnswer, Approver } from '@sentinel-ssh/core'
+import { forApprovalDisplay } from './display.js'
 import type { HandlerCtx } from '../server.js'
 
 /**
@@ -11,25 +12,46 @@ export function createElicitApprover(ctx: HandlerCtx, ttlMs: number): Approver {
   return {
     async request(req) {
       /**
-       * **화면에 싣는 값은 전부 `forMessage` 를 거친다 (B-39).**
+       * **화면에 싣는 값은 전부 위생 처리를 거친다 (B-39 · F1 whole-branch 리뷰).**
        *
-       * `argvCanonical`·`script`·`reason` 은 이 시점에 이미 사람이 보는 화면이지만,
-       * 그 바이트 자체는 원격 출력에서 왔을 수 있다(모델이 taint 된 문자열을 그대로
-       * argv 에 되먹였다면). 개행 하나로 로그 줄을 위조하거나(`"echo\n\n승인됨…"`)
-       * 터미널 제어열을 심을 수 있다 — 승인 화면이 마지막 사람 게이트이므로 그 눈을
-       * 속이는 코드포인트는 제어문자와 같은 지위다. `forMessage` 는 이미 코드포인트
-       * 절단 + `JSON.stringify` + BiDi/zero-width 이스케이프를 하므로 정의를 여기
-       * 새로 만들지 않는다.
+       * `argvCanonical`·`script`·`reason`·`cwd`·`envKeys` 는 이 시점에 이미 사람이
+       * 보는 화면이지만, 그 바이트 자체는 원격 출력에서 왔을 수 있다(모델이 taint
+       * 된 문자열을 그대로 argv 에 되먹였다면). 개행 하나로 로그 줄을 위조하거나
+       * (`"echo\n\n승인됨…"`) 터미널 제어열을 심을 수 있다 — 승인 화면이 마지막
+       * 사람 게이트이므로 그 눈을 속이는 코드포인트는 제어문자와 같은 지위다.
+       *
+       * **`forMessage` 가 아니라 `forApprovalDisplay` 를 쓴다.** `forMessage` 는
+       * 64 코드포인트에서 자르는데, 그 상한은 오류 메시지 속 호스트 이름을 위한
+       * 것이지 승인 대상을 위한 것이 아니다 — `ssh_exec_shell` 은 **항상 승인**
+       * 경로라서 64자 상한을 그대로 쓰면 사람이 스크립트의 꼬리를 못 본 채 승인한다
+       * (F1, whole-branch 리뷰). `forApprovalDisplay` 는 같은 위생을 하되 자르지
+       * 않고, 4000자를 넘을 때만 그 사실과 원래 길이를 명시하고 자른다.
        */
-      const argvForMessage = req.argvCanonical.map((v) => forMessage(v)).join(' ')
+      const argvForMessage = req.argvCanonical.map((v) => forApprovalDisplay(v)).join(' ')
       const what =
         req.sourceKind === 'shell'
-          ? `셸 스크립트: ${forMessage(req.script ?? '')}`
+          ? `셸 스크립트: ${forApprovalDisplay(req.script ?? '')}`
           : argvForMessage
       const taints = req.recentTaints.length
+      /**
+       * **F2 (whole-branch 리뷰, Critical) — `cwd`·`envKeys` 를 화면에 싣는다.**
+       *
+       * `ApprovalRequest` 는 이 둘을 실어 나른다(`pipeline.ts` 의 `describe()` 주석 —
+       * "이름은 보여준다, 무엇을 승인하는지 알아야 하므로"). 렌더링하지 않으면
+       * `exec … cwd=/etc env={LD_PRELOAD}` 가 평범한 exec 과 화면상 구별되지 않는다.
+       * **값은 절대 싣지 않는다** — `envKeys` 는 이름뿐이고 여기서도 이름만 잇는다.
+       * 둘 다 없을 때는 줄 자체를 만들지 않는다 — 빈 `cwd:`/`env:` 줄은 소음이다.
+       */
+      const cwdLine = req.cwd === null ? '' : `cwd: ${forApprovalDisplay(req.cwd)}\n`
+      const envLine =
+        req.envKeys.length === 0
+          ? ''
+          : `env: ${req.envKeys.map((k) => forApprovalDisplay(k)).join(', ')}\n`
       const message =
         `${req.hostId} 에서 실행: ${what}\n` +
-        `사유: ${forMessage(req.reason)}\n` +
+        cwdLine +
+        envLine +
+        `사유: ${forApprovalDisplay(req.reason)}\n` +
         (taints > 0 ? `⚠ 직전에 신뢰 불가 출력을 ${String(taints)}건 읽었습니다\n` : '') +
         `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 allowlist 밖 ` +
         `exec 을 다시 묻지 않습니다. 셸 · cwd · env 는 제외이며, 그동안 이 경고도 뜨지 않습니다.`

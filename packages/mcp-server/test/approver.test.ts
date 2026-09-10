@@ -81,8 +81,14 @@ describe('elicitation Approver', () => {
     expect(m, '호스트를 말해야 한다').toContain('web1')
     expect(m, '기간을 말해야 한다').toMatch(/5\s*분|300/)
     expect(m, '셸 제외를 말해야 한다').toMatch(/셸|shell/)
-    expect(m, 'cwd 제외를 말해야 한다').toContain('cwd')
-    expect(m, 'env 제외를 말해야 한다').toContain('env')
+    /**
+     * **F2 (whole-branch 리뷰) — 이 둘은 원래 `toContain('cwd')`/`toContain('env')` 였다.**
+     * 그 단언은 아래 정적 문장("셸 · cwd · env 는 제외") 하나로 **모든** 요청에서
+     * 만족돼 아무것도 구별하지 못했다 — `req` 는 `cwd: null · envKeys: []` 인데도
+     * 통과했다. 정적 제외 문장 자체를 겨냥해 좁힌다. 실제 `cwd`/`envKeys` **값**
+     * 렌더링은 아래 별도 describe 블록이 값이 있을 때/없을 때를 각각 본다.
+     */
+    expect(m, 'cwd·env 제외 문장이 있어야 한다').toMatch(/cwd\s*·\s*env\s*는\s*제외/)
     expect(m, '창 안에서 경고가 다시 뜨지 않는다는 것을 말해야 한다').toMatch(
       /경고.*(다시.*(뜨지|않)|뜨지 않)/,
     )
@@ -116,5 +122,72 @@ describe('elicitation Approver', () => {
     await createElicitApprover(ctx, 300_000).request(evil as never)
     const m = seen[0]?.message ?? ''
     expect(m, '개행이 그대로 들어가 화면을 위조한다').not.toContain('\n\n승인됨')
+  })
+})
+
+/**
+ * **F2 (whole-branch 리뷰, Critical) — 화면이 `cwd`/`envKeys` 를 보여줘야 한다.**
+ *
+ * `ApprovalRequest` 는 `cwd`·`envKeys` 를 실어 나른다(`pipeline.ts` 의 주석: "이름은
+ * 보여준다 — 무엇을 승인하는지 알아야 하므로"). `elicit.ts` 는 이 둘을 렌더링하지
+ * 않았고, `exec … cwd=/etc env={LD_PRELOAD}` 가 평범한 exec 과 화면상 구별되지 않았다.
+ */
+describe('elicitation Approver — cwd·envKeys 렌더링 (F2)', () => {
+  it('cwd 가 있으면 화면에 실제 경로가 보인다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const withCwd = { ...req, cwd: '/var/lib/postgresql-secret' }
+    await createElicitApprover(ctx, 300_000).request(withCwd as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, 'cwd 경로가 화면에 있어야 한다').toContain('/var/lib/postgresql-secret')
+  })
+
+  it('cwd 가 없으면 화면에 경로 줄이 없다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000).request(req as never) // req.cwd === null
+    const m = seen[0]?.message ?? ''
+    expect(m, 'cwd 가 없는데 경로 줄이 렌더링됐다').not.toMatch(/cwd:\s*\S/)
+  })
+
+  it('envKeys 가 있으면 화면에 이름이 보인다 (이름만 — 값은 절대 없다)', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const withEnv = { ...req, envKeys: ['LD_PRELOAD', 'PGPASSWORD'] }
+    await createElicitApprover(ctx, 300_000).request(withEnv as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, 'env 이름이 화면에 있어야 한다').toContain('LD_PRELOAD')
+    expect(m, 'env 이름이 화면에 있어야 한다').toContain('PGPASSWORD')
+  })
+
+  it('envKeys 가 비어 있으면 화면에 이름 줄이 없다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000).request(req as never) // req.envKeys === []
+    const m = seen[0]?.message ?? ''
+    expect(m, 'env 가 없는데 이름 줄이 렌더링됐다').not.toMatch(/env:\s*\S/)
+  })
+})
+
+/**
+ * **F1 (whole-branch 리뷰, Critical) — 승인 화면이 `forApprovalDisplay` 를 쓴다.**
+ *
+ * `forMessage` 는 64자에서 자른다 — `ssh_exec_shell` 은 항상 승인 경로이므로 그
+ * 상한을 그대로 쓰면 64자 넘는 스크립트의 꼬리를 사람이 못 본 채 승인하게 된다.
+ */
+describe('elicitation Approver — 긴 스크립트를 자르지 않는다 (F1)', () => {
+  it('200자 셸 스크립트가 화면에 전부 보인다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const long = 'echo ' + 'a'.repeat(195)
+    const shellReq = { ...req, sourceKind: 'shell' as const, script: long, argvCanonical: [] }
+    await createElicitApprover(ctx, 300_000).request(shellReq as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, '64자 절단 없이 200자 전체가 보여야 한다').toContain(long)
+  })
+
+  it('4000자 넘는 셸 스크립트는 잘리고 원래 길이를 말한다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const huge = 'echo ' + 'a'.repeat(4500)
+    const shellReq = { ...req, sourceKind: 'shell' as const, script: huge, argvCanonical: [] }
+    await createElicitApprover(ctx, 300_000).request(shellReq as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, '잘린 스크립트는 화면에 그대로 없어야 한다').not.toContain(huge)
+    expect(m, '원래 길이를 말해야 한다').toContain(String(huge.length))
   })
 })
