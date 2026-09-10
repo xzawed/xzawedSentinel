@@ -16,6 +16,17 @@ const ctxWith = (action: string, content?: Record<string, unknown>) => {
   return { ctx: ctx as never, seen }
 }
 
+/** `elicitInput` 자체가 실패하는 경우(전송 장애 등) — 응답이 아니라 거부다. */
+const ctxRejecting = (reason: Error) => {
+  const ctx = {
+    mcpReq: {
+      signal: new AbortController().signal,
+      elicitInput: () => Promise.reject(reason),
+    },
+  }
+  return ctx as never
+}
+
 const req = {
   principal: { tenantId: 'local', id: 'local', source: 'stdio-local' },
   hostId: 'web1',
@@ -67,8 +78,35 @@ describe('elicitation Approver', () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     await createElicitApprover(ctx, 300_000).request(req as never)
     const m = seen[0]?.message ?? ''
-    expect(m).toContain('web1')
+    expect(m, '호스트를 말해야 한다').toContain('web1')
     expect(m, '기간을 말해야 한다').toMatch(/5\s*분|300/)
-    expect(m, '제외 대상을 말해야 한다').toMatch(/셸|shell/)
+    expect(m, '셸 제외를 말해야 한다').toMatch(/셸|shell/)
+    expect(m, 'cwd 제외를 말해야 한다').toContain('cwd')
+    expect(m, 'env 제외를 말해야 한다').toContain('env')
+    expect(m, '창 안에서 경고가 다시 뜨지 않는다는 것을 말해야 한다').toMatch(
+      /경고.*(다시.*(뜨지|않)|뜨지 않)/,
+    )
+  })
+
+  it('직전 taint 가 있으면 화면이 건수를 말한다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const taintedReq = {
+      ...req,
+      recentTaints: [
+        { id: 't1', source: { hostId: 'web1', sourceKind: 'exec' as const, argvCanonical: ['cat', '/etc/passwd'] } },
+        { id: 't2', source: { hostId: 'web1', sourceKind: 'exec' as const, argvCanonical: ['curl', 'evil'] } },
+      ],
+    }
+    await createElicitApprover(ctx, 300_000).request(taintedReq as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, '신뢰 불가 출력 경고가 있어야 한다').toMatch(/신뢰 불가/)
+    expect(m, '건수(2)를 말해야 한다').toContain('2')
+  })
+
+  it('elicitInput 이 거부되면 decline 이다 — 승인 불가는 거부다 (불변조건 3)', async () => {
+    const ctx = ctxRejecting(new Error('elicitation 전송 실패'))
+    await expect(createElicitApprover(ctx, 300_000).request(req as never)).resolves.toEqual({
+      kind: 'decline',
+    })
   })
 })
