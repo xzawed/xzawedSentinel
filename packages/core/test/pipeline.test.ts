@@ -1111,6 +1111,18 @@ describe('1-B — 세션 grant', () => {
     await run(d, { kind: 'exec', argv: ['a1'] })
     await run(d, { kind: 'exec', argv: ['a2'] })
     expect(calls.length).toBe(2)
+    /**
+     * **grant 가 전혀 얽히지 않은 승인은 begin 에 grant 필드를 만들어내지 않는다.**
+     * `session:false` 는 승인은 하되 발급은 하지 않는 경로다 — `via` 가 `undefined` 로
+     * 남아야 하고, 그 부재가 감사 레코드에도 그대로 비쳐야 한다. `toMatchObject` 는
+     * 부분 일치라 `grantId: ''` 같은 가짜 값이 섞여도 통과한다 — 여기서는 부재 자체를
+     * 본다.
+     */
+    for (const begin of d.audit.read('local').filter((r) => r.type === 'begin')) {
+      expect(begin.grantId, 'grant 가 없는데 grantId 가 실렸다').toBeUndefined()
+      expect(begin.grantUse, 'grant 가 없는데 grantUse 가 실렸다').toBeUndefined()
+      expect(begin.viaGrant, 'grant 가 없는데 viaGrant 가 실렸다').toBeUndefined()
+    }
   })
 
   it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
@@ -1318,6 +1330,15 @@ describe('1-B — 세션 grant', () => {
     const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
     await run(d, EXEC) // EXEC = df -h, cfg 의 autoAllow 에 있다
     expect(calls.length).toBe(0)
+    /**
+     * **`decision.kind === 'allow'` 는 승인 자체를 거치지 않는다.** `via` 가 애초에
+     * 정의될 기회조차 없는 경로이므로, 그 부재가 감사 레코드에서도 확인돼야 한다.
+     * `toMatchObject` 로는 `grantId: ''` 같은 가짜 값을 못 잡는다 — 부재를 직접 본다.
+     */
+    const begin = d.audit.read('local').find((r) => r.type === 'begin')
+    expect(begin?.grantId, 'grant 가 없는데 grantId 가 실렸다').toBeUndefined()
+    expect(begin?.grantUse, 'grant 가 없는데 grantUse 가 실렸다').toBeUndefined()
+    expect(begin?.viaGrant, 'grant 가 없는데 viaGrant 가 실렸다').toBeUndefined()
   })
 
   it('민트와 탑승이 감사에서 구별된다', async () => {
