@@ -551,6 +551,61 @@ AI 가 내부 엔드포인트를 읽어야 하면 `ssh_exec [curl, -s, localhost
 실행한다 — 그 경로는 allowlist·감사·봉투가 전부 작동한다. 터널은 exec 이 못 덮는
 **프로토콜 세션**(대화형 psql · 브라우저 · JDBC)에만 쓴다.
 
+사전 적대 검증: [라운드49](reviews/2026-09-10-grok-round49-slice1t-pre.md).
+스펙을 쓰기 전에 아래 B-111~B-115 를 자원 신원·grant 판별자·바인드·감사 필드에
+못 박는다. 판정은 NO.
+
+### B-111 · 1-T · 자원 신원 `hostId:remotePort` 는 dstHost 를 빼 `pathUnder` 와 같은 계급
+SSH local-forward 의 정의역은 `forwardOut(..., dstIP, dstPort)` 다. 포트만
+allowlist 하면 배스천이 라우팅하는 모든 그 포트(메타데이터 IP 포함)가 열린다.
+처리: 자원을 `hostId + dstHost + dstPort` 로 둔다. dstHost 기본은 리터럴
+`127.0.0.1`, 그 외는 명시. IP 리터럴만(DNS 재바인딩). `remotePort:0` ·
+`.default(22)` 복사 · 키 부재=전체 허용 · 유닉스 소켓 경로 신설을 부팅에서 거부.
+테스트: naive 설정 `{hostId, remotePort:5432}` + `dstHost:10.0.0.99` 가
+CONFIG_INVALID 또는 매칭 실패인가.
+근거: [라운드49 T49-05](reviews/2026-09-10-grok-round49-slice1t-pre.md).
+
+### B-112 · 1-T · 같은 GrantStore 에 선택 필드를 얹으면 터널 승인 = exec 승인
+`canonicalJson` 은 `undefined` 를 버린다. `pipeline.ts` 는 스코프
+`sourceKind` 를 `'exec'` 로 하드코딩한다. 선택 `remotePort?` 로 가르면
+빠진 조회가 exec grant 에 탑승한다(실측).
+처리: `GrantScope.sourceKind` 를 `'exec' | 'tunnel'` 필수 유니온으로 닫고
+터널은 `runPipeline` 을 타지 않는다. 터널 스코프에 dstHost·dstPort·bind.
+테스트: exec grant 로 터널 `find` 가 undefined 인가 · 그 역도.
+근거: [라운드49 T49-02](reviews/2026-09-10-grok-round49-slice1t-pre.md).
+
+### B-113 · 1-T · 로컬 바인드가 설계에 없고 나이브 `listen(0)` 은 `::` 이다
+실측(Windows, node v22.18.0): `net.Server.listen(0)` → `address:'::'`.
+루프백도 uid 격리가 없고, 승인자(MCP 클라이언트)와 리스너(MCP 서버)는
+HTTP 전송이 붙는 날 다른 머신이다. 화면이 exec 템플릿을 재쓰면 B-110 재발.
+처리: 바인드 `127.0.0.1` 만. 로컬 포트는 서버가 고른다. grant 만료 = 소켓
+close. 화면에 bindAddr:localPort · dst · "이 머신 리스너" · TTL.
+테스트: `::`/`0.0.0.0` 바인드 시도가 거부되는가. 만료 후 listen 이 내려가는가.
+근거: [라운드49 T49-03](reviews/2026-09-10-grok-round49-slice1t-pre.md).
+
+### B-114 · 1-T · 수명주기 감사에 dest/bind/peer 가 없으면 IR 이 불가능하다
+open/close/바이트수만으로는 "무엇이 닿았고 누가 붙었고 어디에 열렸는가" 를
+못 답한다. begin 이 argv 를 남기는 것과 같은 이유(`chain.ts` B-33 주석).
+처리: 최소 필드 — principal·hostId·grantId·exp · 실제 dstIP/dstPort · 실제
+bindAddr/localPort · open/close ts · 방향별 바이트 · 로컬 peer 또는 연결 수 ·
+close 사유 · epoch. 페이로드는 안 남긴다.
+테스트: 그 키 집합이 손목록이 아니라 이벤트 타입에서 유도되는가.
+근거: [라운드49 T49-04](reviews/2026-09-10-grok-round49-slice1t-pre.md).
+
+### B-115 · 1-T · T4("AI 는 바이트를 안 읽는다")가 절반만 참이다 (저자 조정: HIGH → MEDIUM)
+로컬 exec 툴은 없다. 그러나 인벤토리에 `127.0.0.1` 호스트가 있고 curl 이
+allowlist 면 `ssh_exec [curl, http://127.0.0.1:L]` 가 터널 바이트를 봉투에
+넣는다. `errorToMcpResult` 는 임의 메시지 500자를 모델에 싣는다.
+**저자가 좁혔다**: 그 구멍은 1-T 가 만드는 것이 아니다 — `curl`+`anyOne` 설정은 터널
+없이도 임의 URL 읽기를 준다. 1-T 가 더하는 것은 **MCP 서버 머신의 루프백**이라는 새
+도달 범위 하나뿐이고, 그래서 답은 curl 금지가 아니라 **바인드 고정**이다.
+처리: 바인드 루프백 전제 위에, 그 바인드에 닿는 호스트의 curl/nc 는
+에스컬레이션 또는 deny. 터널 툴 응답·오류에 페이로드·배너 금지. 터널을
+pipeline Intent 로 위장하지 않는다.
+테스트: 루프백 호스트 + 열린 터널 + curl allow 가 거절 또는 승인으로 가는가
+(자동 allow 가 아닌가).
+근거: [라운드49 T49-01](reviews/2026-09-10-grok-round49-slice1t-pre.md).
+
 ### B-109 · `DONE` · 1-M · 모니터링 프리셋과 운영자 가이드가 없다 — **코드 0줄**
 소유자의 주 용도가 모니터링인데(2026-09-10) **그것은 승인 문제가 아니라 설정 문제다** —
 `df` · `free` · `systemctl status` · `journalctl` · `curl localhost:*/metrics` 가 allowlist 에
