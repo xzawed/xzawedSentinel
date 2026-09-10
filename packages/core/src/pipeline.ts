@@ -1,4 +1,6 @@
 import type { AuditSink } from './audit/chain.js'
+import type { GrantScope, GrantStore } from './approve/grant.js'
+import type { ApprovalAnswer } from './approve/types.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
@@ -32,8 +34,13 @@ export type ApprovalRequest = {
   readonly recentTaints: readonly TaintRef[]
 }
 
-/** A단계에는 주입되지 않는다 — 승인이 필요하면 `APPROVAL_UNAVAILABLE` 로 끝난다. */
-export type Approver = { request(req: ApprovalRequest): Promise<'accept' | 'decline'> }
+/**
+ * 사람이 **범위까지** 답한다. 초판은 `'accept' | 'decline'` 이라 "무엇을 승인했는가" 가
+ * 없었다 — 세션 승인은 그것을 사람이 고르는 것이므로 응답에 실려야 한다(스펙 §5).
+ */
+export type Approver = {
+  request(req: ApprovalRequest & { readonly scope: GrantScope }): Promise<ApprovalAnswer>
+}
 
 /**
  * 스펙 §6-5 의 `structuredContent` 필드 집합 — **12필드**.
@@ -68,6 +75,10 @@ export type PipelineDeps = {
   readonly audit: AuditSink
   readonly taint: TaintSession
   readonly approver?: Approver
+  /** 없으면 세션 승인이 발급되지 않는다 — 매번 묻는다. */
+  readonly grants?: GrantStore
+  /** 테스트 주입용. 기본은 `Date.now`. */
+  readonly now?: () => number
   /** 테스트 주입용. 봉투 nonce 를 고정한다. */
   readonly nonceSource?: () => string
 }
@@ -197,6 +208,7 @@ export async function runPipeline(
   const policyEpochAtDecision = deps.policy.epoch
   const decision = deps.policy.evaluate(principal, host, intent)
   let finalDecision: 'allow' | 'approved'
+  let via: { grantId: string; grantUse: number; minted: boolean } | undefined
 
   if (decision.kind === 'denied') {
     return fail(new SentinelError('POLICY_DENIED', decision.reason))
@@ -205,6 +217,12 @@ export async function runPipeline(
     finalDecision = 'allow'
   } else {
     // ── 4. approve ──────────────────────────────────────────────────
+    /**
+     * **탑승 조건 다섯을 전부 본다**(스펙 §3-2). 하나라도 빠지면 그 축이 무방비다:
+     *   sourceKind → exec 승인을 shell 이 탄다
+     *   cwd/env    → 불변조건 5 가 창 크기만큼 뚫린다
+     *   approver   → 불변조건 3 이 "과거에 승인이 있었다" 로 대체된다
+     */
     if (deps.approver === undefined) {
       return fail(
         new SentinelError(
@@ -213,22 +231,57 @@ export async function runPipeline(
         ),
       )
     }
-    const answer = await deps.approver.request({
-      principal,
+
+    const nowMs = (deps.now ?? Date.now)()
+    const rideable =
+      desc.sourceKind === 'exec' && desc.cwd === null && desc.envKeys.length === 0
+    const scope: GrantScope = {
+      tenantId: principal.tenantId,
+      principalId: principal.id,
       hostId: host.config.id,
-      sourceKind: desc.sourceKind,
-      argvCanonical: desc.argvCanonical,
-      ...(desc.script === undefined ? {} : { script: desc.script }),
-      cwd: desc.cwd,
-      envKeys: desc.envKeys,
-      wireHash: op.hash,
-      reason: decision.reason,
-      recentTaints: deps.taint.recent(3),
-    })
-    if (answer !== 'accept') {
-      return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+      sourceKind: 'exec',
+      policyEpoch: policyEpochAtDecision,
+      inventoryEpoch: deps.inventory.epoch,
+    }
+
+    const existing =
+      rideable && deps.grants !== undefined ? deps.grants.find(scope, nowMs) : undefined
+
+    if (existing !== undefined) {
+      via = { grantId: existing.id, grantUse: deps.grants?.use(existing.id) ?? 1, minted: false }
+    } else {
+      const answer = await deps.approver.request({
+        principal,
+        hostId: host.config.id,
+        sourceKind: desc.sourceKind,
+        argvCanonical: desc.argvCanonical,
+        ...(desc.script === undefined ? {} : { script: desc.script }),
+        cwd: desc.cwd,
+        envKeys: desc.envKeys,
+        wireHash: op.hash,
+        reason: decision.reason,
+        recentTaints: deps.taint.recent(3),
+        scope,
+      })
+      if (answer.kind !== 'accept') {
+        return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+      }
+      if (answer.session && rideable && deps.grants !== undefined) {
+        const rec = deps.grants.mint(scope, answer.ttlMs)
+        via = { grantId: rec.id, grantUse: deps.grants.use(rec.id), minted: true }
+      }
     }
     finalDecision = 'approved'
+  }
+  /**
+   * **`via` 의 소비처는 Task 2 밖이다.** `AuditEvent.begin`(`audit/chain.ts`)의 필드
+   * 집합을 넓히는 것은 이 태스크의 파일 목록(`pipeline.ts`·`index.ts`·`pipeline.test.ts`)
+   * 밖이라 범위 밖이다. 그래도 grant 조회·발급 자체(용도 계수 `use()` 포함)는 이미
+   * 실행되고 그 부작용은 1-B 테스트가 잠근다 — 다음 태스크가 감사·응답에 배선할 때
+   * 참조할 값을 여기서 지우면 "실제로 grant 를 탔는지" 를 record 로 증명할 길이 없어진다.
+   */
+  if (via !== undefined) {
+    // Task 3+ 가 audit.begin / StructuredResult 에 grantId·grantUse·minted 를 싣는다.
   }
 
   // ── 5. vet ────────────────────────────────────────────────────────

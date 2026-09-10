@@ -4,13 +4,17 @@ import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
+import type { PolicyEngine } from '../src/policy/engine.js'
 import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS } from '../src/config/schema.js'
 import { localPrincipal } from '../src/principal.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { vetRecordOf } from '../src/policy/vet.js'
+import { createGrantStore } from '../src/approve/grant.js'
+import type { GrantStore } from '../src/approve/grant.js'
+import type { ApprovalAnswer } from '../src/approve/types.js'
 import type { RawResult } from '../src/ssh/collect.js'
 import type { SshAdapter } from '../src/ssh/exec.js'
-import { runPipeline, type ApprovalRequest, type PipelineDeps } from '../src/pipeline.js'
+import { runPipeline, type ApprovalRequest, type Approver, type PipelineDeps } from '../src/pipeline.js'
 
 /**
  * **모든 원격 작업이 여기를 통과한다.** `inventory.resolve()` 를 호출하는 유일한 파일이고,
@@ -358,7 +362,7 @@ describe('runPipeline — epoch 재확인 (R37-03)', () => {
       approver: {
         request: () => {
           live.epoch = 'changed-during-approval' // 승인 대기 중 핫리로드
-          return Promise.resolve('accept' as const)
+          return Promise.resolve({ kind: 'accept', session: false } as const)
         },
       },
       adapter: { exec: () => { called = true; return Promise.resolve(raw()) } },
@@ -396,7 +400,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
       approver: {
         request: (req) => {
           seen.push(req)
-          return Promise.resolve('decline')
+          return Promise.resolve({ kind: 'decline' })
         },
       },
     })
@@ -413,7 +417,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
       approver: {
         request: (req) => {
           seen.push(req)
-          return Promise.resolve('decline')
+          return Promise.resolve({ kind: 'decline' })
         },
       },
     })
@@ -422,7 +426,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
   })
 
   it('승인되면 실행하고 decision 이 approved 다', async () => {
-    const d = deps({ approver: { request: () => Promise.resolve('accept') } })
+    const d = deps({ approver: { request: () => Promise.resolve({ kind: 'accept', session: false }) } })
     const r = await run(d, withEnv)
     expect(r.structured.decision).toBe('approved')
     expect(types(d)).toEqual(['begin', 'end'])
@@ -431,7 +435,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
   it('거부되면 APPROVAL_DENIED 이고 실행하지 않는다', async () => {
     let called = false
     const d = deps({
-      approver: { request: () => Promise.resolve('decline') },
+      approver: { request: () => Promise.resolve({ kind: 'decline' }) },
       adapter: { exec: () => { called = true; return Promise.resolve(raw()) } },
     })
     expect(await codeOf(run(d, withEnv))).toBe('APPROVAL_DENIED')
@@ -480,7 +484,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
   const accepting = (sink?: ApprovalRequest[]) => ({
     request: (q: ApprovalRequest) => {
       sink?.push(q)
-      return Promise.resolve('accept' as const)
+      return Promise.resolve({ kind: 'accept', session: false } as const)
     },
   })
   /** 승인이 필요한 모양 — `cwd`·`env` 는 불변조건 5 로 언제나 에스컬레이션된다. */
@@ -653,9 +657,11 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
       // `Approver` 는 주입 경계다 — B단계에서 전송·사람 UI 를 감싸므로 답은 모듈
       // **밖에서** 온다. 술어를 화이트리스트가 아니라 블랙리스트로 바꾸면 위 어떤 값도
       // 통과한다. 타입 유니온은 런타임에 아무것도 사 주지 않는다(불변조건 3).
+      // `kind` 를 뭉갠 값(대소문자·오탈자)이 오면 `answer.kind !== 'accept'` 가 그것을
+      // 잡아야 한다 — 화이트리스트가 아니라 블랙리스트면 이 값들이 새어 들어온다.
       let called = false
       const d = deps({
-        approver: { request: () => Promise.resolve(answer as 'accept') },
+        approver: { request: () => Promise.resolve({ kind: answer } as never) },
         adapter: {
           exec: () => {
             called = true
@@ -702,7 +708,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     // `fail()` 이 `e.detail` 을 체인으로 그대로 넘긴다. `redact()` 는 키 이름만 보므로
     // 와이어 텍스트를 detail 에 실으면 `PGPASSWORD='hunter2'` 가 **해시된 체인과
     // 디스크에** 평문으로 남는다 (B-33 의 네 번째 싱크).
-    const d = deps({ approver: { request: () => Promise.resolve('decline' as const) } })
+    const d = deps({ approver: { request: () => Promise.resolve({ kind: 'decline' } as const) } })
     expect(await codeOf(run(d, RICH))).toBe('APPROVAL_DENIED')
     expect(types(d)).toEqual(['security'])
     expect(secOf(d).code).toBe('APPROVAL_DENIED')
@@ -873,7 +879,7 @@ describe('runPipeline — 아무도 읽지 않던 출력 (라운드38 · Grok)',
       approver: {
         request: (q: ApprovalRequest) => {
           seen.push(q)
-          return Promise.resolve('accept' as const)
+          return Promise.resolve({ kind: 'accept', session: false } as const)
         },
       },
     })
@@ -894,7 +900,7 @@ describe('runPipeline — 아무도 읽지 않던 출력 (라운드38 · Grok)',
      */
     let stamped: string | undefined
     const d = deps({
-      approver: { request: () => Promise.resolve('accept' as const) },
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: false } as const) },
       adapter: {
         exec: (host, vetted) => {
           stamped = vetRecordOf(vetted, host).decision
@@ -1076,5 +1082,172 @@ describe('라운드44 — 이음매', () => {
      * 방어를 절반만 걸어 놓고 다 걸었다고 적은 자리다.
      */
     expect(r.text, '봉투의 truncated 속성').toContain(`truncated="${String(c.truncated)}"`)
+  })
+})
+
+describe('1-B — 세션 grant', () => {
+  const accepting = (answer: ApprovalAnswer): Approver => ({ request: () => Promise.resolve(answer) })
+  const counting = (answer: ApprovalAnswer): { approver: Approver; calls: number[] } => {
+    const calls: number[] = []
+    return {
+      approver: { request: () => { calls.push(1); return Promise.resolve(answer) } },
+      calls,
+    }
+  }
+
+  it('세션 승인 뒤 같은 호스트의 다른 exec 은 다시 묻지 않는다', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['systemctl', 'status', 'nginx'] })
+    await run(d, { kind: 'exec', argv: ['systemctl', 'restart', 'nginx'] })
+    expect(calls.length, '두 번째가 다시 물었다').toBe(1)
+  })
+
+  it('session:false 면 매번 묻는다', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: false })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length).toBe(2)
+  })
+
+  it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, { kind: 'shell', script: 'df -h' })
+    expect(calls.length, 'shell 이 grant 를 탔다').toBe(2)
+  })
+
+  it.each([
+    [{ kind: 'exec', argv: ['a2'], cwd: '/srv' }, 'cwd'],
+    [{ kind: 'exec', argv: ['a2'], env: { A: 'b' } }, 'env'],
+  ])('%o 를 달면 창 안에서도 다시 묻는다 (G4 · 불변조건 5)', async (intent, label) => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, intent)
+    expect(calls.length, `${label} 가 창을 뚫었다`).toBe(2)
+  })
+
+  it('창이 열려 있어도 approver 가 없어지면 탑승하지 못한다 (불변조건 3)', async () => {
+    const grants = createGrantStore(() => 1_000)
+    const withApprover = deps({
+      approver: accepting({ kind: 'accept', session: true, ttlMs: 300_000 }),
+      grants,
+      now: () => 1_000,
+    })
+    await run(withApprover, { kind: 'exec', argv: ['a1'] })
+    const without = deps({ grants, now: () => 1_000 })
+    expect(await codeOf(run(without, { kind: 'exec', argv: ['a2'] }))).toBe('APPROVAL_UNAVAILABLE')
+  })
+
+  /**
+   * **계획 결함 (코디네이터 확인·옵션2 채택).**
+   *
+   * 브리프 원안은 다른 테넌트의 `principal` 로 `POLICY_DENIED` 를 끌어내려 했다. 실측:
+   * `inventory.resolve`(pipeline.ts:139)가 `policy.evaluate`(pipeline.ts:198)보다 먼저
+   * 테넌트 불일치를 `HOST_NOT_FOUND` 로 끊는다 — `policy/engine.ts:68` 의 테넌트 분기는
+   * 주석이 스스로 "Phase A 에서 절대 발생하지 않는다" 고 적어 둔 죽은 가지다(멀티테넌트가
+   * 오는 날을 위해 남겨 뒀을 뿐). 그래서 같은 테넌트·같은 principal 을 유지한 채
+   * **정책 자체를 스텁**해야만 오늘 `denied` 에 닿는다.
+   *
+   * 첫 호출은 진짜 엔진을 통과시켜 grant 를 실제로 살려 둔다. 두 번째 호출에서만
+   * 스텁이 `denied` 를 강제한다 — 그래야 "grant 가 있는데도 거부가 뚫리지 않는다" 를
+   * 검증하는 것이지 "애초에 grant 가 없었다" 를 검증하는 게 아니게 된다. 코드만 보는
+   * 단언으로는 "먼저 grant 를 태운 뒤 거부" 도 통과하므로, `grants.find` 와 approver 가
+   * 거부 이후 다시 불리지 않았다는 것까지 함께 잠근다.
+   */
+  it('denied 는 grant 로 뚫리지 않는다', async () => {
+    const grants = createGrantStore(() => 1_000)
+    let findCalls = 0
+    const trackedGrants: GrantStore = {
+      mint: (scope, ttlMs) => grants.mint(scope, ttlMs),
+      find: (scope, nowMs) => {
+        findCalls += 1
+        return grants.find(scope, nowMs)
+      },
+      use: (id) => grants.use(id),
+    }
+    const realPolicy = createPolicyEngine(cfg())
+    let evalCalls = 0
+    const policy: PolicyEngine = {
+      epoch: realPolicy.epoch,
+      evaluate: (principal, host, intent) => {
+        evalCalls += 1
+        if (evalCalls === 1) return realPolicy.evaluate(principal, host, intent)
+        return { kind: 'denied', reason: '스텁: 두 번째 호출을 거부한다' }
+      },
+    }
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, policy, grants: trackedGrants, now: () => 1_000 })
+
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'grant 가 발급되지 않았다').toBe(1)
+    const findCallsAfterMint = findCalls
+
+    await expect(
+      run(d, { kind: 'exec', argv: ['a2'] }),
+    ).rejects.toMatchObject({ code: 'POLICY_DENIED' })
+    expect(calls.length, 'approver 가 거부 뒤에도 다시 불렸다').toBe(1)
+    expect(findCalls, 'grants.find 가 거부 뒤에도 불렸다').toBe(findCallsAfterMint)
+  })
+
+  it('만료되면 다시 묻는다', async () => {
+    let now = 1_000
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 5_000 })
+    const d = deps({ approver, grants: createGrantStore(() => now), now: () => now })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    now = 6_001
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length).toBe(2)
+  })
+
+  /**
+   * **계획 결함 (코디네이터 확인·옵션1 채택) — mutant ④ 가 실제로는 아무것도 죽이지
+   * 않았다.** 브리프 Step 7 은 `scope` 에서 `policyEpoch` 을 제거하면 "Task 1 의 epoch
+   * 테스트" 가 죽는다고 적었지만, `grant.test.ts` 의 `'policyEpoch 이 다르면 못 찾는다'`
+   * 는 `createGrantStore` 를 직접 부른다 — `pipeline.ts` 를 전혀 거치지 않으므로
+   * 파이프라인 쪽 mutant 를 구조적으로 볼 수 없다. 실측: `policyEpoch: 'MUTATED'` 로
+   * 바꾼 뒤 `pipeline.test.ts`·`grant.test.ts`·`error-codes.test.ts` 를 함께 돌리면
+   * 127/127 이 그대로 초록이었다. "설정을 조이면 열린 창이 즉시 닫힌다" 는 스펙이 말하는
+   * 보안 성질이지 부수효과가 아니므로, 그 자리를 여기서 못 박는다.
+   *
+   * `inventoryEpoch` 축은 같은 모양으로 못 박지 않는다 — `resolve()` 가 돌려주는
+   * `ResolvedHost.inventoryEpoch` 은 `createFileInventory` 의 **원본 클로저** 값에
+   * 고정되고, 이 테스트의 인벤토리 래퍼가 흉내 내는 것은 `deps.inventory.epoch` 뿐이다.
+   * 그 둘을 갈라놓으면 `vet` 뒤의 실측 재확인(`rec.inventoryEpoch !== deps.inventory.epoch`,
+   * 이 파일의 "R37-03" 테스트가 이미 못 박은 자리)이 **항상** 걸려 `EPOCH_MISMATCH` 로
+   * 끝난다 — "다시 묻고 정상 실행된다" 를 보여줄 수 없고 이미 잠긴 다른 계약과 뒤섞인다.
+   */
+  it('policyEpoch 이 바뀌면 grant 를 타지 않고 다시 묻는다 (G5 · 스펙 §3-1)', async () => {
+    const c = cfg()
+    const pol = createPolicyEngine(c)
+    // 실제 엔진을 감싸되 `epoch` 만 갈아끼울 수 있게 한다 — 판정 로직은 그대로 두고
+    // "설정 리로드가 epoch 을 바꾼다" 는 축 하나만 시뮬레이션한다.
+    const live = { epoch: pol.epoch, evaluate: pol.evaluate.bind(pol) }
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({
+      approver,
+      policy: live,
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'grant 가 발급되지 않았다').toBe(1)
+
+    // 시계는 그대로 둔다 — TTL 은 멀었다. epoch 만 바뀐다(설정 리로드를 흉내 낸다).
+    live.epoch = 'changed-after-mint'
+    const r = await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, 'policyEpoch 가 바뀌었는데도 grant 를 타고 다시 묻지 않았다').toBe(2)
+    expect(r.structured.decision).toBe('approved')
+  })
+
+  it('allowlist 통과 명령은 grant 를 조회하지도 발급하지도 않는다 (오탐 가드)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, EXEC) // EXEC = df -h, cfg 의 autoAllow 에 있다
+    expect(calls.length).toBe(0)
   })
 })

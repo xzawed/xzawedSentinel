@@ -46,6 +46,11 @@ export { createPolicyEngine } from './policy/engine.js'
 export type { Decision, PolicyEngine } from './policy/engine.js'
 export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
 
+// ── 승인 · 세션 grant ───────────────────────────────────────────────
+export { createGrantStore } from './approve/grant.js'
+export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
+export type { ApprovalAnswer } from './approve/types.js'
+
 // ── 감사 ────────────────────────────────────────────────────────────
 export { GENESIS, createFileAuditSink, createMemoryAuditSink, verifyChain } from './audit/chain.js'
 export type { Anchor, AuditEvent, AuditRecord, AuditSink, Clock } from './audit/chain.js'
