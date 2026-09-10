@@ -440,6 +440,11 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
      * `toMatchObject` 는 구조가 비슷한 다른 adapter 나 audit 싱크로 몰래 갈아끼워도
      * 통과시키지만(그것이 바로 이 테스트가 잡으려는 우회다), 필드별 `toBe` 는 못
      * 봐 넘긴다. `approver` 만 새로 붙었는지 별도로 확인한다.
+     *
+     * **필드별 검사만으로는 여섯 개 키만 본다 — 엉뚱한 추가 키(예: `now` 나
+     * `nonceSource` 를 몰래 덧씌우는 것)는 못 잡는다(리뷰 지적).** 옛 통짜
+     * `toBe(c.deps)` 는 그것을 공짜로 잡아 줬었다 — 키 집합까지 정확히 맞춰
+     * 그 능력을 복원한다: 넘어온 객체의 키는 주입된 키 + `approver` 딱 그것이어야 한다.
      */
     const { registrar, invoke } = fakeRegistrar()
     const c = wired()
@@ -450,6 +455,10 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
       expect(passed[k], `${k} 이 주입된 것과 다른 객체다 — 우회 배선`).toBe(c.deps[k])
     }
     expect(passed.approver, '요청 범위 approver 가 안 붙었다').toBeDefined()
+    expect(
+      Object.keys(passed).sort(),
+      '엉뚱한 키가 끼어들었다 — 주입된 키 + approver 딱 그만큼이어야 한다',
+    ).toEqual([...Object.keys(c.deps), 'approver'].sort())
   })
 
   it('핸들러가 문맥의 principal 을 그대로 넘긴다 — 테넌트를 바꿀 수 없다', async () => {
@@ -715,6 +724,26 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
  * (애초에 그때는 `ctx` 가 없어 타입이 막지만) 첫 요청의 화면에 고정된다.
  */
 describe('grants·approver 수명 배선 (Task 5)', () => {
+  const approvalReq = {
+    principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
+    hostId: 'web1',
+    sourceKind: 'exec' as const,
+    argvCanonical: ['df', '-h'],
+    cwd: null,
+    envKeys: [],
+    wireHash: 'sha256:' + 'a'.repeat(64),
+    reason: '테스트',
+    recentTaints: [],
+    scope: {
+      tenantId: 'local',
+      principalId: 'local',
+      hostId: 'web1',
+      sourceKind: 'exec' as const,
+      policyEpoch: 'p1',
+      inventoryEpoch: 'i1',
+    },
+  }
+
   it('grant 저장소가 부팅에서 만들어져 요청 사이에 살아 있다', async () => {
     const { registrar } = fakeRegistrar()
     const i = io()
@@ -751,26 +780,6 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
   })
 
   it('요청마다 다른 ctx 에 매인 approver 가 새로 만들어진다 — 첫 요청 ctx 로 고정되지 않는다', async () => {
-    const approvalReq = {
-      principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
-      hostId: 'web1',
-      sourceKind: 'exec' as const,
-      argvCanonical: ['df', '-h'],
-      cwd: null,
-      envKeys: [],
-      wireHash: 'sha256:' + 'a'.repeat(64),
-      reason: '테스트',
-      recentTaints: [],
-      scope: {
-        tenantId: 'local',
-        principalId: 'local',
-        hostId: 'web1',
-        sourceKind: 'exec' as const,
-        policyEpoch: 'p1',
-        inventoryEpoch: 'i1',
-      },
-    }
-
     const { registrar, invoke } = fakeRegistrar()
     const c = wired()
     registerAll(registrar, c)
@@ -814,6 +823,40 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
   it('GRANT_TTL_MS 가 한 곳에만 있는 양수 상수다 (스펙 G5)', () => {
     expect(typeof GRANT_TTL_MS).toBe('number')
     expect(GRANT_TTL_MS).toBeGreaterThan(0)
+  })
+
+  /**
+   * **리뷰 지적 (Important).** 위 상수 테스트는 `GRANT_TTL_MS` 가 존재하고 양수라는
+   * 것만 본다 — `server.ts:122` 의 `createElicitApprover(c, GRANT_TTL_MS)` 를
+   * `createElicitApprover(c, 300_000)` 처럼 **하드코딩된 숫자**로 바꿔도 그 테스트는
+   * 초록이다. 스펙 G5 가 "한 곳에만 둔다" 고 말한 값이 실제로 그 한 곳에서 흘러
+   * 나오는지 아무도 확인하지 않았다.
+   *
+   * `session` grant 를 고르면 `Approver.request` 가 `{ kind: 'accept', session: true,
+   * ttlMs }` 를 돌려준다 — 그 `ttlMs` 가 **상수 심볼 그 자체**와 같은지 본다. 하드코딩된
+   * 숫자로 바꾸면(지금 값과 다른 숫자일 때) 이 assertion 이 죽는다 — 값이 조립기
+   * 코드에서 온 것이 아니라 상수에서 왔다는 것을 실측으로 증명한다.
+   */
+  it('approver 에 실리는 ttlMs 가 GRANT_TTL_MS 그 자체다 — 상수와 실 배선이 갈리지 않는다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const c = wired()
+    registerAll(registrar, c)
+
+    const sessionCtx: HandlerCtx = {
+      mcpReq: {
+        signal: new AbortController().signal,
+        elicitInput: () =>
+          Promise.resolve({ action: 'accept' as const, content: { grant: 'session' } }),
+      },
+    }
+    await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, sessionCtx)
+    const approver = (c.runPipeline.mock.calls[0]?.[0] as PipelineDeps).approver
+    const answer = await approver?.request(approvalReq)
+    expect(answer, 'ttlMs 가 GRANT_TTL_MS 상수와 갈린다').toEqual({
+      kind: 'accept',
+      session: true,
+      ttlMs: GRANT_TTL_MS,
+    })
   })
 })
 
