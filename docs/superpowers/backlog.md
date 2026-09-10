@@ -336,7 +336,7 @@ npm 배포인지 npx 인지 로컬 링크인지, 버전·태그·CHANGELOG 절�
 `"bin": { "sentinel-ssh": "./dist/cli.js" }` 를 갖는다. **잔여는 배포 형태와 `CHANGELOG.md`**
 (저장소에 없다).
 
-### B-70 · Task 12 · 운영자 설치·설정 가이드가 없다
+### B-70 · `DONE` · Task 12 · 운영자 설치·설정 가이드가 없다
 A1 이 손에 쥐는 것은 "Claude Code 에 붙여 `ssh_exec df -h` 가 돌아온다" 인데, `~/.sentinel-ssh/config.json`
 예시 한 벌도, MCP 클라이언트 등록 방법도, `trust add` 로 첫 호스트를 등록하는 절차도 저장소에 없다.
 스펙 §6-2 의 스키마는 설계 근거이지 운영자가 베낄 수 있는 문서가 아니다.
@@ -540,15 +540,36 @@ AI 가 내부 엔드포인트를 읽어야 하면 `ssh_exec [curl, -s, localhost
 실행한다 — 그 경로는 allowlist·감사·봉투가 전부 작동한다. 터널은 exec 이 못 덮는
 **프로토콜 세션**(대화형 psql · 브라우저 · JDBC)에만 쓴다.
 
-### B-109 · 1-M · 모니터링 프리셋과 운영자 가이드가 없다 — **코드 0줄**
+### B-109 · `DONE` · 1-M · 모니터링 프리셋과 운영자 가이드가 없다 — **코드 0줄**
 소유자의 주 용도가 모니터링인데(2026-09-10) **그것은 승인 문제가 아니라 설정 문제다** —
 `df` · `free` · `systemctl status` · `journalctl` · `curl localhost:*/metrics` 가 allowlist 에
 있으면 승인 경로를 아예 타지 않는다. **지금 코드로 된다.**
 
 없는 것은 `~/.sentinel-ssh/config.json` 예시 한 벌과 그것을 Claude Code 에 붙이는 절차다.
 [B-70](운영자 설치·설정 가이드)과 같은 자리이고, 1-M 이 그것을 닫는다.
-처리: 모니터링 프리셋 설정 예시 + 운영자 가이드. `argPattern` 을 쓰는 예시는 **B-6 의
-교대 중복을 피하는 형태**로만 싣는다 — 예시가 곧 사용자가 베끼는 것이다.
+처리(2026-09-10): `examples/monitoring.config.json` + `docs/operator-guide.md`.
+[B-70] 도 이것으로 닫힌다.
+
+**예시를 돌려 보지 않았으면 베낀 사람 전원이 깨졌다.** 초판에 `$comment` 키를 넣었는데
+스키마가 `.strict()` 라 부팅 거부였다(실측). 그래서 `example-config.test.ts` 가 예시를
+**실제로 파싱하고 판정까지 확인**한다.
+
+라운드47 Grok 적대 검증이 넷을 잡았고 전건 재현했다:
+
+    P4-01 HIGH  가이드가 신뢰 키를 (hostname, port) 라고 적었다. 실물은 (hostId, hostname, port)
+                → hosts[].id 만 바꾸면 등록해 놓고 하드 실패한다. 고쳤다
+    P4-02 HIGH  SENTINEL_SSH_CONFIG 가 state 디렉터리도 옮긴다(dirname(config)/state).
+                가이드는 항상 ~/.sentinel-ssh/state 라고 적었다 — 키를 엉뚱한 파일에 넣게 된다. 고쳤다
+    P3-01 HIGH  테스트가 규칙 집합을 안 잠갔다. `systemctl start` 와 `nc` 규칙을 추가해도
+                25건 전부 초록이었다(재현). → 규칙 서명 목록을 정확 일치로 잠갔다. 이제 3건이 죽는다
+    P2-01 HIGH  기본 프리셋이 journalctl 로그 · ss 포트지도 · systemctl status(ExecStart·환경)를
+                모델 컨텍스트에 넣고 있었다. **복붙 기본값으로는 나쁘다** → 셋을 빼고
+                가이드의 옵트인 절로 옮겼다(무엇이 새는지 적어서)
+    P1-01 MED   유닛 패턴이 `-` 로 시작할 수 있어 `systemctl status --all`·`--user`·
+                `journalctl -u --user` 가 통과했다(재현) → `[a-zA-Z0-9][a-zA-Z0-9._@-]{0,63}`
+
+무너지지 않은 것: 인자 개수 정확 일치 · 셸/cwd/env 에스컬레이션 · 제어 동사 · 위험 argv0 공집합 ·
+유닛 메타문자(`;` `$` `(` `)` `*` `/`).
 
 ### B-93 · 1-C · 계획의 `**DONE**` 표기와 백로그 상태를 아무도 대조하지 않는다
 실측(2026-09-08): 계획 포인터 줄이 [B-18] 을 `**DONE**` 으로 찍는 동안 백로그는 표기가 없어

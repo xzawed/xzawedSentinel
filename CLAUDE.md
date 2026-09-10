@@ -98,8 +98,9 @@ A단계 13태스크 중 **1~13 완료**. **CI 가 이제 집행자다** — `npm
 
 **다음은 1-M → 1-B → 1-T 다** (로드맵은 `GOVERNANCE.md` §5 가 진실원).
 
-- **1-M** 모니터링 프리셋 + 운영자 가이드. **코드 0줄** — 관찰 명령이 allowlist 에 있으면
-  승인 경로를 안 탄다. 소유자의 주 용도가 여기다([B-109])
+- **1-M** ✅ 착지 — `examples/monitoring.config.json` + `docs/operator-guide.md`.
+  관찰 명령이 allowlist 에 있으면 승인 경로를 안 탄다. **`examples/` 는 운영자가 베끼는
+  것이라 테스트가 파싱·판정·규칙 집합을 잠근다**([B-109])
 - **1-B** 승인 에스컬레이션. 설계 완료 —
   [specs/2026-09-10-slice1b-approval-design.md](docs/superpowers/specs/2026-09-10-slice1b-approval-design.md).
   실행계획은 아직 없다
