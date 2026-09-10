@@ -8,6 +8,7 @@ import { makeEnvelope } from './output/envelope.js'
 import type { Decision, PolicyEngine } from './policy/engine.js'
 import { vet, vetRecordOf } from './policy/vet.js'
 import type { Principal } from './principal.js'
+import type { RawResult } from './ssh/collect.js'
 import type { SshAdapter } from './ssh/exec.js'
 import type { TaintRef, TaintSession, TaintSource } from './taint/session.js'
 import type { Intent } from './types.js'
@@ -498,9 +499,23 @@ export async function runPipeline(
     }
   }
 
+  /**
+   * **실행 이후의 실패는 결과를 *안다* (B-94).**
+   *
+   * 아래 catch 는 오랫동안 `bytesRaw:0 · timedOut:false` 를 하드코딩했고 주석은
+   * "결과 필드는 모르므로 비운다" 였다 — 실행 **이전** 실패에 대해서는 참이지만
+   * `adapter.exec` 이 돌아온 뒤로는 거짓이다. 라운드49 A5 실측: 그 값을 맞바꿔도
+   * 유닛 1,166건이 전부 초록이었다(짝짓기만 보고 내용을 아무도 읽지 않았다).
+   *
+   * 그래서 실행 결과를 try **밖**에 둔다. `undefined` 면 아직 실행 전이라는 뜻이고
+   * 그때는 예전처럼 비운다 — 반대 거짓(안 돈 명령에 바이트를 싣는 것)을 만들지 않는다.
+   */
+  let executed: RawResult | undefined
+
   try {
     const timeoutMs = requestedTimeoutMs ?? host.config.defaultTimeoutMs
     const rawResult = await deps.adapter.exec(host, vetted, signal, { timeoutMs })
+    executed = rawResult
 
     /**
      * **취소는 성공이 아니다** (라운드44 S44-01).
@@ -578,14 +593,22 @@ export async function runPipeline(
       text,
     }
   } catch (e) {
-    // 실행 여부를 사후에 알 수 있도록 결말을 남긴다. 결과 필드는 모르므로 비운다.
+    /**
+     * 실행 여부를 사후에 알 수 있도록 결말을 남긴다.
+     *
+     * **아는 것은 싣고 모르는 것만 비운다 (B-94).** `executed` 가 있으면 원격은 이미
+     * 돌았으므로 그 결과가 증적의 진실이다. `taintId` 는 여전히 `null` 이다 — taint 는
+     * 봉투와 함께 만들어지므로 여기 왔다는 것은 그것을 못 받았다는 뜻이다.
+     */
     endRecord({
-      exitCode: null,
-      exitSignal: null,
-      bytesRaw: 0,
-      bytesReturned: 0,
-      truncated: false,
-      timedOut: false,
+      exitCode: executed?.exitCode ?? null,
+      exitSignal: executed?.exitSignal ?? null,
+      bytesRaw:
+        executed === undefined ? 0 : executed.bytesRawStdout + executed.bytesRawStderr,
+      bytesReturned:
+        executed === undefined ? 0 : executed.stdout.length + executed.stderr.length,
+      truncated: executed?.truncated ?? false,
+      timedOut: executed?.timedOut ?? false,
       taintId: null,
       auditIncomplete: true,
       error: codeOf(e),

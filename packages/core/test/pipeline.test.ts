@@ -93,6 +93,12 @@ const run = (d: PipelineDeps, intent: unknown = EXEC, signal = new AbortControll
   runPipeline(d, P, 'web1', intent as typeof EXEC, signal)
 
 const types = (d: PipelineDeps): string[] => d.audit.read('local').map((r) => r.type)
+/** 감사 `end` 레코드. 짝짓기가 아니라 **값**을 보려는 테스트가 쓴다(B-94). */
+const endRecordOf = (d: PipelineDeps, tenant = 'local') => {
+  const r = d.audit.read(tenant).find((x) => x.type === 'end')
+  if (r === undefined || r.type !== 'end') throw new Error('end 가 없다')
+  return r
+}
 const codeOf = async (p: Promise<unknown>): Promise<string> => {
   try {
     await p
@@ -310,6 +316,53 @@ describe('runPipeline — begin 이후의 모든 경로에 end 가 남는다', (
     })
     expect(await codeOf(run(d))).toBe('INTERNAL')
     expect(types(d)).toEqual(['begin', 'end'])
+  })
+
+  /**
+   * **B-94 — 실행 이후 예외의 catch 가 *아는* 결과를 지운다.**
+   *
+   * catch 의 주석은 "결과 필드는 모르므로 비운다" 인데 **이 절반에 대해서는 거짓**이다:
+   * `adapter.exec` 은 이미 돌아왔고 `rawResult` 가 같은 스코프에 살아 있다. 그런데도
+   * `bytesRaw:0 · timedOut:false · truncated:false` 를 하드코딩한다.
+   *
+   * 라운드49 A5 실측: 그 하드코딩을 `bytesRaw:99 · timedOut:true` 로 **맞바꿔도**
+   * 유닛 1,166건이 전부 초록이었다. 짝짓기(`begin`/`end`)만 보고 **내용을 아무도
+   * 읽지 않았다.** 그래서 고치기 전에 **값을 잠근다** — 이 단언이 없으면 고친 줄이
+   * 나중에 되돌아가도 아무도 울지 않는다.
+   *
+   * 원격은 이미 돌았다. 증적이 "타임아웃 아님 · 0바이트" 라고 적으면 그것은 불변조건 1
+   * 의 짝짓기를 지킨 채 **내용이 거짓**인 기록이다.
+   */
+  it('실행 이후 봉투가 던져도 end 가 실제 결과를 싣는다 (B-94)', async () => {
+    const d = deps({
+      adapter: okAdapter({
+        stdout: Buffer.from('aabbccddeeff'),
+        bytesRawStdout: 99,
+        truncated: true,
+        timedOut: true,
+      }),
+      // nonce 고갈로 `makeEnvelope` 가 execute **이후에** 던진다.
+      nonceSource: () => 'aabbccddeeff',
+    })
+    expect(await codeOf(run(d))).toBe('INTERNAL')
+    const end = endRecordOf(d)
+    expect(end.error).toBe('INTERNAL')
+    expect(end.auditIncomplete).toBe(true)
+    // ↓ 여기가 잠금이다. 짝짓기가 아니라 **값**을 본다.
+    expect(end.bytesRaw).toBe(99)
+    expect(end.truncated).toBe(true)
+    expect(end.timedOut).toBe(true)
+  })
+
+  it('실행 *전* 실패는 결과 필드를 비운 채 end 를 남긴다 — 오탐 가드 (B-94)', async () => {
+    // 어댑터가 던지면 결과가 **정말로** 없다. 그때까지 99 를 싣기 시작하면 반대 거짓이다.
+    const d = deps({ adapter: throwingAdapter(new SentinelError('SSH_CONNECT_FAILED', '연결 실패')) })
+    expect(await codeOf(run(d))).toBe('SSH_CONNECT_FAILED')
+    const end = endRecordOf(d)
+    expect(end.bytesRaw).toBe(0)
+    expect(end.timedOut).toBe(false)
+    expect(end.truncated).toBe(false)
+    expect(end.exitCode).toBeNull()
   })
 
   it('begin 이후 abort 돼도 end 가 남는다', async () => {
