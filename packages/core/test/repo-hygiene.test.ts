@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,22 +24,29 @@ import { describe, expect, it } from 'vitest'
  * 쓰는 첫 시도가 바로 이 줄에서 스스로 걸렸다.
  *
  * 이 검사는 텍스트 확장자만 본다 — 픽스처 바이너리(`.png` 등)를 금지하지 않는다.
+ *
+ * **열거는 파일시스템 walk 가 아니라 `git ls-files` 다.** 저장소 위생은 "저장소에 있는
+ * 것"에 대한 주장이고, git 이 추적하지 않는 파일은 저장소에 있지 않다. 이 워크트리와
+ * 같은 디스크 위치에 무관한 외부 프로젝트(예: 다른 언어의 빌드 산출물)가 추적되지 않은
+ * 채로 놓이면, 예전의 filesystem walk 는 그것까지 주워 담아 이 게이트를 이 저장소와
+ * 무관한 이유로 빨갛게 만들었다 — 실측: `.playwright` 번들 안의 원시 제어문자. `git
+ * ls-files` 로 바꾸면 같은 바이트를 같은 이유(git·grep 실명)로 여전히 막으면서, 이
+ * 저장소가 아닌 것은 정의역에서 빠진다.
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '../../..')
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.vitest'])
 const TEXT_EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.md', '.yml', '.yaml'])
 
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue
-    const full = path.join(dir, name)
-    if (statSync(full).isDirectory()) walk(full, out)
-    else if (TEXT_EXT.has(path.extname(name))) out.push(full)
-  }
+/** git 이 추적하는 텍스트 확장자 파일만, 절대 경로로 돌려준다. */
+function trackedTextFiles(root: string): string[] {
+  const out = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
   return out
+    .split('\0')
+    .filter(Boolean)
+    .filter((rel) => TEXT_EXT.has(path.extname(rel)))
+    .map((rel) => path.join(root, rel))
 }
 
 /** 원시 NUL 을 가진 파일만 남긴다. 입력이 절대 경로면 출력도 절대 경로다. */
@@ -69,7 +77,7 @@ function filesWithRawControlChars(files: readonly string[]): string[] {
 }
 
 describe('저장소 위생 — 원시 NUL 바이트', () => {
-  const files = walk(REPO_ROOT)
+  const files = trackedTextFiles(REPO_ROOT)
 
   it('열거가 공허하지 않다', () => {
     // 이 전제가 깨지면 아래 검사는 항상 통과한다 — 초록으로 위장하지 않도록 고정한다.
@@ -137,5 +145,26 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
 
   it('텍스트 소스에 C0 제어문자가 없다 — 저장소 전체', () => {
     expect(filesWithRawControlChars(files).map((f) => path.relative(REPO_ROOT, f))).toEqual([])
+  })
+
+  /**
+   * **git 이 추적하지 않으면 이 워크트리 안에 있어도 정의역 밖이다.**
+   *
+   * 같은 디스크 위치에 무관한 외부 프로젝트의 빌드 산출물이 추적되지 않은 채로 놓이는
+   * 것이 실제로 관측된 형태다 — 이 저장소와 이름이 겹치는 `src/`·`tests/` 아래 수백 개의
+   * 파일. 위 테스트들이 `trackedTextFiles` 로 옮겨간 이유가 바로 이것이므로, 그 경계를
+   * 직접 증명한다: 저장소 루트 밑에 제어문자를 가진 파일을 만들어도 git 에 추가하지
+   * 않으면 열거에 잡히지 않는다.
+   */
+  it('추적되지 않은 파일은 워크트리 안에 있어도 걸리지 않는다 — 무관한 외부 프로젝트 보호', () => {
+    const probe = path.join(REPO_ROOT, `untracked-c0-probe-${process.pid}.ts`)
+    try {
+      writeFileSync(probe, `export const x = 'a${String.fromCharCode(27)}[31mb'\n`)
+      const tracked = trackedTextFiles(REPO_ROOT)
+      expect(tracked).not.toContain(probe)
+      expect(filesWithRawControlChars(tracked)).toEqual([])
+    } finally {
+      rmSync(probe, { force: true })
+    }
   })
 })
