@@ -99,9 +99,9 @@ Claude 가 4역을 겸한다는 것이 이 프로젝트의 구조적 위험이�
 | 슬라이스 | 내용 | 상태 |
 |---|---|---|
 | **1-A** | 뼈대 + allowlist 전용 실행 | **착지 완료**(Task 1~13) · A단계 구현 완료 |
-| **1-M** | 모니터링 프리셋 + 운영자 가이드 — **코드 0줄**, allowlist 설정과 문서 | 대기 |
-| **1-B** | 승인 에스컬레이션 (Approver·Grant·elicitation·`ssh_exec_shell`) — [설계](specs/2026-09-10-slice1b-approval-design.md) | 대기 |
-| **1-T** | **포트 포워딩** — 사람·로컬 도구가 쓰는 터널. AI 는 열고 닫기만 | 대기 |
+| **1-M** | 모니터링 프리셋 + 운영자 가이드 — **코드 0줄**, allowlist 설정과 문서 | **착지 완료** |
+| **1-B** | 승인 에스컬레이션 (Approver·Grant·elicitation·`ssh_exec_shell`) — [설계](specs/2026-09-10-slice1b-approval-design.md) | **착지 완료** · [라운드48](reviews/2026-09-10-grok-round48-slice1b-post.md) |
+| **1-T** | **포트 포워딩** — 사람·로컬 도구가 쓰는 터널. AI 는 열고 닫기만 | **다음** |
 | **1-C** | 전송 + 운영 강화 (커넥션 풀·SFTP·메타테스트) | 대기 · CI 는 착지 |
 | 2~7 | out-of-band Approver · taint 전파 · 세션/sudo · ProxyJump · SIEM · HTTP 전송 | 백로그 |
 

@@ -44,6 +44,29 @@ export type AuditEvent =
       readonly decision: 'allow' | 'approved'
       readonly policyEpoch: string
       readonly inventoryEpoch: string
+      /**
+       * 승인 1회에 실행 N회가 체인에서 보여야 한다. `decision: 'approved'` 만으로는
+       * **민트와 탑승이 구별되지 않아** 감사가 "사람이 N번 승인했다" 로 읽힌다.
+       */
+      readonly grantId?: string
+      readonly grantUse?: number
+      readonly viaGrant?: boolean
+      /**
+       * **F5 (whole-branch 리뷰, Important) — 민트 사건 자체의 기록.**
+       *
+       * 스펙 §7: "승인 사건(민트) 자체도 레코드로 남긴다: 누가 · 어느 호스트 · TTL ·
+       * 그때의 `recentTaints`." 누가/어느 호스트는 이미 위 `principalId`/`hostId` 가
+       * 있다 — 이 둘이 없으면 감사자는 창이 **얼마나 넓게** 열렸는지(`grantTtlMs`),
+       * 그리고 그 창이 **오염된 출력을 읽은 직후**(`mintTaintIds`) 열렸는지를 사후에
+       * 복원할 수 없다. §12.2 는 창 안에서 taint 경고가 침묵하는 것의 유일한 완화가
+       * 승인 화면과 이 감사 기록이라고 적는다.
+       *
+       * **민트일 때만 있다** — `grantId`/`grantUse`/`viaGrant` 와 달리 `viaGrant:
+       * true`(탑승) 레코드에는 이 둘이 없다. 탑승에 실으면 "이 실행이 창을 열었다"
+       * 로 읽혀 민트와 탑승의 구별이 다시 흐려진다.
+       */
+      readonly grantTtlMs?: number
+      readonly mintTaintIds?: readonly string[]
     }
   | {
       readonly type: 'end'

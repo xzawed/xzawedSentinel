@@ -3,14 +3,20 @@ import { createMemoryAuditSink, verifyChain, type AuditRecord } from '../src/aud
 import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
+import type { ResolvedHost } from '../src/inventory/types.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
+import type { PolicyEngine } from '../src/policy/engine.js'
 import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS } from '../src/config/schema.js'
 import { localPrincipal } from '../src/principal.js'
+import type { Principal } from '../src/principal.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { vetRecordOf } from '../src/policy/vet.js'
+import { createGrantStore } from '../src/approve/grant.js'
+import type { GrantStore } from '../src/approve/grant.js'
+import type { ApprovalAnswer } from '../src/approve/types.js'
 import type { RawResult } from '../src/ssh/collect.js'
 import type { SshAdapter } from '../src/ssh/exec.js'
-import { runPipeline, type ApprovalRequest, type PipelineDeps } from '../src/pipeline.js'
+import { runPipeline, type ApprovalRequest, type Approver, type PipelineDeps } from '../src/pipeline.js'
 
 /**
  * **모든 원격 작업이 여기를 통과한다.** `inventory.resolve()` 를 호출하는 유일한 파일이고,
@@ -358,7 +364,7 @@ describe('runPipeline — epoch 재확인 (R37-03)', () => {
       approver: {
         request: () => {
           live.epoch = 'changed-during-approval' // 승인 대기 중 핫리로드
-          return Promise.resolve('accept' as const)
+          return Promise.resolve({ kind: 'accept', session: false } as const)
         },
       },
       adapter: { exec: () => { called = true; return Promise.resolve(raw()) } },
@@ -396,7 +402,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
       approver: {
         request: (req) => {
           seen.push(req)
-          return Promise.resolve('decline')
+          return Promise.resolve({ kind: 'decline' })
         },
       },
     })
@@ -413,7 +419,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
       approver: {
         request: (req) => {
           seen.push(req)
-          return Promise.resolve('decline')
+          return Promise.resolve({ kind: 'decline' })
         },
       },
     })
@@ -422,7 +428,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
   })
 
   it('승인되면 실행하고 decision 이 approved 다', async () => {
-    const d = deps({ approver: { request: () => Promise.resolve('accept') } })
+    const d = deps({ approver: { request: () => Promise.resolve({ kind: 'accept', session: false }) } })
     const r = await run(d, withEnv)
     expect(r.structured.decision).toBe('approved')
     expect(types(d)).toEqual(['begin', 'end'])
@@ -431,7 +437,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
   it('거부되면 APPROVAL_DENIED 이고 실행하지 않는다', async () => {
     let called = false
     const d = deps({
-      approver: { request: () => Promise.resolve('decline') },
+      approver: { request: () => Promise.resolve({ kind: 'decline' }) },
       adapter: { exec: () => { called = true; return Promise.resolve(raw()) } },
     })
     expect(await codeOf(run(d, withEnv))).toBe('APPROVAL_DENIED')
@@ -480,7 +486,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
   const accepting = (sink?: ApprovalRequest[]) => ({
     request: (q: ApprovalRequest) => {
       sink?.push(q)
-      return Promise.resolve('accept' as const)
+      return Promise.resolve({ kind: 'accept', session: false } as const)
     },
   })
   /** 승인이 필요한 모양 — `cwd`·`env` 는 불변조건 5 로 언제나 에스컬레이션된다. */
@@ -653,9 +659,11 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
       // `Approver` 는 주입 경계다 — B단계에서 전송·사람 UI 를 감싸므로 답은 모듈
       // **밖에서** 온다. 술어를 화이트리스트가 아니라 블랙리스트로 바꾸면 위 어떤 값도
       // 통과한다. 타입 유니온은 런타임에 아무것도 사 주지 않는다(불변조건 3).
+      // `kind` 를 뭉갠 값(대소문자·오탈자)이 오면 `answer.kind !== 'accept'` 가 그것을
+      // 잡아야 한다 — 화이트리스트가 아니라 블랙리스트면 이 값들이 새어 들어온다.
       let called = false
       const d = deps({
-        approver: { request: () => Promise.resolve(answer as 'accept') },
+        approver: { request: () => Promise.resolve({ kind: answer } as never) },
         adapter: {
           exec: () => {
             called = true
@@ -702,7 +710,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     // `fail()` 이 `e.detail` 을 체인으로 그대로 넘긴다. `redact()` 는 키 이름만 보므로
     // 와이어 텍스트를 detail 에 실으면 `PGPASSWORD='hunter2'` 가 **해시된 체인과
     // 디스크에** 평문으로 남는다 (B-33 의 네 번째 싱크).
-    const d = deps({ approver: { request: () => Promise.resolve('decline' as const) } })
+    const d = deps({ approver: { request: () => Promise.resolve({ kind: 'decline' } as const) } })
     expect(await codeOf(run(d, RICH))).toBe('APPROVAL_DENIED')
     expect(types(d)).toEqual(['security'])
     expect(secOf(d).code).toBe('APPROVAL_DENIED')
@@ -873,7 +881,7 @@ describe('runPipeline — 아무도 읽지 않던 출력 (라운드38 · Grok)',
       approver: {
         request: (q: ApprovalRequest) => {
           seen.push(q)
-          return Promise.resolve('accept' as const)
+          return Promise.resolve({ kind: 'accept', session: false } as const)
         },
       },
     })
@@ -894,7 +902,7 @@ describe('runPipeline — 아무도 읽지 않던 출력 (라운드38 · Grok)',
      */
     let stamped: string | undefined
     const d = deps({
-      approver: { request: () => Promise.resolve('accept' as const) },
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: false } as const) },
       adapter: {
         exec: (host, vetted) => {
           stamped = vetRecordOf(vetted, host).decision
@@ -1076,5 +1084,504 @@ describe('라운드44 — 이음매', () => {
      * 방어를 절반만 걸어 놓고 다 걸었다고 적은 자리다.
      */
     expect(r.text, '봉투의 truncated 속성').toContain(`truncated="${String(c.truncated)}"`)
+  })
+})
+
+describe('1-B — 세션 grant', () => {
+  const accepting = (answer: ApprovalAnswer): Approver => ({ request: () => Promise.resolve(answer) })
+  const counting = (answer: ApprovalAnswer): { approver: Approver; calls: number[] } => {
+    const calls: number[] = []
+    return {
+      approver: { request: () => { calls.push(1); return Promise.resolve(answer) } },
+      calls,
+    }
+  }
+
+  /**
+   * **F3 (whole-branch 리뷰, Critical) — 세션 grant 는 호스트를 넘지 않는다 (G2).**
+   *
+   * `pipeline.ts` 는 `scope.hostId: host.config.id` 로 범위를 세운다. 이 값을 상수로
+   * 바꾸는 mutation 은 전체 스위트를 그대로 초록으로 둔다 — `grant.test.ts` 는
+   * `createGrantStore` 를 **직접** 불러 store 층의 hostId 축만 보고,
+   * `pipeline.ts` 가 **무엇을 scope 에 넣어 store 에 넘기는지**는 아무도 보지 않는다
+   * (policyEpoch·inventoryEpoch 두 축이 이미 겪은 것과 같은 구조적 맹점 — 위
+   * "policyEpoch 이 바뀌면…"·"inventoryEpoch 이 바뀌면…" 테스트가 그 둘을 닫았고,
+   * 세 정체성 축 — hostId·tenantId·principalId — 은 그때 열린 채로 남았다).
+   *
+   * 이 구멍이 실제로 열리면: `web1` 에서 승인한 세션이 인벤토리의 **다른 모든
+   * 호스트**의 창을 조용히 연다 — G2 가 설계의 안전 여유 중 하중을 지는 절반이다.
+   *
+   * `cfg()` 의 `db1` 은 이미 인벤토리에 있다(위 파일 상단) — 새 설정을 안 만들어도
+   * 된다.
+   */
+  it('세션 승인은 호스트를 넘지 않는다 — 다른 호스트는 다시 묻는다 (G2 · hostId 축)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] }) // web1 (run() 의 기본 호스트)
+    expect(calls.length, 'web1 자체 승인이 안 물었다').toBe(1)
+    await runPipeline(d, P, 'db1', { kind: 'exec', argv: ['a1'] }, new AbortController().signal)
+    expect(calls.length, 'web1 에서 연 세션 grant 가 db1 에서도 통했다 — G2 붕괴').toBe(2)
+  })
+
+  /**
+   * **F3 후속 — principalId 축도 같은 구조적 맹점을 갖는다.**
+   *
+   * `tenantId` 축은 이 스위트에서 구조적으로 볼 수 없다: A단계 인벤토리는 설정
+   * 전체가 단일 `tenantId` 이고(`cfg().tenantId`), `inventory.resolve()` 가 principal
+   * 의 tenantId 불일치를 `HOST_NOT_FOUND` 로 먼저 끊는다(위 "denied 는 grant 로
+   * 뚫리지 않는다" 테스트 주석과 같은 실측) — 그래서 "같은 호스트·다른 tenantId" 를
+   * 만드는 조합 자체가 파이프라인에 도달하지 못한다. `principalId` 는 다르다 —
+   * 같은 테넌트 안에서 두 principal 이 같은 호스트를 쓰는 것은 A단계에서도 만들 수
+   * 있는 조합이라 여기서 직접 잠근다.
+   */
+  it('세션 승인은 principal 을 넘지 않는다 — 다른 principal 은 다시 묻는다 (principalId 축)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, '첫 principal 의 승인이 안 물었다').toBe(1)
+    const other: Principal = { tenantId: 'local', id: 'other-principal', source: 'stdio-local' }
+    await runPipeline(d, other, 'web1', { kind: 'exec', argv: ['a1'] }, new AbortController().signal)
+    expect(
+      calls.length,
+      '한 principal 이 연 세션 grant 가 다른 principal 에서도 통했다 — principalId 축 붕괴',
+    ).toBe(2)
+  })
+
+  it('세션 승인 뒤 같은 호스트의 다른 exec 은 다시 묻지 않는다', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['systemctl', 'status', 'nginx'] })
+    await run(d, { kind: 'exec', argv: ['systemctl', 'restart', 'nginx'] })
+    expect(calls.length, '두 번째가 다시 물었다').toBe(1)
+  })
+
+  it('session:false 면 매번 묻는다', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: false })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length).toBe(2)
+    /**
+     * **grant 가 전혀 얽히지 않은 승인은 begin 에 grant 필드를 만들어내지 않는다.**
+     * `session:false` 는 승인은 하되 발급은 하지 않는 경로다 — `via` 가 `undefined` 로
+     * 남아야 하고, 그 부재가 감사 레코드에도 그대로 비쳐야 한다. `toMatchObject` 는
+     * 부분 일치라 `grantId: ''` 같은 가짜 값이 섞여도 통과한다 — 여기서는 부재 자체를
+     * 본다.
+     */
+    for (const begin of d.audit.read('local').filter((r) => r.type === 'begin')) {
+      expect(begin.grantId, 'grant 가 없는데 grantId 가 실렸다').toBeUndefined()
+      expect(begin.grantUse, 'grant 가 없는데 grantUse 가 실렸다').toBeUndefined()
+      expect(begin.viaGrant, 'grant 가 없는데 viaGrant 가 실렸다').toBeUndefined()
+    }
+  })
+
+  it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, { kind: 'shell', script: 'df -h' })
+    expect(calls.length, 'shell 이 grant 를 탔다').toBe(2)
+  })
+
+  it.each([
+    [{ kind: 'exec', argv: ['a2'], cwd: '/srv' }, 'cwd'],
+    [{ kind: 'exec', argv: ['a2'], env: { A: 'b' } }, 'env'],
+  ])('%o 를 달면 창 안에서도 다시 묻는다 (G4 · 불변조건 5)', async (intent, label) => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, intent)
+    expect(calls.length, `${label} 가 창을 뚫었다`).toBe(2)
+  })
+
+  /**
+   * **리뷰 라운드 2 — mint 지점의 독립 게이트 (`pipeline.ts:269`).** `rideable` 은
+   * 두 곳을 가른다 — 조회(`~247`)와 발급(`~269`). G3·G4 는 **조회** 쪽만 잠갔다:
+   * "좁은 요청을 승인한 *다음* exec 호출이 이미 발급된 exec grant 를 타는가" 는 봤지만,
+   * "좁은 요청 자체를 `session:true` 로 승인하면 **무엇이 발급되는가**" 는 아무도 안 봤다.
+   * `GrantScope` 에 `cwd`/`env` 필드가 없으므로, `mint` 쪽 게이트가 빠지면 `shell` 이나
+   * `cwd`/`env` 가 붙은 exec 를 승인했을 때 **평범한 exec 범위의 grant**가 그대로
+   * 발급되고, 뒤따르는 평범한 exec 가 그것을 탄다 — 사람은 더 좁은 것을 승인했는데
+   * 더 넓은 것이 새어 나간다. 커버 테스트가 없어 `if (answer.session && rideable && …)`
+   * 에서 `rideable` 을 지워도 전건 그린이었다(mutation 실측, 아래 "리뷰 라운드 2" 절).
+   */
+  it('shell 승인은 뒤따르는 평범한 exec 이 탈 grant 를 만들지 않는다 (mint 게이트)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'shell', script: 'df -h' })
+    expect(calls.length, 'shell 승인 자체가 안 물었다').toBe(1)
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'shell 승인이 평범한 exec 이 탈 grant 를 만들어줬다').toBe(2)
+  })
+
+  it('cwd 가 붙은 exec 승인은 뒤따르는 평범한 exec 이 탈 grant 를 만들지 않는다 (mint 게이트)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'], cwd: '/srv' })
+    expect(calls.length, 'cwd 붙은 승인 자체가 안 물었다').toBe(1)
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, 'cwd 붙은 승인이 평범한 exec 이 탈 grant 를 만들어줬다').toBe(2)
+  })
+
+  it('창이 열려 있어도 approver 가 없어지면 탑승하지 못한다 (불변조건 3)', async () => {
+    const grants = createGrantStore(() => 1_000)
+    const withApprover = deps({
+      approver: accepting({ kind: 'accept', session: true, ttlMs: 300_000 }),
+      grants,
+      now: () => 1_000,
+    })
+    await run(withApprover, { kind: 'exec', argv: ['a1'] })
+    const without = deps({ grants, now: () => 1_000 })
+    expect(await codeOf(run(without, { kind: 'exec', argv: ['a2'] }))).toBe('APPROVAL_UNAVAILABLE')
+  })
+
+  /**
+   * **계획 결함 (코디네이터 확인·옵션2 채택).**
+   *
+   * 브리프 원안은 다른 테넌트의 `principal` 로 `POLICY_DENIED` 를 끌어내려 했다. 실측:
+   * `inventory.resolve`(pipeline.ts:139)가 `policy.evaluate`(pipeline.ts:198)보다 먼저
+   * 테넌트 불일치를 `HOST_NOT_FOUND` 로 끊는다 — `policy/engine.ts:68` 의 테넌트 분기는
+   * 주석이 스스로 "Phase A 에서 절대 발생하지 않는다" 고 적어 둔 죽은 가지다(멀티테넌트가
+   * 오는 날을 위해 남겨 뒀을 뿐). 그래서 같은 테넌트·같은 principal 을 유지한 채
+   * **정책 자체를 스텁**해야만 오늘 `denied` 에 닿는다.
+   *
+   * 첫 호출은 진짜 엔진을 통과시켜 grant 를 실제로 살려 둔다. 두 번째 호출에서만
+   * 스텁이 `denied` 를 강제한다 — 그래야 "grant 가 있는데도 거부가 뚫리지 않는다" 를
+   * 검증하는 것이지 "애초에 grant 가 없었다" 를 검증하는 게 아니게 된다. 코드만 보는
+   * 단언으로는 "먼저 grant 를 태운 뒤 거부" 도 통과하므로, `grants.find` 와 approver 가
+   * 거부 이후 다시 불리지 않았다는 것까지 함께 잠근다.
+   */
+  it('denied 는 grant 로 뚫리지 않는다', async () => {
+    const grants = createGrantStore(() => 1_000)
+    let findCalls = 0
+    const trackedGrants: GrantStore = {
+      mint: (scope, ttlMs) => grants.mint(scope, ttlMs),
+      find: (scope, nowMs) => {
+        findCalls += 1
+        return grants.find(scope, nowMs)
+      },
+      use: (id) => grants.use(id),
+    }
+    const realPolicy = createPolicyEngine(cfg())
+    let evalCalls = 0
+    const policy: PolicyEngine = {
+      epoch: realPolicy.epoch,
+      evaluate: (principal, host, intent) => {
+        evalCalls += 1
+        if (evalCalls === 1) return realPolicy.evaluate(principal, host, intent)
+        return { kind: 'denied', reason: '스텁: 두 번째 호출을 거부한다' }
+      },
+    }
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, policy, grants: trackedGrants, now: () => 1_000 })
+
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'grant 가 발급되지 않았다').toBe(1)
+    const findCallsAfterMint = findCalls
+
+    await expect(
+      run(d, { kind: 'exec', argv: ['a2'] }),
+    ).rejects.toMatchObject({ code: 'POLICY_DENIED' })
+    expect(calls.length, 'approver 가 거부 뒤에도 다시 불렸다').toBe(1)
+    expect(findCalls, 'grants.find 가 거부 뒤에도 불렸다').toBe(findCallsAfterMint)
+  })
+
+  it('만료되면 다시 묻는다', async () => {
+    let now = 1_000
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 5_000 })
+    const d = deps({ approver, grants: createGrantStore(() => now), now: () => now })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    now = 6_001
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length).toBe(2)
+  })
+
+  /**
+   * **계획 결함 (코디네이터 확인·옵션1 채택) — mutant ④ 가 실제로는 아무것도 죽이지
+   * 않았다.** 브리프 Step 7 은 `scope` 에서 `policyEpoch` 을 제거하면 "Task 1 의 epoch
+   * 테스트" 가 죽는다고 적었지만, `grant.test.ts` 의 `'policyEpoch 이 다르면 못 찾는다'`
+   * 는 `createGrantStore` 를 직접 부른다 — `pipeline.ts` 를 전혀 거치지 않으므로
+   * 파이프라인 쪽 mutant 를 구조적으로 볼 수 없다. 실측: `policyEpoch: 'MUTATED'` 로
+   * 바꾼 뒤 `pipeline.test.ts`·`grant.test.ts`·`error-codes.test.ts` 를 함께 돌리면
+   * 127/127 이 그대로 초록이었다. "설정을 조이면 열린 창이 즉시 닫힌다" 는 스펙이 말하는
+   * 보안 성질이지 부수효과가 아니므로, 그 자리를 여기서 못 박는다.
+   *
+   * `inventoryEpoch` 축은 **아래**(`'inventoryEpoch 이 바뀌면 …'`)에서 별도로 다룬다 —
+   * 리뷰 라운드 2 가 지적한 대로, `deps.inventory.epoch` 만 갈아끼우는 래퍼는
+   * `resolve()` 가 돌려주는 `ResolvedHost.inventoryEpoch` 을 그대로 두므로 `vet` 뒤의
+   * 재확인(`rec.inventoryEpoch !== deps.inventory.epoch`, "R37-03" 테스트가 잠근 자리)
+   * 이 항상 걸린다. `resolve()` 자체가 **호출 시점의 live epoch 값**을 host 에 구워
+   * 넣도록 다시 짜면(진짜 `createFileInventory` 의 결과를 감싸되 `inventoryEpoch` 필드만
+   * 그때그때의 값으로 덮어쓴다) 두 축이 항상 같이 움직여 재확인과 충돌하지 않는다.
+   */
+  it('policyEpoch 이 바뀌면 grant 를 타지 않고 다시 묻는다 (G5 · 스펙 §3-1)', async () => {
+    const c = cfg()
+    const pol = createPolicyEngine(c)
+    // 실제 엔진을 감싸되 `epoch` 만 갈아끼울 수 있게 한다 — 판정 로직은 그대로 두고
+    // "설정 리로드가 epoch 을 바꾼다" 는 축 하나만 시뮬레이션한다.
+    const live = { epoch: pol.epoch, evaluate: pol.evaluate.bind(pol) }
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({
+      approver,
+      policy: live,
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'grant 가 발급되지 않았다').toBe(1)
+
+    // 시계는 그대로 둔다 — TTL 은 멀었다. epoch 만 바뀐다(설정 리로드를 흉내 낸다).
+    live.epoch = 'changed-after-mint'
+    const r = await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, 'policyEpoch 가 바뀌었는데도 grant 를 타고 다시 묻지 않았다').toBe(2)
+    expect(r.structured.decision).toBe('approved')
+  })
+
+  it('inventoryEpoch 이 바뀌면 grant 를 타지 않고 다시 묻는다 (G5 · 스펙 §3-1)', async () => {
+    const c = cfg()
+    const base = createFileInventory(c)
+    // **live epoch 을 `resolve()` 결과에도 굽는다.** `deps.inventory.epoch` 만 바꾸고
+    // `resolve()` 는 실제 인벤토리에 그대로 위임하면, 반환되는 `ResolvedHost.inventoryEpoch`
+    // 이 원본 클로저 값에 고정돼 있어 `vet` 뒤 재확인(`rec.inventoryEpoch !==
+    // deps.inventory.epoch`)이 항상 불일치로 걸린다. 두 축을 같은 변수에서 읽게 하면
+    // grant-scope 축만 갈라 볼 수 있다.
+    let epoch = base.epoch
+    const live = {
+      get epoch(): string {
+        return epoch
+      },
+      resolve: (p: Principal, name: string): ResolvedHost => ({
+        ...base.resolve(p, name),
+        inventoryEpoch: epoch,
+      }),
+      list: (p: Principal) => base.list(p),
+    }
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({
+      approver,
+      inventory: live,
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'grant 가 발급되지 않았다').toBe(1)
+
+    // 시계는 그대로 둔다 — TTL 은 멀었다. epoch 만 바뀐다(인벤토리 리로드를 흉내 낸다).
+    epoch = 'changed-after-mint'
+    const r = await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, 'inventoryEpoch 가 바뀌었는데도 grant 를 타고 다시 묻지 않았다').toBe(2)
+    expect(r.structured.decision).toBe('approved')
+  })
+
+  it('allowlist 통과 명령은 grant 를 조회하지도 발급하지도 않는다 (오탐 가드)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, EXEC) // EXEC = df -h, cfg 의 autoAllow 에 있다
+    expect(calls.length).toBe(0)
+    /**
+     * **`decision.kind === 'allow'` 는 승인 자체를 거치지 않는다.** `via` 가 애초에
+     * 정의될 기회조차 없는 경로이므로, 그 부재가 감사 레코드에서도 확인돼야 한다.
+     * `toMatchObject` 로는 `grantId: ''` 같은 가짜 값을 못 잡는다 — 부재를 직접 본다.
+     */
+    const begin = d.audit.read('local').find((r) => r.type === 'begin')
+    expect(begin?.grantId, 'grant 가 없는데 grantId 가 실렸다').toBeUndefined()
+    expect(begin?.grantUse, 'grant 가 없는데 grantUse 가 실렸다').toBeUndefined()
+    expect(begin?.viaGrant, 'grant 가 없는데 viaGrant 가 실렸다').toBeUndefined()
+  })
+
+  it('민트와 탑승이 감사에서 구별된다', async () => {
+    const d = deps({
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 }) },
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    const begins = d.audit.read('local').filter((r) => r.type === 'begin')
+    expect(begins).toHaveLength(2)
+    expect(begins[0], '민트').toMatchObject({ viaGrant: false, grantUse: 1 })
+    expect(begins[1], '탑승').toMatchObject({ viaGrant: true, grantUse: 2 })
+    expect(begins[0]?.grantId).toBe(begins[1]?.grantId)
+  })
+
+  /**
+   * **F5 (whole-branch 리뷰, Important) — 민트 사건 자체가 TTL·taint 를 남긴다.**
+   *
+   * 스펙 §7: "승인 사건(민트) 자체도 레코드로 남긴다: 누가 · 어느 호스트 · TTL ·
+   * 그때의 `recentTaints`." `grantId`/`grantUse`/`viaGrant` 만으로는 감사자가
+   * "얼마나 넓은 창이 · 무엇을 읽은 직후 열렸는가" 를 사후에 복원하지 못한다.
+   * §12.2 는 창 안에서 taint 경고가 침묵하는 것의 유일한 완화가 승인 화면과 이
+   * 감사 기록이라고 적는다 — 그래서 **민트에만** 싣고 탑승에는 없어야 한다
+   * (있으면 탑승이 "이 실행이 창을 열었다" 로 오독된다).
+   */
+  it('민트는 TTL 과 그 시점의 taint id 를 감사에 남기고, 탑승은 남기지 않는다', async () => {
+    const d = deps({
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 }) },
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+    // 민트 전에 taint 를 하나 만들어 둔다 — 오염된 출력을 읽은 직후 창이 열린
+    // 상황을 재현한다.
+    await run(d, EXEC) // df -h, allowlist 통과 — taint t1 을 남긴다
+    await run(d, { kind: 'exec', argv: ['a1'] }) // 민트
+    await run(d, { kind: 'exec', argv: ['a2'] }) // 탑승
+
+    const begins = d.audit.read('local').filter((r) => r.type === 'begin')
+    expect(begins).toHaveLength(3)
+    const mint = begins[1]
+    const ride = begins[2]
+
+    expect(mint, '민트에 TTL 이 없다').toMatchObject({ grantTtlMs: 300_000 })
+    expect(mint?.mintTaintIds, '민트에 그 시점의 taint id 가 없다').toEqual(['t1'])
+
+    expect(ride?.grantTtlMs, '탑승인데 TTL 이 실렸다 — 탑승이 민트로 위장된다').toBeUndefined()
+    expect(
+      ride?.mintTaintIds,
+      '탑승인데 mintTaintIds 가 실렸다 — 탑승이 민트로 위장된다',
+    ).toBeUndefined()
+  })
+})
+
+describe('runPipeline — detail 화이트리스트 (B-85)', () => {
+  it('승인 경로의 오류 detail 이 감사 체인에 비밀을 남기지 않는다', async () => {
+    /**
+     * `pipeline.ts:113` 의 `securityEvent(code, detail)` 이 `SentinelError.detail` 을
+     * 그대로 체인에 넣는다. `redact()` 는 **키 이름만** 보므로 `text`·`script` 같은 키는
+     * 마스킹되지 않는다. 승인 경로가 그 detail 에 payload 를 싣기 시작하는 첫 자리다.
+     */
+    const SECRET = 'PGPASSWORD=hunter2'
+    const throwing: Approver = {
+      request: () =>
+        Promise.reject(
+          new SentinelError('INTERNAL', '승인 중 오류', { script: SECRET, text: SECRET }),
+        ),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))
+    const chain = JSON.stringify(d.audit.read('local'))
+    expect(chain, '와이어 비밀이 감사 체인에 평문으로 남았다').not.toContain('hunter2')
+  })
+
+  /**
+   * **화이트리스트 방향 1 — 모르는 키는 못 들어온다 (리뷰 후속, 라운드45 검토).**
+   *
+   * 위 테스트는 `script`·`text` 두 키만 시험한다. `DETAIL_KEYS.has(k)` 를
+   * `['script','text'].includes(k)` 같은 **디나이리스트**로 바꿔도 그 두 테스트는 여전히
+   * 초록이다 — "화이트리스트 없는 키는 못 들어온다" 는 보안 속성이 "이 두 이름은
+   * 막는다" 로 뒤집혀도 걸리지 않는다는 뜻이다. `DETAIL_KEYS` 에도 없고 `script`/`text`
+   * 도 아닌, **아무도 열거하지 않은** 키(`apiKey`·`somethingNobodyEnumerated`)를 써서
+   * 그 값이 감사 체인 어디에도 나타나지 않는지를 직접 본다.
+   */
+  it('화이트리스트에 없는 임의의 키는 감사 체인에 닿지 않는다', async () => {
+    const MARK = 'no-one-enumerated-this-9f3c2a'
+    const throwing: Approver = {
+      request: () =>
+        Promise.reject(
+          new SentinelError('INTERNAL', '승인 중 오류', {
+            apiKey: MARK,
+            somethingNobodyEnumerated: MARK,
+          }),
+        ),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))
+    const chain = JSON.stringify(d.audit.read('local'))
+    expect(chain, '화이트리스트에 없는 키가 감사 체인에 남았다').not.toContain(MARK)
+  })
+
+  /**
+   * **화이트리스트 방향 2 — 아는 키는 잃지 않는다 (리뷰 후속, 라운드45 검토).**
+   *
+   * 반대 방향 뮤턴트: `whitelistDetail` 을 무조건 `undefined` 를 돌려주게 바꿔도, 위
+   * "모르는 키" 테스트는 여전히 초록이다(원래도 아무것도 안 남아야 하므로). 그러면
+   * 진단(§B-85 가 지키려던 나머지 절반 — "정당한 detail 은 감사에 남아야 한다")이
+   * 조용히 사라져도 아무 테스트도 잡지 못한다. `DETAIL_KEYS` 의 실제 항목 하나
+   * (`vettedFor` — `policy/vet.ts:142-145` 유래)를 실제 값과 함께 실어, 그 값이
+   * 감사 체인에 **그대로** 남는지를 본다.
+   */
+  it('화이트리스트에 있는 키는 값을 그대로 감사 체인에 남긴다', async () => {
+    const MARK = 'vetted-for-web1-survives-3a7d1c'
+    const throwing: Approver = {
+      request: () =>
+        Promise.reject(new SentinelError('INTERNAL', '승인 중 오류', { vettedFor: MARK })),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))
+    const chain = JSON.stringify(d.audit.read('local'))
+    expect(chain, '화이트리스트 키인데 값이 감사 체인에서 사라졌다').toContain(MARK)
+  })
+
+  /**
+   * **다섯 번째 계획 결함 (라운드45 R45-01) — 실물 코드의 구멍, 브리프 테스트만의 문제가
+   * 아니었다.**
+   *
+   * 위 테스트는 애초에 `pipeline.ts` 를 고치기 전부터 **초록**이었다(실측: `chainLen=0`).
+   * `await deps.approver.request(...)` 가 어떤 try/catch 에도 감싸이지 않아서, 그 거부가
+   * `fail()`/`securityEvent()` 를 거치지 않고 `runPipeline` 밖으로 그대로 샜기 때문이다 —
+   * 화이트리스트가 막을 게 애초에 감사에 닿지 않았다. 그래서 **흔적 자체**를 별도로 단언한다:
+   * `Approver` 구현이 거부하면(정상 응답이 아니라 진짜 reject) 감사 체인에 `security`
+   * 레코드가 **남아야** 한다 — 다른 모든 거부 경로(`APPROVAL_DENIED` 등)와 같은 지위다.
+   */
+  it('승인자가 reject 해도 감사 체인에 흔적이 남는다 — 불변조건 1의 짝', async () => {
+    const throwing: Approver = {
+      request: () => Promise.reject(new SentinelError('INTERNAL', '승인 중 오류')),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('INTERNAL')
+    const rows = d.audit.read('local')
+    expect(rows, '거부인데 감사에 아무 흔적도 없다').toHaveLength(1)
+    expect(rows[0]).toMatchObject({ type: 'security', code: 'INTERNAL' })
+  })
+
+  /**
+   * **코드는 보존돼야 한다 — 새 try/catch 가 기존 코드를 뭉개면 안 된다.**
+   *
+   * 다른 모든 호출부(`resolve`·`assemble`·`timeoutMs` 읽기)와 같은 모양: 잡은 값이 이미
+   * `SentinelError` 면 **그 코드 그대로** `fail()` 에 넘긴다 — `INTERNAL` 로 뭉개지 않는다.
+   * 오늘은 `deps.approver.request(...)` 에 이 파이프라인의 `signal` 이 전달되지 않으므로
+   * 승인자가 `ABORTED` 로 거부하는 생산 경로는 없다(확인함: `pipeline.ts` 가 approver 호출에
+   * `signal` 을 싣지 않는다) — 그래도 장래에 그런 구현이 생기면 코드가 살아남아야 한다.
+   */
+  it('승인자가 던진 SentinelError 의 코드를 보존한다 — INTERNAL 로 뭉개지 않는다', async () => {
+    const aborting: Approver = {
+      request: () => Promise.reject(new SentinelError('ABORTED', '승인 중 취소')),
+    }
+    const d = deps({ approver: aborting, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('ABORTED')
+  })
+
+  /**
+   * **F4 (whole-branch 리뷰, Important) — try/catch 의 범위가 고친 것보다 좁았다.**
+   *
+   * `deps.approver.request` 를 감싼 것과 **같은 논거**가 `deps.policy.evaluate` ·
+   * `deps.inventory.epoch` · 이 브랜치의 새 축인 `deps.grants.find/mint/use` 에도
+   * 그대로 적용된다 — 전부 주입 경계이고, 구현이 무엇을 던질지 이 파일이 통제하지
+   * 못한다. 이 넷 중 `grants.find` 가 던지면 다른 모든 실행 전 거부(`APPROVAL_DENIED`
+   * · `POLICY_DENIED` · `APPROVAL_UNAVAILABLE` …)와 달리 `fail()`/`securityEvent()`
+   * 를 거치지 않고 새어 나갔다 — 아무것도 실행되지 않았는데 감사 흔적도 없다.
+   */
+  it('grants.find 가 던지면 SentinelError 이고 감사 체인에 흔적이 남는다 (F4)', async () => {
+    const throwingGrants: GrantStore = {
+      mint: () => {
+        throw new Error('mint 는 여기서 안 불린다')
+      },
+      find: () => {
+        throw new Error('grants.find 내부 오류 — 코드 없는 bare Error')
+      },
+      use: () => {
+        throw new Error('use 는 여기서 안 불린다')
+      },
+    }
+    const d = deps({
+      approver: { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 }) },
+      grants: throwingGrants,
+      now: () => 1_000,
+    })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('INTERNAL')
+    const rows = d.audit.read('local')
+    expect(rows, 'grants.find 가 던졌는데 감사에 아무 흔적도 없다').toHaveLength(1)
+    expect(rows[0]).toMatchObject({ type: 'security', code: 'INTERNAL' })
   })
 })

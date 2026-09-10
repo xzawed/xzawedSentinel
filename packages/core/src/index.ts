@@ -36,7 +36,7 @@ export { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, isValidTenantId, isValidTimeoutMs, path
 export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
 export { checkStatePermissions } from './config/permissions.js'
 
-export { createFileInventory } from './inventory/file-inventory.js'
+export { createFileInventory, forMessage } from './inventory/file-inventory.js'
 export type { HostInventory, ResolvedHost } from './inventory/types.js'
 
 export { localPrincipal } from './principal.js'
@@ -45,6 +45,11 @@ export type { Principal } from './principal.js'
 export { createPolicyEngine } from './policy/engine.js'
 export type { Decision, PolicyEngine } from './policy/engine.js'
 export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
+
+// ── 승인 · 세션 grant ───────────────────────────────────────────────
+export { createGrantStore } from './approve/grant.js'
+export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
+export type { ApprovalAnswer } from './approve/types.js'
 
 // ── 감사 ────────────────────────────────────────────────────────────
 export { GENESIS, createFileAuditSink, createMemoryAuditSink, verifyChain } from './audit/chain.js'

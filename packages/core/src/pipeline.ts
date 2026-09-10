@@ -1,9 +1,11 @@
 import type { AuditSink } from './audit/chain.js'
+import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
+import type { ApprovalAnswer } from './approve/types.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
 import { makeEnvelope } from './output/envelope.js'
-import type { PolicyEngine } from './policy/engine.js'
+import type { Decision, PolicyEngine } from './policy/engine.js'
 import { vet, vetRecordOf } from './policy/vet.js'
 import type { Principal } from './principal.js'
 import type { SshAdapter } from './ssh/exec.js'
@@ -32,8 +34,13 @@ export type ApprovalRequest = {
   readonly recentTaints: readonly TaintRef[]
 }
 
-/** A단계에는 주입되지 않는다 — 승인이 필요하면 `APPROVAL_UNAVAILABLE` 로 끝난다. */
-export type Approver = { request(req: ApprovalRequest): Promise<'accept' | 'decline'> }
+/**
+ * 사람이 **범위까지** 답한다. 초판은 `'accept' | 'decline'` 이라 "무엇을 승인했는가" 가
+ * 없었다 — 세션 승인은 그것을 사람이 고르는 것이므로 응답에 실려야 한다(스펙 §5).
+ */
+export type Approver = {
+  request(req: ApprovalRequest & { readonly scope: GrantScope }): Promise<ApprovalAnswer>
+}
 
 /**
  * 스펙 §6-5 의 `structuredContent` 필드 집합 — **12필드**.
@@ -68,6 +75,10 @@ export type PipelineDeps = {
   readonly audit: AuditSink
   readonly taint: TaintSession
   readonly approver?: Approver
+  /** 없으면 세션 승인이 발급되지 않는다 — 매번 묻는다. */
+  readonly grants?: GrantStore
+  /** 테스트 주입용. 기본은 `Date.now`. */
+  readonly now?: () => number
   /** 테스트 주입용. 봉투 nonce 를 고정한다. */
   readonly nonceSource?: () => string
 }
@@ -93,6 +104,52 @@ const codeOf = (e: unknown): SentinelErrorCode =>
   e instanceof SentinelError ? e.code : 'INTERNAL'
 
 /**
+ * **`detail` 화이트리스트 (B-85).**
+ *
+ * `redact()`(`audit/redact.ts`)는 **키 이름**만 본다 — `password`·`secret` 같은 이름은
+ * 마스킹하지만, `script`·`text` 처럼 무해해 보이는 이름이 실제로 와이어 비밀(`PGPASSWORD=…`)을
+ * 나르면 그대로 통과한다. 승인 경로가 그 detail 에 요청 모양 데이터를 싣는 첫 생산 경로다
+ * (`pipeline.ts` 자신의 `await deps.approver.request(...)` 가 이제 그 값을 여기로 들여온다).
+ *
+ * 화이트리스트는 반대 방향으로 막는다: **core 가 실제로 만드는 detail 키만 통과시키고
+ * 나머지는 버린다.** 새 호출부가 무슨 이름으로 무엇을 넣든, 이 목록에 없는 키는 감사에
+ * 닿지 않는다 — 이름을 가리는 것이 아니라 키 자체를 버리므로 새 이름을 상상해서 막을
+ * 필요가 없다.
+ *
+ * 아래 다섯 키는 core 전체에서 `detail` 을 만드는 실제 네 자리 전부에서 왔다 (실측,
+ * 2026-09-10 기준 — grep `new SentinelError\(` 로 detail 있는 구성만):
+ *   - `chain` · `event`         ← `audit/chain.ts:134-137` (`AUDIT_WRITE_FAILED`)
+ *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
+ *                                  `ssh/trust-store.ts:160-162` (`HOST_KEY_UNKNOWN`)
+ *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
+ *
+ * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
+ * 넓히는 순서면 그 사이 한 번은 이 방어 없이 새어 나간다.
+ */
+const DETAIL_KEYS: ReadonlySet<string> = new Set([
+  'chain',
+  'event',
+  'issues',
+  'vettedFor',
+  'executingOn',
+])
+
+function whitelistDetail(
+  detail: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (detail === undefined) return undefined
+  const out: Record<string, unknown> = {}
+  let any = false
+  for (const k of Object.keys(detail)) {
+    if (DETAIL_KEYS.has(k)) {
+      out[k] = detail[k]
+      any = true
+    }
+  }
+  return any ? out : undefined
+}
+
+/**
  * 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()` 를 호출하는 유일한 파일**이고
  * **보안 불변조건 1(무감사 실행 금지)이 실제로 집행되는 지점**이다.
  *
@@ -111,13 +168,14 @@ export async function runPipeline(
    * 막지 않는다** — best-effort 다. 실행 이후의 결말(`end`)과는 지위가 다르다.
    */
   const securityEvent = (code: string, detail?: Record<string, unknown>): void => {
+    const safeDetail = whitelistDetail(detail)
     try {
       deps.audit.append(principal.tenantId, {
         type: 'security',
         principalId: principal.id,
         tenantId: principal.tenantId,
         code,
-        ...(detail === undefined ? {} : { detail }),
+        ...(safeDetail === undefined ? {} : { detail: safeDetail }),
       })
     } catch {
       // best-effort. 실행 전이므로 이 실패가 툴을 막지 않는다.
@@ -194,9 +252,31 @@ export async function runPipeline(
    * epoch 을 찍으면 **낡은 결정이 새 도장으로 통과한다** — 도장이 검증하려던 것이
    * 사라진다. 도장은 **판정이 근거로 삼은 값**이어야 한다.
    */
-  const policyEpochAtDecision = deps.policy.epoch
-  const decision = deps.policy.evaluate(principal, host, intent)
+  /**
+   * **F4 (whole-branch 리뷰, Important) — `policy.evaluate`/`policy.epoch` 도
+   * 주입 경계다.** `deps.approver.request` 를 감싼 것과 같은 논거: 구현이 무엇을
+   * 던질지 이 파일이 통제하지 못하고, 감싸지 않으면 그 예외가 `fail()` 을 거치지
+   * 않고 `runPipeline` 밖으로 샌다 — 감사 흔적 없는 유일한 거부가 하나 더 생긴다.
+   */
+  let policyEpochAtDecision: string
+  let decision: Decision
+  try {
+    policyEpochAtDecision = deps.policy.epoch
+    decision = deps.policy.evaluate(principal, host, intent)
+  } catch (e) {
+    return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+  }
   let finalDecision: 'allow' | 'approved'
+  let via:
+    | {
+        grantId: string
+        grantUse: number
+        minted: boolean
+        /** 민트일 때만 (F5 — 스펙 §7 "승인 사건 자체도 남긴다"). */
+        ttlMs?: number
+        mintTaintIds?: readonly string[]
+      }
+    | undefined
 
   if (decision.kind === 'denied') {
     return fail(new SentinelError('POLICY_DENIED', decision.reason))
@@ -205,6 +285,12 @@ export async function runPipeline(
     finalDecision = 'allow'
   } else {
     // ── 4. approve ──────────────────────────────────────────────────
+    /**
+     * **탑승 조건 다섯을 전부 본다**(스펙 §3-2). 하나라도 빠지면 그 축이 무방비다:
+     *   sourceKind → exec 승인을 shell 이 탄다
+     *   cwd/env    → 불변조건 5 가 창 크기만큼 뚫린다
+     *   approver   → 불변조건 3 이 "과거에 승인이 있었다" 로 대체된다
+     */
     if (deps.approver === undefined) {
       return fail(
         new SentinelError(
@@ -213,24 +299,110 @@ export async function runPipeline(
         ),
       )
     }
-    const answer = await deps.approver.request({
-      principal,
-      hostId: host.config.id,
-      sourceKind: desc.sourceKind,
-      argvCanonical: desc.argvCanonical,
-      ...(desc.script === undefined ? {} : { script: desc.script }),
-      cwd: desc.cwd,
-      envKeys: desc.envKeys,
-      wireHash: op.hash,
-      reason: decision.reason,
-      recentTaints: deps.taint.recent(3),
-    })
-    if (answer !== 'accept') {
-      return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+
+    const nowMs = (deps.now ?? Date.now)()
+    const rideable =
+      desc.sourceKind === 'exec' && desc.cwd === null && desc.envKeys.length === 0
+
+    /**
+     * **F4 — `deps.inventory.epoch`(scope 구성) · `deps.grants.find`(조회)도
+     * 같은 주입 경계다.** 그리고 **F6** — `grantStore` 를 지역 상수로 한 번만
+     * 잡는다. 이전 코드는 `deps.grants?.use(existing.id) ?? 1` 로 재접근했는데,
+     * `existing` 이 정의되려면 이 시점의 `deps.grants` 는 이미 정의돼 있어야
+     * 하므로 그 `?? 1` 은 **도달 불가능**했다 — 그런데도 도달한다면 탑승(ride)을
+     * `grantUse: 1` 로 적어 **민트로 위장하는 거짓 감사 기록**을 만든다. 아래서는
+     * 그 자리를 `throw` 로 바꾼다 — 조용히 지어내지 않는다.
+     */
+    let scope: GrantScope
+    let grantStore: GrantStore | undefined
+    let existing: GrantRecord | undefined
+    try {
+      scope = {
+        tenantId: principal.tenantId,
+        principalId: principal.id,
+        hostId: host.config.id,
+        sourceKind: 'exec',
+        policyEpoch: policyEpochAtDecision,
+        inventoryEpoch: deps.inventory.epoch,
+      }
+      grantStore = rideable ? deps.grants : undefined
+      existing = grantStore !== undefined ? grantStore.find(scope, nowMs) : undefined
+    } catch (e) {
+      return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+    }
+
+    if (existing !== undefined) {
+      try {
+        // F6 — 지어내지 않는다. `existing` 이 있다는 것은 `grantStore` 가 그것을
+        // 찾아냈다는 뜻이고, 그 사이 `grantStore` 참조가 바뀔 길은 없다. 그래도
+        // 타입만 믿고 넘기지 않는다 — 만에 하나 어긋나면 값 대신 예외다.
+        if (grantStore === undefined) {
+          throw new SentinelError('INTERNAL', 'grants 스토어 없이 grant 가 조회됐다')
+        }
+        via = { grantId: existing.id, grantUse: grantStore.use(existing.id), minted: false }
+      } catch (e) {
+        return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+      }
+    } else {
+      /**
+       * **`Approver.request()` 의 거부도 `fail()` 을 거친다 (B-85, 라운드45 R45-01).**
+       *
+       * `Approver` 계약은 `Promise<ApprovalAnswer>` 다 — `reject` 도 계약이 허용하는
+       * 결과다. 그런데 이 호출은 이 try 가 생기기 전까지 아무 곳에도 감싸이지 않았다.
+       * `elicit.ts` 가 `elicitInput` 자신의 실패를 내부에서 `{kind:'decline'}` 으로
+       * 바꾸는 것은 **그 한 구현의 그 한 실패 경로**만 덮는다 — `Approver` 계약 자체를
+       * 구현하는 다른 어떤 것(장래의 out-of-band 승인자·버그·전송 결함)이 `reject` 하면
+       * 그 예외는 여기서 `fail()` 을 거치지 않고 `runPipeline` 밖으로 그대로 샜다.
+       * 그 말은 **아무것도 실행되지 않았는데 감사 기록도 없다** — 다른 모든 거부 경로
+       * (`APPROVAL_DENIED`·`APPROVAL_UNAVAILABLE`·`POLICY_DENIED` …)와 다르게 흔적이
+       * 없는 유일한 축이었다. 불변조건 1 의 짝 — "모든 거부가 흔적을 남긴다" — 이
+       * 이 한 자리에서 깨졌다.
+       *
+       * 다른 모든 호출부(`resolve`·`assemble`·`intent.timeoutMs` 읽기)와 같은 모양으로
+       * 맞춘다: `SentinelError` 는 코드를 보존하고, 아니면 `INTERNAL` 로 감싼다.
+       */
+      // **F5 — 승인 화면이 본 recentTaints 를 한 번만 계산해 재사용한다.** 사람이
+      // 승인을 결정할 때 본 taint 집합과, 민트 시점에 감사가 기록하는 taint 집합이
+      // 어긋나면 안 된다 — 사이에 다른 비동기 작업이 없으므로 같은 값이다.
+      const recentTaints = deps.taint.recent(3)
+      let answer: ApprovalAnswer
+      try {
+        answer = await deps.approver.request({
+          principal,
+          hostId: host.config.id,
+          sourceKind: desc.sourceKind,
+          argvCanonical: desc.argvCanonical,
+          ...(desc.script === undefined ? {} : { script: desc.script }),
+          cwd: desc.cwd,
+          envKeys: desc.envKeys,
+          wireHash: op.hash,
+          reason: decision.reason,
+          recentTaints,
+          scope,
+        })
+      } catch (e) {
+        return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+      }
+      if (answer.kind !== 'accept') {
+        return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+      }
+      if (answer.session && rideable && deps.grants !== undefined) {
+        try {
+          const rec = deps.grants.mint(scope, answer.ttlMs)
+          via = {
+            grantId: rec.id,
+            grantUse: deps.grants.use(rec.id),
+            minted: true,
+            ttlMs: answer.ttlMs,
+            mintTaintIds: recentTaints.map((t) => t.id),
+          }
+        } catch (e) {
+          return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+        }
+      }
     }
     finalDecision = 'approved'
   }
-
   // ── 5. vet ────────────────────────────────────────────────────────
   const vetted = vet(op, host, {
     principal,
@@ -276,6 +448,23 @@ export async function runPipeline(
     decision: finalDecision,
     policyEpoch: deps.policy.epoch,
     inventoryEpoch: host.inventoryEpoch,
+    ...(via === undefined
+      ? {}
+      : {
+          grantId: via.grantId,
+          grantUse: via.grantUse,
+          viaGrant: !via.minted,
+          /**
+           * **F5 (whole-branch 리뷰, Important) — 민트 사건 자체를 감사에 남긴다.**
+           * 스펙 §7: "승인 사건(민트) 자체도 레코드로 남긴다: 누가 · 어느 호스트 ·
+           * TTL · 그때의 `recentTaints`." 누가/어느 호스트는 이미 `principalId`·
+           * `hostId` 가 있다 — 여기서 더하는 것은 TTL 과 민트 시점 taint id 뿐이다.
+           * **민트일 때만** 싣는다(`via.ttlMs`/`via.mintTaintIds` 는 탑승 경로에서
+           * `undefined`) — 탑승을 민트로 위장하지 않는다.
+           */
+          ...(via.ttlMs === undefined ? {} : { grantTtlMs: via.ttlMs }),
+          ...(via.mintTaintIds === undefined ? {} : { mintTaintIds: via.mintTaintIds }),
+        }),
   })
 
   /**

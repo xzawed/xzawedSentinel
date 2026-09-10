@@ -5,6 +5,7 @@ import {
   createFileAuditSink,
   createFileInventory,
   createFileTrustStore,
+  createGrantStore,
   argPatternRuleCount,
   createPolicyEngine,
   createSsh2Adapter,
@@ -18,9 +19,19 @@ import {
   type Principal,
   type SentinelConfig,
 } from '@sentinel-ssh/core'
+import { createElicitApprover } from './approver/elicit.js'
 import { ALL_TOOLS, PipelineOutputSchema, errorToMcpResult, toMcpResult } from './register.js'
 import type { ToolDef } from './tool-types.js'
 import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
+
+/**
+ * **스펙 G5 — 잠정값. B단계에서 실측 후 확정한다.**
+ *
+ * 승인 화면에서 "session" 을 고르면 이 시간만큼 같은 범위(호스트·principal·정책
+ * epoch·인벤토리 epoch)의 exec 승인을 다시 묻지 않는다. 여기 **한 곳에만** 둔다 —
+ * 다른 데 복사하면 그중 하나만 바뀌는 순간 나머지가 거짓말이 된다.
+ */
+export const GRANT_TTL_MS = 300_000
 
 /**
  * SDK 의 `McpServer.registerTool` 이 만족하는 **최소 모양**.
@@ -42,8 +53,26 @@ export type ToolRegistrar = {
   ): unknown
 }
 
-/** 핸들러가 받는 문맥. **시그널은 `ctx.mcpReq.signal` 이다** — `ctx.signal` 은 없다(실측). */
-export type HandlerCtx = { readonly mcpReq: { readonly signal: AbortSignal } }
+/**
+ * 핸들러가 받는 문맥. **시그널은 `ctx.mcpReq.signal` 이다** — `ctx.signal` 은 없다(실측).
+ *
+ * `elicitInput` 은 SDK 의 `ServerContext['mcpReq']` 에 실제로 있는 필드다(컴파일러로
+ * 확인) — Task 4 의 elicitation `Approver`(`approver/elicit.ts`)가 이것으로 사람에게
+ * 승인을 묻는다.
+ */
+export type HandlerCtx = {
+  readonly mcpReq: {
+    readonly signal: AbortSignal
+    readonly elicitInput: (params: {
+      message: string
+      requestedSchema: {
+        type: 'object'
+        properties: Record<string, unknown>
+        required?: string[]
+      }
+    }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+  }
+}
 
 export type RegisterContext = {
   readonly config: SentinelConfig
@@ -83,9 +112,15 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
         try {
           const intent = policy.extract(args)
           const host = hostRefOf(args)
-          return toMcpResult(
-            await ctx.runPipeline(ctx.deps, ctx.principal, host, intent, c.mcpReq.signal),
-          )
+          /**
+           * **`approver` 는 요청 수명이다.** `elicitInput` 은 이 호출의 `c` 에 매인다 —
+           * 부팅에는 `ctx` 가 없어 거기서 만들 수 없다(타입이 막는다). 그래서 매 호출마다
+           * 새로 만들어 `ctx.deps` 위에 얹는다. `ctx.deps` 자체(그래서 `grants` 도)는
+           * 부팅에서 조립된 **같은 객체**를 그대로 쓴다 — 실제 주입 의존성을 갈아끼우면
+           * 감사·어댑터를 우회하게 된다.
+           */
+          const deps: PipelineDeps = { ...ctx.deps, approver: createElicitApprover(c, GRANT_TTL_MS) }
+          return toMcpResult(await ctx.runPipeline(deps, ctx.principal, host, intent, c.mcpReq.signal))
         } catch (e) {
           // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
           return errorToMcpResult(e)
@@ -193,7 +228,9 @@ export type BootHooks = {
   readonly registrar?: ToolRegistrar
 }
 
-function defaultBuildDeps(
+/** 테스트가 감쌀 수 있게 export 한다 — 실배선 조립기를 아무도 실제로 돌리지 않으면
+ * `trust: () => 'ok'` 같은 스텁이 초록으로 살아남는다(라운드40 R40-03b). */
+export function defaultBuildDeps(
   cfg: SentinelConfig,
   io: BootIo,
 ): { deps: PipelineDeps; trust: (id: string) => TrustState } {
@@ -208,6 +245,10 @@ function defaultBuildDeps(
     adapter: createSsh2Adapter({ store, tenantId: cfg.tenantId }),
     audit: createFileAuditSink(path.join(stateDir, 'audit'), () => new Date()),
     taint: createTaintSession(),
+    // **프로세스 수명이다.** 여기서 한 번만 만든다 — 요청마다 만들면 한 요청이 딴
+    // 세션 grant 가 다음 요청에 절대 보이지 않아 기능이 조용히 죽는다. 재시작이
+    // 미결 grant 를 전부 무효화하는 것은 의도된 동작이다(스펙 §3-1).
+    grants: createGrantStore(() => Date.now()),
   }
   const known = new Set(store.list(cfg.tenantId).map((e) => e.hostId))
   return { deps, trust: (id) => (known.has(id) ? 'ok' : 'missing') }

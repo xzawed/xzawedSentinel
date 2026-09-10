@@ -96,15 +96,18 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 A단계 13태스크 중 **1~13 완료**. **CI 가 이제 집행자다** — `npm run check` 를 우분투 × Node 3종으로
 돌리고 실셸 왕복과 런타임 의존 audit 을 건다.
 
-**다음은 1-M → 1-B → 1-T 다** (로드맵은 `GOVERNANCE.md` §5 가 진실원).
+**1-M · 1-B 착지, 다음은 1-T 다** (로드맵은 `GOVERNANCE.md` §5 가 진실원).
 
-- **1-M** ✅ 착지 — `examples/monitoring.config.json` + `docs/operator-guide.md`.
+- **1-M** ✅ `examples/monitoring.config.json` + `docs/operator-guide.md`.
   관찰 명령이 allowlist 에 있으면 승인 경로를 안 탄다. **`examples/` 는 운영자가 베끼는
   것이라 테스트가 파싱·판정·규칙 집합을 잠근다**([B-109])
-- **1-B** 승인 에스컬레이션. 설계 완료 —
-  [specs/2026-09-10-slice1b-approval-design.md](docs/superpowers/specs/2026-09-10-slice1b-approval-design.md).
-  실행계획은 아직 없다
-- **1-T** 포트 포워딩. 소유자가 필요하다고 밝혔고 **로드맵에 없던 능력**이다([B-108])
+- **1-B** ✅ 승인 에스컬레이션. **판정점이 생겼다** — `Approver` · 세션 `Grant`(호스트+기간,
+  `exec` 전용 · `cwd`/`env` 는 안 탄다) · MCP elicitation · `ssh_exec_shell`(항상 재승인).
+  불변조건 4·8 문안이 이것 때문에 바뀌었다 — **GOVERNANCE 가 문안의 진실원**이다.
+  ⚠ **승인 화면은 사람이 읽는 표면이라 화면 ≠ 와이어가 최대 위험**이고 여덟 눈이 한 번
+  놓쳤다([B-110] · [라운드48](docs/superpowers/reviews/2026-09-10-grok-round48-slice1b-post.md))
+- **1-T** 포트 포워딩 — **다음**. 소유자가 필요하다고 밝혔고 **로드맵에 없던 능력**이다([B-108]).
+  터널은 명령이 아니라 **자원**을 승인하고 **불변조건 8 이 적용되지 않는다**(GOVERNANCE §5)
 
 ⚠ **게이트가 닫혔다고 백로그가 빈 것은 아니다** — A단계 태스크가 소유한 미해결이 그대로
 있다(B-8 · B-9 · B-21 · B-37 · B-41 · B-83 · B-90).

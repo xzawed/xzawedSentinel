@@ -338,7 +338,7 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       'APPROVAL_DENIED',
       () =>
         runPipeline(
-          pipeDeps({ approver: { request: () => Promise.resolve('decline' as const) } }),
+          pipeDeps({ approver: { request: () => Promise.resolve({ kind: 'decline' } as const) } }),
           localPrincipal('local'),
           'web1',
           { kind: 'exec', argv: ['rm', '-rf', '/'] },
