@@ -334,3 +334,91 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
       .toEqual([])
   })
 })
+
+/**
+ * **불변조건이 두 곳에 손으로 복사돼 있다** — `GOVERNANCE.md`(진실원)와 `CLAUDE.md`(매 세션
+ * 적재). 이 저장소가 반복해서 데인 형태 그대로다(B-93 계획↔백로그, B-102 README↔실물,
+ * B-105 조사↔스펙). 셋 다 "한쪽만 갱신되는 순간 나머지가 거짓" 이었다.
+ *
+ * 실측 계기: 2026-09-10 에 1-B 설계가 불변조건 4·8 의 문구를 고쳤다. 두 파일을 다 고쳐야
+ * 하는데 **그것을 검사하는 것이 아무것도 없었다.**
+ *
+ * 전문을 대조할 수는 없다 — `CLAUDE.md` 는 의도적으로 축약본이다. 대신 **개수**와
+ * **진실원이 굵게 쓴 핵심 어구**가 축약본에도 들어 있는지를 본다. 문구를 바꾸면서
+ * 핵심 어구까지 바꾸면 그것은 술어를 바꾼 것이므로 걸리는 게 맞다.
+ */
+describe('불변조건 — GOVERNANCE 와 CLAUDE.md 가 갈리지 않는다', () => {
+  const GOV = 'docs/superpowers/GOVERNANCE.md'
+  const CLAUDE = 'CLAUDE.md'
+
+  /**
+   * `N. …` 로 시작해 다음 번호 전까지. 이어지는 들여쓰기 줄도 그 항목의 일부다.
+   *
+   * ⚠ **CR 을 먼저 지운다.** 이 저장소의 마크다운은 작업 트리에서 CRLF 다. `(.*)$` 는
+   * `.` 이 줄 종결자를 안 먹고 `$` 가 문자열 끝을 요구하므로 꼬리 `\r` 하나에 **조용히
+   * 0건**이 된다 — 실측으로 세 번 걸렸다(라운드45 대조기 · 여기 초판).
+   */
+  const items = (f: string, from: RegExp, to: RegExp): Map<number, string> => {
+    const out = new Map<number, string>()
+    const body = read(f).split(String.fromCharCode(13)).join('')
+    const start = body.search(from)
+    if (start < 0) return out
+    const rest = body.slice(start)
+    const end = rest.search(to)
+    let n = 0
+    for (const line of (end > 0 ? rest.slice(0, end) : rest).split('\n')) {
+      const m = /^(\d+)\.\s+(.*)$/.exec(line)
+      if (m !== null) {
+        n = Number(m[1])
+        out.set(n, m[2] ?? '')
+      } else if (n > 0 && /^\s+\S/.test(line)) {
+        out.set(n, `${out.get(n) ?? ''} ${line.trim()}`)
+      } else if (line.trim() === '' && n > 0) {
+        // 빈 줄은 항목을 끊지 않는다 — 이어지는 들여쓰기가 있을 수 있다.
+      }
+    }
+    return out
+  }
+
+  const govItems = (): Map<number, string> =>
+    items(GOV, /^1\. \*\*무감사 실행 금지\*\*/m, /^>/m)
+  const claudeItems = (): Map<number, string> =>
+    items(CLAUDE, /^1\. \*\*무감사 실행 금지\*\*/m, /^## /m)
+
+  /** 진실원이 굵게 쓴 어구들. 이것이 술어의 이름이다. */
+  const boldsOf = (t: string): string[] => [...t.matchAll(/\*\*([^*]+)\*\*/g)].map((m) => m[1] ?? '')
+
+  it('유도가 공허하지 않다 — 양쪽에서 10개를 읽는다', () => {
+    expect([...govItems().keys()].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 10 }, (_, i) => i + 1),
+    )
+    expect([...claudeItems().keys()].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 10 }, (_, i) => i + 1),
+    )
+  })
+
+  it('진실원의 핵심 어구가 CLAUDE.md 축약본에도 있다', () => {
+    const gov = govItems()
+    const cl = claudeItems()
+    const missing: string[] = []
+    for (const [n, text] of gov) {
+      const key = boldsOf(text)[0]
+      if (key === undefined) continue // 굵은 어구가 없는 항목은 대조 대상이 아니다
+      if (!(cl.get(n) ?? '').includes(key)) missing.push(`불변조건 ${String(n)}: "${key}"`)
+    }
+    expect(missing, `CLAUDE.md 가 진실원과 갈렸다: ${missing.join(' · ')}`).toEqual([])
+  })
+
+  it('대조기가 실제로 문다 (자기 검사)', () => {
+    // 술어가 죽어 있으면 위 검사는 공허하게 초록이다.
+    const gov = govItems()
+    const keys = [...gov.values()].map((t) => boldsOf(t)[0]).filter((k) => k !== undefined)
+    expect(keys.length, '진실원에서 핵심 어구를 하나도 못 뽑았다').toBeGreaterThanOrEqual(8)
+    // 진짜로 갈린 축약본을 만들면 잡혀야 한다.
+    const cl = new Map(claudeItems())
+    cl.set(4, 'allowlist 매칭 실패는 그냥 허용한다')
+    const key4 = boldsOf(gov.get(4) ?? '')[0] ?? ''
+    expect(key4).not.toBe('')
+    expect((cl.get(4) ?? '').includes(key4), '갈린 항목을 놓친다').toBe(false)
+  })
+})
