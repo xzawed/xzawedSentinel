@@ -13,8 +13,16 @@
  *     유니코드 속성으로 센다).
  *   - **64자에서 자르지 않는다.**
  *   - 4000 코드포인트(관대한 상한)를 넘을 때만 자르고, 그때는 **잘렸다는 사실 · 원래
- *     길이 · `wireHash` 로 전체를 식별할 수 있다는 것**을 화면에 명시한다 — 조용한
- *     절단을 만들지 않는다.
+ *     길이 · 위에 실제로 표시된 `wireHash` 값으로 전체를 식별할 수 있다는 것**을
+ *     화면에 명시한다 — 조용한 절단을 만들지 않는다.
+ *
+ *     **Grok 라운드48 (HIGH) 이전에는** 이 안내문이 "wireHash 로 식별된다" 고만
+ *     말했는데, `elicit.ts` 는 `req.wireHash` 를 화면 어디에도 렌더링하지 않았다 —
+ *     안내문이 가리키는 대상이 존재하지 않았다. 지금은 `elicit.ts` 가 메시지 맨 위에
+ *     `wireHash` 를 항상 싣고(호출부 계약), 이 안내문은 "위" 라는 말로 **실제로 그
+ *     자리에 있는 값**을 가리킨다 — `forApprovalDisplay` 를 이 계약 밖에서 단독으로
+ *     쓰면 그 말이 거짓이 된다는 뜻이므로, 반드시 `elicit.ts` 의 메시지 조립 안에서만
+ *     쓴다.
  *
  * `forMessage` 자체은 건드리지 않는다 — 다른 호출부(`file-inventory.ts` 의
  * `HOST_NOT_FOUND` 메시지 등)는 64자 상한에 기대고 있다.
@@ -49,6 +57,6 @@ export function forApprovalDisplay(value: string): string {
   if (!overLimit) return sanitized
   return (
     `${sanitized} …[전체 ${String(points.length)}자 중 ${String(DISPLAY_MAX)}자만 표시 — ` +
-    `잘림. 전체 바이트는 wireHash 로 식별된다]`
+    `잘림. 전체 바이트는 위 wireHash 로 식별된다]`
   )
 }

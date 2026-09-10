@@ -47,7 +47,28 @@ export function createElicitApprover(ctx: HandlerCtx, ttlMs: number): Approver {
         req.envKeys.length === 0
           ? ''
           : `env: ${req.envKeys.map((k) => forApprovalDisplay(k)).join(', ')}\n`
+      /**
+       * **Grok 라운드48 (HIGH) — `wireHash` 를 실제로 화면에 싣는다.**
+       *
+       * `display.ts` 의 잘림 안내문(`forApprovalDisplay`)은 "전체 바이트는 wireHash 로
+       * 식별된다" 고 약속하지만, 이 파일은 `req.wireHash` 를 렌더링한 적이 없었다 —
+       * 4000자 넘는 스크립트(`'echo ok' + 'x'*3993 + '\nrm -rf /'` 류)는 와이어에서
+       * 실행되는 것과 화면에 보이는 것이 갈리는데, 그 약속이 가리키는 식별자마저
+       * 화면 어디에도 없어서 사람이 원리적으로도 확인할 길이 없었다.
+       *
+       * **항상 보여주는 쪽을 고른다** — 잘렸을 때만 보여주는 대안은 짧지 않은 이득
+       * 없이 호출부가 "잘렸는지"를 문자열 매칭으로 추측해야 하고(`forApprovalDisplay`
+       * 가 사실을 구조화된 값이 아니라 텍스트로만 돌려준다), `wireHash` 자체는 짧고
+       * 이미 실행될 바이트의 정체이므로 매번 실어도 화면이 붐비지 않는다.
+       *
+       * **맨 위에 둔다.** `what`(스크립트/argv) · `cwdLine` · `envLine` · 사유는 모두
+       * `forApprovalDisplay` 를 거치고, 그 안의 잘림 안내문이 "위 wireHash 로
+       * 식별된다" 고 말한다 — 그 문장이 참이려면 wireHash 가 실제로 그 위에 있어야
+       * 한다.
+       */
+      const wireHashLine = `wireHash: ${req.wireHash}\n`
       const message =
+        wireHashLine +
         `${req.hostId} 에서 실행: ${what}\n` +
         cwdLine +
         envLine +

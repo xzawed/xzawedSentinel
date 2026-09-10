@@ -191,3 +191,33 @@ describe('elicitation Approver — 긴 스크립트를 자르지 않는다 (F1)'
     expect(m, '원래 길이를 말해야 한다').toContain(String(huge.length))
   })
 })
+
+/**
+ * **Grok 라운드48 (HIGH) — 승인 화면이 wireHash 를 실제로 보여준다.**
+ *
+ * `display.ts` 의 잘림 안내문은 "전체 바이트는 wireHash 로 식별된다" 고 말하지만,
+ * `elicit.ts` 는 `req.wireHash` 를 화면에 실은 적이 없었다(0건, grep 로 확인) —
+ * 안내문이 가리키는 대상이 화면 어디에도 없어서, 4000자 넘는 스크립트의 숨은 꼬리가
+ * 완전히 별개의 명령(`rm -rf /` 등)이어도 사람은 원리적으로도 확인할 길이 없었다.
+ * 이제 wireHash 는 화면 맨 위에 항상 실린다 — 짧고, 실행되는 것의 정체이므로 매번
+ * 보여주는 쪽을 골랐다(잘렸을 때만 보여주는 쪽은 호출부가 잘림 여부를 문자열 매칭으로
+ * 추측해야 해서 고르지 않았다).
+ */
+describe('elicitation Approver — wireHash 노출 (Grok 라운드48)', () => {
+  it('4000자 넘는 스크립트는 잘림 안내와 함께 실제 wireHash 값이 화면에 있다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const huge = 'echo ' + 'a'.repeat(4500)
+    const shellReq = { ...req, sourceKind: 'shell' as const, script: huge, argvCanonical: [] }
+    await createElicitApprover(ctx, 300_000).request(shellReq as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, '잘림 안내가 있어야 한다').toMatch(/잘림/)
+    expect(m, '실제 wireHash 값이 화면에 있어야 한다').toContain(shellReq.wireHash)
+  })
+
+  it('짧은 요청도 wireHash 가 화면에 있다 (항상 노출 정책)', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000).request(req as never)
+    const m = seen[0]?.message ?? ''
+    expect(m, 'wireHash 값이 화면에 있어야 한다').toContain(req.wireHash)
+  })
+})
