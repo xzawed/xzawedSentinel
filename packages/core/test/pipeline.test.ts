@@ -222,6 +222,7 @@ describe('runPipeline — 실행 전 거부는 결말을 남기지 않는다', (
         append: () => {
           throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
         },
+        verify: () => ({ ok: true }),
         read: () => [],
       },
       adapter: { exec: () => { called = true; return Promise.resolve(raw()) } },
@@ -289,6 +290,7 @@ describe('runPipeline — begin 이후의 모든 경로에 end 가 남는다', (
     const d = deps({
       adapter: throwingAdapter(new SentinelError('SSH_CONNECT_FAILED', '연결 실패')),
       audit: {
+        verify: (t) => inner.verify(t),
         append: (t, ev) => {
           if (ev.type === 'end') throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
           return inner.append(t, ev)
@@ -805,6 +807,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     const inner = createMemoryAuditSink(() => new Date(0))
     const d = deps({
       audit: {
+        verify: (t) => inner.verify(t),
         append: (t, ev) => {
           if (ev.type === 'end') throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
           return inner.append(t, ev)

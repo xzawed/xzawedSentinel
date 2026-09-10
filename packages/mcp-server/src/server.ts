@@ -10,6 +10,7 @@ import {
   createPolicyEngine,
   createSsh2Adapter,
   createTaintSession,
+  forMessage,
   isRiskyArgv0,
   localPrincipal,
   parseConfig,
@@ -261,6 +262,36 @@ export function defaultBuildDeps(
  * 열기 · 어댑터 조립은 전부 던질 수 있는 I/O 이고, 거기서 던지면 fail-closed 가 아니라
  * 그냥 스택트레이스다. **부분 로드도 폴백 체인도 없다** — 무엇이 실패하든 종료한다.
  */
+/**
+ * **부팅 실패의 사유를 운영자가 읽을 수 있게 편다 (B-104 · B-37).**
+ *
+ * 두 결함이 **같은 코드 경로의 반대 방향**이라 처리도 하나다:
+ *
+ *   B-104  `parseConfig` 가 Zod issues 를 `detail.issues` 에 싣는데 `main` 은
+ *          `e.message` 만 찍었다 — 실측상 stderr 가 `설정 검증 실패` 한 줄이었다.
+ *          **왜 닫혔는지 말하지 않는 fail-closed 는 운영자에게 적대적이다.**
+ *   B-37   그 값을 그대로 되실으면 제어열이 통과하고 상한이 없다. issue 의 `path` 는
+ *          **설정 파일에서 온 키 이름**이라 공격자가 고를 수 있다.
+ *
+ * 그래서 `forMessage` 를 태운다 — 코드포인트 절단 + `JSON.stringify` 이스케이프.
+ * 정의를 복사하지 않는다(라운드28 R28-02 가 세운 집합).
+ *
+ * 줄 수에도 상한을 건다. 규칙 수백 개짜리 설정이 전부 틀리면 issue 도 수백 개이고,
+ * 그러면 운영자가 첫 줄을 못 본다.
+ */
+const BOOT_ISSUE_MAX = 10
+
+export function bootFailureDetail(e: unknown): readonly string[] {
+  if (!(e instanceof SentinelError)) return []
+  const issues = e.detail?.['issues']
+  if (!Array.isArray(issues)) return []
+  const shown = issues.slice(0, BOOT_ISSUE_MAX).map((i) => forMessage(String(i)))
+  if (issues.length > BOOT_ISSUE_MAX) {
+    shown.push(`… 그리고 ${String(issues.length - BOOT_ISSUE_MAX)}건 더`)
+  }
+  return shown
+}
+
 export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
   try {
     // **가장 먼저 건다.** 조립 중에 의존성이 한 줄이라도 stdout 에 쓰면 전송이 죽는다.
@@ -293,6 +324,27 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
     }
 
     const built = (hooks.buildDeps ?? defaultBuildDeps)(cfg, io)
+
+    /**
+     * **B-83 — 감사 체인을 부팅에서 한 번 전수로 센다 (불변조건 1).**
+     *
+     * 앵커(B-46)는 착지했지만 **그것을 부팅에서 부르는 코드가 없었다.** `append` 의 꼬리
+     * 캐시는 파일 크기와 **마지막 한 줄**만 대조하므로, 프로세스가 죽어 있는 동안 누가
+     * 중간 줄을 같은 크기로 갈아끼우면 크기도 꼬리도 그대로라 **영원히 안 잡힌다.**
+     *
+     * 여기서 멈추는 이유: 불변조건 1 은 "감사 없이 실행하지 않는다" 인데, 그 감사가
+     * 이미 거짓이면 남기는 레코드도 거짓 위에 쌓인다. **부분 신뢰는 없다** — 불변조건 9
+     * 와 같은 이유로 종료다.
+     */
+    const chain = built.deps.audit.verify(cfg.tenantId)
+    if (!chain.ok) {
+      throw new SentinelError(
+        'AUDIT_WRITE_FAILED',
+        `감사 체인이 깨져 있다 (${chain.reason ?? '알 수 없음'}` +
+          `${chain.brokenAt === undefined ? '' : ` · ${String(chain.brokenAt)}행`}) — ` +
+          '증적을 먼저 확인하라. 체인이 거짓이면 이후 기록도 거짓 위에 쌓인다',
+      )
+    }
     const registrar = hooks.registrar ?? new (await import('@modelcontextprotocol/server')).McpServer({
       name: 'sentinel-ssh',
       version: '0.1.0',
@@ -312,6 +364,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
     const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
     const message = e instanceof Error ? e.message : String(e)
     io.stderr(`[${code}] 부팅 실패: ${message}\n`)
+    for (const line of bootFailureDetail(e)) io.stderr(`  - ${line}\n`)
     io.exit(1)
   }
 }

@@ -411,6 +411,8 @@ describe('createFileAuditSink', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
   const chain = (): string => path.join(dir, 'local.jsonl')
+  /** 개행 리터럴. 소스에 원시 제어문자를 두지 않는다(`repo-hygiene`). */
+  const NL = '\n'
 
   it('JSONL 로 적고 다시 읽는다', () => {
     const sink = createFileAuditSink(dir, clockFrom())
@@ -515,6 +517,57 @@ describe('createFileAuditSink', () => {
     fs.writeFileSync(chain(), before.replace('"web1"', '"web2"'))
     expect(fs.readFileSync(chain(), 'utf8').length).toBe(before.length) // 전제: 같은 크기다
     expect(() => sink.append('local', endEvent())).toThrow(SentinelError)
+  })
+
+  /**
+   * **B-83 — 중간 레코드 변조는 꼬리·크기 캐시의 사각지대다.**
+   *
+   * `tailOf` 는 파일 크기와 **마지막 한 줄의 해시**만 대조한다. 그러므로 중간 줄을
+   * 같은 크기로 갈아끼우면 크기도 꼬리도 그대로라 warm 캐시가 통과하고, `append` 도
+   * `read` 도 아무 말을 하지 않는다. 앵커도 `{seq, hash}` 라 꼬리만 본다.
+   *
+   * 그 자리가 **부팅 1회 전수 검증**이다. 프로세스가 죽어 있는 동안 누가 중간 줄을
+   * 고쳐 놓아도, 다시 뜰 때 아무도 세지 않으면 영원히 안 잡힌다.
+   */
+  const tamperMiddle = (): void => {
+    const before = fs.readFileSync(chain(), 'utf8')
+    const lines = before.split(NL).filter((l) => l !== '')
+    lines[0] = (lines[0] ?? '').replace('"web1"', '"web2"')
+    const after = lines.join(NL) + NL
+    expect(after.length).toBe(before.length) // 전제: 같은 크기다
+    fs.writeFileSync(chain(), after)
+  }
+
+  it('중간 레코드를 같은 크기로 변조하면 read 도 append 도 잡지 못한다 (B-83 의 이유)', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    sink.append('local', beginEvent())
+    tamperMiddle()
+    // warm 캐시는 크기와 꼬리만 보므로 통과한다 — 이것이 구멍이다.
+    expect(() => sink.append('local', endEvent())).not.toThrow()
+    expect(() => sink.read('local')).not.toThrow()
+  })
+
+  it('verify 가 중간 레코드 변조를 잡는다 (B-83)', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    sink.append('local', beginEvent())
+    tamperMiddle()
+    // 부팅이 부를 자리. 새 프로세스를 흉내내 캐시가 없는 싱크로 연다.
+    expect(createFileAuditSink(dir, clockFrom()).verify('local')).toMatchObject({ ok: false })
+  })
+
+  it('verify 가 온전한 체인을 통과시킨다 — 오탐 가드 (B-83)', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    expect(createFileAuditSink(dir, clockFrom()).verify('local')).toMatchObject({ ok: true })
+  })
+
+  it('verify 가 빈 체인을 통과시킨다 — 첫 부팅 (B-83)', () => {
+    expect(createFileAuditSink(dir, clockFrom()).verify('local')).toMatchObject({ ok: true })
   })
 
   it('같은 디렉터리의 두 싱크가 체인을 갈라놓지 않는다', () => {
