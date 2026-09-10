@@ -3,10 +3,12 @@ import { createMemoryAuditSink, verifyChain, type AuditRecord } from '../src/aud
 import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
+import type { ResolvedHost } from '../src/inventory/types.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
 import type { PolicyEngine } from '../src/policy/engine.js'
 import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS } from '../src/config/schema.js'
 import { localPrincipal } from '../src/principal.js'
+import type { Principal } from '../src/principal.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { vetRecordOf } from '../src/policy/vet.js'
 import { createGrantStore } from '../src/approve/grant.js'
@@ -1130,6 +1132,35 @@ describe('1-B — 세션 grant', () => {
     expect(calls.length, `${label} 가 창을 뚫었다`).toBe(2)
   })
 
+  /**
+   * **리뷰 라운드 2 — mint 지점의 독립 게이트 (`pipeline.ts:269`).** `rideable` 은
+   * 두 곳을 가른다 — 조회(`~247`)와 발급(`~269`). G3·G4 는 **조회** 쪽만 잠갔다:
+   * "좁은 요청을 승인한 *다음* exec 호출이 이미 발급된 exec grant 를 타는가" 는 봤지만,
+   * "좁은 요청 자체를 `session:true` 로 승인하면 **무엇이 발급되는가**" 는 아무도 안 봤다.
+   * `GrantScope` 에 `cwd`/`env` 필드가 없으므로, `mint` 쪽 게이트가 빠지면 `shell` 이나
+   * `cwd`/`env` 가 붙은 exec 를 승인했을 때 **평범한 exec 범위의 grant**가 그대로
+   * 발급되고, 뒤따르는 평범한 exec 가 그것을 탄다 — 사람은 더 좁은 것을 승인했는데
+   * 더 넓은 것이 새어 나간다. 커버 테스트가 없어 `if (answer.session && rideable && …)`
+   * 에서 `rideable` 을 지워도 전건 그린이었다(mutation 실측, 아래 "리뷰 라운드 2" 절).
+   */
+  it('shell 승인은 뒤따르는 평범한 exec 이 탈 grant 를 만들지 않는다 (mint 게이트)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'shell', script: 'df -h' })
+    expect(calls.length, 'shell 승인 자체가 안 물었다').toBe(1)
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'shell 승인이 평범한 exec 이 탈 grant 를 만들어줬다').toBe(2)
+  })
+
+  it('cwd 가 붙은 exec 승인은 뒤따르는 평범한 exec 이 탈 grant 를 만들지 않는다 (mint 게이트)', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv: ['a1'], cwd: '/srv' })
+    expect(calls.length, 'cwd 붙은 승인 자체가 안 물었다').toBe(1)
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, 'cwd 붙은 승인이 평범한 exec 이 탈 grant 를 만들어줬다').toBe(2)
+  })
+
   it('창이 열려 있어도 approver 가 없어지면 탑승하지 못한다 (불변조건 3)', async () => {
     const grants = createGrantStore(() => 1_000)
     const withApprover = deps({
@@ -1213,12 +1244,13 @@ describe('1-B — 세션 grant', () => {
    * 127/127 이 그대로 초록이었다. "설정을 조이면 열린 창이 즉시 닫힌다" 는 스펙이 말하는
    * 보안 성질이지 부수효과가 아니므로, 그 자리를 여기서 못 박는다.
    *
-   * `inventoryEpoch` 축은 같은 모양으로 못 박지 않는다 — `resolve()` 가 돌려주는
-   * `ResolvedHost.inventoryEpoch` 은 `createFileInventory` 의 **원본 클로저** 값에
-   * 고정되고, 이 테스트의 인벤토리 래퍼가 흉내 내는 것은 `deps.inventory.epoch` 뿐이다.
-   * 그 둘을 갈라놓으면 `vet` 뒤의 실측 재확인(`rec.inventoryEpoch !== deps.inventory.epoch`,
-   * 이 파일의 "R37-03" 테스트가 이미 못 박은 자리)이 **항상** 걸려 `EPOCH_MISMATCH` 로
-   * 끝난다 — "다시 묻고 정상 실행된다" 를 보여줄 수 없고 이미 잠긴 다른 계약과 뒤섞인다.
+   * `inventoryEpoch` 축은 **아래**(`'inventoryEpoch 이 바뀌면 …'`)에서 별도로 다룬다 —
+   * 리뷰 라운드 2 가 지적한 대로, `deps.inventory.epoch` 만 갈아끼우는 래퍼는
+   * `resolve()` 가 돌려주는 `ResolvedHost.inventoryEpoch` 을 그대로 두므로 `vet` 뒤의
+   * 재확인(`rec.inventoryEpoch !== deps.inventory.epoch`, "R37-03" 테스트가 잠근 자리)
+   * 이 항상 걸린다. `resolve()` 자체가 **호출 시점의 live epoch 값**을 host 에 구워
+   * 넣도록 다시 짜면(진짜 `createFileInventory` 의 결과를 감싸되 `inventoryEpoch` 필드만
+   * 그때그때의 값으로 덮어쓴다) 두 축이 항상 같이 움직여 재확인과 충돌하지 않는다.
    */
   it('policyEpoch 이 바뀌면 grant 를 타지 않고 다시 묻는다 (G5 · 스펙 §3-1)', async () => {
     const c = cfg()
@@ -1241,6 +1273,43 @@ describe('1-B — 세션 grant', () => {
     live.epoch = 'changed-after-mint'
     const r = await run(d, { kind: 'exec', argv: ['a2'] })
     expect(calls.length, 'policyEpoch 가 바뀌었는데도 grant 를 타고 다시 묻지 않았다').toBe(2)
+    expect(r.structured.decision).toBe('approved')
+  })
+
+  it('inventoryEpoch 이 바뀌면 grant 를 타지 않고 다시 묻는다 (G5 · 스펙 §3-1)', async () => {
+    const c = cfg()
+    const base = createFileInventory(c)
+    // **live epoch 을 `resolve()` 결과에도 굽는다.** `deps.inventory.epoch` 만 바꾸고
+    // `resolve()` 는 실제 인벤토리에 그대로 위임하면, 반환되는 `ResolvedHost.inventoryEpoch`
+    // 이 원본 클로저 값에 고정돼 있어 `vet` 뒤 재확인(`rec.inventoryEpoch !==
+    // deps.inventory.epoch`)이 항상 불일치로 걸린다. 두 축을 같은 변수에서 읽게 하면
+    // grant-scope 축만 갈라 볼 수 있다.
+    let epoch = base.epoch
+    const live = {
+      get epoch(): string {
+        return epoch
+      },
+      resolve: (p: Principal, name: string): ResolvedHost => ({
+        ...base.resolve(p, name),
+        inventoryEpoch: epoch,
+      }),
+      list: (p: Principal) => base.list(p),
+    }
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({
+      approver,
+      inventory: live,
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, 'grant 가 발급되지 않았다').toBe(1)
+
+    // 시계는 그대로 둔다 — TTL 은 멀었다. epoch 만 바뀐다(인벤토리 리로드를 흉내 낸다).
+    epoch = 'changed-after-mint'
+    const r = await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, 'inventoryEpoch 가 바뀌었는데도 grant 를 타고 다시 묻지 않았다').toBe(2)
     expect(r.structured.decision).toBe('approved')
   })
 
