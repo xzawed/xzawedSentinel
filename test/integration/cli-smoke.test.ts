@@ -126,14 +126,14 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
     expect(ids).toContain(2)
   })
 
-  it('등록된 툴이 둘이다 — 부팅이 끝까지 갔다는 증거', async () => {
+  it('등록된 툴이 셋이다 — 부팅이 끝까지 갔다는 증거', async () => {
     const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 1500)
     let names: string[] = []
     for (const l of frames(r.stdout).lines) {
       const j = JSON.parse(l) as { result?: { tools?: { name: string }[] } }
       if (j.result?.tools !== undefined) names = j.result.tools.map((t) => t.name)
     }
-    expect(names.sort()).toEqual(['ssh_exec', 'ssh_list_hosts'])
+    expect(names.sort()).toEqual(['ssh_exec', 'ssh_exec_shell', 'ssh_list_hosts'])
   })
 
   it('인자를 주면 exit(2) 이고 stdout 은 0바이트다', async () => {

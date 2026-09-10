@@ -2,12 +2,13 @@ import { z } from 'zod'
 import { SentinelError, type PipelineResult } from '@sentinel-ssh/core'
 import type { ToolDef } from './tool-types.js'
 import { execTool } from './tools/exec.js'
+import { execShellTool } from './tools/exec-shell.js'
 import { listHostsTool } from './tools/list-hosts.js'
 
 export type { PolicyMeta, ToolDef } from './tool-types.js'
 
 /** A단계의 MCP 툴 표면 전부. **툴 개수가 곧 공격 표면이다.** */
-export const ALL_TOOLS: readonly ToolDef[] = [execTool, listHostsTool]
+export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool]
 
 /**
  * 스펙 §6-5 의 `structuredContent` 필드 집합 — **12필드**.

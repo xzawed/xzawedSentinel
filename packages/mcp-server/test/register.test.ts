@@ -8,6 +8,7 @@ import {
   toMcpResult,
 } from '../src/register.js'
 import { ExecArgs, execTool } from '../src/tools/exec.js'
+import { ExecShellArgs, execShellTool } from '../src/tools/exec-shell.js'
 import { listHostsTool, publicHostView } from '../src/tools/list-hosts.js'
 
 /**
@@ -58,8 +59,17 @@ describe('툴 등록 계약', () => {
     expect(listHostsTool.policy.mode).toBe('local-only')
   })
 
-  it('A단계 MCP 툴 표면은 정확히 두 개다 — 툴 개수가 곧 공격 표면이다', () => {
-    expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual(['ssh_exec', 'ssh_list_hosts'])
+  it('A단계 MCP 툴 표면은 정확히 세 개다 — 툴 개수가 곧 공격 표면이다', () => {
+    expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual([
+      'ssh_exec',
+      'ssh_exec_shell',
+      'ssh_list_hosts',
+    ])
+  })
+
+  it('ssh_exec_shell 의 description 이 항상 승인임을 말한다', () => {
+    const t = ALL_TOOLS.find((x) => x.name === 'ssh_exec_shell')
+    expect(t?.description).toMatch(/항상.*승인/)
   })
 
   it('호스트키 등록은 MCP 툴로 노출되지 않는다', () => {
@@ -141,6 +151,71 @@ describe('exec 툴의 계약', () => {
     // B-36 · 스펙 §9-18. 산문에만 있는 지시는 복사되는 코드에 안 들어간다(R19-03).
     expect(execTool.description).toMatch(/프로세스 목록|ps/)
     expect(execTool.description).toMatch(/비밀|토큰|키/)
+  })
+})
+
+describe('exec-shell 툴의 계약', () => {
+  const extract = (args: unknown) => {
+    if (execShellTool.policy.mode !== 'pipeline') throw new Error('unreachable')
+    return execShellTool.policy.extract(args)
+  }
+
+  it('policy 모드가 pipeline 이다 — 원격 effect 다', () => {
+    expect(execShellTool.policy.mode).toBe('pipeline')
+  })
+
+  it('script 를 shell Intent 로 옮긴다 — exec 가 아니다', () => {
+    /**
+     * **핵심 회귀 방지.** `extract` 가 `{ kind: 'exec', argv: [...] }` 를 내면 셸 툴이
+     * 세션 grant 를 탈 수 있다 — Task 2 의 `sourceKind` 게이트가 막으려는 바로 그것.
+     * `kind` 를 정확히 'shell' 로, `sourceKind` 를 'exec' 로 바꿔치기하지 않는지 본다.
+     */
+    const intent = extract({ host: 'web1', script: "'df' '-h'" })
+    expect(intent.kind).toBe('shell')
+    expect(intent).toEqual({ kind: 'shell', script: "'df' '-h'" })
+  })
+
+  it('cwd/timeoutMs 를 그대로 옮긴다', () => {
+    expect(
+      extract({ host: 'web1', script: 'ls', cwd: '/tmp', timeoutMs: 5000 }),
+    ).toEqual({
+      kind: 'shell',
+      script: 'ls',
+      cwd: '/tmp',
+      timeoutMs: 5000,
+    })
+  })
+
+  it('없는 필드는 undefined 로 남기지 않는다 — exactOptionalPropertyTypes', () => {
+    expect(Object.keys(extract({ host: 'web1', script: 'ls' }))).toEqual(['kind', 'script'])
+  })
+
+  it('밀반입한 kind/argv/env 는 거부된다', () => {
+    expect(() =>
+      extract({ host: 'web1', script: 'ls', kind: 'exec', argv: ['ls'], env: { A: '1' } }),
+    ).toThrow()
+    expect(extract({ host: 'web1', script: 'ls' }).kind).toBe('shell')
+  })
+
+  it('timeoutMs 상한이 core 의 상수와 같다', () => {
+    const shape = ExecShellArgs.shape
+    expect(shape.timeoutMs.safeParse(MAX_TIMEOUT_MS).success).toBe(true)
+    expect(shape.timeoutMs.safeParse(MAX_TIMEOUT_MS + 1).success).toBe(false)
+    expect(shape.timeoutMs.safeParse(MIN_TIMEOUT_MS).success).toBe(true)
+    expect(shape.timeoutMs.safeParse(MIN_TIMEOUT_MS - 1).success).toBe(false)
+    expect(shape.timeoutMs.safeParse(2_147_483_648).success).toBe(false)
+  })
+
+  it('입력 스키마가 모르는 키를 거부한다', () => {
+    expect(
+      execShellTool.inputSchema.safeParse({ host: 'web1', script: 'ls', extra: 1 }).success,
+    ).toBe(false)
+  })
+
+  it('description 이 항상 승인·grant 무관·env 노출 경고를 담는다', () => {
+    expect(execShellTool.description).toMatch(/항상.*승인/)
+    expect(execShellTool.description).toMatch(/세션 승인/)
+    expect(execShellTool.description).toMatch(/프로세스 목록|ps/)
   })
 })
 
