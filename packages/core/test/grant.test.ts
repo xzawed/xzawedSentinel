@@ -54,4 +54,20 @@ describe('grant 저장소', () => {
     expect(s.use(g.id)).toBe(1)
     expect(s.use(g.id)).toBe(2)
   })
+
+  it('같은 범위로 재발급하면 이전 grant 는 id 로도 못 쓴다 — byId 누수 금지', () => {
+    const s = createGrantStore(() => 1_000)
+    const g1 = s.mint(scope(), 5_000)
+    const g2 = s.mint(scope(), 5_000)
+    expect(g2.id).not.toBe(g1.id)
+    expect(s.use(g1.id)).toBe(0)
+    expect(s.use(g2.id)).toBe(1)
+  })
+
+  it('만료 경계는 expMs 포함 — expMs 에서는 찾고 expMs+1 에서는 못 찾는다', () => {
+    const s = createGrantStore(() => 1_000)
+    s.mint(scope(), 5_000)
+    expect(s.find(scope(), 6_000)).toBeDefined()
+    expect(s.find(scope(), 6_001)).toBeUndefined()
+  })
 })

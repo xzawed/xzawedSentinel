@@ -41,13 +41,16 @@ export function createGrantStore(now: () => number): GrantStore {
 
   return {
     mint(scope, ttlMs) {
+      const k = keyOf(scope)
+      const superseded = byKey.get(k)
+      if (superseded !== undefined) byId.delete(superseded.id)
       const rec: GrantRecord = {
         id: randomBytes(12).toString('hex'),
         scope,
         expMs: now() + ttlMs,
         uses: 0,
       }
-      byKey.set(keyOf(scope), rec)
+      byKey.set(k, rec)
       byId.set(rec.id, rec)
       return rec
     },
