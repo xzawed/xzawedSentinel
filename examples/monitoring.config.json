@@ -1,0 +1,34 @@
+{
+  "tenantId": "local",
+
+  "hosts": [
+    {
+      "id": "web1",
+      "hostname": "10.0.0.11",
+      "port": 22,
+      "user": "deploy",
+      "auth": { "kind": "key", "identityFile": "/home/me/.ssh/id_ed25519" },
+      "maxOutputBytes": 102400,
+      "defaultTimeoutMs": 120000
+    }
+  ],
+
+  "policy": {
+    "autoAllow": [
+      { "argv0": "uptime", "args": [] },
+      { "argv0": "uname", "args": [{ "arg": "-a" }] },
+
+      { "argv0": "df", "args": [{ "arg": "-h" }] },
+      { "argv0": "free", "args": [{ "arg": "-m" }] },
+      { "argv0": "vmstat", "args": [{ "arg": "1" }, { "arg": "5" }] },
+
+      {
+        "argv0": "systemctl",
+        "args": [
+          { "arg": "is-active" },
+          { "argPattern": "[a-zA-Z0-9][a-zA-Z0-9._@-]{0,63}" }
+        ]
+      }
+    ]
+  }
+}
