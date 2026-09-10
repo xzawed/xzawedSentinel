@@ -1378,6 +1378,55 @@ describe('runPipeline — detail 화이트리스트 (B-85)', () => {
   })
 
   /**
+   * **화이트리스트 방향 1 — 모르는 키는 못 들어온다 (리뷰 후속, 라운드45 검토).**
+   *
+   * 위 테스트는 `script`·`text` 두 키만 시험한다. `DETAIL_KEYS.has(k)` 를
+   * `['script','text'].includes(k)` 같은 **디나이리스트**로 바꿔도 그 두 테스트는 여전히
+   * 초록이다 — "화이트리스트 없는 키는 못 들어온다" 는 보안 속성이 "이 두 이름은
+   * 막는다" 로 뒤집혀도 걸리지 않는다는 뜻이다. `DETAIL_KEYS` 에도 없고 `script`/`text`
+   * 도 아닌, **아무도 열거하지 않은** 키(`apiKey`·`somethingNobodyEnumerated`)를 써서
+   * 그 값이 감사 체인 어디에도 나타나지 않는지를 직접 본다.
+   */
+  it('화이트리스트에 없는 임의의 키는 감사 체인에 닿지 않는다', async () => {
+    const MARK = 'no-one-enumerated-this-9f3c2a'
+    const throwing: Approver = {
+      request: () =>
+        Promise.reject(
+          new SentinelError('INTERNAL', '승인 중 오류', {
+            apiKey: MARK,
+            somethingNobodyEnumerated: MARK,
+          }),
+        ),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))
+    const chain = JSON.stringify(d.audit.read('local'))
+    expect(chain, '화이트리스트에 없는 키가 감사 체인에 남았다').not.toContain(MARK)
+  })
+
+  /**
+   * **화이트리스트 방향 2 — 아는 키는 잃지 않는다 (리뷰 후속, 라운드45 검토).**
+   *
+   * 반대 방향 뮤턴트: `whitelistDetail` 을 무조건 `undefined` 를 돌려주게 바꿔도, 위
+   * "모르는 키" 테스트는 여전히 초록이다(원래도 아무것도 안 남아야 하므로). 그러면
+   * 진단(§B-85 가 지키려던 나머지 절반 — "정당한 detail 은 감사에 남아야 한다")이
+   * 조용히 사라져도 아무 테스트도 잡지 못한다. `DETAIL_KEYS` 의 실제 항목 하나
+   * (`vettedFor` — `policy/vet.ts:142-145` 유래)를 실제 값과 함께 실어, 그 값이
+   * 감사 체인에 **그대로** 남는지를 본다.
+   */
+  it('화이트리스트에 있는 키는 값을 그대로 감사 체인에 남긴다', async () => {
+    const MARK = 'vetted-for-web1-survives-3a7d1c'
+    const throwing: Approver = {
+      request: () =>
+        Promise.reject(new SentinelError('INTERNAL', '승인 중 오류', { vettedFor: MARK })),
+    }
+    const d = deps({ approver: throwing, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))
+    const chain = JSON.stringify(d.audit.read('local'))
+    expect(chain, '화이트리스트 키인데 값이 감사 체인에서 사라졌다').toContain(MARK)
+  })
+
+  /**
    * **다섯 번째 계획 결함 (라운드45 R45-01) — 실물 코드의 구멍, 브리프 테스트만의 문제가
    * 아니었다.**
    *
