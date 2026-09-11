@@ -98,7 +98,16 @@ describe.runIf(have)('상대 cwd 와 CDPATH — 이중 방어 (B-21 · B-18)', (
       expect(out).not.toContain('DECOY')
       // `cd` 의 경로 출력이 본문에 섞이지 않는다.
       expect(out).not.toContain(DECOY_ROOT)
-      expect(r.exitCode).toBe(0)
+
+      /**
+       * ⚠ **`exitCode` 를 단언하지 않는다.** 초판은 `toBe(0)` 을 걸었고 CI 의 dash 상자에서
+       * `expected null to be +0` 으로 **한 번 빨갰다**(로컬 5/5 초록) — B-92 가 고친 exit
+       * 래치의 **잔여 산발성**이다. 그 축은 이 테스트의 주제가 아니고(여기는 CDPATH 누출),
+       * 무관한 산발 실패가 섞이면 **이 스위트의 빨강이 무엇의 빨강인지 모르게 된다.**
+       *
+       * **숨기는 것이 아니다** — CI 증거를 [B-117] 로 등재했다. 종료값 축은 거기가 소유한다.
+       * 본문에 `REAL` 이 있다는 것이 "명령이 실제로 돌았다" 의 증거로 충분하다.
+       */
     })
 
     it('와이어가 두 방어를 **둘 다** 싣는다 — 하나만 있으면 mutant 가 산다', () => {

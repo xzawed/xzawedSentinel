@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { createGrantStore, type GrantScope } from '../src/approve/grant.js'
 
-const scope = (over: Partial<GrantScope> = {}): GrantScope => ({
+/**
+ * `GrantScope` 는 **판별 유니온**이라 `Partial<GrantScope>` 로 덮어쓰면 판별자가
+ * `'exec'|'tunnel'` 로 넓어져 어느 변종에도 안 맞는다. 공유 축만 받는다.
+ */
+type ExecOver = { tenantId?: string; principalId?: string; hostId?: string; policyEpoch?: string; inventoryEpoch?: string }
+
+const scope = (over: ExecOver = {}): GrantScope => ({
   tenantId: 'local',
   principalId: 'local',
   hostId: 'web1',
-  sourceKind: 'exec',
   policyEpoch: 'p1',
   inventoryEpoch: 'i1',
   ...over,
+  sourceKind: 'exec',
 })
 
 describe('grant 저장소', () => {
@@ -69,5 +75,83 @@ describe('grant 저장소', () => {
     s.mint(scope(), 5_000)
     expect(s.find(scope(), 6_000)).toBeDefined()
     expect(s.find(scope(), 6_001)).toBeUndefined()
+  })
+})
+
+/**
+ * **게이트 1 — 자원 grant (B-111 · 라운드52 A2 · 라운드53 A1·A5).**
+ *
+ * 1-T 는 exec 이 아니라 **자원**(`hostId · remoteHost · remotePort`)을 승인한다.
+ * 그 둘이 **같은 키로 섞이면 `df -h` 세션 승인이 포트를 연다** — B-111 이 경고한 사고다.
+ *
+ * 함정은 optional 필드다. `canonicalJson` 이 `undefined` 키를 **버리므로**(실측)
+ * `{...execScope, resource: undefined}` 는 execScope 와 **바이트로 같은 JSON** 이고
+ * 따라서 **같은 HMAC** 이다. 그래서 판별 유니온이어야 한다.
+ *
+ * ⚠ **타입만으로는 이 게이트가 성립하지 않는다**(라운드53 A5). 불완전한 scope 는
+ * 컴파일이 안 돼 테스트가 **사라지고**, 그러면 "구현이 옳다" 가 아니라 "시험하지
+ * 않았다" 가 된다. 그래서 아래는 **런타임 캐스트로** 불완전 scope 를 만들어 건다.
+ */
+type TunnelOver = { hostId?: string; remoteHost?: string; remotePort?: number; policyEpoch?: string }
+
+const tunnelScope = (over: TunnelOver = {}): GrantScope => ({
+  tenantId: 'local',
+  principalId: 'local',
+  hostId: 'db1',
+  policyEpoch: 'p1',
+  inventoryEpoch: 'i1',
+  remoteHost: '127.0.0.1',
+  remotePort: 5432,
+  ...over,
+  sourceKind: 'tunnel',
+})
+
+describe('게이트 1 — 자원 grant 는 exec grant 와 섞이지 않는다 (B-111)', () => {
+  it('exec 세션을 민트해도 터널 범위로는 못 찾는다', () => {
+    const s = createGrantStore(() => 1_000)
+    s.mint(scope({ hostId: 'db1' }), 5_000)
+    // 같은 호스트 · 같은 epoch. 다른 것은 **자원이라는 사실**뿐이다.
+    expect(s.find(tunnelScope(), 1_000)).toBeUndefined()
+  })
+
+  it('터널 grant 로는 exec 을 못 찾는다 — 반대 방향도 막힌다', () => {
+    const s = createGrantStore(() => 1_000)
+    s.mint(tunnelScope(), 5_000)
+    expect(s.find(scope({ hostId: 'db1' }), 1_000)).toBeUndefined()
+  })
+
+  it('포트가 다르면 다른 grant 다 — 한 번 승인이 모든 포트를 열지 않는다', () => {
+    const s = createGrantStore(() => 1_000)
+    s.mint(tunnelScope({ remotePort: 5432 }), 5_000)
+    expect(s.find(tunnelScope({ remotePort: 6379 }), 1_000)).toBeUndefined()
+  })
+
+  it('remoteHost 가 다르면 다른 grant 다 — 포트만으로 피벗되지 않는다', () => {
+    const s = createGrantStore(() => 1_000)
+    s.mint(tunnelScope({ remoteHost: '127.0.0.1' }), 5_000)
+    expect(s.find(tunnelScope({ remoteHost: '10.0.0.5' }), 1_000)).toBeUndefined()
+  })
+
+  /**
+   * **이 테스트가 이 파일의 요점이다.** 구현자가 튜플을 빼먹고 scope 를 조립하면
+   * (타입이 막지만 `as` 한 번이면 뚫린다) 그 grant 는 **그 호스트의 모든 포트**에
+   * 매칭될 수 있다. `keyOf` 가 튜플을 실제로 보는지를 런타임으로 확인한다.
+   */
+  it('튜플 없이 만든 터널 scope 는 포트를 가진 조회와 매칭되지 않는다 — 런타임 확인', () => {
+    const s = createGrantStore(() => 1_000)
+    const incomplete = {
+      tenantId: 'local',
+      principalId: 'local',
+      hostId: 'db1',
+      sourceKind: 'tunnel',
+      policyEpoch: 'p1',
+      inventoryEpoch: 'i1',
+      // remoteHost · remotePort 가 **없다**
+    } as unknown as GrantScope
+    s.mint(incomplete, 5_000)
+    expect(
+      s.find(tunnelScope(), 1_000),
+      '튜플 없는 grant 가 포트를 가진 조회에 매칭됐다 — 한 승인이 모든 포트를 연다',
+    ).toBeUndefined()
   })
 })
