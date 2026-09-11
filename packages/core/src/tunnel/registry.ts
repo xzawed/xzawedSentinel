@@ -1,4 +1,15 @@
+import { randomBytes } from 'node:crypto'
 import type { AuditSink } from '../audit/chain.js'
+
+/**
+ * **`tunnelId` — grant id 와 같은 12바이트다 (라운드55).**
+ *
+ * 짧으면 목록으로 얻은 id 가 곧 절단 도구가 된다. 그리고 `randomBytes()` 는 인자 없이
+ * 부르면 **던진다**(실측) — 배선이 그것을 직접 부르지 않도록 여기서 준다.
+ */
+export function newTunnelId(): string {
+  return randomBytes(12).toString('hex')
+}
 
 /** 레지스트리가 아는 터널 하나. 소켓·채널은 이 뒤에 숨는다. */
 export type RegisteredTunnel = {
@@ -15,15 +26,33 @@ export type RegisteredTunnel = {
 
 export type CloseReason = 'expired' | 'policy' | 'requested'
 
+/**
+ * 누가 묻는가. **호출자가 자기 신원을 들고 온다** — 레지스트리가 추측하지 않는다
+ * (B-119 · 라운드55).
+ */
+export type TunnelCaller = {
+  readonly tenantId: string
+  readonly principalId: string
+}
+
 export type TunnelRegistry = {
   add(t: RegisteredTunnel): void
-  list(): readonly RegisteredTunnel[]
+  /** **자기 것만** 준다. A단계는 principal 이 하나라 잠복이지만 굳기 전에 세운다. */
+  list(by: TunnelCaller): readonly RegisteredTunnel[]
   /** 만료·유예를 진행시킨다. 호출자가 주기적으로 부른다. */
   sweep(): void
-  /** 설정 강화 등으로 창을 닫는다 — **유예를 준다.** */
+  /**
+   * 설정 강화 등으로 창을 닫는다 — **유예를 준다.**
+   * 호출자가 **시스템**이므로 `TunnelCaller` 를 받지 않는다. 사람의 요청은 `closeNow` 다.
+   */
   revoke(tunnelId: string, reason: CloseReason): void
-  /** 사람이 닫는다 — 유예 없이 즉시. */
-  closeNow(tunnelId: string): void
+  /**
+   * 사람이 닫는다 — 유예 없이 즉시. **소유자만.**
+   *
+   * ⚠ 남의 터널과 **없는 id 를 구별하지 않는다.** 구별하면 그 차이가 **열거 오라클**이
+   * 되어 "이 id 는 존재한다" 를 알려 준다. 둘 다 `false` 다.
+   */
+  closeNow(by: TunnelCaller, tunnelId: string): boolean
 }
 
 type Deps = {
@@ -101,7 +130,10 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
     add(t) {
       live.set(t.tunnelId, { t })
     },
-    list: () => [...live.values()].map((e) => e.t),
+    list: (by) =>
+      [...live.values()]
+        .map((e) => e.t)
+        .filter((t) => t.tenantId === by.tenantId && t.principalId === by.principalId),
 
     sweep() {
       const now = deps.now()
@@ -135,10 +167,15 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       )
     },
 
-    closeNow(tunnelId) {
+    closeNow(by, tunnelId) {
       const e = live.get(tunnelId)
+      // **한 술어로 판정한다.** 없는 id 와 남의 id 를 갈라 적으면 그 갈래가 곧 오라클이다.
+      if (e === undefined || e.t.tenantId !== by.tenantId || e.t.principalId !== by.principalId) {
+        return false
+      }
       // 사람이 닫는 것은 유예가 필요 없다 — 본인이 끝냈다는 뜻이다.
-      if (e !== undefined) finish(e, 'requested')
+      finish(e, 'requested')
+      return true
     },
   }
 }
