@@ -21,8 +21,8 @@ Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ taint ─�
   타입 브랜드는 마찰일 뿐이다. 어댑터는 `Vetted` 만 받고 **재조립하지 않는다.**
 - 위험한 설정은 **검증에서 거부된다** — 스키마가 설정을 만들어 주지 않는다(비정규형
   `pathUnder` · 중첩 수량자 · 죽은 규칙 · `tenantId` 탈출 · 컴파일 불가 `argPattern` ·
-  중복 호스트 id). 그 거부가 **프로세스 종료**여야 한다는 것이 불변조건 9이고,
-  **종료 배선은 서버(Task 12)와 함께 온다** — `src` 에 `process.exit` 은 아직 없다.
+  중복 호스트 id · 죽은 `allowOpen`). 그 거부가 **프로세스 종료**여야 한다는 것이
+  불변조건 9이고, **종료 배선은 착지했다**(`cli.ts` 의 `exit` · `server.ts` 의 부팅 그물).
   원칙: 조용히 죽은 규칙보다 부팅 오류가 낫다.
 
 문서·커밋·대화는 한국어다. **예외는 `README.md` 하나** — 외부 표면이라 영문이 기본이고
@@ -109,17 +109,30 @@ A단계 13태스크 중 **1~13 완료**. **CI 가 이제 집행자다** — `npm
   불변조건 4·8 문안이 이것 때문에 바뀌었다 — **GOVERNANCE 가 문안의 진실원**이다.
   ⚠ **승인 화면은 사람이 읽는 표면이라 화면 ≠ 와이어가 최대 위험**이고 여덟 눈이 한 번
   놓쳤다([B-110] · [라운드48](docs/superpowers/reviews/2026-09-10-grok-round48-slice1b-post.md))
-- **1-T** 포트 포워딩 — **다음이지만 소유자 결정 둘에 막혀 있다**([B-108]).
-  터널은 명령이 아니라 **자원**을 승인하고 **불변조건 8 이 적용되지 않는다**(GOVERNANCE §5).
-  ⚠ **결정 전에 코드를 쓰지 않는다** — 라운드52가 설계안 넷을 무너뜨렸고 둘은 CRITICAL 이다:
-  `GrantScope` 에 optional `resource` 를 얹으면 **exec 세션이 포트를 연다**([B-111]) ·
-  `allowOpen` 이 포트만 핀하면 **배스천이 피벗이 된다**([B-113], 실물 재현) ·
-  터널 open 의 fail-closed([B-114]).
-  **[B-113] 은 GOVERNANCE §5 문장 자체의 구멍이다** — 자원 표기에 dst 호스트가 없다
-  ([라운드52](docs/superpowers/reviews/2026-09-11-grok-round52-1t-grant-design.md))
+- **1-T** 포트 포워딩 — **진행 중.** 소유자 결정 다섯은 전부 났고(2026-09-11) 구현이
+  Task 1~7 착지했다. 터널은 명령이 아니라 **자원**(`hostId · remoteHost · remotePort`)을
+  승인하고 **불변조건 8 이 적용되지 않는다**(GOVERNANCE §5). 불변조건 1·4 는 1-T 가 개정했다.
+
+  **게이트 셋이 각각 다른 경로를 막는다** — 하나가 빠지면 나머지가 초록인 채로 뚫린다:
+
+      게이트 1  exec grant 가 터널을 탐          grant.test.ts
+      게이트 2  요청 dst 가 forwardOut 에 감     tunnel-open.test.ts
+      게이트 3  등록 우회로 1·2 를 건너뜀        tunnel-tool.test.ts
+
+  ⚠ **다음 한 걸음은 배선이 아니라 [B-120] 이다.** 착지한 `openTunnel` 이 **소켓을 안 잇고
+  `forwardOut` 콜백도 없어 바이트를 하나도 안 나르는데, 게이트 2 가 그것을 못 본다**
+  (인자만 보기 때문이다). 그 위에 승인·감사를 붙이면 안 된다.
+  순서: **B-120 → B-121 → 배선(계획 Task 7b)**.
+  능력은 지금 **닫혀 있다** — 터널 핸들러가 `APPROVAL_UNAVAILABLE` 로 거부한다.
+  ([라운드55](docs/superpowers/reviews/2026-09-11-grok-round55-1t-wiring.md) ·
+  [라운드56](docs/superpowers/reviews/2026-09-11-grok-round56-1t-wiring-verify.md))
 
 ⚠ **미해결 목록을 여기 손으로 적지 않는다** — 낡는다(실측: 이 줄이 한 번 그렇게 됐다).
 `backlog.md` 에서 `### B-` 중 `DONE` 이 아닌 것이 진실원이다.
+
+⚠ **로컬에 전날(2026-09-10) 브랜치 둘이 남아 있다** — `chore/gate-tracked-files-only` ·
+`docs/slice1t-spec`. **라운드 번호와 백로그 ID 가 지금 것과 충돌한다**(그쪽 라운드49·50 과
+B-111~B-120 은 다른 항목이다). 병합하지 말고, 쓸 것이 있으면 **내용만** 옮긴다.
 
 ## 지도
 
@@ -128,6 +141,7 @@ A단계 13태스크 중 **1~13 완료**. **CI 가 이제 집행자다** — `npm
 | `docs/superpowers/WORKFLOW.md` | **어떻게 일하는가** — 5단계·통과조건·문서 권한 배분 |
 | `docs/superpowers/specs/…slice1-design.md` | 설계 근거. **진실원** |
 | `docs/superpowers/plans/…phase-a.md` | 태스크 착수 시 (⚠ 착지분은 실물이 진실원) |
+| `docs/superpowers/plans/…slice1t-tunnel.md` | **1-T 작업 중이면 여기부터** — Task 7b 에 라운드55·56 요구사항이 박혀 있다 |
 | `docs/superpowers/backlog.md` | 태스크 착수 시 그 태스크의 항목만 |
 | `HANDOFF.md` | 환경 재현 — 검증된 툴체인 · 셸 (상태는 여기 없다) |
 | `docs/superpowers/GOVERNANCE.md` | 불변조건을 바꾸려 할 때만 |
