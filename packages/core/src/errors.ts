@@ -29,6 +29,14 @@ export type SentinelErrorCode =
    */
   | 'TUNNEL_NOT_ALLOWED'
   /**
+   * 그 `tunnelId` 의 터널이 없다 — **또는 남의 것이다** (B-119).
+   *
+   * ⚠ **둘을 구별하지 않는 것이 요점이다.** 다르게 답하면 그 차이가 **열거 오라클**이
+   * 되어 "이 id 는 존재한다" 를 알려 주고, 목록으로 얻은 id 가 곧 절단 도구가 된다.
+   * 레지스트리도 같은 이유로 한 술어로 판정한다(`closeNow` 가 `false` 하나만 준다).
+   */
+  | 'TUNNEL_NOT_FOUND'
+  /**
    * 우리 쪽 불변식이 깨졌다 — 사용자 입력이 아니라 **코드의 버그**다 (B-2).
    *
    * 코드 없는 bare `Error` 로 새면 파이프라인의 `SentinelError` 매핑과 감사

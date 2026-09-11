@@ -18,7 +18,33 @@ import {
   type HandlerCtx,
   type RegisterContext,
   type ToolRegistrar,
+  type TunnelRuntime,
 } from '../src/server.js'
+
+/**
+ * 터널 배선은 `tunnel-wiring.test.ts` 가 잰다. 여기 있는 것은 **타입을 만족시키는 최소**
+ * 이고, 이 파일의 주제(부팅 그물 · stdout 가드 · 등록 전수)를 흐리지 않기 위한 것이다.
+ */
+const FAKE_CONNECTOR = {
+  connect: () => Promise.reject(new Error('이 파일은 터널을 열지 않는다')),
+}
+const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
+  registry: {
+    add: () => undefined,
+    list: () => [],
+    sweep: () => undefined,
+    revoke: () => undefined,
+    closeNow: () => false,
+  },
+  connector: FAKE_CONNECTOR,
+  makeServer: () => {
+    throw new Error('이 파일은 리스너를 열지 않는다')
+  },
+  now: () => 1_000,
+  warn: () => undefined,
+  ttlMs: GRANT_TTL_MS,
+  connectTimeoutMs: 20_000,
+}
 
 /**
  * **부팅 배선 — 불변조건 9 와 10 이 처음 집행되는 자리.**
@@ -116,6 +142,7 @@ const io = (over: Partial<BootIo> = {}): BootIo & { errs: string[]; exits: numbe
  */
 const wired = (over: Record<string, unknown> = {}) => ({
   config: parseConfig(RAW_CFG),
+  tunnels: FAKE_TUNNEL_RUNTIME,
   principal: { tenantId: 'local', id: 'op-7', source: 'stdio-local' as const },
   runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
   deps: {
@@ -135,6 +162,7 @@ const wired = (over: Record<string, unknown> = {}) => ({
 describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
   const ctxOf = (over: Record<string, unknown> = {}) => ({
     config: parseConfig(RAW_CFG),
+    tunnels: FAKE_TUNNEL_RUNTIME,
     principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
     runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
     // 핸들러는 이것을 **보지 못한다** — 그대로 파이프라인에 넘길 뿐이다(DI 경계).
@@ -306,7 +334,8 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
       connect: () => Promise.resolve(),
       buildDeps: () => ({
         deps: { audit: { verify: () => ({ ok: false, reason: 'hash', brokenAt: 2 }) } } as unknown as PipelineDeps,
-        trust: () => 'ok',
+        trust: () => 'ok' as const,
+        tunnelConnector: FAKE_CONNECTOR,
       }),
     })
     expect(i.exits).toEqual([1])
@@ -323,7 +352,8 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
       },
       buildDeps: () => ({
         deps: { audit: { verify: () => ({ ok: true }) } } as unknown as PipelineDeps,
-        trust: () => 'ok',
+        trust: () => 'ok' as const,
+        tunnelConnector: FAKE_CONNECTOR,
       }),
     })
     expect(i.exits).toEqual([])
@@ -599,7 +629,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
     await main(i, {
       registrar,
       installGuard: () => () => undefined,
-      buildDeps: () => ({ deps, trust: () => trust }),
+      buildDeps: () => ({ deps, trust: () => trust, tunnelConnector: FAKE_CONNECTOR }),
       connect: (r) => {
         // 연결 시점에 툴이 이미 등록돼 있어야 한다. **매 호출을 기록한다** —
         // 마지막 값만 보면 연결을 두 번 부르는 mutant 가 눈감는다(실측).
@@ -676,7 +706,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
         installed += 1
         return () => undefined
       },
-      buildDeps: () => ({ deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' }),
+      buildDeps: () => ({ deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' as const, tunnelConnector: FAKE_CONNECTOR }),
       connect: () => Promise.resolve(),
     })
     expect(installed).toBe(1)
@@ -693,7 +723,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
       },
       buildDeps: () => {
         order.push('buildDeps')
-        return { deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' }
+        return { deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' as const, tunnelConnector: FAKE_CONNECTOR }
       },
       connect: () => Promise.resolve(),
     })
