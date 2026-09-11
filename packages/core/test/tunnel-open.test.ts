@@ -10,6 +10,7 @@ import {
   type TunnelServer,
   type TunnelStream,
 } from '../src/tunnel/open.js'
+import type { Socket } from 'node:net'
 import type { AuditEvent, AuditRecord, AuditSink } from '../src/audit/chain.js'
 import type { ForwardingClient } from '../src/tunnel/open.js'
 
@@ -61,7 +62,7 @@ const fakeClient = (calls: Call[]) => ({
 /** 리스너 페이크. `connection` 을 테스트가 직접 쏜다. */
 const fakeServer = (log: string[]) => {
   let onConn: ((s: TunnelStream) => void) | undefined
-  const srv: TunnelServer & { fire: () => void } = {
+  const srv: TunnelServer & { fire: (s?: TunnelStream) => void } = {
     listen(port, host, cb) {
       log.push(`listen ${host}:${String(port)}`)
       cb()
@@ -73,10 +74,10 @@ const fakeServer = (log: string[]) => {
     close() {
       log.push('close')
     },
-    fire() {
+    fire(s?: TunnelStream) {
       // 실물은 소켓이다. `Duplex` 를 줘야 구현이 파이프를 걸 수 있다 — 빈 객체를 주면
       // "소켓을 안 잇는 구현" 이 여기서도 초록이 된다(라운드56 A3 가 그 형태였다).
-      onConn?.(new PassThrough())
+      onConn?.(s ?? new PassThrough())
     },
   }
   return srv
@@ -237,9 +238,14 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
   }
 
   /** `forwardOut` 이 **실 소켓**을 채널로 준다 — 원격 대신 위 echo 에 붙는다. */
-  const netClient = (echoPort: number): ForwardingClient & { die: () => void } => {
+  const netClient = (
+    echoPort: number,
+  ): ForwardingClient & { die: () => void; channels: Socket[] } => {
     const deathCbs: (() => void)[] = []
+    /** 연 채널들. **누수를 보려면 채널을 손에 쥐어야 한다**(M3). */
+    const channels: Socket[] = []
     return {
+      channels,
       on(event: string, cb: () => void) {
         if (event === 'close') deathCbs.push(cb)
         return undefined
@@ -250,6 +256,7 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
           cb(undefined, ch)
         })
         ch.on('error', () => undefined)
+        channels.push(ch)
       },
       die: () => {
         for (const cb of deathCbs) cb()
@@ -421,5 +428,112 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
     ;(t.server as TunnelServer & { fire: () => void }).fire()
 
     expect(d.calls, '닫힌 터널이 채널을 열었다').toHaveLength(0)
+  })
+
+  /**
+   * **라운드57이 지목한 mutant 넷을 여기서 죽인다.**
+   *
+   * 위 열 테스트는 **짝이 이미 선 뒤** 또는 **서기 전**만 본다. 그 사이 —
+   * `forwardOut` 이 아직 콜백하지 않은 창 — 이 비어 있었고, Grok 이 그 창으로
+   * 들어오는 한 줄짜리 mutant 넷을 지목했다. 넷 다 15건을 전부 초록으로 뒀다(실측).
+   */
+  describe('라운드57 — 짝이 서는 도중의 창', () => {
+    /** 콜백을 **테스트가** 쥔다. 이 창이 M1·M4 의 무대다. */
+    const holdingClient = (): ForwardingClient & {
+      deliver: (ch: TunnelStream | undefined) => void
+      called: () => boolean
+    } => {
+      let cb: ((e: Error | undefined, ch: TunnelStream | undefined) => void) | undefined
+      return {
+        on: () => undefined,
+        off: () => undefined,
+        forwardOut: (_sip, _sp, _dip, _dp, k) => {
+          cb = k
+        },
+        deliver: (ch) => cb?.(undefined, ch),
+        called: () => cb !== undefined,
+      }
+    }
+
+    const fireOn = (t: { server: TunnelServer }, s: TunnelStream): void => {
+      ;(t.server as TunnelServer & { fire: (x?: TunnelStream) => void }).fire(s)
+    }
+
+    /** M1 — `close()` 와 채널 도착의 경합. 닫힌 뒤 온 채널을 이으면 창 밖에서 바이트가 흐른다. */
+    it('close() 뒤에 도착한 채널은 잇지 않고 끊는다', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+      expect(client.called(), 'forwardOut 이 안 불렸다 — 이 테스트의 전제가 무너졌다').toBe(true)
+
+      t.close()
+      const ch = new PassThrough()
+      client.deliver(ch)
+
+      expect(ch.destroyed, '닫힌 터널에 채널이 살아남았다 — 승인 창 밖의 포워딩이다').toBe(true)
+      expect(sock.destroyed).toBe(true)
+    })
+
+    /** M4 — ssh2 가 콜백을 영영 안 주는 경우(`cb = noop` 이 만든 사고의 반대편). */
+    it('채널 콜백이 영영 안 와도 close() 가 그 소켓을 끊는다', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+
+      t.close() // 채널은 끝내 오지 않는다
+
+      expect(sock.destroyed, '짝이 반만 선 소켓이 close() 를 살아남았다').toBe(true)
+    })
+
+    /**
+     * M3 — 로컬이 먼저 끊는 정상 경로. 여기서 채널을 안 끊으면 **연결마다 샌다.**
+     *
+     * ⚠ **이 테스트는 실 소켓으로 쓰면 안 된다.** 실 echo 로 재현해 봤더니 방어를 지워도
+     * 채널이 죽었고, 원인은 우리 코드가 아니라 **원격의 호의**였다(실측 로그:
+     * `server-side socket closed` → `channel got FIN from echo` → `CHANNEL closed`).
+     * `pipe` 가 소스 종료를 dest 의 `end()` 로 옮기고, echo 가 FIN 을 받고 **스스로**
+     * 닫아 준 것이다. 세션을 붙들고 있는 DB·JDBC 원격은 그렇게 해 주지 않는다 —
+     * 그쪽이 우리가 걱정하는 경우다. 그래서 **닫아 주지 않는 원격**(`PassThrough`)으로
+     * 잰다. 원격의 호의에 기댄 초록은 초록이 아니다.
+     */
+    it('로컬이 끊으면 채널도 끊는다 — 원격이 안 닫아 줘도', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+      const ch = new PassThrough()
+      client.deliver(ch)
+
+      sock.destroy() // 로컬이 끊는다
+      await new Promise<void>((r) => setImmediate(r))
+
+      expect(ch.destroyed, '로컬이 끊겼는데 원격 채널이 살아 있다 — 연결마다 샌다').toBe(true)
+      t.close()
+    })
+
+    /** M5 — 합계가 **첫 청크만** 세면 `tunnel.close` 의 증적이 거짓이 된다. */
+    it('여러 청크로 나뉘어 와도 합계를 센다', async () => {
+      const echo = await startEcho()
+      const t = await openTunnel(netDeps(netClient(echo.port)), REQUESTED)
+
+      const live = connect(t.localPort, '127.0.0.1')
+      live.on('error', () => undefined)
+      await new Promise<void>((r) => live.on('connect', () => r()))
+      const say = (m: string): Promise<void> =>
+        new Promise((r) => {
+          live.once('data', () => r())
+          live.write(m)
+        })
+      await say('AB')
+      await say('CDE')
+
+      // up = 2+3, down = '>AB' + '>CDE' = 3+4. `once` 로 바꾸면 up 이 2 에서 멈춘다.
+      expect(t.bytes(), '두 번째 청크가 안 세어졌다').toEqual({ up: 5, down: 7 })
+
+      t.close()
+      await echo.stop()
+    })
   })
 })
