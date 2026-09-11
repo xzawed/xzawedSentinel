@@ -1,19 +1,48 @@
 import type { AuditSink } from '../audit/chain.js'
+import type { Duplex } from 'node:stream'
+
+/**
+ * 바이트가 흐르는 양끝. **`Duplex` 를 그대로 쓴다** — `net.Socket` 과 ssh2 `ClientChannel`
+ * 이 둘 다 `Duplex` 를 상속하므로(`@types/ssh2`: `Channel extends Duplex`) 구조 타입을
+ * 따로 좁히면 실물이 안 맞거나, 맞추려고 감싸다가 **페이크만 만족하는 모양**이 된다.
+ * 라운드56이 잡은 것이 그 형태였다.
+ */
+export type TunnelStream = Duplex
 
 /**
  * 로컬 리스너의 최소 표면. **주입받는다** — 테스트가 소켓 없이 연결을 쏠 수 있어야
  * 순서 계약(`append` → `listen` → `append` → `forwardOut`)을 흔들 수 있다.
+ * 실물은 `createNetTunnelServer` 다.
  */
 export type TunnelServer = {
   listen(port: number, host: string, cb: () => void): void
   address(): { port: number } | null
-  onConnection(cb: (socket: unknown) => void): void
+  onConnection(cb: (socket: TunnelStream) => void): void
+  /** **새 연결만 막는다.** 살아 있는 소켓을 끊는 것은 `OpenedTunnel.close()` 다. */
   close(): void
 }
 
-/** `forwardOut` 만 쓴다. ssh2 `Client` 의 그 메서드와 시그니처가 같다. */
+/**
+ * ssh2 `Client` 중 터널이 쓰는 부분.
+ *
+ * ⚠ **콜백은 선택이 아니다.** ssh2 는 콜백이 함수가 아니면 `cb = noop` 으로 바꾸므로
+ * (`client.js:1411-1412`, 실측) 채널을 못 열어도 **아무도 모른다**. 타입에서 `?` 를
+ * 빼는 것이 그 사고를 막는 가장 싼 자리다.
+ *
+ * `on`/`off` 는 **SSH 사망**을 듣기 위한 것이다 — 소켓이 죽으면 ssh2 는 `error` 뒤에
+ * 반드시 `close` 를 낸다(`client.js:805·819`, DNS 실패 경로는 `1152-1153`). 그래서
+ * `close` 하나만 듣는다.
+ */
 export type ForwardingClient = {
-  forwardOut(srcIP: string, srcPort: number, dstIP: string, dstPort: number, cb?: unknown): void
+  forwardOut(
+    srcIP: string,
+    srcPort: number,
+    dstIP: string,
+    dstPort: number,
+    cb: (err: Error | undefined, channel: TunnelStream | undefined) => void,
+  ): void
+  on(event: 'close', cb: () => void): unknown
+  off(event: 'close', cb: () => void): unknown
 }
 
 /** **설정에서 온 동결 튜플.** 이 셋이 `allowOpen` 항목 그대로다. */
@@ -32,6 +61,13 @@ export type TunnelDeps = {
   readonly tenantId: string
   readonly tunnelId: string
   readonly grantId: string
+  /**
+   * 연결 단위 실패를 **사람에게** 알린다. stderr 다 — `stdout` 은 불변조건 10 이 막는다.
+   *
+   * 연결마다 감사 레코드를 남기지 **않는** 것은 설계다(스펙 §7: 터널 감사는 수명주기이지
+   * 실행이 아니다). 로컬 포트를 두드리면 누구나 체인에 줄을 쓸 수 있게 되는 것도 피한다.
+   */
+  readonly warn: (message: string) => void
 }
 
 /** 모델·툴이 요청한 값. **로그와 대조용으로만 받는다 — 연결에 쓰지 않는다.** */
@@ -44,6 +80,10 @@ export type OpenedTunnel = {
   readonly tunnelId: string
   readonly localPort: number
   readonly server: TunnelServer
+  /** 수명주기 합계. `tunnel.close` 가 싣는 값이고 **모델에게는 가지 않는다**(설계 §5-1). */
+  bytes(): { up: number; down: number }
+  /** 리스너를 닫고 **살아 있는 연결도 끊는다.** 둘째 절이 B-115 를 연극이 아니게 한다. */
+  close(): void
 }
 
 /**
@@ -110,9 +150,125 @@ export async function openTunnel(
   // ── 4. 연결마다 채널을 연다. **dst 는 `frozen` 에서만 온다.**
   //      `requested` 는 여기서 읽히지 않는다 — 그것이 이 함수의 요점이다.
   void requested
-  server.onConnection(() => {
-    deps.client.forwardOut('127.0.0.1', 0, frozen.remoteHost, frozen.remotePort)
+
+  let up = 0
+  let down = 0
+  let closed = false
+
+  /**
+   * 살아 있는 짝. **`server.close()` 는 새 연결만 막는다**(실측) — 이미 붙은 소켓은
+   * 그대로 산다. 그래서 짝을 여기서 들고 있다가 `close()` 가 직접 끊는다. 이것이
+   * 없으면 만료·강화로 "닫은" 터널에서 바이트가 계속 흘러 B-115 가 연극이 된다.
+   */
+  type Pair = { readonly socket: TunnelStream; channel?: TunnelStream }
+  const live = new Set<Pair>()
+
+  const cutAll = (): void => {
+    for (const p of live) {
+      p.channel?.destroy()
+      p.socket.destroy()
+    }
+    live.clear()
+  }
+
+  /** 리스너를 닫고 살아 있는 연결을 끊는다. 두 번 불려도 한 번만 한다. */
+  const shutdown = (why?: string): void => {
+    if (closed) return
+    closed = true
+    deps.client.off('close', onSshDeath)
+    server.close()
+    cutAll()
+    if (why !== undefined) deps.warn(why)
+  }
+
+  /**
+   * **SSH 가 죽으면 리스너도 죽는다 (라운드56 A1b).**
+   *
+   * 안 하면 소켓만 죽고 **리스너는 살아남아** 붙는 사람마다 조용히 실패한다. rekey 는
+   * 호스트키를 재검증하지만(`kex.js:548` 이 `_hostVerified=false` 로 되돌린다) **실패하면
+   * 소켓만 죽는다** — 그 뒤를 받는 것이 이 핸들러다. 그리고 신뢰 저장소에서 항목을
+   * 지워도 **다음 KEX 까지는** 아무 일도 일어나지 않는다.
+   */
+  function onSshDeath(): void {
+    shutdown(`SSH 연결이 끊겼다 — 터널 ${tunnelId} 의 로컬 리스너를 닫는다`)
+  }
+  deps.client.on('close', onSshDeath)
+
+  const lenOf = (chunk: unknown): number => {
+    if (typeof chunk === 'string') return Buffer.byteLength(chunk)
+    if (chunk instanceof Uint8Array) return chunk.byteLength
+    return 0
+  }
+
+  server.onConnection((socket) => {
+    if (closed) {
+      socket.destroy()
+      return
+    }
+    const pair: Pair = { socket }
+    live.add(pair)
+    // 소켓 오류로 프로세스가 죽지 않게 한다. 끊기는 것 자체가 우리가 원하는 결말이다.
+    socket.on('error', () => undefined)
+    socket.on('close', () => {
+      live.delete(pair)
+      pair.channel?.destroy()
+    })
+
+    /** **실패를 소유한다.** 채널이 없는 소켓을 열어 두면 붙은 쪽이 영원히 기다린다. */
+    const fail = (why: string): void => {
+      deps.warn(`터널 ${tunnelId} 의 연결을 잇지 못했다: ${why}`)
+      socket.destroy()
+    }
+
+    try {
+      deps.client.forwardOut(
+        '127.0.0.1',
+        0,
+        frozen.remoteHost,
+        frozen.remotePort,
+        (err, channel) => {
+          if (err !== undefined || channel === undefined) {
+            fail(err?.message ?? '채널이 열리지 않았다')
+            return
+          }
+          if (closed) {
+            channel.destroy()
+            socket.destroy()
+            return
+          }
+          pair.channel = channel
+          channel.on('error', () => undefined)
+          channel.on('close', () => {
+            socket.destroy()
+          })
+
+          // ⚠ 계수기를 `pipe` **앞**에 단다. 리스너는 등록 순서로 불리므로 이 순서가
+          //    "응답이 로컬에 닿은 시점엔 이미 세어져 있다" 를 결정론으로 만든다.
+          socket.on('data', (c: unknown) => {
+            up += lenOf(c)
+          })
+          channel.on('data', (c: unknown) => {
+            down += lenOf(c)
+          })
+
+          socket.pipe(channel)
+          channel.pipe(socket)
+        },
+      )
+    } catch (e) {
+      // SSH 가 죽은 뒤의 `forwardOut` 은 **동기로 던진다**(`client.js:1399-1400`, 실측).
+      // 안 잡으면 `net` 의 connection 핸들러 안이라 **프로세스가 죽는다.**
+      fail(e instanceof Error ? e.message : String(e))
+    }
   })
 
-  return { tunnelId, localPort, server }
+  return {
+    tunnelId,
+    localPort,
+    server,
+    bytes: () => ({ up, down }),
+    close: () => {
+      shutdown()
+    },
+  }
 }
