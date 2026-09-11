@@ -114,13 +114,31 @@ type Setup = {
   registry: ReturnType<typeof createTunnelRegistry>
 }
 
-const setup = (over: { connect?: () => Promise<never>; addThrows?: boolean } = {}): Setup => {
+const setup = (
+  over: {
+    connect?: () => Promise<never>
+    addThrows?: boolean
+    /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
+    auditThrowsOn?: 'tunnel.open' | 'tunnel.bound'
+  } = {},
+): Setup => {
   const config = parseConfig(RAW_CFG)
   const log: string[] = []
   const warns: string[] = []
   let now = 1_000
   let ends = 0
-  const audit = createMemoryAuditSink(() => new Date(0))
+  const inner = createMemoryAuditSink(() => new Date(0))
+  const audit: typeof inner =
+    over.auditThrowsOn === undefined
+      ? inner
+      : {
+          append: (t, ev) => {
+            if (ev.type === over.auditThrowsOn) throw new Error('디스크 가득')
+            return inner.append(t, ev)
+          },
+          read: (t) => inner.read(t),
+          verify: (t) => inner.verify(t),
+        }
   const grants = createGrantStore(() => now)
   const registry = createTunnelRegistry({
     audit,
@@ -337,6 +355,77 @@ describe('Task 7b — 터널 배선', () => {
   })
 
   /** 게이트 2 가 코어에 있지만, **배선이 동결 튜플을 넘기는지**는 여기서만 보인다. */
+  /**
+   * **라운드58 M1** — `find(scope, nowMs)` 를 `find(scope, 0)` 으로 바꿔도 초록이었다.
+   * 그러면 세션 창이 **영원히** 만료되지 않는다. 사람이 준 5분이 무한이 된다.
+   */
+  it('창이 만료되면 다시 묻는다 — 조회가 시각을 본다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    // TTL(300s) 너머로 시계를 옮긴다. `find` 가 `nowMs` 를 안 보면 여기서 안 죽는다.
+    s.at(1_000 + 300_001)
+
+    const c2 = handlerCtx('session')
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c2)
+    expect((c2 as unknown as { askedCount: number }).askedCount, '만료됐는데 안 물었다').toBe(1)
+  })
+
+  /**
+   * **라운드58 M2** — `openTunnel` 이 던지는 경로(감사 append 실패)에서 `undoMint()` 를
+   * 지워도 초록이었다. 착지 테스트는 **연결 실패**와 **`add` 실패**만 봤고, 그 둘 사이의
+   * 창이 비어 있었다. 라운드56이 짚은 사고(실패 뒤 재시도가 화면을 건너뜀)의 다른 발화점이다.
+   */
+  it('감사 append 가 실패해도 방금 민트한 grant 를 되돌린다', async () => {
+    const s = setup({ auditThrowsOn: 'tunnel.open' })
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    expect(isError(r)).toBe(true)
+    expect(s.grants.find(tunnelScope(s.config), 1_000), '감사가 실패했는데 창이 남았다').toBeUndefined()
+  })
+
+  /** **라운드58 M3** — `add` 실패 경로의 `undoMint()` 는 `once` 로만 시험돼 공허했다. */
+  it('registry.add 가 던져도 방금 민트한 grant 를 되돌린다', async () => {
+    const s = setup({ addThrows: true })
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    expect(isError(r)).toBe(true)
+    expect(s.grants.find(tunnelScope(s.config), 1_000), '등록이 실패했는데 창이 남았다').toBeUndefined()
+  })
+
+  /**
+   * **라운드58 M4** — `tunnelId` 를 grant id 로 바꿔도 초록이었다. 같은 자원을 두 번 열면
+   * `live.set` 이 같은 키를 덮어 **첫 리스너와 SSH 가 고아가 된다** — 목록에도 sweep 에도
+   * 안 보이는데 바이트는 흐른다.
+   */
+  it('같은 자원을 두 번 열면 터널이 둘이다 — id 가 겹치지 않는다', async () => {
+    const s = setup()
+    const r1 = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    const r2 = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    expect(structured(r2)['tunnelId'], '두 터널이 같은 id 를 쓴다').not.toBe(
+      structured(r1)['tunnelId'],
+    )
+    expect(
+      s.registry.list({ tenantId: 'local', principalId: 'local' }),
+      '하나가 다른 하나를 덮었다 — 고아 리스너다',
+    ).toHaveLength(2)
+  })
+
+  /**
+   * **라운드58 M5** — 레지스트리의 `close` 에서 `conn.end()` 를 지워도 초록이었다.
+   * 그러면 리스너는 사라지는데 **인증된 SSH 세션이 살아남는다.**
+   */
+  it('닫으면 SSH 연결도 끊는다 — 리스너만 사라지지 않는다', async () => {
+    const s = setup()
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    expect(s.ended(), '아직 닫지 않았는데 끊겼다').toBe(0)
+
+    await s.invoke('ssh_tunnel_close', { tunnelId: structured(r)['tunnelId'] }, handlerCtx())
+
+    expect(s.ended(), '리스너는 닫았는데 SSH 세션이 남았다').toBe(1)
+  })
+
   it('감사 레코드가 동결 dst 와 승인 종류를 싣는다', async () => {
     const s = setup()
     await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
@@ -428,6 +517,92 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
       void closed
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+/**
+ * **라운드58 M6 (CRITICAL) — `localPort` 가 stdout 으로 나가는지 아무도 안 봤다.**
+ *
+ * 착지 테스트는 **MCP 결과**만 직렬화해서 봤다(`not.toContain('51234')`). 그런데 배선의
+ * `warn` 은 **부팅이** 만들고, 거기서 `io.stderr` 를 `process.stdout.write` 로 바꾸면
+ * 18건이 **전부 초록인 채로** 포트가 stdio MCP 의 와이어에 실린다 — 그 와이어를 읽는 것이
+ * 바로 모델이다. 설계 §5-1(포트는 사람 표면에만)과 불변조건 10(stdout 청정)이 **동시에**
+ * 깨지는 자리이고, 실측으로 mutant 가 살아남았다.
+ *
+ * ⚠ `installStdoutGuard` 는 이것을 못 막는다 — 그것은 `console.log` 를 돌릴 뿐이고
+ * `process.stdout.write` 는 **일부러 열어 둔다**("전송이 그것을 쓴다", `server.ts`).
+ *
+ * 그래서 **진짜 `process.stdout.write` 를 감시**하고 `main` 을 구동해 실제로 연다.
+ * 여기서는 가짜 타이머를 쓰지 않는다 — 실 리스너가 뜨는 경로 그대로 재야 한다.
+ */
+describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 (불변조건 10 · 설계 §5-1)', () => {
+  it('부팅이 만든 warn 이 stdout 을 건드리지 않는다', async () => {
+    const stdoutChunks: string[] = []
+    /* eslint-disable no-restricted-properties --
+       이 테스트가 그 규칙의 감시자다. 린트는 **우리 코드만** 보고 부팅이 만든 `warn` 이
+       실제로 어디로 쓰는지는 못 본다 — 그것을 잡으려면 진짜 `process.stdout.write` 를
+       여기서 감시해야 한다. `installStdoutGuard` 가 `no-console` 에 대해 같은 자리에
+       있는 것과 같은 논거다. 범위를 이 한 줄로 좁힌다. */
+    const spy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((c: unknown): boolean => {
+        stdoutChunks.push(typeof c === 'string' ? c : String(c))
+        return true
+      })
+    /* eslint-enable no-restricted-properties */
+    const errs: string[] = []
+    const audit = createMemoryAuditSink(() => new Date(0))
+    const config = parseConfig(RAW_CFG)
+    const deps = {
+      inventory: { resolve: () => ({ id: 'db1', config: config.hosts[0], inventoryEpoch: 'i1' }) },
+      policy: { epoch: 'p1' },
+      audit,
+      grants: createGrantStore(() => Date.now()),
+    } as unknown as PipelineDeps
+
+    const { registrar, invoke } = fakeRegistrar()
+    let closeTunnel: (() => Promise<unknown>) | undefined
+    try {
+      await main(
+        {
+          env: {},
+          homedir: () => '/home/op',
+          readFile: () => JSON.stringify(RAW_CFG),
+          stderr: (s) => errs.push(s),
+          exit: (() => undefined) as unknown as () => never,
+        },
+        {
+          registrar,
+          installGuard: () => () => undefined,
+          buildDeps: () => ({
+            deps,
+            trust: () => 'ok' as const,
+            tunnelConnector: {
+              connect: () =>
+                Promise.resolve({
+                  client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  end: () => undefined,
+                }),
+            },
+          }),
+          connect: () => Promise.resolve(),
+        },
+      )
+
+      // **실 리스너가 뜬다** — 부팅의 `createNetTunnelServer` 를 그대로 탄다.
+      const r = await invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+      const id = structured(r)['tunnelId']
+      closeTunnel = () => invoke('ssh_tunnel_close', { tunnelId: id }, handlerCtx())
+
+      expect(
+        stdoutChunks.join(''),
+        'stdout 에 터널 메시지가 실렸다 — 그 와이어를 읽는 것이 모델이다',
+      ).not.toContain('[터널]')
+      expect(errs.join(''), '운영자가 포트를 볼 길이 없다').toContain('127.0.0.1:')
+    } finally {
+      await closeTunnel?.()
+      spy.mockRestore()
     }
   })
 })
