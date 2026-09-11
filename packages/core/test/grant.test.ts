@@ -107,6 +107,31 @@ const tunnelScope = (over: TunnelOver = {}): GrantScope => ({
 })
 
 describe('게이트 1 — 자원 grant 는 exec grant 와 섞이지 않는다 (B-111)', () => {
+  /**
+   * **양성 경로가 먼저다 (라운드54 A4).**
+   *
+   * 착지분은 음성 단언(`undefined`)만 다섯이었고, 그래서 **`find` 가 터널이면 무조건
+   * `undefined` 를 주는 mutant 아래에서도 15건이 전부 초록이었다**(실측). 즉 그 게이트는
+   * "터널 조회가 실패한다" 만 증명했을 뿐 **정당한 터널 grant 가 실제로 동작한다**는
+   * 것은 한 번도 증명하지 않았다 — 초록이 무엇의 초록인지 모르는 상태다.
+   *
+   * 음성 단언은 양성 단언이 있을 때만 의미가 있다.
+   */
+  it('같은 튜플로는 찾는다 — 이 양성이 없으면 아래 음성들이 공허하다', () => {
+    const s = createGrantStore(() => 1_000)
+    const g = s.mint(tunnelScope(), 5_000)
+    expect(s.find(tunnelScope(), 1_000)?.id).toBe(g.id)
+  })
+
+  it('터널 grant 도 만료된다 — 창이 실제로 닫힌다', () => {
+    let now = 1_000
+    const s = createGrantStore(() => now)
+    s.mint(tunnelScope(), 5_000)
+    expect(s.find(tunnelScope(), now)).toBeDefined()
+    now = 6_001
+    expect(s.find(tunnelScope(), now)).toBeUndefined()
+  })
+
   it('exec 세션을 민트해도 터널 범위로는 못 찾는다', () => {
     const s = createGrantStore(() => 1_000)
     s.mint(scope({ hostId: 'db1' }), 5_000)
@@ -148,7 +173,13 @@ describe('게이트 1 — 자원 grant 는 exec grant 와 섞이지 않는다 (B
       inventoryEpoch: 'i1',
       // remoteHost · remotePort 가 **없다**
     } as unknown as GrantScope
-    s.mint(incomplete, 5_000)
+    const g = s.mint(incomplete, 5_000)
+
+    // **양성 먼저**: 그 불완전 grant 자체는 자기 모양으로 찾힌다. 이것이 없으면
+    // 아래 음성이 "민트가 아예 안 됐다" 와 구별되지 않는다(라운드54 A4).
+    expect(s.find(incomplete, 1_000)?.id, '불완전 grant 가 민트조차 안 됐다').toBe(g.id)
+
+    // **그리고 확대되지 않는다**: 포트를 가진 조회에는 안 맞는다.
     expect(
       s.find(tunnelScope(), 1_000),
       '튜플 없는 grant 가 포트를 가진 조회에 매칭됐다 — 한 승인이 모든 포트를 연다',

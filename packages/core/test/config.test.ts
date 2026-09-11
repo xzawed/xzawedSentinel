@@ -637,3 +637,61 @@ describe('tunnels.allowOpen — 자원은 튜플이다 (B-113)', () => {
     expect(parseConfig(mk(5_000)).tunnels?.closeGraceMs).toBe(5_000)
   })
 })
+
+/**
+ * **죽은 `allowOpen` 규칙은 부팅에서 죽인다 (라운드54 A2).**
+ *
+ * 이 파일이 이미 `deadRuleIssue` 로 세운 원칙이다 — **조용히 죽은 규칙보다 부팅 오류가
+ * 낫다**(B-31 · B-50). Task 2 착지분은 그 원칙을 `allowOpen` 에 적용하지 않았고,
+ * 실측으로 존재하지 않는 `hostId` 가 통과했다.
+ */
+describe('tunnels.allowOpen — 죽은 규칙 거부 (라운드54 A2)', () => {
+  const base = {
+    tenantId: 'local',
+    hosts: [{ id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'agent' } }],
+    policy: { autoAllow: [] as unknown[] },
+  }
+  const withOpen = (entries: unknown[]) => ({ ...base, tunnels: { allowOpen: entries } })
+  const ok = { hostId: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }
+
+  it('등재된 hostId 가 hosts 에 있으면 통과한다', () => {
+    expect(parseConfig(withOpen([ok])).tunnels?.allowOpen).toHaveLength(1)
+  })
+
+  /** 실측으로 통과하던 자리 — 운영자는 등재했다고 믿는데 그 규칙은 영원히 안 맞는다. */
+  it('hosts 에 없는 hostId 는 거부한다 — 영원히 매칭되지 않는 규칙이다', () => {
+    expect(() => parseConfig(withOpen([{ ...ok, hostId: 'nope' }]))).toThrow(SentinelError)
+  })
+
+  /**
+   * 호스트 id 는 **NFC 로 중복 판정**되고 인벤토리도 NFC 로 찾는다. `allowOpen` 만
+   * 다른 형태면 부팅은 통과하는데 매칭에서 갈린다 — 같은 술어를 써야 한다.
+   */
+  it('NFC 기준으로 같은 hostId 를 같다고 본다', () => {
+    // hosts 쪽 = NFC, allowOpen 쪽 = NFD. 반대로 두면 집합이 이미 NFC 라
+    // 바이트 비교도 맞고, normalize 를 지운 mutant 가 살아남는다(실측).
+    const cfg = {
+      ...base,
+      hosts: [{ ...base.hosts[0], id: 'café' }],
+      tunnels: { allowOpen: [{ ...ok, hostId: 'café' }] },
+    }
+    expect(() => parseConfig(cfg)).not.toThrow()
+  })
+
+  it('remoteHost 에 NUL 이나 고립 서로게이트가 있으면 거부한다', () => {
+    for (const bad of [`127.0.0.1${String.fromCharCode(0)}`, '127.0.0.1\ud800']) {
+      expect(() => parseConfig(withOpen([{ ...ok, remoteHost: bad }])), JSON.stringify(bad)).toThrow(
+        SentinelError,
+      )
+    }
+  })
+
+  /** 같은 자원을 두 번 적으면 둘 중 하나는 의미가 없다 — 호스트 id 중복과 같은 클래스다. */
+  it('같은 튜플이 중복되면 거부한다', () => {
+    expect(() => parseConfig(withOpen([ok, { ...ok }]))).toThrow(SentinelError)
+  })
+
+  it('호스트가 같아도 포트가 다르면 중복이 아니다 — 오탐 가드', () => {
+    expect(() => parseConfig(withOpen([ok, { ...ok, remotePort: 6379 }]))).not.toThrow()
+  })
+})

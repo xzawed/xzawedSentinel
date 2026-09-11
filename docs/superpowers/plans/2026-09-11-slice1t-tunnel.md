@@ -99,6 +99,22 @@ type GrantScope =
       **`forwardOut` 의 3번째 = 동결 `remoteHost`, 4번째 = 동결 `remotePort`** 인가.
       ⚠ `forwardOut(srcIP, srcPort, dstIP, dstPort, cb)` — **dstIP 가 3번째다.**
       4번째만 보면 설정 포트를 보게 되어 **피벗이 초록으로 통과한다**(라운드53 A5).
+
+      ⚠⚠ **발산 센티널을 쓴다** (라운드54 A5). 설정·툴 인자·기대값을 **같은 리터럴**로
+      두면 구현이 **요청 dst 를 그대로 넣어도 초록**이다 — 형태는 맞아 보이는데 피벗이
+      통과한다. 반드시 갈라 둔다:
+
+          설정(동결)   remoteHost: 'FROZEN-DST'   remotePort: 5432
+          툴 인자      remoteHost: '10.0.0.5'     remotePort: 9999
+
+      그리고 **둘 다** 단언한다 — `calls[0][2] === 'FROZEN-DST'` **그리고**
+      `calls[0][2] !== '10.0.0.5'`, `calls[0][3] === 5432` **그리고** `!== 9999`.
+      `toHaveBeenCalled()` · `expect.any(String)` 은 이 결함을 **못 잡는다.**
+
+      ⚠ 스파이 대상도 본다: `Client.prototype.forwardOut` 만 감시하고 구현이
+      `openssh_forwardOutStreamLocal` 을 쓰면 **스파이 0회인데 피벗은 산다**(라운드52 곁가지).
+- [ ] mint/find 는 **동결 튜플 하나**에서 만든다 — 서로 다른 리터럴로 조립하면
+      `canonicalJson` 이 다른 키를 내 방금 준 창을 못 찾는다(라운드54 A1).
 - [ ] 빨강: `append(tunnel.open)` 이 던지면 `forwardOut` 0회 **그리고 listen 0회**
 - [ ] 빨강: `append(tunnel.bound)` 가 던지면 **리스너가 destroy** 되는가
 - [ ] 빨강: listen 주소가 `127.0.0.1` 인가(`0.0.0.0` 금지)
