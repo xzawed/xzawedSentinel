@@ -601,6 +601,81 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       t.close()
     })
 
+    /**
+     * **상행을 직접 펴면서 `pipe` 가 해 주던 두 가지를 우리가 떠맡았다 (라운드59).**
+     * 둘 다 mutation 에서 살아남았다 — 새 동작에 오라클이 없었다는 뜻이다.
+     *
+     * (1) **EOF 전파.** 로컬이 반만 닫으면 원격도 EOF 를 봐야 한다. 안 넘기면 본문 끝을
+     *     FIN 으로 알리는 프로토콜(HTTP/1.0 · 일부 DB 드라이버)이 **영원히 기다린다.**
+     */
+    it('로컬이 반만 닫으면 원격에도 EOF 를 넘긴다', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+      const ch = new Duplex({
+        write(_c, _e, cb) {
+          cb()
+        },
+        read() {
+          // 내려올 것이 없다.
+        },
+      })
+      client.deliver(ch)
+
+      const finished = new Promise<void>((r) => ch.on('finish', () => r()))
+      sock.end()
+      await finished // 안 넘기면 타임아웃으로 죽는다
+
+      expect(ch.writableEnded, '로컬이 끝냈는데 원격이 EOF 를 못 봤다').toBe(true)
+      t.close()
+    })
+
+    /**
+     * (2) **역압 복구.** 채널이 `false` 를 돌려주면 소켓을 멈춘다. `drain` 을 안 들으면
+     *     **다시는 안 움직인다** — 첫 역압에서 터널이 조용히 죽는다.
+     */
+    it('역압이 풀리면 다시 흐른다 — drain 을 듣는다', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+
+      /** flush 를 **테스트가** 놓아 준다. 그동안 `write()` 는 `false` 를 돌려준다. */
+      const pending: (() => void)[] = []
+      const ch = new Duplex({
+        highWaterMark: 1,
+        write(_c, _e, cb) {
+          pending.push(() => cb())
+        },
+        read() {
+          // 내려올 것이 없다.
+        },
+      })
+      client.deliver(ch)
+      const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
+
+      sock.write('AAAA')
+      await tick()
+      expect(t.bytes().up, 'flush 전인데 세었다').toBe(0)
+      // 역압을 무시하면 채널의 내부 버퍼가 **무한히 자란다** — 빠른 로컬 클라이언트
+      // 하나가 프로세스 메모리를 먹는다. `write()` 가 false 면 읽기를 멈춰야 한다.
+      expect(sock.isPaused(), '채널이 가득 찼는데 소켓을 안 멈췄다').toBe(true)
+
+      pending.shift()?.() // 첫 청크가 나갔다 → drain
+      await tick()
+      expect(t.bytes().up).toBe(4)
+
+      // **여기가 요점이다.** `drain` 을 안 들었으면 소켓이 멈춘 채라 이 청크는 안 온다.
+      sock.write('BB')
+      await tick()
+      pending.shift()?.()
+      await tick()
+      expect(t.bytes().up, '역압이 풀렸는데 흐름이 안 돌아왔다').toBe(6)
+
+      t.close()
+    })
+
     /** M5 — 합계가 **첫 청크만** 세면 `tunnel.close` 의 증적이 거짓이 된다. */
     it('여러 청크로 나뉘어 와도 합계를 센다', async () => {
       const echo = await startEcho()
