@@ -385,13 +385,41 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
     const t = await openTunnel(netDeps(netClient(echo.port)), REQUESTED)
 
     const live = connect(t.localPort, '127.0.0.1')
-    await new Promise<void>((r) => live.on('connect', () => r()))
-    const closed = new Promise<void>((r) => live.on('close', () => r()))
+    live.on('error', () => undefined)
 
+    /**
+     * ⚠ **왕복을 먼저 시킨다 — `connect` 만 기다리면 이 테스트가 공허해진다.**
+     *
+     * 초판은 `live.on('connect')` 직후에 `close()` 를 불렀다. 그 시점엔 채널 연결이
+     * 아직 **진행 중**이라, `cutAll()` 을 지운 mutant 에서도 뒤늦게 도착한 `forwardOut`
+     * 콜백의 `if (closed)` 분기가 소켓을 끊어 **초록**이 됐다(실측). 즉 다른 방어가
+     * 이 방어의 부재를 가렸다. 왕복이 끝나면 짝이 완전히 서 있으므로 그 창이 닫힌다.
+     */
+    const reply = await new Promise<string>((resolve, reject) => {
+      live.on('data', (c: Buffer) => resolve(c.toString()))
+      live.on('error', reject)
+      live.write('WARMUP')
+    })
+    expect(reply, '왕복이 안 됐다 — 이 테스트의 전제가 무너졌다').toBe('>WARMUP')
+
+    const closed = new Promise<void>((r) => live.on('close', () => r()))
     t.close()
 
     await closed // 끊기지 않으면 이 테스트는 타임아웃으로 죽는다
     expect(live.destroyed, '리스너만 닫고 살아 있는 연결을 뒀다').toBe(true)
     await echo.stop()
+  })
+
+  /**
+   * `net.Server.close()` 는 **이미 accept 된** 연결을 막지 못한다. 닫은 뒤에 핸들러가
+   * 한 번 더 불리면 채널이 열리고, 그 바이트는 **닫혔다고 기록된 터널**을 통과한다.
+   */
+  it('닫은 뒤 도착한 연결은 채널을 열지 않는다', async () => {
+    const d = deps() // 페이크 리스너 — 연결 시점을 테스트가 정한다
+    const t = await openTunnel(d, REQUESTED)
+    t.close()
+    ;(t.server as TunnelServer & { fire: () => void }).fire()
+
+    expect(d.calls, '닫힌 터널이 채널을 열었다').toHaveLength(0)
   })
 })
