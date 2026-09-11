@@ -4,11 +4,12 @@ import type { ToolDef } from './tool-types.js'
 import { execTool } from './tools/exec.js'
 import { execShellTool } from './tools/exec-shell.js'
 import { listHostsTool } from './tools/list-hosts.js'
+import { TUNNEL_TOOLS } from './tools/tunnel.js'
 
 export type { PolicyMeta, ToolDef } from './tool-types.js'
 
 /** A단계의 MCP 툴 표면 전부. **툴 개수가 곧 공격 표면이다.** */
-export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool]
+export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool, ...TUNNEL_TOOLS]
 
 /**
  * 스펙 §6-5 의 `structuredContent` 필드 집합 — **12필드**.

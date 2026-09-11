@@ -126,14 +126,29 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
     expect(ids).toContain(2)
   })
 
-  it('등록된 툴이 셋이다 — 부팅이 끝까지 갔다는 증거', async () => {
+  /**
+   * **실물 프로세스가 내놓는 툴 표면**이다 — 유닛의 `ALL_TOOLS` 단언과 달리 여기서는
+   * SDK 등록까지 지나온 값을 잰다. 둘 다 있는 이유는 **등록기가 툴을 떨굴 수 있기**
+   * 때문이다(유닛은 배열만 보고 그것을 못 본다).
+   *
+   * 1-T 가 터널 셋을 더해 셋 → 여섯이 됐다. **표면이 늘었지만 능력은 닫혀 있다** —
+   * 터널 모드 핸들러는 승인 배선 전까지 `APPROVAL_UNAVAILABLE` 로 거부한다(불변조건 3).
+   */
+  it('등록된 툴이 여섯이다 — 부팅이 끝까지 갔다는 증거', async () => {
     const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 1500)
     let names: string[] = []
     for (const l of frames(r.stdout).lines) {
       const j = JSON.parse(l) as { result?: { tools?: { name: string }[] } }
       if (j.result?.tools !== undefined) names = j.result.tools.map((t) => t.name)
     }
-    expect(names.sort()).toEqual(['ssh_exec', 'ssh_exec_shell', 'ssh_list_hosts'])
+    expect(names.sort()).toEqual([
+      'ssh_exec',
+      'ssh_exec_shell',
+      'ssh_list_hosts',
+      'ssh_tunnel_close',
+      'ssh_tunnel_list',
+      'ssh_tunnel_open',
+    ])
   })
 
   it('알 수 없는 서브커맨드는 exit(2) 이고 stdout 은 0바이트다', async () => {

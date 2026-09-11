@@ -140,6 +140,29 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
           return Promise.resolve(errorToMcpResult(e))
         }
       }
+    } else if (policy.mode === 'tunnel') {
+      /**
+       * **터널 전용 모드 — 게이트 3 이 여기를 요구한다 (라운드53 A5).**
+       *
+       * 게이트 1(grant 격리)·2(동결 dst)는 **코어 게이트**라, 터널 툴이 `local-only` 나
+       * 이름 분기로 등록되면 **한 번도 안 닿는다** — 둘 다 초록인 채로 무승인·무감사
+       * open 이 착지한다. 그래서 등록 표면 자체를 갈라 둔다.
+       *
+       * ⚠ **지금은 승인 배선이 없으므로 거부한다**(불변조건 3: 승인 불가 = DENY).
+       * 터널은 **exec 승인 화면을 재사용하면 안 된다** — 그 화면은 `"session" 을 고르면
+       * … allowlist 밖 **exec** 을 다시 묻지 않습니다` 라고 적으므로, 사람이 **exec 세션을
+       * 준 줄 알고 터널 창을 준다**(라운드53 A3 · 라운드48과 같은 클래스).
+       * 전용 화면은 Task 7 이 놓는다. **그 전에 여는 경로를 열지 않는다.**
+       */
+      cb = () =>
+        Promise.resolve(
+          errorToMcpResult(
+            new SentinelError(
+              'APPROVAL_UNAVAILABLE',
+              '터널 승인 경로가 아직 배선되지 않았다 — 터널은 exec 승인 화면을 재사용하지 않는다(1-T Task 7)',
+            ),
+          ),
+        )
     } else {
       // 폐쇄 유니온의 런타임 절반. 타입상 도달 불가이므로 `never` 가 된다.
       const unreachable: never = policy
