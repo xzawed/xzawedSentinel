@@ -189,3 +189,45 @@ describe('NFC 정준 동치는 계약이다 (스펙 §5-5)', () => {
     expect(ligature.normalize('NFKC')).toBe('ff')
   })
 })
+
+/**
+ * **검증만 되고 집행되지 않는 설정을 막는다 (라운드54 A3).**
+ *
+ * `tunnels.allowOpen` 은 Task 2 가 스키마로 먼저 놓았고, 그것을 **읽는 코드는 아직 없다**.
+ * 슬라이스 중간이라 정상이지만, 이 저장소에서 **스키마 통과는 운영 계약**이다 —
+ * 운영자가 `tunnels` 절을 써 넣고 **게이트되었다고 믿을 수 있다.**
+ *
+ * 그래서 **커플링을 기계가 집행한다**: 터널을 여는 코드(`forwardOut`)가 생기면
+ * **같은 스위트에서 `allowOpen` 을 읽는 코드도 있어야 한다.** 한쪽만 먼저 착지하면
+ * 여기가 빨간다.
+ */
+describe('터널 커플링 — 여는 코드와 allowlist 를 읽는 코드는 같이 온다 (A3)', () => {
+  const srcFiles = collect('src').map((f) => ({
+    rel: f.rel,
+    text: stripComments(readFileSync(f.full, 'utf8')),
+  }))
+  const opensTunnel = srcFiles.some((f) => /\bforwardOut\s*\(/.test(f.text))
+
+  /**
+   * ⚠ **스키마 선언은 소비자가 아니다.** 초판은 `allowOpen` 을 `src` 전체에서 찾았는데
+   * `config/schema.ts` 가 그 필드를 **정의**하므로 항상 참이었다 — 프로브로 확인했다
+   * (`forwardOut` 을 심어도 초록이었다). 그것이 바로 이 가드가 막으려던 상태다.
+   * 그래서 **정의 파일을 뺀 나머지**에서 소비자를 찾는다.
+   */
+  const SCHEMA = ['core', 'src', 'config', 'schema.ts'].join('/')
+  const readsAllowOpen = srcFiles.some((f) => f.rel !== SCHEMA && /allowOpen/.test(f.text))
+
+  it('forwardOut 이 있으면 allowOpen 을 읽는 코드도 있다', () => {
+    if (!opensTunnel) {
+      // 아직 터널 코드가 없다. 공허하지 않다는 것은 아래 자기 검사가 보인다.
+      expect(opensTunnel).toBe(false)
+      return
+    }
+    expect(readsAllowOpen, 'forwardOut 은 있는데 allowOpen 을 읽는 곳이 없다 — 무승인 개방이다').toBe(true)
+  })
+
+  it('탐지기가 실제로 문다 (자기 검사)', () => {
+    expect(/\bforwardOut\s*\(/.test('client.forwardOut(a, 0, b, c, cb)')).toBe(true)
+    expect(/allowOpen/.test('cfg.tunnels.allowOpen')).toBe(true)
+  })
+})

@@ -365,6 +365,54 @@ export const ConfigSchema = z
       seen.add(key)
     }
 
+    /**
+     * **죽은 `allowOpen` 규칙을 거부한다 (라운드54 A2).**
+     *
+     * 이 파일이 `deadRuleIssue`·`pathUnderIssue` 로 이미 세운 원칙이다 —
+     * **조용히 죽은 규칙보다 부팅 오류가 낫다**(B-31 · B-50). Task 2 착지분은 그것을
+     * `allowOpen` 에 적용하지 않았고, 실측으로 존재하지 않는 `hostId` 가 통과했다:
+     * 운영자는 터널을 등재했다고 믿는데 그 규칙은 **영원히 매칭되지 않는다.**
+     *
+     * **NFC 로 비교하는 이유**: 위 호스트 중복 검사와 인벤토리 조회가 NFC 이므로
+     * 여기만 바이트 비교를 하면 **부팅은 통과하고 매칭에서 갈린다.** 같은 술어를 쓴다.
+     */
+    if (cfg.tunnels !== undefined) {
+      const hostIds = new Set(cfg.hosts.map((h) => h.id.normalize('NFC')))
+      const tuples = new Set<string>()
+      for (const [i, t] of cfg.tunnels.allowOpen.entries()) {
+        const at = (k: string): (string | number)[] => ['tunnels', 'allowOpen', i, k]
+
+        if (!hostIds.has(t.hostId.normalize('NFC'))) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `hosts 에 없는 hostId 다: ${JSON.stringify(t.hostId)} — 이 규칙은 영원히 매칭되지 않는다`,
+            path: at('hostId'),
+          })
+        }
+
+        // `pathUnderIssue` 가 같은 이유로 거부하는 값이다. NUL 은 C 층에서 문자열을
+        // 자를 수 있어 **검사한 값과 `forwardOut` 에 넘긴 값이 갈린다.**
+        if (t.remoteHost.includes('\0') || LONE_SURROGATE.test(t.remoteHost)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'remoteHost 에 NUL 또는 고립 서로게이트가 있다 — 검사한 값과 넘긴 값이 갈릴 수 있다',
+            path: at('remoteHost'),
+          })
+        }
+
+        // 같은 자원을 두 번 적으면 둘 중 하나는 의미가 없다 — 호스트 id 중복과 같은 클래스다.
+        const key = JSON.stringify([t.hostId.normalize('NFC'), t.remoteHost, t.remotePort])
+        if (tuples.has(key)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `allowOpen 자원 중복: ${t.hostId}:${t.remoteHost}:${String(t.remotePort)}`,
+            path: at('hostId'),
+          })
+        }
+        tuples.add(key)
+      }
+    }
+
     // argPattern 을 부팅 시점에 컴파일한다. 매칭 시점에 컴파일하면 잘못된 패턴이
     // 요청 경로에서 SyntaxError 를 던져 툴이 감사도 없이 터진다. 설정 검증 실패는
     // 프로세스 종료라는 원칙(스펙 §6-1)과도 일관되게 만든다.
