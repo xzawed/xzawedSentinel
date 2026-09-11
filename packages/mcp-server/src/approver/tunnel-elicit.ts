@@ -1,0 +1,94 @@
+import type { ApprovalAnswer } from '@sentinel-ssh/core'
+import { forApprovalDisplay } from './display.js'
+import type { HandlerCtx } from '../server.js'
+
+/** 사람이 승인하는 대상. **명령이 아니라 자원**이다(GOVERNANCE §5 · 불변조건 4 둘째 문장). */
+export type TunnelApprovalRequest = {
+  readonly hostId: string
+  readonly remoteHost: string
+  readonly remotePort: number
+  readonly reason: string
+  readonly recentTaints: readonly string[]
+}
+
+export type TunnelApprover = {
+  request(req: TunnelApprovalRequest): Promise<ApprovalAnswer>
+}
+
+/**
+ * **터널 전용 승인 화면 — exec 화면을 재사용하지 않는다 (라운드53 A3).**
+ *
+ * exec 화면은 이렇게 끝난다:
+ *
+ *     "session" 을 고르면 앞으로 N분간 <host> 의 allowlist 밖 **exec** 을 다시 묻지
+ *     않습니다. 셸 · cwd · env 는 제외이며 …
+ *
+ * 터널이 그것을 그대로 쓰면 **사람은 exec 세션을 준 줄 알고 터널 창을 준다.**
+ * 화면 ≠ 실제이고, 라운드48이 `wireHash` 에서 겪은 바로 그 형태다. 그래서 문안을
+ * 따로 쓴다 — 공유하면 한쪽을 고칠 때 다른 쪽이 조용히 틀린다.
+ *
+ * ## 화면이 반드시 말해야 하는 것
+ *
+ * - **자원 튜플 셋** — `hostId · remoteHost · remotePort`. 포트만 보여주면 사람이
+ *   무엇을 여는지 모른다(라운드52가 재현한 피벗이 정확히 dst 호스트의 문제였다).
+ * - **창의 범위가 이 자원**이라는 것 — 호스트 전체가 아니다.
+ * - **터널 안은 정책·감사가 못 본다**는 것. 승인 **전에** 알아야 하는 사실이다.
+ *
+ * 값은 전부 `forApprovalDisplay` 를 거친다. `remoteHost` 가 설정에서 왔더라도
+ * **화면은 화면**이다 — 제어열 하나로 사람의 눈을 속일 수 있으면 마지막 게이트가 뚫린다.
+ */
+export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelApprover {
+  const minutes = Math.round(ttlMs / 60_000)
+  return {
+    async request(req) {
+      const resource =
+        `${forApprovalDisplay(req.hostId)} → ` +
+        `${forApprovalDisplay(req.remoteHost)}:${String(req.remotePort)}`
+      const taints = req.recentTaints.length
+
+      const message =
+        `터널을 엽니다 (원격 자원): ${resource}\n` +
+        `사유: ${forApprovalDisplay(req.reason)}\n` +
+        (taints > 0 ? `⚠ 직전에 신뢰 불가 출력을 ${String(taints)}건 읽었습니다\n` : '') +
+        '\n⚠ 터널 안에서 오가는 것은 정책도 감사도 보지 못합니다 — ' +
+        '수명주기(열림·닫힘·바이트 수)만 기록됩니다.\n' +
+        `"session" 을 고르면 앞으로 ${String(minutes)}분간 ` +
+        '**같은 자원**(위 셋이 모두 같을 때)을 다시 묻지 않습니다. ' +
+        '다른 호스트·다른 포트는 그때 다시 묻습니다.'
+
+      let r: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
+      try {
+        r = await ctx.mcpReq.elicitInput({
+          message,
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              grant: {
+                type: 'string',
+                enum: ['once', 'session'],
+                enumNames: ['이번 한 번만', `${String(minutes)}분간 이 자원`],
+                default: 'once',
+              },
+            },
+            required: ['grant'],
+          },
+        })
+      } catch {
+        /**
+         * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).** 전송이 끊겼거나
+         * 클라이언트가 이 기능을 모르면 사람이 답할 길이 없다 — 그때 여는 것은
+         * "묻지 않고 허용" 과 같다.
+         */
+        return { kind: 'decline' }
+      }
+
+      if (r.action !== 'accept') return { kind: 'decline' }
+
+      // **`session` 이 아닌 값은 전부 once 다.** 모르는 값을 세션으로 승격하면
+      // 클라이언트가 보낸 임의 문자열이 창을 연다.
+      return r.content?.['grant'] === 'session'
+        ? { kind: 'accept', session: true, ttlMs }
+        : { kind: 'accept', session: false }
+    },
+  }
+}
