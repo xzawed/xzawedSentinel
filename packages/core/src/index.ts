@@ -66,6 +66,9 @@ export type { HostKeyStore, TrustEntry } from './ssh/trust-store.js'
 export { makeHostVerifier } from './ssh/host-verifier.js'
 export type { HostVerifier, VerifyOutcome } from './ssh/host-verifier.js'
 export { parseKeyType, sha256Fingerprint } from './ssh/key-blob.js'
+export { makeHostKeyHarvester, harvestHostKey } from './ssh/harvest.js'
+export type { HarvestedKey, HostKeyHarvester } from './ssh/harvest.js'
+export type { ClientLike, ConnectConfig } from './ssh/exec.js'
 export type { RawResult } from './ssh/collect.js'
 
 // ── 출력 · taint ────────────────────────────────────────────────────
