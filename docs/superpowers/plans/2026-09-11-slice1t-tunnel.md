@@ -159,7 +159,7 @@ type GrantScope =
 - [ ] 빨강: 터널 화면에 **exec 세션 문장이 없는가**
 - [ ] mutant: exec 문안을 재사용하면 죽는가
 
-## Task 7b: 배선 — **능력이 열리는 지점** (라운드55)
+## Task 7b: 배선 — **능력이 열리는 지점** (라운드55) — ✅ **착지**
 
 **Files:** `packages/mcp-server/src/server.ts` · `packages/mcp-server/test/tunnel-wiring.test.ts`
 
@@ -219,6 +219,18 @@ type GrantScope =
 - [ ] **선행: [B-120]** — 착지한 `openTunnel` 이 소켓을 안 잇고 `forwardOut` 콜백도 없다.
       **바이트를 하나도 안 나르는데 게이트 2 가 초록이다.** 배선보다 이것이 먼저다.
 - [ ] **선행: [B-121]** — `grantId` 필수라 `session:false` 여도 민트하게 떠밀린다
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+위 체크박스는 착지 이후 수정을 담고 있지 않다. 실물은 `packages/mcp-server/src/server.ts`
+의 `openTunnelOp` 외 · `packages/core/src/ssh/tunnel-connect.ts` · 게이트는
+`packages/mcp-server/test/tunnel-wiring.test.ts`(19건)다.
+
+[라운드58](../reviews/2026-09-12-grok-round58-1t-wiring-post.md)이 **여섯을 더 찾았고**
+전부 오라클 공백이었다 — 구현 변경 0줄, 단언 여섯. 그중 **M6 은 CRITICAL** 이다:
+부팅의 `warn` 을 `process.stdout.write` 로 바꿔도 초록이었고, 그러면 `localPort` 가
+**stdio MCP 의 와이어**에 실린다. `installStdoutGuard` 는 `console.log` 만 돌리므로
+그 구멍의 정의역 밖이다.
 
 ## Task 8: 실패 경로 메시지
 
