@@ -750,6 +750,45 @@ B-92 는 "수정 후 10회 중 0회" 로 닫았는데 그것은 0의 증명이 �
 발화하는 경우다. 계측을 먼저 붙인다(B-92 가 그렇게 확정했다).
 테스트: 같은 케이스를 N회 반복해 산발성을 재현하는 하네스.
 
+### B-120 · 1-T · **착지한 `openTunnel` 이 바이트를 안 나른다 — 게이트 2 가 못 본다** (라운드56)
+Task 4 착지분:
+
+    server.onConnection(() => {
+      deps.client.forwardOut('127.0.0.1', 0, frozen.remoteHost, frozen.remotePort)
+    })
+
+둘이 틀렸다. **들어온 소켓을 버린다**(`onConnection` 인자를 안 받는다) — 채널을 열어
+놓고 아무것과도 잇지 않으므로 로컬 클라이언트의 바이트가 갈 곳이 없다. 그리고
+**`forwardOut` 에 콜백이 없어** ssh2 가 `cb = noop` 으로 바꾼다(`client.js:1411-1412`,
+실측) — 채널을 못 열어도 아무도 모른다.
+
+즉 **열리는 데 성공하고 바이트를 하나도 안 나르는 터널**이다.
+
+⚠ **게이트 2 는 초록이다.** 그 테스트는 `forwardOut` 에 넘어간 **인자만** 보고
+(`tunnel-open.test.ts` 의 `fakeClient` 는 콜백을 무시한다) **그것이 동작하는지는 안 본다.**
+호출이 일어났다는 것과 동작한다는 것은 다르다 — 이 저장소가 반복해 경계하는 형태다.
+
+후속 오류의 소유자도 없다: 핸들러 반환 뒤의 `forwardOut` 실패는 noop 으로 가고, SSH 가
+죽으면 `Not connected` 를 던지는데(`client.js:1399-1400`) `open.ts` 는 `close`/`error` 를
+안 들어 **리스너만 살아남는다.**
+처리: 소켓을 채널에 양방향으로 잇는다 · `forwardOut` 콜백을 받아 실패를 소유한다 ·
+SSH 사망 시 그 리스너를 닫는다. 게이트 2 에 **바이트가 실제로 오간다**는 단언을 더한다.
+테스트: 로컬에 붙어 보낸 바이트가 원격에 도달하고 응답이 돌아오는가(실 sshd).
+
+### B-121 · 1-T · `session:false` 인데 민트하게 떠밀린다 · 실패 시 grant 잔여 (라운드56)
+`tunnel.open` 의 `grantId` 가 **필수 문자열**이라(`chain.ts:125` · `open.ts:35`) 구현자가
+`session:false` 여도 민트하는 것이 가장 싸다. 그러면 **한 번만 승인했는데 창이 열린다.**
+
+그리고 mint-before-open 은 되돌릴 수 없다 — `GrantStore` 에 revoke 가 없다
+(`mint`/`find`/`use` 뿐). 구체적 경로: 첫 open 이 `HOST_KEY_UNKNOWN` 으로 실패 →
+운영자가 `trust add` → **두 번째 open 이 grant 를 타고 승인 화면을 안 본다.**
+
+exec 도 같은 잔여가 있지만 무게가 다르다 — exec 의 잔여는 "allowlist 밖 exec 을 해도
+된다" 이고 터널의 잔여는 **"바이트가 감사되지 않는다는 화면 없이 이 자원을 열어도 된다"** 다.
+처리: `session:false` 는 민트하지 않는다(`grantId` 를 선택으로 바꾸거나 한 번용 식별자).
+실패 시 grant 를 남기지 않는 방법을 정한다 — `GrantStore` 에 revoke 를 더할지 판단.
+테스트: `once` 승인 뒤 `find` 가 `undefined` 이고 **두 번째 open 이 다시 elicit 을 부르는가.**
+
 ### B-118 · 1-T · **`allowOpen` 이 어느 epoch 에도 없다 — 조여도 grant 가 안 닫힌다** (라운드55)
 `policyEpoch = epochOf(cfg.policy)` · `inventoryEpoch = epochOf(cfg.hosts)` 뿐이다.
 직접 쟀다 — `allowOpen.remoteHost` 를 바꿔도:
