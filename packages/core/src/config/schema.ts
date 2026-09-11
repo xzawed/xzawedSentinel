@@ -304,12 +304,52 @@ export const TransferSchema = z
   .object({ localRoot: z.string().min(1), remoteRoots: z.array(z.string().startsWith('/')).min(1) })
   .strict()
 
+/**
+ * **터널이 열 수 있는 자원. 셋이 한 튜플이다 (B-113).**
+ *
+ * 라운드52가 **실물 피벗으로** 보였다: `remotePort` 만 핀하면 `forwardOut` 의 `dstIP` 를
+ * 바꿔 **배스천이 닿는 임의 호스트**에 도달한다(측정된 sshd 는 `permitopen any` —
+ * OpenSSH 기본값). 등재된 포트 하나가 그 포트를 가진 **모든 내부 호스트**로 번진다.
+ *
+ * 그래서 `remoteHost` 는 **optional 이 아니다.** 셋 중 하나라도 빠진 설정은 부팅에서
+ * 거부한다 — 위험한 설정은 스키마가 만들어 주지 않는다(불변조건 9).
+ *
+ * `remoteHost` 를 **정규화하지 않는다.** `localhost` 와 `127.0.0.1` 은 다른 문자열이고
+ * **해석하는 것은 원격**이다 — 우리가 정규화하면 검사한 값과 넘긴 값이 갈린다.
+ */
+export const TunnelAllowSchema = z
+  .object({
+    hostId: z.string().min(1),
+    remoteHost: z.string().min(1),
+    remotePort: z.number().int().min(1).max(65_535),
+  })
+  .strict()
+
+/** 만료·설정 강화 시 살아 있는 터널에 주는 유예. 하한 1ms · 상한 1시간. */
+export const CLOSE_GRACE_MS_DEFAULT = 5_000
+
+export const TunnelsSchema = z
+  .object({
+    allowOpen: z.array(TunnelAllowSchema).min(1),
+    /**
+     * **상수가 아니라 설정이다** (소유자 결정 2026-09-11). 값을 코드·문서에 박으면
+     * B-105 클래스(미검증 상수가 문서를 건너오며 사실이 됨)를 반복한다.
+     */
+    closeGraceMs: z.number().int().min(1).max(3_600_000).default(CLOSE_GRACE_MS_DEFAULT),
+  })
+  .strict()
+
 export const ConfigSchema = z
   .object({
     tenantId: z.string().regex(TENANT_ID, 'tenantId 는 소문자 영숫자로 시작하는 1~64자 [a-z0-9._-] 여야 한다 — 상태 파일명이 되고, 대소문자 무시 파일시스템에서 두 테넌트가 한 파일을 공유하기 때문이다').default('local'),
     hosts: z.array(HostSchema).min(1),
     policy: z.object({ autoAllow: z.array(AllowRuleSchema) }).strict(),
     transfer: TransferSchema.optional(),
+    /**
+     * **없으면 터널 기능 비활성** — `transfer` 와 같은 fail-closed 규율.
+     * "설정이 없으면 다 연다" 가 되면 그것이 곧 무승인 개방이다.
+     */
+    tunnels: TunnelsSchema.optional(),
   })
   .strict()
   .superRefine((cfg, ctx) => {
