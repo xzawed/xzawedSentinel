@@ -106,7 +106,8 @@ describeIf('T-터널 — 실 sshd 왕복', () => {
       },
       requested,
     )
-    return { opened, end: conn.end, audit }
+    // 메서드를 그대로 넘기면 `this` 가 끊긴다 — 감싸서 넘긴다.
+    return { opened, end: () => conn.end(), audit }
   }
 
   /** 로컬 포트에 붙어 **원격이 먼저 보내는** 바이트를 읽는다. */
