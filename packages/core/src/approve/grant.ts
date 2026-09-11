@@ -110,9 +110,13 @@ export function createGrantStore(now: () => number): GrantStore {
       if (rec === undefined) return
       byId.delete(id)
       /**
-       * ⚠ **키를 지우기 전에 동일성을 본다.** `mint` 는 같은 키의 옛 레코드를 `byId`
-       * 에서만 지우고 `byKey` 는 새 것으로 덮는다(supersede). 그 뒤 옛 id 로 revoke 가
-       * 오면, 확인 없이 키를 지울 경우 **살아 있는 새 grant 가 같이 닫힌다.**
+       * ⚠ **키를 지우기 전에 동일성을 본다.** `mint` 가 같은 키를 덮으면 `byKey` 는 새
+       * 레코드를 가리키는데, 그때 옛 id 로 revoke 가 오면 확인 없이는 **살아 있는 새
+       * grant 가 같이 닫힌다.**
+       *
+       * **지금 이 줄은 도달하지 않는다** — `mint` 가 덮을 때 옛 레코드를 `byId` 에서도
+       * 지우므로 위의 early return 이 먼저 걸린다(mutation 으로 확인: 이 확인을 지워도
+       * 초록이다). 두 자료구조의 그 결합이 깨지는 날을 위한 이중 방어로 남긴다.
        */
       const k = keyOf(rec.scope)
       if (byKey.get(k) === rec) byKey.delete(k)
