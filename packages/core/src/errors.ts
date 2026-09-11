@@ -20,6 +20,15 @@ export type SentinelErrorCode =
   | 'TRANSFER_DISABLED'
   | 'PATH_OUTSIDE_ROOT'
   /**
+   * 요청한 터널 자원이 `tunnels.allowOpen` 에 **없다** (B-113).
+   *
+   * ⚠ **에스컬레이션이 아니라 거부다** — 불변조건 4 둘째 문장이 말하는 **천장**이다.
+   * allowlist 미스는 사람에게 묻지만 미등재 자원은 **승인해도 열 수 없으므로** 승인
+   * 화면을 띄우지 않는다. 승인자 부재(`APPROVAL_UNAVAILABLE`)와 **구별해야** 운영자가
+   * 무엇을 고쳐야 하는지 안다 — 전자는 설정, 후자는 사람이다.
+   */
+  | 'TUNNEL_NOT_ALLOWED'
+  /**
    * 우리 쪽 불변식이 깨졌다 — 사용자 입력이 아니라 **코드의 버그**다 (B-2).
    *
    * 코드 없는 bare `Error` 로 새면 파이프라인의 `SentinelError` 매핑과 감사

@@ -317,6 +317,22 @@ export const TransferSchema = z
  * `remoteHost` 를 **정규화하지 않는다.** `localhost` 와 `127.0.0.1` 은 다른 문자열이고
  * **해석하는 것은 원격**이다 — 우리가 정규화하면 검사한 값과 넘긴 값이 갈린다.
  */
+/**
+ * **호스트 id 동치 판정 — 정의는 여기 하나다.**
+ *
+ * C1 구조 가드(`resolver-singleton.test.ts`)가 NFC 정규화를 **해석기와 설정 게이트**로
+ * 제한한다. 터널 자원 매칭도 같은 판정이 필요한데, 거기서 `normalize('NFC')` 를 다시
+ * 쓰면 **세 번째 해석기**가 된다 — 그리고 레퍼런스 C1 은 정확히 "해석 함수가 둘이고
+ * 규칙이 갈린" 사고였다.
+ *
+ * 그래서 술어를 여기서 내보내고 `tunnel/resolve.ts` 가 **가져다 쓴다.** 부팅이 죽은
+ * 규칙을 판정하는 기준과 런타임이 자원을 고르는 기준이 **같은 함수**여야 한다 —
+ * `deadRuleIssue` 가 `policy/rules.js` 에서 판정 근거를 가져오는 것과 같은 이유다.
+ */
+export function sameHostId(a: string, b: string): boolean {
+  return a.normalize('NFC') === b.normalize('NFC')
+}
+
 export const TunnelAllowSchema = z
   .object({
     hostId: z.string().min(1),

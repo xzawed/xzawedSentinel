@@ -103,6 +103,57 @@ export type AuditEvent =
       readonly code: string
       readonly detail?: Record<string, unknown>
     }
+  /**
+   * **터널 수명주기 — `begin`/`end` 를 재사용하지 않는다 (B-114 · 라운드53 A4).**
+   *
+   * `begin` 을 빈 `argvCanonical`·가짜 `wireHash` 로 채워 `sourceKind` 만 넓히면 타입은
+   * 통과하고 exec 테스트도 초록인데 **증적이 가짜 exec 를 말한다.** 터널에는 명령이
+   * 없으므로 다른 타입이어야 한다.
+   *
+   * **`open` 은 `begin` 과 같은 fail-closed 다**(불변조건 1, 2026-09-11 소유자 결정) —
+   * 이 레코드의 append 가 실패하면 `forwardOut` 도 리스너도 열지 않는다.
+   */
+  | {
+      readonly type: 'tunnel.open'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly hostId: string
+      /** **설정에서 온 동결 값**이다. 툴 인자가 아니다(설계 §4-1). */
+      readonly remoteHost: string
+      readonly remotePort: number
+      readonly tunnelId: string
+      readonly grantId: string
+    }
+  /**
+   * 배정된 로컬 포트. **`open` 이 아니라 여기 있는 이유는 순서다** — `open` 이 포트를
+   * 요구하면 `listen` 이 append 보다 앞서고, append 가 실패하는 시점에 **리스너가 이미
+   * 묶여 있다**(라운드53 A4). 그러면 감사 없는 로컬 포트가 남는다.
+   */
+  | {
+      readonly type: 'tunnel.bound'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly tunnelId: string
+      readonly localPort: number
+    }
+  /**
+   * **수명주기 합계이지 실행 감사가 아니다.** 터널이 떠 있는 동안 이 값은 아직 오지
+   * 않았고, **크래시는 이 레코드를 아예 남기지 않는다**(close 경로를 안 타므로) —
+   * 그때 남는 것은 `open`(+`bound`)뿐이고 그것이 정직한 서술이다.
+   */
+  | {
+      readonly type: 'tunnel.close'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly tunnelId: string
+      readonly bytesUp: number
+      readonly bytesDown: number
+      readonly durationMs: number
+      /** 닫는 중 합계를 못 거뒀다. 크래시는 여기 안 온다 — 레코드 자체가 없다. */
+      readonly incomplete?: boolean
+      /** 만료·설정 강화로 **우리가** 닫았다(소유자 결정: 유예 후 끊기). */
+      readonly reason?: 'expired' | 'policy' | 'requested'
+    }
 
 export type AuditRecord = AuditEvent & {
   readonly seq: number
