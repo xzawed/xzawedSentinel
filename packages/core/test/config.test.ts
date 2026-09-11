@@ -544,3 +544,96 @@ describe('canonicalJson / epochOf', () => {
     expect(epochOf({ a: 1 })).toMatch(/^[0-9a-f]{64}$/)
   })
 })
+
+/**
+ * **1-T Task 2 — `tunnels.allowOpen` 은 튜플이다 (B-113).**
+ *
+ * 라운드52가 **실물 피벗으로** 보였다: `allowOpen` 이 `remotePort` 만 핀하면
+ * `forwardOut` 의 `dstIP` 를 바꿔 **배스천이 닿는 임의 호스트**에 도달한다
+ * (측정된 sshd 는 `permitopen any` — OpenSSH 기본값). 등재된 포트 하나가 그 포트를
+ * 가진 모든 내부 호스트로 번진다.
+ *
+ * 그래서 핀은 `(hostId, remoteHost, remotePort)` **한 튜플**이고, 그 셋 중 하나라도
+ * 빠지면 **부팅에서 거부한다**(불변조건 9 — 위험한 설정은 스키마가 만들어 주지 않는다).
+ */
+describe('tunnels.allowOpen — 자원은 튜플이다 (B-113)', () => {
+  const withTunnels = (t: unknown) => ({ ...minimal, tunnels: t })
+
+  it('세 필드가 다 있으면 통과한다', () => {
+    const cfg = parseConfig(
+      withTunnels({ allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }] }),
+    )
+    expect(cfg.tunnels?.allowOpen[0]?.remoteHost).toBe('127.0.0.1')
+    expect(cfg.tunnels?.allowOpen[0]?.remotePort).toBe(5432)
+  })
+
+  /** 이것이 B-113 의 게이트다 — 포트만 핀한 설정은 **존재할 수 없어야** 한다. */
+  it('remoteHost 가 없으면 부팅을 거부한다 — 포트만 핀하면 피벗이다', () => {
+    expect(() => parseConfig(withTunnels({ allowOpen: [{ hostId: 'web1', remotePort: 5432 }] })))
+      .toThrow(SentinelError)
+  })
+
+  it('hostId 가 없으면 거부한다', () => {
+    expect(() => parseConfig(withTunnels({ allowOpen: [{ remoteHost: '127.0.0.1', remotePort: 5432 }] })))
+      .toThrow(SentinelError)
+  })
+
+  it('remotePort 가 없으면 거부한다', () => {
+    expect(() => parseConfig(withTunnels({ allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1' }] })))
+      .toThrow(SentinelError)
+  })
+
+  it('모르는 키는 거부한다 — strict', () => {
+    expect(() =>
+      parseConfig(
+        withTunnels({
+          allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432, bindAddress: '0.0.0.0' }],
+        }),
+      ),
+    ).toThrow(SentinelError)
+  })
+
+  it('포트 범위 밖은 거부한다', () => {
+    for (const p of [0, -1, 65_536, 1.5]) {
+      expect(() =>
+        parseConfig(withTunnels({ allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: p }] })),
+        `remotePort=${String(p)} 가 통과했다`,
+      ).toThrow(SentinelError)
+    }
+  })
+
+  /**
+   * **`tunnels` 절이 없으면 터널 기능은 비활성이다** — `transfer` 와 같은 규율(fail-closed).
+   * "설정이 없으면 다 연다" 가 되면 그것이 곧 무승인 개방이다.
+   */
+  it('tunnels 절이 없으면 undefined 다 — 기본값으로 열어 주지 않는다', () => {
+    expect(parseConfig(minimal).tunnels).toBeUndefined()
+  })
+
+  it('allowOpen 이 빈 배열이면 거부한다 — 빈 allowlist 는 설정 실수다', () => {
+    expect(() => parseConfig(withTunnels({ allowOpen: [] }))).toThrow(SentinelError)
+  })
+
+  /**
+   * **유예는 상수가 아니라 설정이다** (소유자 결정 2026-09-11).
+   * 값을 코드나 문서에 박으면 [B-105] 클래스(미검증 상수가 사실이 됨)를 반복한다.
+   */
+  it('closeGraceMs 를 설정할 수 있고 기본값이 있다', () => {
+    const cfg = parseConfig(
+      withTunnels({ allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }] }),
+    )
+    expect(typeof cfg.tunnels?.closeGraceMs).toBe('number')
+  })
+
+  it('closeGraceMs 상·하한 밖은 거부한다', () => {
+    const mk = (ms: unknown) =>
+      withTunnels({
+        allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }],
+        closeGraceMs: ms,
+      })
+    for (const ms of [-1, 0, 3_600_001]) {
+      expect(() => parseConfig(mk(ms)), `closeGraceMs=${String(ms)} 가 통과했다`).toThrow(SentinelError)
+    }
+    expect(parseConfig(mk(5_000)).tunnels?.closeGraceMs).toBe(5_000)
+  })
+})
