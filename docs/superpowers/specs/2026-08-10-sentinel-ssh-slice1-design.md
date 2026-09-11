@@ -1036,17 +1036,28 @@ timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는
     > **기전은 그대로 참이다** — 위 스니펫을 실셸에 넣으면 `&&` 가 통과하고 chdir 은
     > 안 일어난다.
 
-    **도달 경로는 초판 서술보다 좁다.** 초판은 "비대화형 bash의 `BASH_ENV`, ksh의 `ENV`,
-    배포판에 따라 `~/.bashrc`" 라고 적었는데, `~/.bashrc` 는 **이 호출 모드에서 소싱되지
-    않는다**(실측: `.bashrc` 에 `cd()` 를 심어도 제품 와이어가 정상 동작했다). `ssh host
-    'cmd'` 는 비대화형·비로그인이고 `BASH_ENV` 는 기본적으로 **UNSET** 이다(실측:
-    `shell=bash flags=hBc BASH_ENV=[UNSET]`).
+    **도달 경로는 "배포판에 따라" 가 맞다 — 초판 문장이 옳았다.**
+    라운드50에서 alpine 실측만 보고 "`~/.bashrc` 는 이 호출 모드에서 소싱되지 않는다" 로
+    **일반화했다가 라운드51에서 반박당했다.** 소싱 여부는 호출 모드가 아니라 **bash 빌드
+    옵션**(`SSH_SOURCE_BASHRC`)이 정한다 — `SSH_CLIENT` 가 설정돼 있으면 읽는 빌드가 있다:
 
-    즉 공격자는 **이미 원격 계정의 시작 환경을 통제**하고 있어야 한다 — sshd `SetEnv` ·
-    `PermitUserEnvironment` + `~/.ssh/environment` · 로그인 셸 래퍼. 그 전제가 서면
-    `BASH_ENV` 로 실제로 뚫린다(실측). **§9-2(`ForceCommand`)와 정확히 같은 전제**이고,
-    그래서 같은 클래스로 묶는 것이 맞다. `~/.bashrc` 를 나란히 적은 초판 문장은 도달
-    난이도를 실제보다 낮게 보이게 했다.
+    ```
+    ubuntu 24.04 · bash 5.2.21 (glibc) · SSH_CLIENT 설정 → BASHRC_HIT   (읽는다)
+    ubuntu 24.04 · bash 5.2.21         · SSH_CLIENT 없음 → (없음)
+    alpine 3.24  · bash 5.3.9  (musl)  · SSH_CLIENT 설정 → (없음)       (안 읽는다)
+    ```
+
+    실 sshd 는 항상 `SSH_CLIENT` 를 설정하므로 **Debian 계열에서는 `~/.bashrc` 가 실제 도달
+    경로다.** 우리 하네스가 alpine 이라 그 축을 못 보는 것이지 경로가 없는 것이 아니다.
+
+    단, Debian 기본 `~/.bashrc` 는 앞부분(skel 5~9행)에 비대화형이면 `return` 하는 가드가
+    있어 **그 아래에 정의된 `cd()` 는 실행되지 않는다.** 가드 **위**에 놓인 것만 도달한다.
+
+    `BASH_ENV` 는 기본적으로 **UNSET** 이다(실측: `shell=bash flags=hBc BASH_ENV=[UNSET]`).
+    그것을 세우려면 sshd `SetEnv` · `PermitUserEnvironment` + `~/.ssh/environment` ·
+    로그인 셸 래퍼가 필요하고, 세우면 실제로 뚫린다(실측). 그쪽은 공격자가 **이미 원격
+    계정의 시작 환경을 통제**하는 경우라 **§9-2(`ForceCommand`)와 같은 전제**다.
+    `~/.bashrc` 축은 그보다 **약한 전제**로 닿는다 — 계정 소유자가 자기 홈에 쓰기만 하면 된다.
 
     **`cd` 함수는 `CDPATH=` 가드와 `|| exit $?`를 동시에 무력화한다.** 원격 계정 소유자가
     자기 셸에 무엇을 두었는지는 이 서버가 통제할 수 없다. 감사의 "무엇이 실행되었는가"에는

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { dockerAvailable, inContainer, startSshd, type Sshd } from '../docker/harness.js'
 import { clientFor } from './client.js'
 
@@ -23,11 +23,18 @@ import { clientFor } from './client.js'
  * 다시 뚫린다(실측). **무한 후퇴라 계열이 닫히지 않는다.** 얻는 것 없이 와이어만 바뀌므로
  * §9-17 의 "통제 불가" 결론을 유지한다. 근거: 라운드50 A1.
  *
- * ## 도달 경로 — 스펙이 과장했던 자리
+ * ## 도달 경로 — **이 상자에 한정된 관찰이다**
  *
- * §9-17 은 `~/.bashrc` 를 도달 경로로 나란히 적었는데 **이 호출 모드에서는 소싱되지
- * 않는다**(아래 첫 테스트가 그것을 잰다). 공격자는 **이미 원격 계정의 시작 환경을
- * 통제**하고 있어야 한다 — §9-2(`ForceCommand`)와 같은 클래스다.
+ * 아래 첫 팔은 "`~/.bashrc` 에 심어도 안 닿는다" 를 재는데, **그것은 일반 법칙이 아니다.**
+ * 라운드50에서 alpine 실측만 보고 일반화했다가 라운드51에서 반박당했다 — 소싱 여부는
+ * 호출 모드가 아니라 **bash 빌드 옵션**(`SSH_SOURCE_BASHRC`)이 정한다:
+ *
+ *     ubuntu 24.04 · bash 5.2.21 (glibc) · SSH_CLIENT 있음 → 읽는다
+ *     alpine 3.24  · bash 5.3.9  (musl)  · SSH_CLIENT 있음 → 안 읽는다
+ *
+ * 실 sshd 는 항상 `SSH_CLIENT` 를 세우므로 **Debian 계열에서는 `~/.bashrc` 가 실제
+ * 도달 경로다.** 이 하네스가 alpine 이라 그 축을 못 보는 것이지 경로가 없는 것이 아니다.
+ * 그러므로 첫 팔은 **이 픽스처의 특성화**이지 "스펙이 과장했다" 의 증거가 아니다.
  */
 
 const HIJACK = 'CD-FUNC-OUTPUT'
@@ -72,18 +79,30 @@ const plantEnv = (line: string | undefined): void => {
 
 describe.runIf(have)('원격 셸 함수 하이재킹 — §9-17 특성화 (B-100)', () => {
   /**
-   * **스펙이 과장한 자리.** `~/.bashrc` 에 `cd()` 가 **있는데도** 뚫리지 않는다 —
-   * `ssh host 'cmd'` 는 비대화형·비로그인이라 시작 파일을 소싱하지 않기 때문이다.
-   *
-   * 이 팔은 회귀 방지로도 값지다: 언젠가 로그인 셸 래퍼가 끼어들어 시작 파일이
-   * 읽히기 시작하면 여기가 빨개진다.
+   * **심기를 매 테스트 뒤에 지운다** (라운드51 A3). 단언이 던지면 그 테스트 끝의
+   * 정리가 실행되지 않아 다음 테스트로 샌다. 지금은 각 테스트가 시작할 때도 지우므로
+   * 거짓 초록이 나지는 않지만, 정리를 끝에만 두는 구조는 **다음 사람이 테스트를
+   * 추가할 때** 깨진다.
    */
-  it('~/.bashrc 에 cd() 가 있어도 도달하지 않는다 — 스펙의 도달 경로 서술이 과장이었다', async () => {
+  afterEach(() => {
+    plantEnv(undefined)
+  })
+
+  /**
+   * **이 픽스처(alpine/musl bash)에서는 `~/.bashrc` 가 안 읽힌다.**
+   *
+   * ⚠ 일반화 금지. Debian 계열 bash 는 `SSH_CLIENT` 가 있으면 읽는다(라운드51 실측:
+   * ubuntu 24.04 bash 5.2.21 → `BASHRC_HIT`). 즉 **다른 상자에서는 이 팔이 빨갈 수 있고,
+   * 그것이 정상이다** — 그때는 §9-17 의 `~/.bashrc` 축이 그 상자에서 살아 있다는 뜻이다.
+   *
+   * 회귀 방지로는 값지다: 이 이미지에 로그인 셸 래퍼가 끼어들면 여기가 빨개진다.
+   */
+  it('이 상자(alpine/musl bash)에서는 ~/.bashrc 의 cd() 가 도달하지 않는다 — 픽스처 특성화', async () => {
     plantEnv(undefined)
     const r = await clientFor(boxOf()).exec({ kind: 'exec', argv: ['cat', 'marker'], cwd: TARGET })
     const out = r.stdout.toString('utf8')
     expect(out).toContain('MARKER')
-    expect(out, '.bashrc 가 소싱됐다 — §9-17 서술을 다시 봐야 한다').not.toContain(HIJACK)
+    expect(out, '이 이미지에서 .bashrc 가 소싱됐다 — 픽스처가 바뀌었는지 본다').not.toContain(HIJACK)
     expect(r.exitCode).toBe(0)
   })
 
@@ -114,7 +133,6 @@ describe.runIf(have)('원격 셸 함수 하이재킹 — §9-17 특성화 (B-100
     // 그런데도 뒤따르는 명령이 실행됐다(`cd` 가 rc=0 이므로 `&&` 가 통과한다).
     // 즉 **엉뚱한 디렉터리에서 돌았고** 그래서 marker 를 못 찾는다.
     expect(out).not.toContain('MARKER')
-    plantEnv(undefined)
   })
 
   /**

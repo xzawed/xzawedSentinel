@@ -9,10 +9,15 @@ FROM alpine:3
 # `dash` 는 alpine 에서 **`/usr/bin/dash`** 다 — `/bin/dash` 가 아니다(실측).
 #
 # `PermitUserEnvironment yes` 는 **B-21 이 요구한다.** 원격 프로필에 `CDPATH` 가 설정된
-# 상태를 실셸로 재현하려면 그 변수가 **exec 세션**에 있어야 하는데, 실측상 `~/.bashrc` 도
-# `~/.profile` 도 `ssh host 'cmd'` 에서는 소싱되지 않는다(라운드50 A1). `~/.ssh/environment`
-# 는 세션마다 읽히므로 **재시작 없이** 테스트별로 심을 수 있고, 파일을 두지 않은
-# 테스트에는 아무 영향이 없다.
+# 상태를 실셸로 재현하려면 그 변수가 **exec 세션**에 있어야 한다. 이 이미지의 bash 는
+# musl 빌드라 `~/.bashrc` 를 ssh exec 에서 읽지 않으므로(라운드51 실측 — glibc 빌드는
+# `SSH_CLIENT` 가 있으면 **읽는다**. 배포판마다 다르다) 프로필로는 심을 수 없다.
+# `~/.ssh/environment` 는 sshd 가 세션마다 읽으므로 **재시작 없이** 테스트별로 심는다.
+#
+# 파일을 두지 않은 테스트에는 영향이 없다 — 실측으로 확인했다(라운드51 A1): 파일이
+# 없으면 세션 env 가 HOME/LOGNAME/PATH/PWD/SHELL/SHLVL/SSH_*/USER 뿐이다.
+# ⚠ 다만 PUE 는 `authorized_keys` 의 `environment=` 접두도 함께 켠다. 하네스는 접두
+# 없는 순수 pubkey 한 줄만 넣으므로 지금은 그 경로를 타지 않는다.
 RUN apk add --no-cache openssh-server dash bash \
  && adduser -D -s /bin/ash tester \
  && passwd -u tester \
