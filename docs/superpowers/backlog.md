@@ -809,6 +809,15 @@ exec 도 같은 잔여가 있지만 무게가 다르다 — exec 의 잔여는 "
 실패 시 grant 를 남기지 않는 방법을 정한다 — `GrantStore` 에 revoke 를 더할지 판단.
 테스트: `once` 승인 뒤 `find` 가 `undefined` 이고 **두 번째 open 이 다시 elicit 을 부르는가.**
 
+**`DONE-PARTIAL`** (2026-09-11) — 코어 절반이 착지했다.
+`TunnelGrantRef` 판별 유니온(`{kind:'session',id}` | `{kind:'once'}`)이 `grantId: string`
+필수를 대체해 **민트할 이유를 없앴고**, `GrantStore.revoke(id)` 가 mint-before-open 을
+되돌릴 수 있게 했다. `grantId?: string` 로 두지 **않은** 이유는 부재와 누락이 구별되지
+않기 때문이다.
+⚠ **잔여는 배선(Task 7b)이 소유한다** — "`once` 승인 뒤 두 번째 open 이 **다시 elicit 을
+부르는가**" 는 핸들러가 있어야 잴 수 있다. 그 단언이 없으면 코어만 고치고 배선이 여전히
+민트해도 초록이다.
+
 ### B-118 · 1-T · **`allowOpen` 이 어느 epoch 에도 없다 — 조여도 grant 가 안 닫힌다** (라운드55)
 `policyEpoch = epochOf(cfg.policy)` · `inventoryEpoch = epochOf(cfg.hosts)` 뿐이다.
 직접 쟀다 — `allowOpen.remoteHost` 를 바꿔도:

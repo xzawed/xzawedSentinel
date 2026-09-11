@@ -186,3 +186,72 @@ describe('게이트 1 — 자원 grant 는 exec grant 와 섞이지 않는다 (B
     ).toBeUndefined()
   })
 })
+
+/**
+ * **B-121 — 실패한 open 이 창을 남기면 안 된다 (라운드56 A4).**
+ *
+ * exec 은 mint → abort → begin → execute 순서라 **실패해도 grant 가 남는다**. exec 의
+ * 잔여는 "이 호스트에서 allowlist 밖 exec 을 해도 된다" 이고, 터널의 잔여는 **"바이트가
+ * 감사되지 않는다는 화면 없이 이 자원을 열어도 된다"** 다 — 무게가 다르다.
+ *
+ * 구체적 경로: 첫 open 이 `HOST_KEY_UNKNOWN` 으로 실패 → 운영자가 `trust add` →
+ * **두 번째 open 이 grant 를 타고 승인 화면을 안 본다.** 되돌릴 수단이 없으면 배선이
+ * 이것을 못 고친다 — `mint`/`find`/`use` 뿐이었다.
+ */
+describe('B-121 — grant 를 되돌린다', () => {
+  it('revoke 뒤에는 같은 범위로 못 찾는다', () => {
+    const s = createGrantStore(() => 1_000)
+    const g = s.mint(scope(), 5_000)
+    expect(s.find(scope(), 1_000)?.id, '전제: 방금 민트한 것이 찾아진다').toBe(g.id)
+
+    s.revoke(g.id)
+
+    expect(s.find(scope(), 1_000), '되돌렸는데 창이 남아 있다').toBeUndefined()
+  })
+
+  it('revoke 한 id 는 use 도 못 한다 — 손에 쥔 id 가 뒷문이 되지 않는다', () => {
+    const s = createGrantStore(() => 1_000)
+    const g = s.mint(scope(), 5_000)
+    s.revoke(g.id)
+    expect(s.use(g.id), 'revoke 된 grant 를 썼다').toBe(0)
+  })
+
+  it('없는 id 를 revoke 해도 던지지 않는다 — 실패 경로가 실패 처리 중에 또 던지면 안 된다', () => {
+    const s = createGrantStore(() => 1_000)
+    expect(() => s.revoke('없는id')).not.toThrow()
+  })
+
+  /**
+   * 배선이 "실패하면 내가 민트한 것을 되돌린다" 를 하는 순간 닿는 경로다: 그 사이에
+   * 다른 요청이 같은 범위를 민트해 덮었을 수 있다.
+   *
+   * ⚠ **살아남는 이유가 `revoke` 안의 동일성 확인이 아니다.** `mint` 가 덮을 때 옛
+   * 레코드를 `byId` 에서 이미 지우므로, 옛 id 로 온 `revoke` 는 **찾지 못하고 조용히
+   * 끝난다.** 그것이 실제로 관측 가능한 불변조건이고 여기서 그것을 잠근다.
+   * `revoke` 의 `byKey.get(k) === rec` 는 그 결합이 깨지는 날을 위한 이중 방어이고
+   * **지금은 도달하지 않는다**(mutation 으로 확인: 지워도 초록). 그래서 "그 줄이
+   * 테스트된다" 고 적지 않는다 — 적으면 다음 사람이 초록을 증거로 오해한다.
+   */
+  it('덮어써진 옛 grant 를 revoke 해도 새 grant 는 산다', () => {
+    const s = createGrantStore(() => 1_000)
+    const old = s.mint(scope(), 5_000)
+    const fresh = s.mint(scope(), 5_000) // 같은 키를 덮는다
+
+    expect(s.use(old.id), '덮어써진 id 가 아직 살아 있다').toBe(0)
+
+    s.revoke(old.id)
+
+    expect(s.find(scope(), 1_000)?.id, '옛 id 를 되돌렸는데 새 창까지 닫혔다').toBe(fresh.id)
+  })
+
+  it('revoke 가 다른 범위의 grant 를 건드리지 않는다', () => {
+    const s = createGrantStore(() => 1_000)
+    const a = s.mint(scope({ hostId: 'web1' }), 5_000)
+    const b = s.mint(scope({ hostId: 'web2' }), 5_000)
+
+    s.revoke(a.id)
+
+    expect(s.find(scope({ hostId: 'web1' }), 1_000)).toBeUndefined()
+    expect(s.find(scope({ hostId: 'web2' }), 1_000)?.id, '남의 창까지 닫았다').toBe(b.id)
+  })
+})

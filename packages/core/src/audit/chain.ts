@@ -25,6 +25,23 @@ export type Clock = () => Date
  *   `psql postgresql://u:hunter2@…` 는 인자에 비밀이 있다. 이것은 감사 설계로 못 막고
  *   **툴 스키마가 비밀을 `env` 로만 받게 미는 것**이 처방이다. IR 비용으로 문서화한다.
  */
+/**
+ * **터널 open 을 허가한 것 — 판별 유니온이다 (B-121 · 라운드56 A4·A5).**
+ *
+ * 초판은 `grantId: string` **필수**였다. 그러면 운영자가 `once` 를 골라도 구현자에게
+ * 가장 싼 길이 **민트**가 된다 — 필드를 채워야 하니까. 그리고 그것은 **한 번만
+ * 승인했는데 창이 열리는** 것이다. 타입이 구현을 그쪽으로 떠민 셈이다.
+ *
+ * **`grantId?: string` 로 두지 않았다.** optional 이면 증적을 읽는 사람이 *"한 번짜리
+ * 승인이었다"* 와 *"버그로 빠졌다"* 를 **구별할 수 없다.** 터널은 명령이 없어 증적이
+ * 곧 전부이므로(설계 §2-1) 그 모호함을 살 수 없다.
+ */
+export type TunnelGrantRef =
+  /** 세션 창이 허가했다. 이 창이 살아 있는 동안 같은 자원은 다시 묻지 않는다. */
+  | { readonly kind: 'session'; readonly id: string }
+  /** 이번 한 번만 허가했다. **남긴 창이 없다** — 다음 open 은 다시 묻는다. */
+  | { readonly kind: 'once' }
+
 export type AuditEvent =
   | {
       readonly type: 'begin'
@@ -122,7 +139,8 @@ export type AuditEvent =
       readonly remoteHost: string
       readonly remotePort: number
       readonly tunnelId: string
-      readonly grantId: string
+      /** **무엇이 이 open 을 허가했는가.** 아래 `TunnelGrantRef` 주석이 이유를 갖는다. */
+      readonly grant: TunnelGrantRef
     }
   /**
    * 배정된 로컬 포트. **`open` 이 아니라 여기 있는 이유는 순서다** — `open` 이 포트를
