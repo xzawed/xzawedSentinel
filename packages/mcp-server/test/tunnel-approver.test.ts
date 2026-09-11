@@ -125,11 +125,18 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
     })
   })
 
-  /** **불변조건 3** — elicitation 자체가 실패해도 승인 불가는 DENY 다. */
-  it('elicitInput 이 던지면 decline 이다 — 승인 불가 = DENY', async () => {
+  /**
+   * **불변조건 3** — elicitation 자체가 실패해도 승인 불가는 DENY 다.
+   *
+   * ⚠ **그러나 `decline` 과 같은 값이면 안 된다 (Task 8).** 사람이 거부한 것과
+   * **물어볼 수 없었던 것**은 운영자가 고칠 곳이 다르다 — 전자는 사람, 후자는
+   * 클라이언트(elicitation 미지원)나 전송이다. 결과는 둘 다 DENY 이지만
+   * `errors.ts` 가 적듯 **코드는 갈라야** 무엇을 고칠지 알 수 있다.
+   */
+  it('elicitInput 이 던지면 unavailable 이다 — 거부와 구별한다', async () => {
     const f = fakeCtx({ throws: true })
     await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
-      kind: 'decline',
+      kind: 'unavailable',
     })
   })
 

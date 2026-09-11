@@ -16,6 +16,23 @@ FROM alpine:3
 #
 # 파일을 두지 않은 테스트에는 영향이 없다 — 실측으로 확인했다(라운드51 A1): 파일이
 # 없으면 세션 env 가 HOME/LOGNAME/PATH/PWD/SHELL/SHLVL/SSH_*/USER 뿐이다.
+#
+# **`AllowTcpForwarding yes` 가 필요하다 (1-T Task 9).** alpine 의 OpenSSH 빌드는
+# 기본이 **`no`** 다 — 실측:
+#
+#     $ docker run --rm alpine:3 sh -c "apk add openssh-server && sshd -T | grep tcpforward"
+#     allowtcpforwarding no
+#     permitopen any
+#
+# 이 설정이 없으면 터널 왕복 테스트가 **채널 열기 실패**로 죽고, 그 실패는 우리 결함과
+# 구별되지 않는다. `permitopen any` 는 손대지 않는다 — 라운드52가 재현한 피벗의 전제이고,
+# 우리 천장(`tunnels.allowOpen`)이 **원격 설정에 기대지 않는다**는 것이 요점이기 때문이다.
+#
+# ⚠⚠ **덧붙이면 안 된다. 고쳐 써야 한다.** alpine 의 `sshd_config` 는 92행에 **활성**
+# `AllowTcpForwarding no` 를 싣고, OpenSSH 는 키워드마다 **첫 값**을 취한다. 그래서 파일
+# 끝에 `yes` 를 덧붙이면 **그 줄이 죽는다** — 설정 파일에는 `yes` 가 보이는데 `sshd -T` 는
+# `no` 라고 답한다(실측으로 그 상태를 만들어 봤다). 초록으로 보이는 죽은 설정이고,
+# 이 저장소가 "죽은 규칙" 이라 부르는 것의 sshd 판본이다.
 # ⚠ 다만 PUE 는 `authorized_keys` 의 `environment=` 접두도 함께 켠다. 하네스는 접두
 # 없는 순수 pubkey 한 줄만 넣으므로 지금은 그 경로를 타지 않는다.
 RUN apk add --no-cache openssh-server dash bash \
@@ -24,8 +41,12 @@ RUN apk add --no-cache openssh-server dash bash \
  && mkdir -p /home/tester/.ssh \
  && chown -R tester:tester /home/tester/.ssh \
  && chmod 700 /home/tester/.ssh \
+ && sed -i 's/^AllowTcpForwarding .*/AllowTcpForwarding yes/' /etc/ssh/sshd_config \
  && printf 'PermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAcceptEnv *\nPermitUserEnvironment yes\n' \
       >> /etc/ssh/sshd_config \
+ && ssh-keygen -A >/dev/null \
+ && /usr/sbin/sshd -T | grep -qx 'allowtcpforwarding yes' \
+ && rm -f /etc/ssh/ssh_host_* \
  && printf '#!/bin/sh\n[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null\nexec /usr/sbin/sshd -D -e\n' \
       > /usr/local/bin/start-sshd \
  && chmod +x /usr/local/bin/start-sshd

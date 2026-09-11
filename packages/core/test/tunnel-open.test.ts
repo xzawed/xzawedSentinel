@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createMemoryAuditSink } from '../src/audit/chain.js'
 import { SentinelError } from '../src/errors.js'
 import { createNetTunnelServer } from '../src/tunnel/net-server.js'
+import { tunnelChannelHint } from '../src/tunnel/open.js'
 import {
   openTunnel,
   type TunnelDeps,
@@ -567,5 +568,68 @@ describe('B-121 — 승인의 종류를 증적이 그대로 말한다', () => {
     const rec = d.audit.read('local')[0]
     if (rec?.type !== 'tunnel.open') throw new Error('open 이 없다')
     expect(rec.grant).toEqual({ kind: 'session', id: 'g-abc' })
+  })
+})
+
+/**
+ * **Task 8 — 실패를 운영자가 고칠 수 있게 말한다.**
+ *
+ * `AllowTcpForwarding no` 는 **흔하다**(배포본 기본값인 경우가 있다). 그때 ssh2 가 주는
+ * 것은 `(SSH) Channel open failure: open failed` 뿐이고, 그것만 보면 운영자는 우리 코드를
+ * 의심한다.
+ *
+ * ⚠ **문자열을 긁지 않는다.** ssh2 는 RFC 4254 의 **숫자 reason 코드**를 `err.reason` 에
+ * 그대로 싣는다(실측: `handlers.misc.js:866` 이 `readUInt32BE` 로 읽고 `client.js:569` 가
+ * `{reason, description}` 로 넘기며 `utils.js:16-17` 이 `err.reason` 에 붙인다).
+ * `description` 은 **서버가 고르는 자유 문자열**이라 그것으로 판정하면 서버마다 갈린다.
+ *
+ * ⚠ **모르는 것을 지어내지 않는다.** 코드가 없거나 모르는 값이면 원문만 전한다 —
+ * 틀린 원인을 단정하면 운영자가 엉뚱한 곳을 고친다.
+ */
+describe('Task 8 — 채널 실패를 운영자 언어로 옮긴다', () => {
+  const withReason = (reason: number | undefined, message = '(SSH) Channel open failure: open failed') => {
+    const e = new Error(message) as Error & { reason?: number }
+    if (reason !== undefined) e.reason = reason
+    return e
+  }
+
+  it('1(관리상 금지)이면 AllowTcpForwarding 과 permitopen 을 지목한다', () => {
+    const hint = tunnelChannelHint(withReason(1))
+    expect(hint).toContain('AllowTcpForwarding')
+    expect(hint).toContain('permitopen')
+  })
+
+  it('2(연결 실패)면 원격이 목적지에 못 닿았다고 말한다 — 오탐 가드', () => {
+    const hint = tunnelChannelHint(withReason(2))
+    expect(hint, '연결 실패인데 sshd 설정을 지목했다').not.toContain('AllowTcpForwarding')
+    expect(hint).toContain('목적지')
+  })
+
+  it('모르는 코드는 원문만 전한다 — 원인을 지어내지 않는다', () => {
+    const hint = tunnelChannelHint(withReason(99, '(SSH) 뭔가 이상하다'))
+    expect(hint).toContain('뭔가 이상하다')
+    expect(hint).not.toContain('AllowTcpForwarding')
+  })
+
+  it('reason 이 아예 없어도 던지지 않는다', () => {
+    expect(() => tunnelChannelHint(withReason(undefined))).not.toThrow()
+    expect(tunnelChannelHint(undefined)).toContain('채널')
+  })
+
+  /** 힌트가 **실제 실패 경로에** 실려야 한다 — 함수만 있고 안 쓰면 죽은 코드다. */
+  it('forwardOut 실패의 warn 에 그 힌트가 실린다', async () => {
+    const warns: string[] = []
+    const failing: ForwardingClient = {
+      on: () => undefined,
+      off: () => undefined,
+      forwardOut: (_a, _b, _c, _d, cb) => {
+        cb(withReason(1), undefined)
+      },
+    }
+    const d = deps({ client: failing, warn: (m: string) => warns.push(m) })
+    const t = await openTunnel(d, REQUESTED)
+    ;(t.server as TunnelServer & { fire: () => void }).fire()
+
+    expect(warns.join('\n'), '힌트가 실패 경로에 안 실렸다').toContain('AllowTcpForwarding')
   })
 })

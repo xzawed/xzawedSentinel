@@ -232,7 +232,7 @@ type GrantScope =
 **stdio MCP 의 와이어**에 실린다. `installStdoutGuard` 는 `console.log` 만 돌리므로
 그 구멍의 정의역 밖이다.
 
-## Task 8: 실패 경로 메시지
+## Task 8: 실패 경로 메시지 — ✅ **착지**
 
 **Files:** `packages/core/src/tunnel/open.ts` · 통합 테스트
 
@@ -241,13 +241,34 @@ type GrantScope =
 - [ ] 미등재 자원 = DENY(승인 화면 없음) · 등재됐는데 승인자 부재 = DENY(불변조건 3) —
       **두 코드를 구별**한다
 
-## Task 9: 통합 — 실 sshd 왕복
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+`tunnelChannelHint` 는 **RFC 4254 숫자 reason 코드**로 판정한다(문자열 아님).
+`description` 은 서버가 고르는 자유 문자열이라 그것으로 판정하면 구현마다 갈린다.
+그리고 **거부(`APPROVAL_DENIED`)와 물어볼 수 없었던 것(`APPROVAL_UNAVAILABLE`)을**
+가른다 — 계획이 적은 "두 코드 구별" 은 미등재/승인불가였고, 그 위에 하나가 더 갈렸다.
+
+덤: **MCP 층에도 거부 코드 유도기를 세웠다**(`packages/mcp-server/test/error-codes.test.ts`).
+`core` 쪽 게이트는 `core/src` 만 훑어 핸들러가 던지는 코드가 전수에 없었다.
+
+## Task 9: 통합 — 실 sshd 왕복 — ✅ **착지**
 
 **Files:** `test/docker/Dockerfile.sshd` · `test/integration/tunnel.test.ts`
 
 - [ ] 하네스에 `AllowTcpForwarding yes` (기본이 `no` 다 — 실측)
 - [ ] 실 터널로 배너 왕복 · 바이트 수가 `tunnel.close` 에 남는가
 - [ ] **피벗 재현 테스트**: 등재되지 않은 dst 는 열리지 않는가
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+`test/integration/tunnel.test.ts`(4건). 목적지는 **컨테이너 안의 sshd 자신**이다 —
+결정론적 배너를 먼저 보내므로 우리가 아무것도 안 써도 **원격 → 로컬** 방향이 증명된다.
+
+⚠⚠ **`AllowTcpForwarding yes` 는 덧붙이면 죽는다.** alpine 은 92행에 **활성**
+`AllowTcpForwarding no` 를 싣고 OpenSSH 는 키워드마다 **첫 값**을 취한다 — 파일 끝에
+`yes` 를 붙이면 설정에는 보이는데 `sshd -T` 는 `no` 라고 답한다(실측으로 그 상태를
+만들어 봤고, 왕복 테스트 셋이 전부 타임아웃으로 죽었다). `sed` 로 **고쳐 쓰고**,
+빌드가 `sshd -T` 로 **실효값을 검사**한다 — 죽은 설정이 초록으로 지나가지 않게.
 
 ## 완료 게이트
 

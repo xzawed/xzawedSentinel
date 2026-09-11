@@ -84,7 +84,7 @@ export type { Vetted } from './policy/vet.js'
 // `openTunnel` 은 **export 한다** — 배선이 조립해야 하기 때문이다. 그 대신 dst 를 고르는
 // 힘은 `resolveAllowedResource` 가 쥐고 있고, 그것은 설정만 본다. 공개 API 만 가진
 // 코드는 등재되지 않은 자원의 `FrozenResource` 를 만들 수 없다.
-export { openTunnel } from './tunnel/open.js'
+export { openTunnel, tunnelChannelHint } from './tunnel/open.js'
 export type {
   ForwardingClient,
   FrozenResource,
