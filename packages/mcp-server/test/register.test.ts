@@ -47,7 +47,8 @@ const withStructured = (over: Partial<typeof RESULT.structured>) => ({
 describe('툴 등록 계약', () => {
   it('모든 툴이 policy 메타를 갖는다 — 폐쇄 유니온', () => {
     for (const t of ALL_TOOLS) {
-      expect(['pipeline', 'local-only']).toContain(t.policy.mode)
+      // 모드가 늘면 여기도 늘어야 한다 — 등록기의 `never` 와 같은 마찰이다.
+      expect(['pipeline', 'local-only', 'tunnel']).toContain(t.policy.mode)
     }
   })
 
@@ -59,11 +60,22 @@ describe('툴 등록 계약', () => {
     expect(listHostsTool.policy.mode).toBe('local-only')
   })
 
-  it('A단계 MCP 툴 표면은 정확히 세 개다 — 툴 개수가 곧 공격 표면이다', () => {
+  /**
+   * **툴 개수가 곧 공격 표면이다.** 이 단언은 표면이 늘 때 **의식적으로** 늘리게 하려고
+   * 있다 — 1-T 가 터널 셋을 더하면서 실제로 발화했고, 그것이 이 게이트의 목적이다.
+   *
+   * 셋이 늘었지만 **여는 경로는 아직 없다** — 터널 모드 핸들러는 승인 배선이 없어
+   * `APPROVAL_UNAVAILABLE` 로 거부한다(불변조건 3). Task 7 이 전용 승인 화면을 놓기
+   * 전까지 그 상태를 유지한다. 표면은 등록됐고 **능력은 아직 닫혀 있다.**
+   */
+  it('MCP 툴 표면은 정확히 여섯이다 — 툴 개수가 곧 공격 표면이다', () => {
     expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual([
       'ssh_exec',
       'ssh_exec_shell',
       'ssh_list_hosts',
+      'ssh_tunnel_close',
+      'ssh_tunnel_list',
+      'ssh_tunnel_open',
     ])
   })
 

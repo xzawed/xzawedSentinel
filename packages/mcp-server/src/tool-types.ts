@@ -30,6 +30,21 @@ export type PolicyMeta =
       readonly extract: (args: unknown) => Intent
     }
   | { readonly mode: 'local-only' }
+  /**
+   * **터널 전용 (1-T · 라운드53 A5).**
+   *
+   * `pipeline` 은 `Intent`(exec|shell)만 만들 수 있고 `local-only` 핸들러는 인자를 무시한다 —
+   * 터널이 들어갈 자리가 **둘 다 아니다.** 그래서 **가장 싼 착지가 `registerAll` 에 이름
+   * 분기를 넣는 것**이고, 그것이 정확히 위 주석이 적은 레퍼런스의 비게이트 사고다.
+   *
+   * 이 모드의 핸들러는 **승인 · 감사 · 동결 dst 를 전부 거쳐야** 한다. 게이트 1·2 는
+   * 코어 게이트라 등록이 여기로 안 오면 **한 번도 안 닿는다.**
+   */
+  | {
+      readonly mode: 'tunnel'
+      /** `open` · `close` · `list` 중 무엇인가. 핸들러가 분기한다. */
+      readonly op: 'open' | 'close' | 'list'
+    }
 
 /**
  * **4필드다.** `handler` 도 `outputSchema` 도 없다.
