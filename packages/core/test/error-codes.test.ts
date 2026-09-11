@@ -17,6 +17,7 @@ import { createFileAuditSink, createMemoryAuditSink } from '../src/audit/chain.j
 import { makeEnvelope } from '../src/output/envelope.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { runPipeline, type PipelineDeps } from '../src/pipeline.js'
+import { resolveAllowedResource } from '../src/tunnel/resolve.js'
 import type { HostVerifier } from '../src/ssh/host-verifier.js'
 
 /**
@@ -305,6 +306,25 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           { kind: 'exec', argv: ['df', '-h'], timeoutMs: 2_147_483_648 },
           new AbortController().signal,
         ),
+    ],
+    /**
+     * 터널 — B-113. **미등재는 거부이지 에스컬레이션이 아니다**(불변조건 4 둘째 문장).
+     * `APPROVAL_UNAVAILABLE` 과 **구별**해야 운영자가 무엇을 고칠지 안다 —
+     * 전자는 설정, 후자는 사람이다.
+     */
+    [
+      '터널 자원이 allowOpen 에 등재되지 않았다',
+      'TUNNEL_NOT_ALLOWED',
+      () => {
+        const cfg = parseConfig({
+          tenantId: 'local',
+          hosts: [{ id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'agent' } }],
+          policy: { autoAllow: [] },
+          tunnels: { allowOpen: [{ hostId: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }] },
+        })
+        // 포트는 맞는데 호스트가 다르다 — 라운드52가 재현한 피벗 그 자체다.
+        return resolveAllowedResource(cfg, 'db1', { remoteHost: '10.0.0.5', remotePort: 5432 })
+      },
     ],
     // 파이프라인 — Task 11. 정책·승인의 세 결말.
     [
