@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createGrantStore, type GrantScope } from '../src/approve/grant.js'
+import { epochOf, parseConfig } from '../src/config/load.js'
+import { tunnelEpochOf } from '../src/tunnel/resolve.js'
 
 /**
  * `GrantScope` 는 **판별 유니온**이라 `Partial<GrantScope>` 로 덮어쓰면 판별자가
@@ -92,7 +94,13 @@ describe('grant 저장소', () => {
  * 컴파일이 안 돼 테스트가 **사라지고**, 그러면 "구현이 옳다" 가 아니라 "시험하지
  * 않았다" 가 된다. 그래서 아래는 **런타임 캐스트로** 불완전 scope 를 만들어 건다.
  */
-type TunnelOver = { hostId?: string; remoteHost?: string; remotePort?: number; policyEpoch?: string }
+type TunnelOver = {
+  hostId?: string
+  remoteHost?: string
+  remotePort?: number
+  policyEpoch?: string
+  tunnelEpoch?: string
+}
 
 const tunnelScope = (over: TunnelOver = {}): GrantScope => ({
   tenantId: 'local',
@@ -102,6 +110,7 @@ const tunnelScope = (over: TunnelOver = {}): GrantScope => ({
   inventoryEpoch: 'i1',
   remoteHost: '127.0.0.1',
   remotePort: 5432,
+  tunnelEpoch: 't1',
   ...over,
   sourceKind: 'tunnel',
 })
@@ -253,5 +262,51 @@ describe('B-121 — grant 를 되돌린다', () => {
 
     expect(s.find(scope({ hostId: 'web1' }), 1_000)).toBeUndefined()
     expect(s.find(scope({ hostId: 'web2' }), 1_000)?.id, '남의 창까지 닫았다').toBe(b.id)
+  })
+})
+
+/**
+ * **B-118 — `allowOpen` 을 조여도 기존 터널 grant 가 안 닫혔다 (라운드55).**
+ *
+ * `grant.ts` 주석은 `policyEpoch`·`inventoryEpoch` 가 *"설정을 리로드해 allowlist 를
+ * 조였는데 창이 안 닫히면 조인 의미가 없다"* 를 막는다고 적는다. **터널 천장에는 그
+ * 문장이 참이 아니었다** — 그 둘 중 어느 것도 `tunnels.allowOpen` 을 보지 않기 때문이다.
+ *
+ * 새 open 은 배선이 `resolve` 를 `find` **앞**에 두므로 살아남지만, 그것은 **순서에만
+ * 기댄 안전**이다. 누가 "승인 캐시 최적화" 로 `find` 를 앞으로 옮기면 조인 `allowOpen`
+ * 이 grant 로 뚫린다. 세 번째 축이 그 의존을 없앤다.
+ */
+describe('B-118 — allowOpen 을 조이면 터널 grant 가 닫힌다', () => {
+  it('policyEpoch 도 inventoryEpoch 도 allowOpen 변경을 못 본다 — 실측', () => {
+    const withOpen = (allowOpen: unknown): unknown => ({
+      tenantId: 'local',
+      hosts: [{ id: 'db1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+      policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
+      tunnels: { allowOpen },
+    })
+    const wide = parseConfig(withOpen([{ hostId: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }]))
+    const tight = parseConfig(withOpen([{ hostId: 'db1', remoteHost: '127.0.0.1', remotePort: 6379 }]))
+
+    // 두 epoch 는 **같다** — 조여도 창이 안 닫힌다는 것의 실체다.
+    expect(epochOf(wide.policy)).toBe(epochOf(tight.policy))
+    expect(epochOf(wide.hosts)).toBe(epochOf(tight.hosts))
+
+    // 세 번째 축만 다르다.
+    expect(tunnelEpochOf(wide)).not.toBe(tunnelEpochOf(tight))
+  })
+
+  it('tunnelEpoch 이 다르면 못 찾는다', () => {
+    const s = createGrantStore(() => 1_000)
+    s.mint(tunnelScope(), 5_000)
+    expect(s.find(tunnelScope({ tunnelEpoch: 'other' }), 1_000), '조였는데 창이 남았다').toBeUndefined()
+  })
+
+  it('tunnels 절이 없어도 epoch 을 만든다 — 던지지 않는다', () => {
+    const cfg = parseConfig({
+      tenantId: 'local',
+      hosts: [{ id: 'db1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+      policy: { autoAllow: [] },
+    })
+    expect(typeof tunnelEpochOf(cfg)).toBe('string')
   })
 })

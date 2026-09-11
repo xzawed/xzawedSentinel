@@ -836,6 +836,12 @@ grant 로 뚫린다. 살아 있는 터널은 `revoke` 를 부를 신호 자체�
 grant 가 자동으로 안 맞는다 — exec 이 두 epoch 로 얻는 성질과 같아진다.
 테스트: allowOpen 을 조이면 기존 터널 grant 가 `find` 에서 사라지는가.
 
+**`DONE`** (2026-09-11) — `GrantScope` 터널 변종에 `tunnelEpoch: string`(필수) ·
+`tunnelEpochOf(cfg)`. 테스트가 **"두 기존 epoch 이 `allowOpen` 변경을 못 본다"** 를
+실측으로 잠근다 — 그 사실이 이 항목의 전제이므로 문장이 아니라 단언으로 둔다.
+⚠ **살아 있는 터널에 신호를 보내는 것은 여기가 아니다** — `registry.revoke` 를 부를
+주체는 배선(Task 7b)이고 [B-115] 가 그 잔여를 소유한다. 이 항목은 **천장**만 고친다.
+
 ### B-119 · 1-T · `tunnel.list`/`close` 에 principal·tenant 한정이 없다 (라운드55)
 `registry.list()` 는 필터 없이 전부 돌려주고 `closeNow(id)` 는 principal 을 보지 않는다.
 **A단계는 `localPrincipal` 하나라 지금은 안 열린다** — 그래서 결함이 아니라 **잠복**이다.

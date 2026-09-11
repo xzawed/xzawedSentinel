@@ -32,6 +32,18 @@ export type GrantScope =
       /** 원격이 해석하는 목적지. **설정에서 온 값**이지 툴 인자가 아니다(설계 §4-1). */
       readonly remoteHost: string
       readonly remotePort: number
+      /**
+       * **터널 천장의 세대 (B-118 · 라운드55).**
+       *
+       * `policyEpoch`·`inventoryEpoch` 는 **`tunnels.allowOpen` 을 보지 않는다**(실측:
+       * `allowOpen` 을 바꿔도 둘 다 같다). 즉 아래 주석이 exec 에 대해 약속하는 것 —
+       * *"조였는데 창이 안 닫히면 조인 의미가 없다"* — 이 터널에는 참이 아니었다.
+       *
+       * 새 open 은 배선이 `resolve` 를 `find` **앞**에 두므로 살아남지만 그것은
+       * **순서에만 기댄 안전**이다. 누가 `find` 를 앞으로 옮기면 조인 `allowOpen` 이
+       * grant 로 뚫린다. 이 축이 그 의존을 없앤다. 값은 `tunnelEpochOf(cfg)` 다.
+       */
+      readonly tunnelEpoch: string
     })
 
 export type GrantRecord = {
