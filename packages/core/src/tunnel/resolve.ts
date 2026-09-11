@@ -1,6 +1,23 @@
+import { epochOf } from '../config/load.js'
 import { sameHostId, type SentinelConfig } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 import type { FrozenResource, RequestedResource } from './open.js'
+
+/**
+ * **터널 천장의 세대 (B-118 · 라운드55).**
+ *
+ * `GrantScope` 의 터널 변종이 이 값을 싣는다. `policyEpoch = epochOf(cfg.policy)` 와
+ * `inventoryEpoch = epochOf(cfg.hosts)` 중 **어느 것도 `tunnels` 를 보지 않으므로**,
+ * 이 셋째 축이 없으면 `allowOpen` 을 조여도 기존 grant 가 그대로 산다.
+ *
+ * **`cfg.tunnels` 가 없어도 던지지 않는다** — `epochOf(undefined)` 는
+ * `canonicalJson(undefined) === 'null'` 의 해시다(실측). 그 상태에서는 `resolve` 가
+ * 어차피 전부 거부하므로 grant 가 생길 수 없고, 여기서 던지면 **부팅이 아니라 요청
+ * 시점에** 죽는다 — 그것은 fail-closed 가 아니라 사고다.
+ */
+export function tunnelEpochOf(cfg: SentinelConfig): string {
+  return epochOf(cfg.tunnels)
+}
 
 /**
  * **요청을 설정의 항목으로 바꾼다 — 여기가 "동결" 이 만들어지는 자리다 (B-113).**
