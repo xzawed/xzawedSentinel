@@ -344,8 +344,20 @@ async function openTunnelOp(
       reason: `${a.host} 의 등재된 자원으로 터널을 엽니다`,
       recentTaints: [],
     })
+    /**
+     * **거부와 물어볼 수 없었던 것을 가른다 (Task 8).** 둘 다 DENY 이지만 운영자가
+     * 고칠 곳이 다르다 — 전자는 사람, 후자는 클라이언트(elicitation 미지원)나 전송이다.
+     * `errors.ts` 가 `TUNNEL_NOT_ALLOWED` 에 대해 적은 것과 같은 논거다.
+     */
+    if (answer.kind === 'unavailable') {
+      throw new SentinelError(
+        'APPROVAL_UNAVAILABLE',
+        '승인을 물을 수 없었다 — MCP 클라이언트가 elicitation 을 지원하지 않거나 전송이 끊겼다. ' +
+          '아무도 거부하지 않았다',
+      )
+    }
     if (answer.kind !== 'accept') {
-      throw new SentinelError('APPROVAL_DENIED', '터널 승인이 거부되었다')
+      throw new SentinelError('APPROVAL_DENIED', '사람이 터널 승인을 거부했다')
     }
     if (answer.session) {
       const rec = grants.mint(scope, answer.ttlMs)

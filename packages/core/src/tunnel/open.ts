@@ -74,6 +74,38 @@ export type TunnelDeps = {
   readonly warn: (message: string) => void
 }
 
+/**
+ * **채널 실패를 운영자가 고칠 수 있는 문장으로 옮긴다 (1-T Task 8).**
+ *
+ * `AllowTcpForwarding no` 는 흔한데, 그때 ssh2 가 주는 것은
+ * `(SSH) Channel open failure: open failed` 뿐이다 — 그것만 보면 운영자는 우리 코드를
+ * 의심한다.
+ *
+ * ⚠ **문자열을 긁지 않는다.** ssh2 는 RFC 4254 의 **숫자 reason 코드**를 `err.reason` 에
+ * 그대로 싣는다(실측: `handlers.misc.js:866` 이 `readUInt32BE` 로 읽고 `client.js:569` 가
+ * `{reason, description}` 로 넘기며 `utils.js:16-17` 이 붙인다). `description` 은
+ * **서버가 고르는 자유 문자열**이라 그것으로 판정하면 서버 구현마다 갈린다.
+ *
+ * ⚠ **모르는 것을 지어내지 않는다.** 코드가 없거나 우리가 모르는 값이면 원문만 전한다 —
+ * 틀린 원인을 단정하면 운영자가 엉뚱한 곳을 고치고, 그것이 이 저장소가 B-105 로 겪은 형태다.
+ */
+export function tunnelChannelHint(err: Error | undefined): string {
+  const base = err?.message ?? '채널이 열리지 않았다'
+  const reason = (err as (Error & { reason?: unknown }) | undefined)?.reason
+  // 1 = ADMINISTRATIVELY_PROHIBITED · 2 = CONNECT_FAILED (RFC 4254 §5.1)
+  if (reason === 1) {
+    return (
+      `${base} — 원격 sshd 가 **관리상 금지**로 거절했다. ` +
+      '`AllowTcpForwarding yes` 인지, 그리고 그 계정의 `permitopen` 이 이 목적지를 ' +
+      '허용하는지 확인하라 (authorized_keys 항목에도 걸 수 있다)'
+    )
+  }
+  if (reason === 2) {
+    return `${base} — 원격이 **목적지에 못 닿았다.** 그쪽에서 그 주소·포트가 살아 있는지 확인하라`
+  }
+  return base
+}
+
 /** 모델·툴이 요청한 값. **로그와 대조용으로만 받는다 — 연결에 쓰지 않는다.** */
 export type RequestedResource = {
   readonly remoteHost: string
@@ -232,7 +264,8 @@ export async function openTunnel(
         frozen.remotePort,
         (err, channel) => {
           if (err !== undefined || channel === undefined) {
-            fail(err?.message ?? '채널이 열리지 않았다')
+            // **운영자 언어로 옮긴다** — `open failed` 만으로는 아무도 못 고친다.
+            fail(tunnelChannelHint(err))
             return
           }
           if (closed) {
