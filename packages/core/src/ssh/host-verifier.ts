@@ -1,4 +1,5 @@
 import type { HostConfig } from '../config/schema.js'
+import { SentinelError } from '../errors.js'
 import { parseKeyType, sha256Fingerprint } from './key-blob.js'
 import type { HostKeyStore } from './trust-store.js'
 
@@ -110,4 +111,43 @@ export function makeHostVerifier(
     },
     outcome: () => last,
   })
+}
+
+/**
+ * **호스트키 판정을 오류 코드로 옮긴다 — 이 저장소에 이 술어는 하나뿐이다.**
+ *
+ * exec 의 `openChannel` 안에 클로저로 있던 것을 꺼냈다(1-T Task 7b). 터널도 같은 판정이
+ * 필요한데, 복사하면 **두 번째 해석기**가 되어 한쪽만 고쳐지는 날 exec 과 터널이 같은
+ * 호스트키에 대해 다른 말을 한다 — 레퍼런스 C1 이 정확히 그 사고였다.
+ *
+ * `outcome` 이 없다는 것은 **호스트키 단계에 닿지도 못했다**는 뜻이다(DNS·TCP·인증).
+ * 그때만 `fallback` 이 쓰인다.
+ */
+export function hostKeyErrorOf(outcome: VerifyOutcome | undefined, fallback: string): SentinelError {
+  if (outcome?.kind === 'unknown') {
+    return new SentinelError(
+      'HOST_KEY_UNKNOWN',
+      `호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라: ${outcome.fingerprint}`,
+      { keyType: outcome.keyType, fingerprint: outcome.fingerprint },
+    )
+  }
+  if (outcome?.kind === 'mismatch') {
+    return new SentinelError(
+      'HOST_KEY_MISMATCH',
+      '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.',
+      { known: outcome.knownFingerprint, offered: outcome.fingerprint },
+    )
+  }
+  if (outcome?.kind === 'store-unavailable') {
+    // P2-05. 미등록과 구별한다 — 운영자에게 시킬 조치가 다르다.
+    // "trust add" 를 시키면 손상된 파일 위에 덮어써 남은 키까지 잃는다.
+    return new SentinelError(
+      'HOST_KEY_UNKNOWN',
+      `신뢰 저장소를 읽을 수 없어 호스트 키를 검증하지 못했다 — 등록하지 말고 저장소를 먼저 고쳐라: ${outcome.detail}`,
+    )
+  }
+  if (outcome?.kind === 'malformed') {
+    return new SentinelError('HOST_KEY_UNKNOWN', '호스트가 해석할 수 없는 키를 제시했다')
+  }
+  return new SentinelError('SSH_CONNECT_FAILED', fallback)
 }

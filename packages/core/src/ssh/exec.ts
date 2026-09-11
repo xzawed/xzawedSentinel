@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import { Client } from 'ssh2'
 import { SentinelError } from '../errors.js'
+import type { HostConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
 import { collectChannel, type ChannelLike, type RawResult, latchExit, type ExitLatch } from './collect.js'
-import { makeHostVerifier, type HostVerifier } from './host-verifier.js'
+import { hostKeyErrorOf, makeHostVerifier, type HostVerifier } from './host-verifier.js'
 import type { HostKeyStore } from './trust-store.js'
 
 export interface SshAdapter {
@@ -106,36 +107,12 @@ export function openChannel(
 
     const onAbort = (): void => fail(new SentinelError('ABORTED', '연결 중 취소됐다'))
 
-    /** 호스트키 판정을 오류 코드로 옮긴다. 판정은 이미 `verifier` 안에서 끝났다. */
-    const hostKeyError = (fallback: string): SentinelError => {
-      const o = verifier.outcome()
-      if (o?.kind === 'unknown') {
-        return new SentinelError(
-          'HOST_KEY_UNKNOWN',
-          `호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라: ${o.fingerprint}`,
-          { keyType: o.keyType, fingerprint: o.fingerprint },
-        )
-      }
-      if (o?.kind === 'mismatch') {
-        return new SentinelError(
-          'HOST_KEY_MISMATCH',
-          '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.',
-          { known: o.knownFingerprint, offered: o.fingerprint },
-        )
-      }
-      if (o?.kind === 'store-unavailable') {
-        // P2-05. 미등록과 구별한다 — 운영자에게 시킬 조치가 다르다.
-        // "trust add" 를 시키면 손상된 파일 위에 덮어써 남은 키까지 잃는다.
-        return new SentinelError(
-          'HOST_KEY_UNKNOWN',
-          `신뢰 저장소를 읽을 수 없어 호스트 키를 검증하지 못했다 — 등록하지 말고 저장소를 먼저 고쳐라: ${o.detail}`,
-        )
-      }
-      if (o?.kind === 'malformed') {
-        return new SentinelError('HOST_KEY_UNKNOWN', '호스트가 해석할 수 없는 키를 제시했다')
-      }
-      return new SentinelError('SSH_CONNECT_FAILED', fallback)
-    }
+    /**
+     * 호스트키 판정을 오류 코드로 옮긴다. 판정은 이미 `verifier` 안에서 끝났다.
+     * **술어는 `hostKeyErrorOf` 하나다** — 터널도 같은 것을 쓴다(1-T Task 7b).
+     */
+    const hostKeyError = (fallback: string): SentinelError =>
+      hostKeyErrorOf(verifier.outcome(), fallback)
 
     if (opts.signal.aborted) {
       queueMicrotask(onAbort)
@@ -171,6 +148,51 @@ export function openChannel(
   })
 }
 
+/**
+ * **인증 재료를 `Client` 생성 전에 만든다 (P2-08 인접). exec 과 터널이 공유한다.**
+ *
+ * `fs.readFileSync` 는 동기로 던진다(파일 부재 · 권한 오류). `connect({...})` 의 인자
+ * 안에서 부르면 그 throw 가 Promise executor 를 빠져나가 `destroy()` 가 불리지 않는다 —
+ * 실패 종류에 따라 정리 여부가 갈리는 비대칭이 생긴다. **자원을 잡기 전에 실패시킨다.**
+ *
+ * 1-T Task 7b 가 꺼냈다. 터널도 같은 재료가 필요한데 복사하면 **두 번째 해석기**가 되고,
+ * 그러면 아래 두 함정 중 하나를 한쪽만 고치는 날이 온다.
+ */
+export function resolveAuth(config: HostConfig): { privateKey: Buffer } | { agent: string } {
+  if (config.auth.kind === 'key') {
+    const file = config.auth.identityFile
+    try {
+      return { privateKey: fs.readFileSync(file) }
+    } catch (e) {
+      /**
+       * **경로를 되싣지 않는다** (라운드44 S44-04).
+       *
+       * `${String(e)}` 는 ENOENT 문구에 **전체 경로**를 담고, `errorToMcpResult` 는
+       * `e.message` 를 그대로 텍스트로 만든다 — 즉 운영자의 개인키 경로가
+       * **모델 컨텍스트로 나간다**(실측으로 재현했다).
+       *
+       * 운영자에게 필요한 것은 **왜 못 읽었는가**다. 경로는 자기 설정에 이미 있다.
+       */
+      const why = (e as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN'
+      throw new SentinelError(
+        'SSH_CONNECT_FAILED',
+        `identityFile 을 읽을 수 없다 (${why}) — 설정의 auth.identityFile 을 확인하라`,
+      )
+    }
+  }
+  // ssh2 는 `agent` 가 문자열이 아니면 **조용히 버리고** 인증 방법을 'none' 으로
+  // 낮춘다(`client.js`). 그러면 운영자는 "All configured authentication methods
+  // failed" 만 보고 원인을 모른다. 여기서 먼저 말한다.
+  const sock = process.env['SSH_AUTH_SOCK']
+  if (sock === undefined || sock === '') {
+    throw new SentinelError(
+      'SSH_CONNECT_FAILED',
+      'auth.kind 가 agent 인데 SSH_AUTH_SOCK 이 없다 — 에이전트를 켜거나 auth 를 key 로 바꾸라',
+    )
+  }
+  return { agent: sock }
+}
+
 export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string }): SshAdapter {
   // 타입을 먼저 붙이고 얼린다 — `Object.freeze({…})` 를 바로 return 하면 반환 타입에서
   // 오던 문맥 타입이 끊겨 인자가 암묵 any 가 된다(engine.ts·trust-store.ts 와 같은 자리).
@@ -197,40 +219,7 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
        * 그리고 코드 없는 Node 예외로 새면 파이프라인의 `SentinelError` 매핑과 감사
        * `securityEvent(e.code)` 가 깨진다(B-2). **자원을 잡기 전에 실패시킨다.**
        */
-      let auth: { privateKey: Buffer } | { agent: string }
-      if (host.config.auth.kind === 'key') {
-        const file = host.config.auth.identityFile
-        try {
-          auth = { privateKey: fs.readFileSync(file) }
-        } catch (e) {
-          /**
-           * **경로를 되싣지 않는다** (라운드44 S44-04).
-           *
-           * `${String(e)}` 는 ENOENT 문구에 **전체 경로**를 담고, `errorToMcpResult` 는
-           * `e.message` 를 그대로 텍스트로 만든다 — 즉 운영자의 개인키 경로가
-           * **모델 컨텍스트로 나간다**(실측으로 재현했다).
-           *
-           * 운영자에게 필요한 것은 **왜 못 읽었는가**다. 경로는 자기 설정에 이미 있다.
-           */
-          const why = (e as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN'
-          throw new SentinelError(
-            'SSH_CONNECT_FAILED',
-            `identityFile 을 읽을 수 없다 (${why}) — 설정의 auth.identityFile 을 확인하라`,
-          )
-        }
-      } else {
-        // ssh2 는 `agent` 가 문자열이 아니면 **조용히 버리고** 인증 방법을 'none' 으로
-        // 낮춘다(`client.js`). 그러면 운영자는 "All configured authentication methods
-        // failed" 만 보고 원인을 모른다. 여기서 먼저 말한다.
-        const sock = process.env['SSH_AUTH_SOCK']
-        if (sock === undefined || sock === '') {
-          throw new SentinelError(
-            'SSH_CONNECT_FAILED',
-            'auth.kind 가 agent 인데 SSH_AUTH_SOCK 이 없다 — 에이전트를 켜거나 auth 를 key 로 바꾸라',
-          )
-        }
-        auth = { agent: sock }
-      }
+      const auth = resolveAuth(host.config)
 
       const client = new Client() as unknown as ClientLike
       const { channel, latch } = await openChannel(
