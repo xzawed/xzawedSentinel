@@ -1,14 +1,38 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { canonicalJson } from '../config/load.js'
 
-export type GrantScope = {
+/** 두 변종이 공유하는 축. 여기 있는 것은 **누가·어디서·어느 설정 세대**인가다. */
+type GrantScopeBase = {
   readonly tenantId: string
   readonly principalId: string
   readonly hostId: string
-  readonly sourceKind: 'exec'
   readonly policyEpoch: string
   readonly inventoryEpoch: string
 }
+
+/**
+ * **판별 유니온이다. optional 필드로 만들지 마라 (B-111 · 라운드52 A2).**
+ *
+ * 한 타입에 `resource?` 를 optional 로 얹는 안이 있었고 그것이 함정이었다 —
+ * `canonicalJson` 이 **`undefined` 키를 버리므로**(실측: `{r:{h:undefined,p:5432}}` →
+ * `{"r":{"p":5432}}`) `{...execScope, resource: undefined}` 는 execScope 와 **바이트로
+ * 같은 JSON** 이고 따라서 **같은 HMAC** 이다. 즉 `resource` 를 빠뜨린 터널 조회가
+ * **exec 세션 grant 를 찾아내고**, 같은 키로 `mint` 하면 그것을 지운다.
+ *
+ * 터널 변종은 **튜플 없이는 만들 수 없는 모양**이어야 한다. 그것이 이 유니온의 전부다.
+ *
+ * **판별자 이름을 `kind` 로 바꾸지 않았다** — `pipeline.ts` 가 `sourceKind:'exec'` 를
+ * 리터럴로 박고 있어서, 이름을 바꾸면 기존 exec grant 의 HMAC 이 갈리고 이주 비용만
+ * 생긴다(라운드53 A1). 얻는 것이 없다.
+ */
+export type GrantScope =
+  | (GrantScopeBase & { readonly sourceKind: 'exec' })
+  | (GrantScopeBase & {
+      readonly sourceKind: 'tunnel'
+      /** 원격이 해석하는 목적지. **설정에서 온 값**이지 툴 인자가 아니다(설계 §4-1). */
+      readonly remoteHost: string
+      readonly remotePort: number
+    })
 
 export type GrantRecord = {
   readonly id: string

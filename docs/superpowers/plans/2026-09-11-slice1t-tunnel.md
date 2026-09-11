@@ -1,0 +1,168 @@
+# 1-T 포트 포워딩 실행계획
+
+> **에이전트 작업자에게:** 태스크 단위로 구현한다. 단계는 `- [ ]` 체크박스다.
+
+**목표** 사람·로컬 도구가 쓰는 **프로토콜 세션**(대화형 psql · 브라우저 · JDBC)을 위해
+`-L` 터널을 연다. **AI 는 열고 닫기만 한다.**
+
+**아키텍처** `core` 에 순수 자원 grant(판별 유니온)와 터널 레지스트리를 두고, MCP 쪽에
+**새 `PolicyMeta` 모드**로 툴 셋을 붙인다. `core` 는 MCP 를 모른다(불변조건 7).
+
+**스펙** [`specs/2026-09-11-slice1t-tunnel-design.md`](../specs/2026-09-11-slice1t-tunnel-design.md)
+— 이 계획은 그 문서를 논거로 삼는다. 실행자는 **둘 다** 읽는다.
+결정 근거는 [결정 메모](../specs/2026-09-11-slice1t-owner-decisions.md),
+공격 기록은 [라운드52](../reviews/2026-09-11-grok-round52-1t-grant-design.md) ·
+[라운드53](../reviews/2026-09-11-grok-round53-1t-design.md).
+
+## 전역 제약
+
+- **불변조건 10개**는 `GOVERNANCE.md` 가 진실원이다. **1 과 4 는 1-T 가 이미 개정했다** —
+  더 손대지 않는다.
+- `packages/core` 는 **MCP 를 import 하지 않는다**(불변조건 7).
+- `stdout` 금지(불변조건 10). `localPort` 는 **stderr** 로 낸다.
+- 커밋 전 `npm run check` 필수. **보안 경계를 건드리므로 `npm run test:integration` 도 돌린다.**
+- `main` 직접 커밋 금지 — 브랜치 → PR.
+- **TDD**: 실패 테스트 → **실패를 눈으로 확인** → 최소 구현 → 통과.
+- 새 방어를 넣었으면 **그것을 지운 mutant 가 죽는지** 같이 본다. **치환이 실제로 적용됐는지
+  먼저 확인**하고 판정한다(`tdd-evidence.md`).
+- **문서 파일을 파이썬으로 쓰지 마라** — CRLF 가 섞인다(PR #57 이 그 사고다). `Edit`/`Write`.
+
+## 파일 구조
+
+| 파일 | 책임 |
+|---|---|
+| `packages/core/src/approve/grant.ts` | 수정. `GrantScope` 를 **판별 유니온**으로 |
+| `packages/core/src/tunnel/registry.ts` | **신규.** `tunnelId → {server, channels, counters, expiresAt, timer}` · 유예 후 닫기 |
+| `packages/core/src/tunnel/open.ts` | **신규.** 동결 튜플 → `forwardOut` 배선. 감사 순서 소유 |
+| `packages/core/src/config/schema.ts` | 수정. `tunnels.allowOpen` 튜플 · 유예 설정 |
+| `packages/core/src/audit/chain.ts` | 수정. `tunnel.open` · `tunnel.bound` · `tunnel.close` |
+| `packages/core/src/index.ts` | 수정. 새 표면 export |
+| `packages/mcp-server/src/tool-types.ts` | 수정. **세 번째 `PolicyMeta` 모드** |
+| `packages/mcp-server/src/tools/tunnel.ts` | **신규.** `ssh_tunnel_open`·`close`·`list` |
+| `packages/mcp-server/src/approver/elicit.ts` | 수정. **터널 전용 문안**(exec 세션 문장 금지) |
+| `packages/mcp-server/src/server.ts` | 수정. 레지스트리 주입 배선 |
+
+---
+
+## Task 1: `GrantScope` 판별 유니온 + **게이트 1**
+
+**Files:** `packages/core/src/approve/grant.ts` · `packages/core/test/grant.test.ts`
+
+`sourceKind` 를 판별자로 **유지**한다(라운드53 A1: `kind` 로 이름을 바꾸면 `pipeline.ts:325`
+리터럴과 기존 exec HMAC 이 갈린다 — 이주 비용만 생기고 얻는 것이 없다).
+
+```ts
+type GrantScope =
+  | { sourceKind: 'exec';   tenantId; principalId; hostId; policyEpoch; inventoryEpoch }
+  | { sourceKind: 'tunnel'; tenantId; principalId; hostId; policyEpoch; inventoryEpoch;
+      remoteHost: string; remotePort: number }
+```
+
+- [ ] **게이트 1 을 먼저 빨갛게 세운다.** exec scope 를 민트한 뒤 터널 scope 로 `find()`
+      하면 `undefined` 인가. **그리고 런타임 캐스트로 튜플 없는 터널 scope 를 만들어**
+      민트했을 때 다른 포트와 매칭되면 빨강인가.
+      ⚠ 타입만으로는 부족하다 — 그 케이스는 컴파일이 안 돼 테스트가 사라진다(라운드53 A5).
+- [ ] 유니온으로 바꾸고 초록 확인
+- [ ] mutant: 터널 scope 에서 `remotePort` 를 `keyOf` 입력에서 빼면 게이트 1 이 죽는가
+
+## Task 2: 설정 — `tunnels.allowOpen` 튜플
+
+**Files:** `packages/core/src/config/schema.ts` · `packages/core/test/config.test.ts`
+
+- [ ] 빨강: `allowOpen` 항목에 `remoteHost` 가 없으면 **부팅 거부**인가(불변조건 9)
+- [ ] 빨강: `tunnels` 절이 없으면 터널 기능이 **비활성**인가(fail-closed)
+- [ ] 유예 길이는 **설정**이다(상수 금지 — B-105 클래스). 하한·상한을 스키마가 건다
+- [ ] mutant: `remoteHost` 를 optional 로 바꾸면 위 빨강이 죽는가
+
+## Task 3: 감사 이벤트 셋 + 순서
+
+**Files:** `packages/core/src/audit/chain.ts` · `packages/core/test/audit.test.ts`
+
+`AuditEvent` 에 `tunnel.open` · `tunnel.bound` · `tunnel.close` 를 더한다.
+**`begin` 을 재사용하지 않는다** — 빈 `argvCanonical`·가짜 `wireHash` 로 채우면 타입은
+통과하고 증적이 **가짜 exec** 를 말한다(라운드53 A4).
+
+- [ ] 빨강: 세 타입이 체인에 실리고 `verifyChain` 이 통과시키는가
+- [ ] `tunnel.open` 은 `localPort` 를 **갖지 않는다**(순서 때문이다 — 아래 Task 4)
+
+## Task 4: `tunnel/open.ts` — 감사 순서와 **게이트 2**
+
+**Files:** `packages/core/src/tunnel/open.ts` · `packages/core/test/tunnel-open.test.ts`
+
+순서를 **코드가 소유**한다:
+
+    append(tunnel.open) → 실패면 끝 (forwardOut 도 listen 도 없다)
+    → listen(0,'127.0.0.1') → append(tunnel.bound) → 실패면 **리스너 destroy** 하고 끝
+    → 이후 연결마다 forwardOut(src, 0, 동결.remoteHost, 동결.remotePort)
+
+- [ ] **게이트 2 를 먼저 빨갛게.** 툴 인자가 `10.0.0.5` 를 밀어 넣어도
+      **`forwardOut` 의 3번째 = 동결 `remoteHost`, 4번째 = 동결 `remotePort`** 인가.
+      ⚠ `forwardOut(srcIP, srcPort, dstIP, dstPort, cb)` — **dstIP 가 3번째다.**
+      4번째만 보면 설정 포트를 보게 되어 **피벗이 초록으로 통과한다**(라운드53 A5).
+- [ ] 빨강: `append(tunnel.open)` 이 던지면 `forwardOut` 0회 **그리고 listen 0회**
+- [ ] 빨강: `append(tunnel.bound)` 가 던지면 **리스너가 destroy** 되는가
+- [ ] 빨강: listen 주소가 `127.0.0.1` 인가(`0.0.0.0` 금지)
+- [ ] mutant 넷: 동결 대신 인자 사용 · open append 무시 · bound 실패 시 리스너 방치 ·
+      바인드 주소를 `0.0.0.0` 으로
+
+## Task 5: 레지스트리와 만료 — 유예 후 끊기
+
+**Files:** `packages/core/src/tunnel/registry.ts` · `packages/core/test/tunnel-registry.test.ts`
+
+**`GrantStore` 는 만료를 못 한다** — `find()` 가 조회될 때만 지우고 타이머가 없다
+(라운드53 A2c). 그래서 레지스트리가 따로 소유한다.
+
+- [ ] 빨강: 만료 시각이 지나면 **경고 → 유예 → 닫기** 순서로 가는가
+- [ ] 빨강: 닫힘 뒤 `tunnel.close` 가 남는가(크래시의 open-only 와 구별)
+- [ ] 빨강: `policyEpoch` 변경·`allowOpen` 축소가 살아 있는 터널에 **닿는가**
+- [ ] mutant: 유예를 0으로/무한으로 바꾸면 각각 어느 테스트가 죽는가
+
+## Task 6: MCP 툴 + **게이트 3**
+
+**Files:** `packages/mcp-server/src/tool-types.ts` · `src/tools/tunnel.ts` ·
+`packages/mcp-server/test/tunnel-tool.test.ts`
+
+- [ ] **게이트 3 을 먼저 빨갛게.** 터널 툴의 `policy.mode` 가 **새 모드**인가.
+      ⚠ 앞의 둘은 **코어 게이트**라 `local-only` 나 이름 분기로 등록하면 **한 번도 안
+      닿는다**(라운드53 A5). 이 게이트가 그 경로를 막는다.
+- [ ] `PolicyMeta` 에 세 번째 모드를 더하고 등록기의 `never` 가 **컴파일로** 막는지 확인
+- [ ] 빨강: `ssh_tunnel_open` 반환에 **`localPort` 가 없는가**(§5-1) ·
+      `ssh_tunnel_list` 도 마찬가지
+- [ ] `localPort` 는 **stderr** 로만
+- [ ] mutant: 반환에 `localPort` 를 넣으면 위 테스트가 죽는가
+
+## Task 7: 터널 전용 승인 화면
+
+**Files:** `packages/mcp-server/src/approver/elicit.ts` · `packages/mcp-server/test/elicit.test.ts`
+
+지금 문안은 `"session" 을 고르면 … allowlist 밖 **exec** 을 다시 묻지 않습니다` 다
+(`elicit.ts:77-78`). **터널이 이것을 재사용하면 사람은 exec 세션을 준 줄 안다**
+— 라운드48(화면 ≠ 실제) 클래스.
+
+- [ ] 빨강: 터널 승인 화면이 **자원 튜플**(`hostId · remoteHost · remotePort`)을 싣는가
+- [ ] 빨강: 터널 화면에 **exec 세션 문장이 없는가**
+- [ ] mutant: exec 문안을 재사용하면 죽는가
+
+## Task 8: 실패 경로 메시지
+
+**Files:** `packages/core/src/tunnel/open.ts` · 통합 테스트
+
+- [ ] `AllowTcpForwarding no` 는 **흔하다**(alpine 배포 기본값). ssh2 가 주는
+      `Channel open failure: open failed` 를 그대로 내지 않고 그 설정을 지목한다
+- [ ] 미등재 자원 = DENY(승인 화면 없음) · 등재됐는데 승인자 부재 = DENY(불변조건 3) —
+      **두 코드를 구별**한다
+
+## Task 9: 통합 — 실 sshd 왕복
+
+**Files:** `test/docker/Dockerfile.sshd` · `test/integration/tunnel.test.ts`
+
+- [ ] 하네스에 `AllowTcpForwarding yes` (기본이 `no` 다 — 실측)
+- [ ] 실 터널로 배너 왕복 · 바이트 수가 `tunnel.close` 에 남는가
+- [ ] **피벗 재현 테스트**: 등재되지 않은 dst 는 열리지 않는가
+
+## 완료 게이트
+
+- `npm run check` 초록 · `npm run test:integration` 초록
+- **게이트 셋이 전부 존재하고 각각 mutant 로 물린다**
+- 보안 경계를 건드렸으므로 **Grok 사후 라운드** 파일이 `reviews/` 에 있다
+- 백로그 B-111 · B-113 · B-114 · B-115 가 `DONE`
