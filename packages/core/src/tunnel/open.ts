@@ -1,4 +1,4 @@
-import type { AuditSink } from '../audit/chain.js'
+import type { AuditSink, TunnelGrantRef } from '../audit/chain.js'
 import type { Duplex } from 'node:stream'
 
 /**
@@ -60,7 +60,11 @@ export type TunnelDeps = {
   readonly principalId: string
   readonly tenantId: string
   readonly tunnelId: string
-  readonly grantId: string
+  /**
+   * 무엇이 이 open 을 허가했는가. **`{kind:'once'}` 가 일급 값이라 민트할 이유가 없다**
+   * (B-121) — 필수 문자열이던 시절엔 필드를 채우려고 민트하는 것이 가장 쌌다.
+   */
+  readonly grant: TunnelGrantRef
   /**
    * 연결 단위 실패를 **사람에게** 알린다. stderr 다 — `stdout` 은 불변조건 10 이 막는다.
    *
@@ -115,7 +119,7 @@ export async function openTunnel(
   deps: TunnelDeps,
   requested: RequestedResource,
 ): Promise<OpenedTunnel> {
-  const { audit, frozen, tenantId, principalId, tunnelId, grantId } = deps
+  const { audit, frozen, tenantId, principalId, tunnelId, grant } = deps
 
   // ── 1. 감사가 먼저다. 던지면 아무것도 열리지 않는다.
   audit.append(tenantId, {
@@ -127,7 +131,7 @@ export async function openTunnel(
     remoteHost: frozen.remoteHost,
     remotePort: frozen.remotePort,
     tunnelId,
-    grantId,
+    grant,
   })
 
   // ── 2. 로컬 리스너. **127.0.0.1 에만** 묶고 포트는 커널이 준다.

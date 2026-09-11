@@ -1317,6 +1317,7 @@ describe('1-B — 세션 grant', () => {
         return grants.find(scope, nowMs)
       },
       use: (id) => grants.use(id),
+      revoke: (id) => grants.revoke(id),
     }
     const realPolicy = createPolicyEngine(cfg())
     let evalCalls = 0
@@ -1628,6 +1629,9 @@ describe('runPipeline — detail 화이트리스트 (B-85)', () => {
       },
       use: () => {
         throw new Error('use 는 여기서 안 불린다')
+      },
+      revoke: () => {
+        throw new Error('revoke 는 여기서 안 불린다')
       },
     }
     const d = deps({

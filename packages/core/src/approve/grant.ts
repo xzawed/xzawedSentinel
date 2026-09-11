@@ -45,6 +45,17 @@ export interface GrantStore {
   mint(scope: GrantScope, ttlMs: number): GrantRecord
   find(scope: GrantScope, nowMs: number): GrantRecord | undefined
   use(id: string): number
+  /**
+   * **민트를 되돌린다 (B-121 · 라운드56 A4).**
+   *
+   * 없던 기능이다. 그래서 mint-before-open 이 **되돌릴 수 없었고**, 첫 open 이
+   * `HOST_KEY_UNKNOWN` 으로 실패한 뒤 운영자가 `trust add` 를 하면 **두 번째 open 이
+   * grant 를 타고 승인 화면을 건너뛰었다.**
+   *
+   * 없는 id 는 **조용히 무시한다** — 실패 경로에서 불리므로, 여기서 던지면 원래의
+   * 실패가 이것에 가려진다.
+   */
+  revoke(id: string): void
 }
 
 /**
@@ -93,6 +104,18 @@ export function createGrantStore(now: () => number): GrantStore {
       if (rec === undefined) return 0
       rec.uses += 1
       return rec.uses
+    },
+    revoke(id) {
+      const rec = byId.get(id)
+      if (rec === undefined) return
+      byId.delete(id)
+      /**
+       * ⚠ **키를 지우기 전에 동일성을 본다.** `mint` 는 같은 키의 옛 레코드를 `byId`
+       * 에서만 지우고 `byKey` 는 새 것으로 덮는다(supersede). 그 뒤 옛 id 로 revoke 가
+       * 오면, 확인 없이 키를 지울 경우 **살아 있는 새 grant 가 같이 닫힌다.**
+       */
+      const k = keyOf(rec.scope)
+      if (byKey.get(k) === rec) byKey.delete(k)
     },
   }
 }

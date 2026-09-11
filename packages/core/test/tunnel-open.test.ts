@@ -94,7 +94,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
     principalId: 'op',
     tenantId: 'local',
     tunnelId: 't1',
-    grantId: 'g1',
+    grant: { kind: 'session', id: 'g1' },
     warn: () => undefined,
     ...over,
   }
@@ -185,7 +185,7 @@ describe('게이트 2 — forwardOut 의 dst 는 동결 튜플에서만 온다',
     expect(rec.remoteHost).toBe(FROZEN.remoteHost)
     expect(rec.remoteHost).not.toBe(REQUESTED.remoteHost)
     expect(rec.remotePort).toBe(FROZEN.remotePort)
-    expect(rec.grantId).toBe('g1')
+    expect(rec.grant).toEqual({ kind: 'session', id: 'g1' })
   })
 
   it('bound 레코드가 배정된 포트를 싣는다', async () => {
@@ -535,5 +535,37 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       t.close()
       await echo.stop()
     })
+  })
+})
+
+/**
+ * **B-121 — 한 번짜리 승인이 grant 를 만들면 안 된다 (라운드56 A4·A5).**
+ *
+ * 착지분의 `tunnel.open` 은 `grantId: string` 을 **필수**로 요구했다. 그러면 운영자가
+ * `once` 를 골라도 구현자에게 가장 싼 길이 **민트**다 — 필드를 채워야 하니까. 그리고
+ * 그것은 **한 번만 승인했는데 창이 열리는** 것이다.
+ *
+ * 그래서 타입을 **판별 유니온**으로 바꿨다. `{kind:'once'}` 가 일급 값이 되면 민트할
+ * 이유가 사라진다. optional id(`grantId?`)로 두지 않은 것은 **부재와 누락이 구별되지
+ * 않기 때문**이다 — 증적을 읽는 사람이 "한 번짜리였다" 와 "버그로 빠졌다" 를 못 가른다.
+ */
+describe('B-121 — 승인의 종류를 증적이 그대로 말한다', () => {
+  it('한 번짜리 승인이면 레코드에 id 가 없다 — 가짜 값을 채우지 않는다', async () => {
+    const d = deps({ grant: { kind: 'once' } })
+    await openTunnel(d, REQUESTED)
+
+    const rec = d.audit.read('local')[0]
+    if (rec?.type !== 'tunnel.open') throw new Error('open 이 없다')
+    expect(rec.grant).toEqual({ kind: 'once' })
+    expect(JSON.stringify(rec), '한 번짜리인데 레코드에 id 가 실렸다').not.toContain('"id"')
+  })
+
+  it('세션 grant 로 열면 그 id 를 적는다', async () => {
+    const d = deps({ grant: { kind: 'session', id: 'g-abc' } })
+    await openTunnel(d, REQUESTED)
+
+    const rec = d.audit.read('local')[0]
+    if (rec?.type !== 'tunnel.open') throw new Error('open 이 없다')
+    expect(rec.grant).toEqual({ kind: 'session', id: 'g-abc' })
   })
 })
