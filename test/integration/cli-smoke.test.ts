@@ -136,12 +136,35 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
     expect(names.sort()).toEqual(['ssh_exec', 'ssh_exec_shell', 'ssh_list_hosts'])
   })
 
-  it('인자를 주면 exit(2) 이고 stdout 은 0바이트다', async () => {
-    const r = await run(['trust', 'add'], path.join(stage, 'config.json'), [], 800)
+  it('알 수 없는 서브커맨드는 exit(2) 이고 stdout 은 0바이트다', async () => {
+    const r = await run(['frobnicate'], path.join(stage, 'config.json'), [], 800)
     expect(r.code).toBe(2)
     expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
     // 조용히 무시하면 운영자가 등록했다고 믿는다 — 반드시 stderr 로 말해야 한다.
-    expect(r.stderr.toString('utf8')).toMatch(/미구현/)
+    expect(r.stderr.toString('utf8')).toMatch(/알 수 없는 서브커맨드/)
+  })
+
+  it('trust add 는 hostId 가 없으면 exit(2) 이고 사용법을 낸다 (B-89)', async () => {
+    const r = await run(['trust', 'add'], path.join(stage, 'config.json'), [], 800)
+    expect(r.code).toBe(2)
+    expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
+    expect(r.stderr.toString('utf8')).toMatch(/trust add <hostId>/)
+  })
+
+  /**
+   * **TTY 게이트를 실물 프로세스로 잰다 (B-89 · 불변조건 2).**
+   *
+   * 유닛은 `isTty()` 를 페이크로 흔들 수 있을 뿐이다. 여기서는 stdin 이 **진짜
+   * 파이프**이므로 `process.stdin.isTTY` 가 실제로 undefined 이고, 그래서 이 테스트가
+   * `echo y | sentinel-ssh trust add web1` 이 통하지 않는다는 것을 **실측으로** 못 박는다.
+   *
+   * 확인이 스크립트로 대체되면 그것은 자동 TOFU 와 관측상 같다 — 불변조건 2 가 금지한다.
+   */
+  it('파이프로 y 를 먹여도 trust add 가 거부한다 — 실물 TTY 게이트 (B-89)', async () => {
+    const r = await run(['trust', 'add', 'web1'], path.join(stage, 'config.json'), ['y'], 800)
+    expect(r.code).toBe(2)
+    expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
+    expect(r.stderr.toString('utf8')).toMatch(/TTY/)
   })
 
   it('설정이 깨져 있으면 exit(1) 이고 stdout 은 0바이트다 (불변조건 9)', async () => {
