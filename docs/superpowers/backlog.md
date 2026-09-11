@@ -708,6 +708,55 @@ GOVERNANCE §5 는 1-T 의 승인 대상이 명령이 아니라 **자원**(`host
 **그 결정 전에 1-T 코드를 쓰지 않는다.**
 테스트: exec grant 로 포트 개방이 통과하면 빨강인가.
 
+**라운드52(착수 전) — 내 첫 안이 이 항목을 기본값으로 만들었다.** 공유 `GrantScope` 에
+`resource?` 를 optional 로 얹는 안이었는데, `canonicalJson` 이 **`undefined` 키를 버린다**(재현):
+
+    canonicalJson({a:undefined,b:1})        → {"b":1}
+    canonicalJson({r:{h:undefined,p:5432}}) → {"r":{"p":5432}}
+    {...execScope, resource:undefined} 의 JSON == execScope 의 JSON   → 같은 HMAC
+
+즉 `resource` 를 빠뜨린 터널 조회가 **exec 세션 grant 를 찾아낸다**(`grant.ts:39-40`).
+`pipeline.ts:325` 가 `sourceKind:'exec'` 를 리터럴로 박고 있어 복사 실수가 쉽고, 같은 키로
+`mint` 하면 `grant.ts:45-46` 이 다른 종류 grant 를 지운다. 또 `sourceKind:'tunnel'` 인데
+`resource` 를 생략하면 **그 호스트의 모든 포트가 grant 하나**가 된다.
+
+처리 정정: **optional 필드를 쓰지 않는다.** 터널 범위는 트리플 없이 만들 수 없는 모양
+(판별 유니온)이어야 한다. 게이트는 **이종 `find()` 가 `undefined` 인가**다.
+
+### B-113 · 1-T · **`allowOpen` 이 remotePort 만 핀하면 배스천이 피벗이 된다** — 소유자 결정 (라운드52)
+`forwardOut(srcIP, srcPort, dstIP, dstPort)` 의 **`dstIP` 는 원격이 해석한다.** 그런데
+내 D3 안(`tunnels.allowOpen: [{hostId, remotePort}]`)도, **GOVERNANCE §5 의 자원 표기
+`hostId:remotePort` 도 dst 호스트가 없다.**
+
+**실물 피벗으로 재현했다**(배스천 sshd + 내부 서비스 컨테이너 둘):
+
+    allowOpen 이 포트 9999 만 등재했다고 가정
+    → 채널이 열렸다: 172.17.0.2:9999   (배스천이 **아닌** 다른 호스트)
+    → 내부 호스트가 준 바이트: "INTERNAL-SECRET-SERVICE"
+
+등재된 것은 포트뿐인데 도달한 것은 임의 호스트다. 측정된 sshd 는 `permitopen any`(기본값).
+즉 **헌법 문장 자체가 미명세**다 — 로드맵을 쓸 때 `forwardOut` 의 4인자 모양을 안 봤다.
+
+처리: `allowOpen` 항목이 `(hostId, remoteHost, remotePort)` **튜플**이다. `forwardOut` 의
+dst 는 **그 동결 튜플에서만** 온다(검사 후 툴 인자를 다시 읽지 않는다 — `assemble`/`vet`
+과 같은 TOCTOU 클래스). 미등록 dst 는 **DENY** 이지 "그 포트의 임의 IP 에 대한 새 승인" 이
+아니다. 곁가지: 측정상 `allowstreamlocalforwarding yes` 라 유닉스 소켓 포워딩 표면이
+하나 더 있는데 D3 가 그것을 말하지 않는다.
+테스트: 등재된 5432 + dstIP `10.0.0.5` 가 `forwardOut` 4번째 인자로 그 주소를 넘기면 빨강인가.
+
+### B-114 · 1-T · **터널 open 은 `audit.begin` 과 같은 fail-closed 다** (라운드52)
+불변조건 1 은 `audit.begin` 실패 = 툴 거부다. 터널에는 `execute()` 가 없고 수명주기
+(`tunnel.open`/`close`)만 남는데, 새 이벤트 타입이 `pipeline.ts:437` 의 begin 게이트를
+**상속하지 않으면** append 실패 뒤에도 `forwardOut` 이 불린다. `AuditEvent.begin.sourceKind`
+는 현재 `'exec'|'shell'` 뿐이라 exec 테스트는 전부 초록으로 남는다.
+
+바이트는 open **이후** 쌓인다. close 합계는 채널이 살아 있는 동안 **알고도 낡은** 증적이고,
+close 미호출·크래시는 open-only 로 남는다. 카운터는 프로세스 안에 계속 있으므로
+(라운드52 실측: tx/rx 를 실제로 셌다) **close-only 는 불가피한 한계가 아니라 선택**이다.
+처리: open append 실패 ⇒ `forwardOut` 금지. close 합계는 최선 노력·실패해도 닫되
+incomplete 표시. **그것을 실행 감사라고 부르지 않는다.** open 에 `remoteHost` 와 `grantId`.
+테스트: open 경로의 audit append 가 던지면 어댑터 호출이 0회인가.
+
 ### B-108 · 1-T · **포트 포워딩이 로드맵에 없다** — 소유자가 필요하다고 밝혔다 (2026-09-10)
 소유자 의도: AI 가 서버 자원을 모니터링하고 **SSH 터널링으로 서버를 제어**한다.
 실측: `forward` · `포트 포워` · `터널` 이 로드맵·스펙·백로그에서 **0건**이다. 로드맵의
