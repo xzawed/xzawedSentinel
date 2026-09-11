@@ -10,17 +10,32 @@ import {
   createPolicyEngine,
   createSsh2Adapter,
   createTaintSession,
+  createNetTunnelServer,
+  createSsh2TunnelConnector,
+  createTunnelRegistry,
   forMessage,
   isRiskyArgv0,
   localPrincipal,
+  newTunnelId,
+  openTunnel,
   parseConfig,
+  resolveAllowedResource,
   runPipeline,
+  tunnelEpochOf,
+  type GrantScope,
+  type GrantStore,
   type PipelineDeps,
   type PipelineResult,
   type Principal,
   type SentinelConfig,
+  type TunnelCaller,
+  type TunnelConnector,
+  type TunnelGrantRef,
+  type TunnelRegistry,
+  type TunnelServer,
 } from '@sentinel-ssh/core'
 import { createElicitApprover } from './approver/elicit.js'
+import { createTunnelApprover } from './approver/tunnel-elicit.js'
 import { ALL_TOOLS, PipelineOutputSchema, errorToMcpResult, toMcpResult } from './register.js'
 import type { ToolDef } from './tool-types.js'
 import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
@@ -33,6 +48,30 @@ import { publicHostView, type PublicHostView, type TrustState } from './tools/li
  * 다른 데 복사하면 그중 하나만 바뀌는 순간 나머지가 거짓말이 된다.
  */
 export const GRANT_TTL_MS = 300_000
+
+/** 터널 SSH 연결의 `readyTimeout`. exec 과 달리 요청별 `timeoutMs` 가 없다. */
+export const TUNNEL_CONNECT_TIMEOUT_MS = 20_000
+
+/**
+ * `sweep()` 을 얼마나 자주 부르는가. **유예 길이가 아니다** — 그것은 설정이고
+ * (`tunnels.closeGraceMs`), 이것은 "얼마나 촘촘히 들여다보는가" 다. 만료 감지가 최대
+ * 이만큼 늦는다.
+ */
+export const TUNNEL_SWEEP_MS = 1_000
+
+/**
+ * **타이머를 실제로 건다 (R55-A4).** 훅으로 갈아끼울 수 있게 둔 이유는 테스트가 아니라
+ * **부팅이** 이것을 부른다는 것을 잴 수 있게 하기 위해서다 — 라운드55 실측에서 `src` 의
+ * `sweep()` 호출이 0건이고 테스트가 10건을 대행하고 있었다.
+ *
+ * `unref()` 는 이 타이머 때문에 프로세스가 안 끝나는 것을 막는다. ⚠ **그것이 타이머가
+ * 산다는 증거는 아니다**(라운드56 A2) — 증거는 `main` 을 구동하고 시계만 넘겨 보는 것이다.
+ */
+export function defaultScheduleSweep(registry: TunnelRegistry): () => void {
+  const t = setInterval(() => registry.sweep(), TUNNEL_SWEEP_MS)
+  t.unref?.()
+  return () => clearInterval(t)
+}
 
 /**
  * SDK 의 `McpServer.registerTool` 이 만족하는 **최소 모양**.
@@ -75,9 +114,30 @@ export type HandlerCtx = {
   }
 }
 
+/**
+ * **터널 런타임 — 배선이 조립해 넘긴다 (1-T Task 7b).**
+ *
+ * `deps` 와 같은 이유로 **선택이 아니다.** 선택이면 잊을 수 있고, 잊으면 터널 툴이
+ * 런타임에야 깨진다. 설정에 `tunnels` 절이 없으면 `resolveAllowedResource` 가 **전부
+ * 거부**하므로 기능은 그것으로 닫힌다 — 배선을 빼서 닫는 것이 아니다.
+ */
+export type TunnelRuntime = {
+  readonly registry: TunnelRegistry
+  /** **호스트키를 검증하는** 연결만 준다 (R55-A1). 자유 주입 `client` 를 두지 않는다. */
+  readonly connector: TunnelConnector
+  readonly makeServer: () => TunnelServer
+  readonly now: () => number
+  /** stderr. `localPort` 는 **여기로만** 나간다(설계 §5-1). */
+  readonly warn: (message: string) => void
+  /** 승인 창의 길이. grant TTL 이자 레지스트리의 `expiresAtMs` 다. */
+  readonly ttlMs: number
+  readonly connectTimeoutMs: number
+}
+
 export type RegisterContext = {
   readonly config: SentinelConfig
   readonly principal: Principal
+  readonly tunnels: TunnelRuntime
   /** 주입으로 받는다 — 핸들러가 `SshAdapter` 를 직접 볼 수 없게 하는 DI 경계다. */
   readonly runPipeline: (
     deps: PipelineDeps,
@@ -148,21 +208,19 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
        * 이름 분기로 등록되면 **한 번도 안 닿는다** — 둘 다 초록인 채로 무승인·무감사
        * open 이 착지한다. 그래서 등록 표면 자체를 갈라 둔다.
        *
-       * ⚠ **지금은 승인 배선이 없으므로 거부한다**(불변조건 3: 승인 불가 = DENY).
-       * 터널은 **exec 승인 화면을 재사용하면 안 된다** — 그 화면은 `"session" 을 고르면
-       * … allowlist 밖 **exec** 을 다시 묻지 않습니다` 라고 적으므로, 사람이 **exec 세션을
-       * 준 줄 알고 터널 창을 준다**(라운드53 A3 · 라운드48과 같은 클래스).
-       * 전용 화면은 Task 7 이 놓는다. **그 전에 여는 경로를 열지 않는다.**
+       * 승인 화면도 **전용**이다(`createTunnelApprover`). exec 화면은 `"session" 을
+       * 고르면 … allowlist 밖 **exec** 을 다시 묻지 않습니다` 라고 적으므로, 재사용하면
+       * 사람이 **exec 세션을 준 줄 알고 터널 창을 준다**(라운드53 A3 · 라운드48 클래스).
        */
-      cb = () =>
-        Promise.resolve(
-          errorToMcpResult(
-            new SentinelError(
-              'APPROVAL_UNAVAILABLE',
-              '터널 승인 경로가 아직 배선되지 않았다 — 터널은 exec 승인 화면을 재사용하지 않는다(1-T Task 7)',
-            ),
-          ),
-        )
+      const op = policy.op
+      cb = async (args, c) => {
+        try {
+          return toTunnelResult(await runTunnelOp(op, ctx, args, c))
+        } catch (e) {
+          // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
+          return errorToMcpResult(e)
+        }
+      }
     } else {
       // 폐쇄 유니온의 런타임 절반. 타입상 도달 불가이므로 `never` 가 된다.
       const unreachable: never = policy
@@ -182,6 +240,220 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
       cb,
     )
   }
+}
+
+// ── 터널 배선 (1-T Task 7b) ─────────────────────────────────────────
+
+/** 모델에게 가는 모양. **`localPort` 도 `server` 도 없다** — 설계 §5-1. */
+type TunnelView = Record<string, unknown>
+
+function toTunnelResult(view: TunnelView): {
+  structuredContent: TunnelView
+  content: { type: 'text'; text: string }[]
+  isError: false
+} {
+  return {
+    structuredContent: view,
+    content: [{ type: 'text' as const, text: JSON.stringify(view, null, 2) }],
+    isError: false,
+  }
+}
+
+function callerOf(ctx: RegisterContext): TunnelCaller {
+  return { tenantId: ctx.principal.tenantId, principalId: ctx.principal.id }
+}
+
+function runTunnelOp(
+  op: 'open' | 'close' | 'list',
+  ctx: RegisterContext,
+  args: unknown,
+  c: HandlerCtx,
+): Promise<TunnelView> {
+  if (op === 'open') return openTunnelOp(ctx, args, c)
+  if (op === 'close') return Promise.resolve(closeTunnelOp(ctx, args))
+  return Promise.resolve({ tunnels: listTunnelsOp(ctx) })
+}
+
+/**
+ * **열기 — 순서가 계약이다 (라운드55 · 라운드56).**
+ *
+ *     resolve(동결)  → 미등재면 TUNNEL_NOT_ALLOWED. **묻지 않는다**(천장)
+ *     → grants.find  → 없으면 승인
+ *     → session 이면 mint  (session:false 면 **민트하지 않는다** — B-121)
+ *     → connect(호스트키 검증) → openTunnel → registry.add → 반환
+ *
+ * ⚠ **`resolve` 가 `find` 앞이다.** 뒤로 옮기면 조인 `allowOpen` 을 grant 가 뚫는다.
+ * `tunnelEpoch`(B-118)이 그 의존을 없앴지만 **순서도 그대로 둔다** — 두 방어가 같은
+ * 구멍을 덮는 것은 낭비가 아니다.
+ */
+async function openTunnelOp(
+  ctx: RegisterContext,
+  args: unknown,
+  c: HandlerCtx,
+): Promise<TunnelView> {
+  const a = args as { host: string; remoteHost: string; remotePort: number }
+  const rt = ctx.tunnels
+  const requested = { remoteHost: a.remoteHost, remotePort: a.remotePort }
+
+  /**
+   * `PipelineDeps.grants` 는 optional 이다(exec 은 없어도 돈다 — 그때는 매번 묻는다).
+   * **터널은 그럴 수 없다** — 창을 조회할 수도 되돌릴 수도 없으면 승인 상태를 잃은
+   * 채로 여는 것이고, 그것은 불변조건 3 의 "승인 불가" 와 같다.
+   */
+  const grants: GrantStore | undefined = ctx.deps.grants
+  if (grants === undefined) {
+    throw new SentinelError(
+      'APPROVAL_UNAVAILABLE',
+      'grant 저장소가 배선되지 않았다 — 승인 상태를 잃은 채로 터널을 열지 않는다',
+    )
+  }
+
+  // 1. **천장.** 승인으로도 열 수 없으므로 화면을 띄우지 않는다(불변조건 4 둘째 문장).
+  const frozen = resolveAllowedResource(ctx.config, a.host, requested)
+  const host = ctx.deps.inventory.resolve(ctx.principal, a.host)
+
+  // 2. scope 는 **동결 튜플 하나**에서 만든다 — 리터럴을 따로 쓰면 mint 와 find 의
+  //    `canonicalJson` 이 갈려 방금 준 창을 못 찾는다(라운드54 A1).
+  const scope: GrantScope = {
+    sourceKind: 'tunnel',
+    tenantId: ctx.principal.tenantId,
+    principalId: ctx.principal.id,
+    hostId: frozen.hostId,
+    remoteHost: frozen.remoteHost,
+    remotePort: frozen.remotePort,
+    policyEpoch: ctx.deps.policy.epoch,
+    inventoryEpoch: host.inventoryEpoch,
+    tunnelEpoch: tunnelEpochOf(ctx.config),
+  }
+
+  // 3. 창이 있으면 타고, 없으면 묻는다.
+  const nowMs = rt.now()
+  const existing = grants.find(scope, nowMs)
+  let grant: TunnelGrantRef
+  /** **이번 호출이 민트한 것만** 되돌린다. 타고 온 창은 남의 것이다. */
+  let mintedId: string | undefined
+
+  if (existing !== undefined) {
+    grants.use(existing.id)
+    grant = { kind: 'session', id: existing.id }
+  } else {
+    const answer = await createTunnelApprover(c, rt.ttlMs).request({
+      hostId: frozen.hostId,
+      remoteHost: frozen.remoteHost,
+      remotePort: frozen.remotePort,
+      reason: `${a.host} 의 등재된 자원으로 터널을 엽니다`,
+      recentTaints: [],
+    })
+    if (answer.kind !== 'accept') {
+      throw new SentinelError('APPROVAL_DENIED', '터널 승인이 거부되었다')
+    }
+    if (answer.session) {
+      const rec = grants.mint(scope, answer.ttlMs)
+      mintedId = rec.id
+      grant = { kind: 'session', id: rec.id }
+    } else {
+      // **B-121** — `once` 는 창을 남기지 않는다. `{kind:'once'}` 가 일급 값이라
+      // 필드를 채우려고 민트할 이유가 없다.
+      grant = { kind: 'once' }
+    }
+  }
+
+  /** 실패하면 **이번에 민트한 창**을 되돌린다 — 안 하면 다음 open 이 화면을 안 본다. */
+  const undoMint = (): void => {
+    if (mintedId !== undefined) grants.revoke(mintedId)
+  }
+
+  // 4. **호스트키가 검증된 연결** (R55-A1). 커넥터가 연결마다 verifier 를 만든다.
+  let conn
+  try {
+    conn = await rt.connector.connect(host, {
+      signal: c.mcpReq.signal,
+      timeoutMs: rt.connectTimeoutMs,
+    })
+  } catch (e) {
+    undoMint()
+    throw e
+  }
+
+  // 5. 감사 → listen → 감사 → 연결마다 forwardOut. 순서는 `openTunnel` 이 소유한다.
+  const tunnelId = newTunnelId()
+  let opened
+  try {
+    opened = await openTunnel(
+      {
+        client: conn.client,
+        audit: ctx.deps.audit,
+        makeServer: rt.makeServer,
+        frozen,
+        principalId: ctx.principal.id,
+        tenantId: ctx.principal.tenantId,
+        tunnelId,
+        grant,
+        warn: rt.warn,
+      },
+      requested,
+    )
+  } catch (e) {
+    conn.end()
+    undoMint()
+    throw e
+  }
+
+  // 6. **등록에 실패하면 리스너를 닫는다** — 레지스트리 밖 리스너는 `sweep` 이 못 닫는다.
+  try {
+    rt.registry.add({
+      tunnelId,
+      hostId: frozen.hostId,
+      principalId: ctx.principal.id,
+      tenantId: ctx.principal.tenantId,
+      expiresAtMs: nowMs + rt.ttlMs,
+      bytes: () => opened.bytes(),
+      close: () => {
+        opened.close()
+        conn.end()
+      },
+    })
+  } catch (e) {
+    opened.close()
+    conn.end()
+    undoMint()
+    throw e
+  }
+
+  // 7. **포트는 사람에게만.** 모델에게 주면 `127.0.0.1:<port>` 에 붙어 세션을 그대로 읽는다.
+  rt.warn(
+    `터널 ${tunnelId} 가 127.0.0.1:${String(opened.localPort)} 에 열렸다 ` +
+      `(${frozen.hostId} → ${frozen.remoteHost}:${String(frozen.remotePort)})`,
+  )
+
+  return {
+    tunnelId,
+    hostId: frozen.hostId,
+    remoteHost: frozen.remoteHost,
+    remotePort: frozen.remotePort,
+    expiresAt: new Date(nowMs + rt.ttlMs).toISOString(),
+  }
+}
+
+/**
+ * 닫기. **소유자만** 닫을 수 있고, 남의 터널과 없는 id 는 **같은 오류**다 (B-119) —
+ * 다르게 답하면 그 차이가 열거 오라클이 된다.
+ */
+function closeTunnelOp(ctx: RegisterContext, args: unknown): TunnelView {
+  const id = (args as { tunnelId: string }).tunnelId
+  if (!ctx.tunnels.registry.closeNow(callerOf(ctx), id)) {
+    throw new SentinelError('TUNNEL_NOT_FOUND', '그런 터널이 없다')
+  }
+  return { tunnelId: id, closed: true }
+}
+
+/** 목록. **`localPort` 는 없다**(설계 §5-1) — 모델에게 필요한 것은 닫을 `tunnelId` 뿐이다. */
+function listTunnelsOp(ctx: RegisterContext): TunnelView[] {
+  return ctx.tunnels.registry.list(callerOf(ctx)).map((t) => ({
+    tunnelId: t.tunnelId,
+    hostId: t.hostId,
+    expiresAt: new Date(t.expiresAtMs).toISOString(),
+  }))
 }
 
 /** `host` 는 `Intent` 에 들어가지 않으므로 따로 꺼낸다. 스키마가 이미 `string` 을 보장했다. */
@@ -248,7 +520,15 @@ export type BootHooks = {
    * 걸리는지 못 본다**(라운드40 R40-07) — 부팅의 일부여야 잰다.
    */
   readonly installGuard?: () => () => void
-  readonly buildDeps?: (cfg: SentinelConfig, io: BootIo) => { deps: PipelineDeps; trust: (id: string) => TrustState }
+  readonly buildDeps?: (
+    cfg: SentinelConfig,
+    io: BootIo,
+  ) => { deps: PipelineDeps; trust: (id: string) => TrustState; tunnelConnector: TunnelConnector }
+  /**
+   * `sweep()` 스케줄러. 기본값이 진짜 타이머다 — 진입점에 두면 **아무 테스트도 그것이
+   * 실제로 걸리는지 못 본다**(라운드40 R40-07 과 같은 논거).
+   */
+  readonly scheduleSweep?: (registry: TunnelRegistry) => () => void
   readonly registrar?: ToolRegistrar
 }
 
@@ -257,7 +537,7 @@ export type BootHooks = {
 export function defaultBuildDeps(
   cfg: SentinelConfig,
   io: BootIo,
-): { deps: PipelineDeps; trust: (id: string) => TrustState } {
+): { deps: PipelineDeps; trust: (id: string) => TrustState; tunnelConnector: TunnelConnector } {
   const stateDir = path.join(path.dirname(configPath(io.env, io.homedir())), 'state')
   const store = createFileTrustStore(stateDir)
   const inventory = createFileInventory(cfg)
@@ -275,7 +555,17 @@ export function defaultBuildDeps(
     grants: createGrantStore(() => Date.now()),
   }
   const known = new Set(store.list(cfg.tenantId).map((e) => e.hostId))
-  return { deps, trust: (id) => (known.has(id) ? 'ok' : 'missing') }
+  return {
+    deps,
+    trust: (id) => (known.has(id) ? 'ok' : 'missing'),
+    /**
+     * **터널도 같은 신뢰 저장소를 쓴다 (R55-A1).** 커넥터가 `connect` 마다 verifier 를
+     * 만든다 — 여기서 만들어 넘기는 것은 **문법적으로 불가능**하고(`makeHostVerifier` 가
+     * `HostConfig` 를 요구하는데 부팅엔 어느 호스트인지가 없다) 재사용하면 남의 결말을
+     * 읽는다(라운드56 A1).
+     */
+    tunnelConnector: createSsh2TunnelConnector({ store, tenantId: cfg.tenantId }),
+  }
 }
 
 /**
@@ -373,6 +663,26 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       version: '0.1.0',
     })
 
+    /**
+     * **`sweep()` 을 부를 주체를 부팅이 만든다 (R55-A4 · CRITICAL).**
+     *
+     * 라운드55 실측: `src` 의 `sweep()` 호출 **0건**, 테스트의 호출 **10건** —
+     * **테스트가 대행하고 있었다.** 그러면 배선이 `add` 만 해도 전부 초록이고, 승인
+     * 창이 끝난 뒤에도 포워딩이 계속돼 B-115 가 연극이 된다.
+     *
+     * ⚠ `unref()` 는 **타이머가 산다는 증거가 아니다**(라운드56 A2) — 프로세스가 끝날
+     * 수 있다는 증거일 뿐이다. 이 타이머가 실제로 무는지는 `main` 을 구동해 시계만
+     * 넘기는 테스트가 잰다.
+     */
+    const registry = createTunnelRegistry({
+      audit: built.deps.audit,
+      now: () => Date.now(),
+      // **상수가 아니라 설정이다** — 스키마가 기본값·하한·상한을 갖는다(B-105 클래스).
+      graceMs: cfg.tunnels?.closeGraceMs ?? 0,
+      warn: (m) => io.stderr(`[터널] ${m}\n`),
+    })
+    ;(hooks.scheduleSweep ?? defaultScheduleSweep)(registry)
+
     registerAll(registrar, {
       config: cfg,
       // **툴 인자에서 principal 을 받지 않는다.** 전송이 만든다.
@@ -380,6 +690,16 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       runPipeline,
       deps: built.deps,
       listHosts: () => cfg.hosts.map((h) => publicHostView(h, built.trust(h.id))),
+      tunnels: {
+        registry,
+        connector: built.tunnelConnector,
+        makeServer: createNetTunnelServer,
+        now: () => Date.now(),
+        // **`localPort` 는 여기로만 나간다**(설계 §5-1). stdout 은 불변조건 10 이 막는다.
+        warn: (m) => io.stderr(`[터널] ${m}\n`),
+        ttlMs: GRANT_TTL_MS,
+        connectTimeoutMs: TUNNEL_CONNECT_TIMEOUT_MS,
+      },
     })
 
     await hooks.connect(registrar)

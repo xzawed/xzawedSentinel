@@ -109,23 +109,28 @@ A단계 13태스크 중 **1~13 완료**. **CI 가 이제 집행자다** — `npm
   불변조건 4·8 문안이 이것 때문에 바뀌었다 — **GOVERNANCE 가 문안의 진실원**이다.
   ⚠ **승인 화면은 사람이 읽는 표면이라 화면 ≠ 와이어가 최대 위험**이고 여덟 눈이 한 번
   놓쳤다([B-110] · [라운드48](docs/superpowers/reviews/2026-09-10-grok-round48-slice1b-post.md))
-- **1-T** 포트 포워딩 — **진행 중.** 소유자 결정 다섯은 전부 났고(2026-09-11) 구현이
-  Task 1~7 착지했다. 터널은 명령이 아니라 **자원**(`hostId · remoteHost · remotePort`)을
-  승인하고 **불변조건 8 이 적용되지 않는다**(GOVERNANCE §5). 불변조건 1·4 는 1-T 가 개정했다.
+- **1-T** 포트 포워딩 — **능력이 열렸다**(Task 7b 배선 착지). 터널은 명령이 아니라
+  **자원**(`hostId · remoteHost · remotePort`)을 승인하고 **불변조건 8 이 적용되지 않는다**
+  (GOVERNANCE §5). 불변조건 1·4 는 1-T 가 개정했다.
 
-  **게이트 셋이 각각 다른 경로를 막는다** — 하나가 빠지면 나머지가 초록인 채로 뚫린다:
+  **게이트 넷이 각각 다른 경로를 막는다** — 하나가 빠지면 나머지가 초록인 채로 뚫린다:
 
       게이트 1  exec grant 가 터널을 탐          grant.test.ts
       게이트 2  요청 dst 가 forwardOut 에 감     tunnel-open.test.ts
       게이트 3  등록 우회로 1·2 를 건너뜀        tunnel-tool.test.ts
+      게이트 4  이음매(승인·연결·수명주기)       tunnel-wiring.test.ts
 
-  ⚠ **다음 한 걸음은 배선이 아니라 [B-120] 이다.** 착지한 `openTunnel` 이 **소켓을 안 잇고
-  `forwardOut` 콜백도 없어 바이트를 하나도 안 나르는데, 게이트 2 가 그것을 못 본다**
-  (인자만 보기 때문이다). 그 위에 승인·감사를 붙이면 안 된다.
-  순서: **B-120 → B-121 → 배선(계획 Task 7b)**.
-  능력은 지금 **닫혀 있다** — 터널 핸들러가 `APPROVAL_UNAVAILABLE` 로 거부한다.
-  ([라운드55](docs/superpowers/reviews/2026-09-11-grok-round55-1t-wiring.md) ·
-  [라운드56](docs/superpowers/reviews/2026-09-11-grok-round56-1t-wiring-verify.md))
+  ⚠ **게이트 1~3 은 전부 이음매의 정의역 밖이었다.** 호스트키 검증·`sweep` 호출자·
+  반환 잠금·grant 회수는 부품을 아무리 시험해도 안 보인다 — 게이트 4 가 그 자리다.
+
+  ⚠ **두 라운드 연속 같은 결말이었다: 구현은 옳았고 오라클이 없었다.** 라운드57이 넷,
+  라운드58이 여섯을 **전건 재현**했고 반영은 전부 **테스트**였다(구현 변경 0줄).
+  그중 하나는 부팅의 `warn` 을 stdout 으로 바꿔도 초록인 것이었다 — 그러면 `localPort`
+  가 **stdio MCP 의 와이어**에 실린다. `installStdoutGuard` 의 정의역 밖이다.
+  ([라운드57](docs/superpowers/reviews/2026-09-11-grok-round57-b120-post.md) ·
+  [라운드58](docs/superpowers/reviews/2026-09-12-grok-round58-1t-wiring-post.md))
+
+  **다음은 Task 8(실패 메시지) · Task 9(실 sshd 왕복)** 이고, 남은 축은 [B-122] 다.
 
 ⚠ **미해결 목록을 여기 손으로 적지 않는다** — 낡는다(실측: 이 줄이 한 번 그렇게 됐다).
 `backlog.md` 에서 `### B-` 중 `DONE` 이 아닌 것이 진실원이다.

@@ -53,7 +53,7 @@ export type { ApprovalAnswer } from './approve/types.js'
 
 // ── 감사 ────────────────────────────────────────────────────────────
 export { GENESIS, createFileAuditSink, createMemoryAuditSink, verifyChain } from './audit/chain.js'
-export type { Anchor, AuditEvent, AuditRecord, AuditSink, Clock } from './audit/chain.js'
+export type { Anchor, AuditEvent, AuditRecord, AuditSink, Clock, TunnelGrantRef } from './audit/chain.js'
 export { REDACT_KEYS, redact } from './audit/redact.js'
 
 // ── SSH ─────────────────────────────────────────────────────────────
@@ -79,3 +79,29 @@ export type { TaintRef, TaintSession, TaintSource } from './taint/session.js'
 export type { Intent, Operation, ShellFamily, WireCommand } from './types.js'
 /** 값 생성 경로는 나가지 않는다 — `vet` 은 여기 없다. */
 export type { Vetted } from './policy/vet.js'
+
+// ── 터널 (1-T) ──────────────────────────────────────────────────────
+// `openTunnel` 은 **export 한다** — 배선이 조립해야 하기 때문이다. 그 대신 dst 를 고르는
+// 힘은 `resolveAllowedResource` 가 쥐고 있고, 그것은 설정만 본다. 공개 API 만 가진
+// 코드는 등재되지 않은 자원의 `FrozenResource` 를 만들 수 없다.
+export { openTunnel } from './tunnel/open.js'
+export type {
+  ForwardingClient,
+  FrozenResource,
+  OpenedTunnel,
+  RequestedResource,
+  TunnelDeps,
+  TunnelServer,
+  TunnelStream,
+} from './tunnel/open.js'
+export { createNetTunnelServer } from './tunnel/net-server.js'
+export { resolveAllowedResource, tunnelEpochOf } from './tunnel/resolve.js'
+export { createTunnelRegistry, newTunnelId } from './tunnel/registry.js'
+export type {
+  CloseReason,
+  RegisteredTunnel,
+  TunnelCaller,
+  TunnelRegistry,
+} from './tunnel/registry.js'
+export { createSsh2TunnelConnector } from './ssh/tunnel-connect.js'
+export type { TunnelConnection, TunnelConnector } from './ssh/tunnel-connect.js'
