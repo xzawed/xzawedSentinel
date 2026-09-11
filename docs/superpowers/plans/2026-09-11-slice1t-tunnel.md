@@ -232,7 +232,7 @@ type GrantScope =
 **stdio MCP 의 와이어**에 실린다. `installStdoutGuard` 는 `console.log` 만 돌리므로
 그 구멍의 정의역 밖이다.
 
-## Task 8: 실패 경로 메시지
+## Task 8: 실패 경로 메시지 — ✅ **착지**
 
 **Files:** `packages/core/src/tunnel/open.ts` · 통합 테스트
 
@@ -240,6 +240,16 @@ type GrantScope =
       `Channel open failure: open failed` 를 그대로 내지 않고 그 설정을 지목한다
 - [ ] 미등재 자원 = DENY(승인 화면 없음) · 등재됐는데 승인자 부재 = DENY(불변조건 3) —
       **두 코드를 구별**한다
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+`tunnelChannelHint` 는 **RFC 4254 숫자 reason 코드**로 판정한다(문자열 아님).
+`description` 은 서버가 고르는 자유 문자열이라 그것으로 판정하면 구현마다 갈린다.
+그리고 **거부(`APPROVAL_DENIED`)와 물어볼 수 없었던 것(`APPROVAL_UNAVAILABLE`)을**
+가른다 — 계획이 적은 "두 코드 구별" 은 미등재/승인불가였고, 그 위에 하나가 더 갈렸다.
+
+덤: **MCP 층에도 거부 코드 유도기를 세웠다**(`packages/mcp-server/test/error-codes.test.ts`).
+`core` 쪽 게이트는 `core/src` 만 훑어 핸들러가 던지는 코드가 전수에 없었다.
 
 ## Task 9: 통합 — 실 sshd 왕복
 
