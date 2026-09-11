@@ -196,6 +196,30 @@ type GrantScope =
 - [ ] mutant: hostVerifier 미부착 · sweep 미스케줄 · `session:false` 인데 항상 mint ·
       반환에 `localPort` 포함
 
+### 라운드56이 더한 것 — **내 수정안이 불충분했다**
+
+- [ ] ⚠ **커넥터는 연결마다 `makeHostVerifier` 를 만든다.** "부팅의 `defaultBuildDeps`
+      에서 만든다" 는 내 안은 **문법적으로 불가능**하다 — `makeHostVerifier(store, tenantId,
+      host: HostConfig)` 가 `HostConfig` 를 요구하는데 부팅엔 어느 호스트인지가 없다.
+      그리고 `host-verifier.ts:34-36` 이 적는다: *"verifier 는 연결 하나짜리다 — 재사용하면
+      남의 결말을 읽는다."* exec 은 `exec.ts:189` 에서 **연결마다** 만든다.
+- [ ] **SSH 사망 시 그 리스너를 닫는다.** rekey 는 재검증을 부르지만(`kex.js:548` 이
+      `_hostVerified=false`), **실패하면 소켓만 죽고 리스너는 산다.** 신뢰 저장소에서
+      항목을 지워도 **다음 KEX 까지는 안 죽는다** — 그 사실을 문서에 적는다.
+- [ ] ⚠ **sweep 시험은 스파이가 아니다.** `expect(setInterval).toHaveBeenCalled()` 는
+      콜백이 `() => {}` 여도 · **다른 레지스트리**여도 · 첫 발화 전 `clearInterval` 돼도
+      초록이다. `unref` 는 타이머가 산다는 증거가 **아니다**(프로세스가 끝날 수 있다는
+      증거일 뿐).
+      **최소 단언**: `main`/`registerAll` 을 구동 → **등록된 핸들러로** 열고 →
+      **`sweep()` 을 절대 부르지 않고** → **레지스트리가 쓰는 그 시계**를
+      `expiresAtMs + graceMs` 너머로 → **그 리스너가 닫히고 그 싱크에 그 `tunnelId` 의
+      `tunnel.close` 가 있는가.**
+- [ ] **반환 잠금은 MCP 결과 전체**를 직렬화해 본다 — `{tunnelId}` 만 보면 공허하다
+      (`content[].text` 에 실릴 수 있다).
+- [ ] **선행: [B-120]** — 착지한 `openTunnel` 이 소켓을 안 잇고 `forwardOut` 콜백도 없다.
+      **바이트를 하나도 안 나르는데 게이트 2 가 초록이다.** 배선보다 이것이 먼저다.
+- [ ] **선행: [B-121]** — `grantId` 필수라 `session:false` 여도 민트하게 떠밀린다
+
 ## Task 8: 실패 경로 메시지
 
 **Files:** `packages/core/src/tunnel/open.ts` · 통합 테스트
