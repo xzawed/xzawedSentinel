@@ -1,0 +1,167 @@
+import {
+  forMessage,
+  sha256Fingerprint,
+  type HarvestedKey,
+  type HostKeyStore,
+  type SentinelConfig,
+} from '@sentinel-ssh/core'
+
+/**
+ * 저장소는 blob 만 갖는다 — 지문은 **표시용**이라 필요할 때 만든다.
+ * 해시 정의를 여기 복제하지 않는다(`sha256Fingerprint` 가 유일한 자리다).
+ */
+const fingerprintOf = (blobBase64: string): string =>
+  sha256Fingerprint(Buffer.from(blobBase64, 'base64'))
+
+/**
+ * CLI 가 만지는 바깥 세계. **전부 주입**이라 테스트가 TTY·입력·출력을 다 흔들 수 있다
+ * (`cli.ts` 의 `BootIo` 와 같은 규율).
+ */
+export type TrustIo = {
+  /** stdin 이 진짜 터미널인가. 파이프면 false 다. */
+  isTty: () => boolean
+  readLine: () => Promise<string>
+  stderr: (s: string) => void
+  /**
+   * **부르지 않는다.** 불변조건 10 때문에 존재하는 자리이고, 테스트가 "아무도 stdout 에
+   * 쓰지 않았다" 를 단언하기 위해 받는다.
+   */
+  stdout: (s: string) => void
+}
+
+export type TrustDeps = {
+  readonly config: SentinelConfig
+  readonly store: HostKeyStore
+  /** 호스트가 제시한 키를 받아 온다. 연결은 실패하는 것이 정상이다(`harvestHostKey`). */
+  readonly harvest: (host: { hostname: string; port: number; username: string }) => Promise<HarvestedKey>
+  readonly now: () => Date
+  readonly addedBy: string
+}
+
+/** `y` 만 받는다. 애매한 답은 거절이다 — 확인은 명시적이어야 한다. */
+const isYes = (s: string): boolean => s.trim().toLowerCase() === 'y'
+
+const USAGE =
+  'sentinel-ssh trust add <hostId> [--replace] | sentinel-ssh trust list\n'
+
+/**
+ * **호스트키 등록 — 불변조건 2 의 유일한 복구 경로 (B-89).**
+ *
+ * `exec.ts` 는 미등록 호스트에 대해 `sentinel-ssh trust add <host> 로 등록하라` 고
+ * 말해 왔는데 **그 명령이 없었다**(`cli.ts` 가 인자를 받으면 `exit(2)`). 하드 실패는
+ * 설계대로지만, 제품이 스스로 가리키는 탈출구가 없으면 운영자는 막힌다.
+ *
+ * **MCP 툴이 아니라 CLI 인 이유**: 모델이 자기 자신에게 확인시키는 것은 확인이 아니다.
+ * 등록은 사람이 지문을 읽고 하는 행위이고, 그래서 TTY 를 요구한다.
+ */
+export async function trustCommand(
+  args: readonly string[],
+  io: TrustIo,
+  deps: TrustDeps,
+): Promise<number> {
+  const [, sub, ...rest] = args
+  if (sub === 'list') return listKeys(io, deps)
+  if (sub !== 'add') {
+    io.stderr(USAGE)
+    return 2
+  }
+
+  const hostId = rest.find((a) => !a.startsWith('--'))
+  const replace = rest.includes('--replace')
+  if (hostId === undefined) {
+    io.stderr(USAGE)
+    return 2
+  }
+
+  /**
+   * **설정을 진실원으로 쓴다.** 여기서 `hostname`·`port` 를 받아 적게 하면 **제2의
+   * 해석기**가 생긴다 — 운영자가 등록한 대상과 파이프라인이 접속하는 대상이 갈릴 수 있고,
+   * 그것이 레퍼런스 C1 이 무너진 방식이다. id 로만 고른다.
+   */
+  const host = deps.config.hosts.find((h) => h.id === hostId)
+  if (host === undefined) {
+    io.stderr(`설정에 없는 호스트다: ${forMessage(hostId)}\n`)
+    io.stderr(`설정의 hosts[].id 중 하나를 쓰라: ${deps.config.hosts.map((h) => h.id).join(', ')}\n`)
+    return 2
+  }
+
+  /**
+   * **TTY 를 먼저 본다 — 연결보다 앞이다.**
+   *
+   * `echo y | sentinel-ssh trust add web1` 이 통하면 사람의 확인이 스크립트로 대체되고,
+   * 그것은 **자동 TOFU 와 관측상 같다**(불변조건 2 가 금지하는 것). 확인은 사람이
+   * 지문을 *읽었다*는 증거여야 한다.
+   *
+   * 연결 전에 거절하는 이유: 어차피 등록 못 할 것이면 호스트를 건드리지 않는다.
+   */
+  if (!io.isTty()) {
+    io.stderr('호스트키 등록은 터미널에서만 된다 — stdin 이 TTY 가 아니다.\n')
+    io.stderr('파이프·리다이렉트로 확인을 대신할 수 없다. 사람이 지문을 읽어야 한다.\n')
+    return 2
+  }
+
+  const key = await deps.harvest({
+    hostname: host.hostname,
+    port: host.port,
+    username: host.user,
+  })
+
+  const known = deps.store.get(deps.config.tenantId, host.id, host.hostname, host.port)
+
+  if (known !== undefined && known.keyBlobBase64 === key.keyBlobBase64) {
+    io.stderr(`${host.id} (${host.hostname}:${String(host.port)}) 는 이미 같은 키로 등록돼 있다.\n`)
+    io.stderr(`  ${key.keyType}  ${key.fingerprint}\n`)
+    return 0
+  }
+
+  if (known !== undefined && !replace) {
+    /**
+     * **키가 바뀌었다.** 이것이 MITM 과 정상 재설치가 구별되지 않는 자리이고, 그래서
+     * 자동으로 갱신하지 않는다. 두 지문을 **나란히** 보여준다 — 운영자가 대조할
+     * 대상이 화면에 둘 다 없으면 확인이 성립하지 않는다.
+     */
+    io.stderr(`⚠ ${host.id} (${host.hostname}:${String(host.port)}) 의 키가 등록된 것과 다르다.\n`)
+    io.stderr(`  등록된 키  ${known.keyType}  ${fingerprintOf(known.keyBlobBase64)}\n`)
+    io.stderr(`  제시된 키  ${key.keyType}  ${key.fingerprint}\n`)
+    io.stderr('중간자 공격과 정상 재설치는 여기서 구별되지 않는다 — 다른 경로로 확인하라.\n')
+    io.stderr('확인했다면 --replace 를 붙여 다시 실행하라.\n')
+    return 2
+  }
+
+  io.stderr(`${host.id} (${host.hostname}:${String(host.port)}) 가 제시한 호스트 키:\n`)
+  io.stderr(`  ${key.keyType}  ${key.fingerprint}\n`)
+  if (known !== undefined) io.stderr('  ↑ 기존 등록을 이 키로 교체한다 (--replace).\n')
+  io.stderr('이 지문이 맞는지 다른 경로로 확인했는가? 등록하려면 y 를 입력하라: ')
+
+  const answer = await io.readLine()
+  if (!isYes(answer)) {
+    io.stderr('\n등록하지 않았다.\n')
+    return 1
+  }
+
+  deps.store.put(deps.config.tenantId, {
+    hostId: host.id,
+    hostname: host.hostname,
+    port: host.port,
+    keyType: key.keyType,
+    keyBlobBase64: key.keyBlobBase64,
+    addedAt: deps.now().toISOString(),
+    addedBy: deps.addedBy,
+  })
+  io.stderr(`\n등록했다: ${host.id}  ${key.fingerprint}\n`)
+  return 0
+}
+
+function listKeys(io: TrustIo, deps: TrustDeps): number {
+  const rows = deps.store.list(deps.config.tenantId)
+  if (rows.length === 0) {
+    io.stderr('등록된 호스트 키가 없다.\n')
+    return 0
+  }
+  for (const r of rows) {
+    io.stderr(
+      `${r.hostId}  ${r.hostname}:${String(r.port)}  ${r.keyType}  ${fingerprintOf(r.keyBlobBase64)}  ${r.addedAt}\n`,
+    )
+  }
+  return 0
+}
