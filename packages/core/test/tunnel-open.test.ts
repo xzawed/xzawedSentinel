@@ -1,5 +1,5 @@
 import { connect, createServer } from 'node:net'
-import { PassThrough } from 'node:stream'
+import { Duplex, PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { createMemoryAuditSink } from '../src/audit/chain.js'
 import { SentinelError } from '../src/errors.js'
@@ -511,6 +511,93 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       await new Promise<void>((r) => setImmediate(r))
 
       expect(ch.destroyed, '로컬이 끊겼는데 원격 채널이 살아 있다 — 연결마다 샌다').toBe(true)
+      t.close()
+    })
+
+    /**
+     * **라운드59 F1 — 소켓이 먼저 죽고 채널이 뒤늦게 오는 창.**
+     *
+     * `socket.on('close')` 가 `live.delete(pair)` 를 하는데 그때 `pair.channel` 은 아직
+     * 없다. 그 뒤 도착한 콜백은 **터널 수준의 `closed` 만** 보고 채널을 이어 버리므로,
+     * `cutAll()` 이 그 짝을 영영 못 본다 — **고아 채널**이다. ssh2 채널은
+     * `allowHalfOpen` 이라 EOF 만으로 닫히지 않는다(Grok 실측: 30개가 `close()` 뒤에도 생존).
+     */
+    it('소켓이 먼저 죽으면 뒤늦게 온 채널도 끊는다 — 고아 금지', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+
+      sock.destroy() // 로컬이 먼저 죽는다 — 이 시점에 pair 가 live 에서 빠진다
+      await new Promise<void>((r) => setImmediate(r))
+
+      const ch = new PassThrough()
+      client.deliver(ch) // 그 뒤에 채널이 도착한다
+
+      expect(ch.destroyed, '소켓이 죽었는데 채널이 살아남았다 — cutAll 이 못 본다').toBe(true)
+      t.close()
+    })
+
+    /**
+     * **라운드59 F2 — 증적이 전달되지 않은 바이트를 센다.**
+     *
+     * 터널은 명령이 없어 **바이트 수가 유일한 증적**이다(설계 §2-1). 그런데 `up` 을
+     * 소켓의 `'data'` 에서 세면 그것은 *"우리가 읽었다"* 일 뿐 *"원격에 갔다"* 가 아니다 —
+     * 채널이 받아들이지 않은 바이트가 `tunnel.close` 에 실리면 **증적이 부풀려진다.**
+     * (Grok 실측: `up: 16384` 인데 `sent: 0`.)
+     *
+     * 여기서는 **콜백을 영영 안 부르는 Writable** 로 그 상태를 만든다 — ssh2 의 `_write`
+     * 가 닫힌 채널에서 아무것도 보내지 않는 것과 같은 모양이다.
+     */
+    it('채널이 받아들이지 않은 바이트는 세지 않는다', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+
+      /** 삼키기만 하고 **flush 를 알리지 않는** 채널. */
+      const stuck = new Duplex({
+        write() {
+          // 콜백을 부르지 않는다 — 아직 전달되지 않았다는 뜻이다.
+        },
+        read() {
+          // 내려올 것이 없다.
+        },
+      })
+      client.deliver(stuck)
+
+      sock.write('NEVER-DELIVERED')
+      await new Promise<void>((r) => setImmediate(r))
+
+      expect(t.bytes().up, '전달되지 않은 바이트가 증적에 실렸다').toBe(0)
+      t.close()
+    })
+
+    /** 오탐 가드 — **받아들인** 바이트는 반드시 센다. 위 둘이 "아무것도 안 센다" 로 넓어지지 않게. */
+    it('채널이 받아들이면 센다 — 오탐 가드', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+      /**
+       * ⚠ **채널을 `PassThrough` 로 두면 안 된다** — 쓴 것을 그대로 되읽어 주므로
+       * 양방향 pipe 가 **자기 자신에게 되먹임**되어 무한 루프가 된다(실측:
+       * `RangeError: Invalid array length`). 받아들이되 **아무것도 내놓지 않는** 것을 쓴다.
+       */
+      const ch = new Duplex({
+        write(_c, _e, cb) {
+          cb() // 받아들였다
+        },
+        read() {
+          // 내려올 것이 없다.
+        },
+      })
+      client.deliver(ch)
+
+      sock.write('ABCDE')
+      await new Promise<void>((r) => setImmediate(r))
+
+      expect(t.bytes().up, '받아들인 바이트를 안 셌다').toBe(5)
       t.close()
     })
 

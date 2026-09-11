@@ -750,7 +750,7 @@ B-92 는 "수정 후 10회 중 0회" 로 닫았는데 그것은 0의 증명이 �
 발화하는 경우다. 계측을 먼저 붙인다(B-92 가 그렇게 확정했다).
 테스트: 같은 케이스를 N회 반복해 산발성을 재현하는 하네스.
 
-### B-120 · 1-T · **착지한 `openTunnel` 이 바이트를 안 나른다 — 게이트 2 가 못 본다** (라운드56)
+### B-120 · 1-T · ✅ `DONE` · **착지한 `openTunnel` 이 바이트를 안 나른다 — 게이트 2 가 못 본다** (라운드56)
 Task 4 착지분:
 
     server.onConnection(() => {
@@ -795,7 +795,7 @@ mutation 14종 전부 사멸([라운드57](reviews/2026-09-11-grok-round57-b120-
 **설정에서 온다**(B-105 클래스 — 상수 금지).
 테스트: 다중 청크·역압에서 합계가 맞는가 · N 연결에서 무엇이 먼저 무너지는가.
 
-### B-121 · 1-T · `session:false` 인데 민트하게 떠밀린다 · 실패 시 grant 잔여 (라운드56)
+### B-121 · 1-T · ✅ `DONE` · `session:false` 인데 민트하게 떠밀린다 · 실패 시 grant 잔여 (라운드56)
 `tunnel.open` 의 `grantId` 가 **필수 문자열**이라(`chain.ts:125` · `open.ts:35`) 구현자가
 `session:false` 여도 민트하는 것이 가장 싸다. 그러면 **한 번만 승인했는데 창이 열린다.**
 
@@ -809,16 +809,16 @@ exec 도 같은 잔여가 있지만 무게가 다르다 — exec 의 잔여는 "
 실패 시 grant 를 남기지 않는 방법을 정한다 — `GrantStore` 에 revoke 를 더할지 판단.
 테스트: `once` 승인 뒤 `find` 가 `undefined` 이고 **두 번째 open 이 다시 elicit 을 부르는가.**
 
-**`DONE-PARTIAL`** (2026-09-11) — 코어 절반이 착지했다.
+**`DONE`** (2026-09-12) — 코어와 배선이 둘 다 착지했다.
 `TunnelGrantRef` 판별 유니온(`{kind:'session',id}` | `{kind:'once'}`)이 `grantId: string`
 필수를 대체해 **민트할 이유를 없앴고**, `GrantStore.revoke(id)` 가 mint-before-open 을
 되돌릴 수 있게 했다. `grantId?: string` 로 두지 **않은** 이유는 부재와 누락이 구별되지
 않기 때문이다.
-⚠ **잔여는 배선(Task 7b)이 소유한다** — "`once` 승인 뒤 두 번째 open 이 **다시 elicit 을
-부르는가**" 는 핸들러가 있어야 잴 수 있다. 그 단언이 없으면 코어만 고치고 배선이 여전히
-민트해도 초록이다.
+배선이 그 잔여를 닫았다 — `tunnel-wiring.test.ts` 가 "`once` 승인 뒤 두 번째 open 이
+**다시 elicit 을 부르는가**" 를 단언하고, 실패 경로 셋(연결·감사 append·`registry.add`)
+에서 **이번에 민트한 grant 를 되돌리는지**까지 건다(라운드58 M2·M3 이 그 공백을 찾았다).
 
-### B-118 · 1-T · **`allowOpen` 이 어느 epoch 에도 없다 — 조여도 grant 가 안 닫힌다** (라운드55)
+### B-118 · 1-T · ✅ `DONE` · **`allowOpen` 이 어느 epoch 에도 없다 — 조여도 grant 가 안 닫힌다** (라운드55)
 `policyEpoch = epochOf(cfg.policy)` · `inventoryEpoch = epochOf(cfg.hosts)` 뿐이다.
 직접 쟀다 — `allowOpen.remoteHost` 를 바꿔도:
 
@@ -842,7 +842,7 @@ grant 가 자동으로 안 맞는다 — exec 이 두 epoch 로 얻는 성질과
 ⚠ **살아 있는 터널에 신호를 보내는 것은 여기가 아니다** — `registry.revoke` 를 부를
 주체는 배선(Task 7b)이고 [B-115] 가 그 잔여를 소유한다. 이 항목은 **천장**만 고친다.
 
-### B-119 · 1-T · `tunnel.list`/`close` 에 principal·tenant 한정이 없다 (라운드55)
+### B-119 · 1-T · ✅ `DONE` · `tunnel.list`/`close` 에 principal·tenant 한정이 없다 (라운드55)
 `registry.list()` 는 필터 없이 전부 돌려주고 `closeNow(id)` 는 principal 을 보지 않는다.
 **A단계는 `localPrincipal` 하나라 지금은 안 열린다** — 그래서 결함이 아니라 **잠복**이다.
 전송이 늘어나는 날(슬라이스 7 HTTP) 교차 세션 절단이 되고, 그때 이 코드는 이미 "정상
@@ -857,7 +857,7 @@ grant 가 자동으로 안 맞는다 — exec 이 두 epoch 로 얻는 성질과
 한 술어로 판정하고 둘 다 `false` 이며, 그것을 단언으로 잠갔다.
 `revoke` 는 호출자가 **시스템**이라 그대로 둔다.
 
-### B-115 · 1-T · **만료·설정 강화 시 살아 있는 터널을 끊을 것인가** — ✅ 결정됨 (라운드53)
+### B-115 · 1-T · `DONE-PARTIAL` · **만료·설정 강화 시 살아 있는 터널을 끊을 것인가** (라운드53)
 설계 초판은 "grant 만료 → 열려 있던 터널은 닫는다" 로 적었는데 **현행 `GrantStore` 로는
 구현 불가능하다** — `find()` 는 **조회될 때만** 만료분을 지우고(`grant.ts:57-64`) 타이머도
 콜백도 없다. 아무도 조회하지 않으면 만료가 아무 일도 일으키지 않는다. 그래서 터널
@@ -925,7 +925,7 @@ dst 는 **그 동결 튜플에서만** 온다(검사 후 툴 인자를 다시 �
 그것이 **에스컬레이션이 아니라는 것**을 불변조건 4 둘째 문장이 말한다. **남은 것은 구현.**
 곁가지였던 유닉스 소켓 포워딩은 **1-T 범위에서 제외**하기로 결정했다.
 
-### B-114 · 1-T · **터널 open 은 `audit.begin` 과 같은 fail-closed 다** (라운드52)
+### B-114 · 1-T · ✅ `DONE` · **터널 open 은 `audit.begin` 과 같은 fail-closed 다** (라운드52)
 불변조건 1 은 `audit.begin` 실패 = 툴 거부다. 터널에는 `execute()` 가 없고 수명주기
 (`tunnel.open`/`close`)만 남는데, 새 이벤트 타입이 `pipeline.ts:437` 의 begin 게이트를
 **상속하지 않으면** append 실패 뒤에도 `forwardOut` 이 불린다. `AuditEvent.begin.sourceKind`
