@@ -750,6 +750,33 @@ B-92 는 "수정 후 10회 중 0회" 로 닫았는데 그것은 0의 증명이 �
 발화하는 경우다. 계측을 먼저 붙인다(B-92 가 그렇게 확정했다).
 테스트: 같은 케이스를 N회 반복해 산발성을 재현하는 하네스.
 
+### B-118 · 1-T · **`allowOpen` 이 어느 epoch 에도 없다 — 조여도 grant 가 안 닫힌다** (라운드55)
+`policyEpoch = epochOf(cfg.policy)` · `inventoryEpoch = epochOf(cfg.hosts)` 뿐이다.
+직접 쟀다 — `allowOpen.remoteHost` 를 바꿔도:
+
+    policyEpoch    같다
+    inventoryEpoch 같다
+    epochOf(tunnels) 만 다르다
+
+`grant.ts:55-56` 주석은 그 두 epoch 가 "allowlist 를 조였는데 창이 안 닫히면 조인 의미가
+없다" 를 막는다고 적는데, **터널 천장에는 그 문장이 참이 아니다.**
+
+새 open 은 배선이 `resolve` 를 `find` **앞**에 두므로 살아난다. 그러나 그것은 **순서에만
+기댄 안전**이다 — 누가 "승인 캐시 최적화" 로 `find` 를 앞으로 옮기면 조인 allowOpen 이
+grant 로 뚫린다. 살아 있는 터널은 `revoke` 를 부를 신호 자체가 없다.
+처리: 터널 scope 에 `epochOf(cfg.tunnels)` 를 넣는다. 그러면 설정을 조이는 순간 기존
+grant 가 자동으로 안 맞는다 — exec 이 두 epoch 로 얻는 성질과 같아진다.
+테스트: allowOpen 을 조이면 기존 터널 grant 가 `find` 에서 사라지는가.
+
+### B-119 · 1-T · `tunnel.list`/`close` 에 principal·tenant 한정이 없다 (라운드55)
+`registry.list()` 는 필터 없이 전부 돌려주고 `closeNow(id)` 는 principal 을 보지 않는다.
+**A단계는 `localPrincipal` 하나라 지금은 안 열린다** — 그래서 결함이 아니라 **잠복**이다.
+전송이 늘어나는 날(슬라이스 7 HTTP) 교차 세션 절단이 되고, 그때 이 코드는 이미 "정상
+동작" 으로 굳어 있다.
+처리: `list` 는 자기 principal 의 것만, `close` 는 소유자만. `tunnelId` 엔트로피도 grant
+와 같은 자리(12바이트)로 맞춘다 — 짧으면 목록으로 얻은 id 가 곧 절단 도구다.
+테스트: 다른 principal 의 tunnelId 로 close 하면 거부되는가.
+
 ### B-115 · 1-T · **만료·설정 강화 시 살아 있는 터널을 끊을 것인가** — ✅ 결정됨 (라운드53)
 설계 초판은 "grant 만료 → 열려 있던 터널은 닫는다" 로 적었는데 **현행 `GrantStore` 로는
 구현 불가능하다** — `find()` 는 **조회될 때만** 만료분을 지우고(`grant.ts:57-64`) 타이머도

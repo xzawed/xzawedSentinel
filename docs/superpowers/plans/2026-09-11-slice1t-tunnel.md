@@ -159,6 +159,43 @@ type GrantScope =
 - [ ] 빨강: 터널 화면에 **exec 세션 문장이 없는가**
 - [ ] mutant: exec 문안을 재사용하면 죽는가
 
+## Task 7b: 배선 — **능력이 열리는 지점** (라운드55)
+
+**Files:** `packages/mcp-server/src/server.ts` · `packages/mcp-server/test/tunnel-wiring.test.ts`
+
+부품은 다 있다(`resolveAllowedResource` · `createTunnelApprover` · `openTunnel` ·
+`createTunnelRegistry`). **이음매가 남았고 라운드55가 거기서 CRITICAL 둘을 찾았다.**
+
+순서(exec `pipeline.ts` 선례를 따른다):
+
+    resolve(동결 튜플) → 미등재면 TUNNEL_NOT_ALLOWED (천장, 묻지 않는다)
+    → grants.find(scope)
+    → 없으면 승인 (승인자 부재 = APPROVAL_UNAVAILABLE · reject·cancel = DENY)
+    → session 이면 mint  (session:false 면 **민트하지 않는다**)
+    → openTunnel  → registry.add  → 반환
+
+- [ ] ⚠ **호스트키 검증된 연결을 쓴다** (R55-A1 · CRITICAL). ssh2 는 `hostVerifier` 가
+      없으면 **호스트키를 무조건 수락한다**(`kex.js:1194-1196` 실측). exec 은
+      `createSsh2Adapter` 가 연결마다 `makeHostVerifier` 를 붙이는데 터널엔 그 자리가
+      **없었다.** `ForwardingClient` 에 `forwardOut` 하나뿐이라 `client` 를 자유 주입으로
+      두면 미검증 연결이 들어온다.
+      **게이트 1·2·3 은 전부 정의역 밖이다** — 연결 경로를 보는 게이트가 없다.
+      빨강: 미등록 호스트키로 open → `HOST_KEY_UNKNOWN` · **listen 0회 · forwardOut 0회**
+- [ ] ⚠ **`sweep()` 호출자를 부팅이 건다** (R55-A4 · CRITICAL). 실측: `src` 의 sweep 호출
+      **0건**, 테스트의 호출 **10건** — **테스트가 대행하므로 배선이 `add` 만 해도 전부
+      초록**이다. 그러면 승인 창이 끝난 뒤에도 포워딩이 계속되고 B-115 가 연극이 된다.
+      빨강: 핸들러로 연 뒤 **테스트가 `sweep()` 을 부르지 않고** 시계만 넘긴다 →
+      리스너가 닫히고 `tunnel.close` 가 남는가
+- [ ] `registry.add` 가 던지면 **리스너를 닫는다** — 레지스트리 밖 리스너는 sweep 이 못 닫는다
+- [ ] 핸들러 반환에 **`localPort`·`server` 가 없다**(R55-A3). `openTunnel` 은
+      `{tunnelId, localPort, server}` 를 주므로 **`{...opened}` 한 줄이면 라운드53
+      CRITICAL 이 그대로 착지한다.** 게이트 3 이 미뤄 둔 단언이 여기다.
+- [ ] `tunnelId` 길이를 명시한다 — `randomBytes()` 는 인자 없이 **던진다**(실측).
+      grant 와 같은 12바이트.
+- [ ] 승인자 부재·reject·`abort`·epoch 재확인을 **exec `fail()` 선례**에 맞춘다
+- [ ] mutant: hostVerifier 미부착 · sweep 미스케줄 · `session:false` 인데 항상 mint ·
+      반환에 `localPort` 포함
+
 ## Task 8: 실패 경로 메시지
 
 **Files:** `packages/core/src/tunnel/open.ts` · 통합 테스트
