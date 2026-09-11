@@ -268,7 +268,14 @@ export async function openTunnel(
             fail(tunnelChannelHint(err))
             return
           }
-          if (closed) {
+          /**
+           * ⚠ **`socket.destroyed` 도 본다 (라운드59 F1).** 소켓이 먼저 죽으면 위
+           * `socket.on('close')` 가 이미 `live.delete(pair)` 를 했고, 그때 `pair.channel`
+           * 은 **아직 없다.** 그 뒤 도착한 채널을 이으면 `cutAll()` 이 그 짝을 영영 못
+           * 보는 **고아 채널**이 된다 — ssh2 채널은 `allowHalfOpen` 이라 EOF 만으로 닫히지
+           * 않으므로 원격 세션이 그대로 산다(Grok 실측: 30개가 `close()` 뒤에도 생존).
+           */
+          if (closed || socket.destroyed) {
             channel.destroy()
             socket.destroy()
             return
@@ -279,16 +286,33 @@ export async function openTunnel(
             socket.destroy()
           })
 
-          // ⚠ 계수기를 `pipe` **앞**에 단다. 리스너는 등록 순서로 불리므로 이 순서가
-          //    "응답이 로컬에 닿은 시점엔 이미 세어져 있다" 를 결정론으로 만든다.
+          /**
+           * **상행은 직접 편다 — `pipe` 는 "썼다" 만 알고 "전달됐다" 는 모른다 (라운드59 F2).**
+           *
+           * 소켓의 `'data'` 에서 세면 그것은 *"우리가 읽었다"* 이지 *"원격에 갔다"* 가
+           * 아니다. 터널은 명령이 없어 **바이트 수가 유일한 증적**이므로(설계 §2-1)
+           * 그 차이가 곧 **부풀려진 증적**이다 — Grok 이 `up: 16384` · `sent: 0` 을 실측했다.
+           *
+           * 그래서 `write` 의 **완료 콜백**에서 센다. 채널이 받아들이지 않은 바이트는
+           * 영영 세어지지 않는다. 역압은 `pause`/`drain` 으로 직접 받는다 — `pipe` 가
+           * 해 주던 일이다.
+           */
           socket.on('data', (c: unknown) => {
-            up += lenOf(c)
+            const n = lenOf(c)
+            if (!channel.write(c, () => (up += n))) socket.pause()
           })
+          channel.on('drain', () => socket.resume())
+          // EOF 도 `pipe` 가 해 주던 것이다 — 안 넘기면 원격이 반쯤 닫힌 채로 기다린다.
+          socket.on('end', () => {
+            channel.end()
+          })
+
+          // **하행은 `pipe` 로 둔다** — 우리가 **받은** 바이트는 이미 건너온 것이므로
+          //   `'data'` 에서 세는 것이 정확하다. 계수기를 `pipe` 앞에 달아 순서를
+          //   결정론으로 만든다(리스너는 등록 순서로 불린다).
           channel.on('data', (c: unknown) => {
             down += lenOf(c)
           })
-
-          socket.pipe(channel)
           channel.pipe(socket)
         },
       )
