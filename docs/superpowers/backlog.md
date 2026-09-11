@@ -723,6 +723,10 @@ GOVERNANCE §5 는 1-T 의 승인 대상이 명령이 아니라 **자원**(`host
 처리 정정: **optional 필드를 쓰지 않는다.** 터널 범위는 트리플 없이 만들 수 없는 모양
 (판별 유니온)이어야 한다. 게이트는 **이종 `find()` 가 `undefined` 인가**다.
 
+**✅ 소유자 결정(2026-09-11)**: 불변조건 4 에 **터널용 둘째 문장**을 따로 세운다 —
+자원 튜플 + 기간 단위, exec grant 와 **키 공유 금지**. `GOVERNANCE.md` §2-4 에 착지했다.
+**남은 것은 구현**이고 라운드52 A5 의 테스트 둘이 선행이다.
+
 ### B-113 · 1-T · **`allowOpen` 이 remotePort 만 핀하면 배스천이 피벗이 된다** — 소유자 결정 (라운드52)
 `forwardOut(srcIP, srcPort, dstIP, dstPort)` 의 **`dstIP` 는 원격이 해석한다.** 그런데
 내 D3 안(`tunnels.allowOpen: [{hostId, remotePort}]`)도, **GOVERNANCE §5 의 자원 표기
@@ -743,6 +747,11 @@ dst 는 **그 동결 튜플에서만** 온다(검사 후 툴 인자를 다시 �
 아니다. 곁가지: 측정상 `allowstreamlocalforwarding yes` 라 유닉스 소켓 포워딩 표면이
 하나 더 있는데 D3 가 그것을 말하지 않는다.
 테스트: 등재된 5432 + dstIP `10.0.0.5` 가 `forwardOut` 4번째 인자로 그 주소를 넘기면 빨강인가.
+
+**✅ 소유자 결정(2026-09-11)**: 튜플로 핀하고 **GOVERNANCE §5 표기도 함께 고쳤다**
+(`hostId:remotePort` → `hostId · remoteHost · remotePort · 기간`). 미등재 dst 는 DENY 이고,
+그것이 **에스컬레이션이 아니라는 것**을 불변조건 4 둘째 문장이 말한다. **남은 것은 구현.**
+곁가지였던 유닉스 소켓 포워딩은 **1-T 범위에서 제외**하기로 결정했다.
 
 ### B-114 · 1-T · **터널 open 은 `audit.begin` 과 같은 fail-closed 다** (라운드52)
 불변조건 1 은 `audit.begin` 실패 = 툴 거부다. 터널에는 `execute()` 가 없고 수명주기
