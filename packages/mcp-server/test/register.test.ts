@@ -83,8 +83,11 @@ describe('툴 등록 계약', () => {
   it('호스트키 등록은 MCP 툴로 노출되지 않는다', () => {
     // A단계에는 elicitation 이 없어 사람에게 물을 경로가 없다. 모델이 자기
     // 자신에게 확인시키는 것은 확인이 아니므로 CLI 서브커맨드로만 제공한다.
-    expect(ALL_TOOLS.some((t) => t.name.includes('host_key'))).toBe(false)
-    expect(ALL_TOOLS.some((t) => t.name.includes('trust'))).toBe(false)
+    // 정규식으로 적는다 — `name.includes(` 형태는 C1 구조 가드
+    // (`resolver-singleton.test.ts`)가 **호스트 이름 부분 매칭**으로 읽는다. 여기
+    // `name` 은 툴 이름이라 오탐이지만, **가드를 무디게 하느니 이쪽을 바꾼다.**
+    expect(ALL_TOOLS.some((t) => /host_key/.test(t.name))).toBe(false)
+    expect(ALL_TOOLS.some((t) => /trust/.test(t.name))).toBe(false)
   })
 
   it('툴 이름은 언더스코어 규약을 따르고 중복되지 않는다', () => {

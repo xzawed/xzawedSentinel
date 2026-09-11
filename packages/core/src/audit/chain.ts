@@ -203,10 +203,20 @@ export function verifyChain(
   return { ok: true }
 }
 
+export type VerifyResult = { ok: boolean; brokenAt?: number; reason?: string }
+
 export interface AuditSink {
   /** 실패는 조용히 넘어가지 않는다 — `SentinelError('AUDIT_WRITE_FAILED')` 를 던진다. */
   append(tenantId: string, event: AuditEvent): AuditRecord
   read(tenantId: string): readonly AuditRecord[]
+  /**
+   * **체인 전체를 다시 센다 (B-83).** `append` 의 꼬리 캐시는 크기와 마지막 한 줄만
+   * 보므로 **중간 레코드를 같은 크기로 갈아끼우면 통과한다.** 그 사각지대를 닫는
+   * 자리가 부팅 1회 전수 검증이고, 이것이 그때 불리는 함수다.
+   *
+   * 던지지 않고 판정을 **반환**한다 — 부르는 쪽(부팅)이 종료를 소유한다.
+   */
+  verify(tenantId: string): VerifyResult
 }
 
 export function createMemoryAuditSink(clock: Clock): AuditSink {
@@ -222,6 +232,8 @@ export function createMemoryAuditSink(clock: Clock): AuditSink {
       return rec
     },
     read: (tenantId) => byTenant.get(tenantId) ?? [],
+    // 메모리 싱크에는 체인 밖 앵커가 없다 — 프로세스와 수명이 같아 절단이 성립하지 않는다.
+    verify: (tenantId) => verifyChain(byTenant.get(tenantId) ?? [], undefined, tenantId),
   }
   return Object.freeze(sink)
 }
@@ -432,6 +444,23 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
         )
       }
       return readRaw(tenantId).rows
+    },
+    /**
+     * **B-83 — 부팅 1회 전수 검증.** 꼬리 캐시를 **타지 않는다**: `readRaw` 로 전부
+     * 다시 읽고 `readAnchor` 와 대조한다. 캐시를 태우면 이 함수가 막으려는 바로 그
+     * 사각지대(중간 줄 동일 크기 변조)를 자기도 못 본다.
+     *
+     * 읽기 자체가 실패하면(권한·손상) 그것도 판정이다 — 조용히 `ok` 를 주지 않는다.
+     */
+    verify: (tenantId) => {
+      if (!isValidTenantId(tenantId)) {
+        return { ok: false, reason: 'tenant' }
+      }
+      try {
+        return verifyChain(readRaw(tenantId).rows, readAnchor(tenantId), tenantId)
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : String(e) }
+      }
     },
   }
   return Object.freeze(sink)

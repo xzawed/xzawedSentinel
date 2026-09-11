@@ -293,6 +293,43 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     expect(i.exits).toEqual([])
   })
 
+  /**
+   * **B-83 — 부팅이 감사 체인을 한 번 전수로 센다.**
+   *
+   * 앵커는 착지했지만 **그것을 부팅에서 부르는 코드가 없었다.** `append` 의 꼬리 캐시는
+   * 크기와 마지막 줄만 보므로 프로세스가 죽어 있는 동안의 **중간 레코드 변조**를 못 잡고,
+   * 그 자리가 부팅 1회 전수 검증이다. 불변조건 1 은 감사가 **참일 때만** 의미가 있다.
+   */
+  it('감사 체인이 깨져 있으면 부팅이 멈춘다 (B-83)', async () => {
+    const i = io()
+    await main(i, {
+      connect: () => Promise.resolve(),
+      buildDeps: () => ({
+        deps: { audit: { verify: () => ({ ok: false, reason: 'hash', brokenAt: 2 }) } } as unknown as PipelineDeps,
+        trust: () => 'ok',
+      }),
+    })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('')).toContain('AUDIT')
+  })
+
+  it('감사 체인이 온전하면 부팅이 계속된다 — 오탐 가드 (B-83)', async () => {
+    const i = io()
+    let connected = false
+    await main(i, {
+      connect: () => {
+        connected = true
+        return Promise.resolve()
+      },
+      buildDeps: () => ({
+        deps: { audit: { verify: () => ({ ok: true }) } } as unknown as PipelineDeps,
+        trust: () => 'ok',
+      }),
+    })
+    expect(i.exits).toEqual([])
+    expect(connected).toBe(true)
+  })
+
   it('설정 오류 메시지가 stderr 로 간다 — stdout 은 전송의 것이다', async () => {
     const i = io({ readFile: () => '{ not json' })
     await main(i, { connect: () => Promise.resolve() })
@@ -307,6 +344,48 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
    * **그 경고를 내는 코드가 없었다**(라운드44 §9 재확인). `argPatternRuleCount` 는
    * `load.ts` 에 있었지만 아무도 부르지 않는 **죽은 코드**였고, 스펙만 있다고 말했다.
    */
+  /**
+   * **B-104 — 왜 닫혔는지 말하지 않는 fail-closed 는 운영자에게 적대적이다.**
+   *
+   * 실측(2026-09-09): 스키마 위반 설정으로 부팅하면 stderr 가 통째로
+   * `[CONFIG_INVALID] 부팅 실패: 설정 검증 실패` 한 줄이었다. `parseConfig` 는 Zod issues
+   * 를 `detail.issues` 에 싣는데(`load.ts:46-51`) `main` 이 `e.message` 만 찍어
+   * **그것이 도달하지 않는다.** 대조군: JSON 파싱 실패는 파서 메시지가 실려 나온다 —
+   * 같은 게이트의 두 실패 경로가 운영자에게 전혀 다른 품질을 준다.
+   *
+   * 불변조건 9 의 취지("조용히 죽은 규칙보다 부팅 오류가 낫다")는 **사유가 보일 때**
+   * 성립한다.
+   */
+  it('스키마 위반이면 무엇이 잘못됐는지 stderr 에 나온다 (B-104)', async () => {
+    const bad = { ...RAW_CFG, hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy' }] }
+    const i = io({ readFile: () => JSON.stringify(bad) })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([1])
+    const err = i.errs.join('')
+    expect(err).toContain('CONFIG_INVALID')
+    // 위반한 **자리**가 보여야 한다 — 'auth' 가 빠졌다는 사실이 운영자의 다음 행동이다.
+    expect(err).toContain('auth')
+  })
+
+  /**
+   * **B-37 — 같은 경로의 반대 방향.** B-104 는 아무것도 안 싣는 것을, 이것은 **값을
+   * 그대로 되싣는 것**을 걱정한다. 그래서 처리도 같다: `forMessage` 로 상한과 제어열을
+   * 건 뒤에 낸다.
+   */
+  it('설정 오류의 제어문자가 이스케이프되고 길이에 상한이 걸린다 (B-37)', async () => {
+    // 키 이름 자체가 공격면이다 — Zod issue 의 path 로 되실린다.
+    const evil = 'x'.repeat(5000) + String.fromCharCode(27) + '[2J가짜'
+    const bad = { ...RAW_CFG, [evil]: 1 }
+    const i = io({ readFile: () => JSON.stringify(bad) })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([1])
+    const err = i.errs.join('')
+    // 원시 ESC 가 그대로 나가면 터미널이 화면을 지운다.
+    expect(err).not.toContain(String.fromCharCode(27))
+    // 5,000자를 통째로 붓지 않는다.
+    expect(err.length).toBeLessThan(2000)
+  })
+
   it('argPattern 규칙이 있으면 그 수를 경고한다 (스펙 §9-14)', async () => {
     const i = io({
       readFile: () =>
@@ -502,13 +581,20 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
   })
 })
 
+/**
+ * 부팅은 감사 체인을 전수로 센다(B-83). 배선 테스트의 관심사는 그것이 아니므로
+ * **온전한 체인**을 준다 — 스텁이 `verify` 를 빠뜨리면 부팅이 거기서 멈춰
+ * 정작 시험하려던 이음매에 도달하지 못한다.
+ */
+const okAudit = { audit: { verify: () => ({ ok: true }) } }
+
 describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드40)', () => {
   /** `main` 이 등록한 **진짜 핸들러**를 잡아 부른다. 스텁을 시험하지 않기 위해서. */
   const bootIntoFake = async (over: Partial<BootIo> = {}, trust: TrustState = 'ok') => {
     const { registrar, tools, invoke } = fakeRegistrar()
     const i = io(over)
     const seen: unknown[][] = []
-    const deps = { marker: 'built' } as unknown as PipelineDeps
+    const deps = { marker: 'built', ...okAudit } as unknown as PipelineDeps
     const connectCalls: string[][] = []
     await main(i, {
       registrar,
@@ -590,7 +676,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
         installed += 1
         return () => undefined
       },
-      buildDeps: () => ({ deps: {} as PipelineDeps, trust: () => 'ok' }),
+      buildDeps: () => ({ deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' }),
       connect: () => Promise.resolve(),
     })
     expect(installed).toBe(1)
@@ -607,7 +693,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
       },
       buildDeps: () => {
         order.push('buildDeps')
-        return { deps: {} as PipelineDeps, trust: () => 'ok' }
+        return { deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' }
       },
       connect: () => Promise.resolve(),
     })

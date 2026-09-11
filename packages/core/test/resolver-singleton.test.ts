@@ -17,16 +17,21 @@ import { describe, expect, it } from 'vitest'
  * **이건 봉인이 아니라 마찰이다.** 동적 접근이나 이름만 다른 복제 함수는 이 grep 을
  * 우회한다. 우회하면 리뷰에서 잡는다 — 과장하지 않는 것이 이 프로젝트의 서술 규칙이다.
  *
- * **범위 한계 — 이 가드는 `packages/core` 만 본다.** 열거 대상이 `../src` 와 이 디렉터리로
- * 하드코딩돼 있다. Task 12 가 `packages/mcp-server/` 를 만드는 순간 그 안의 제2 해석기는
- * **파일 열거 단계에서** 보이지 않고, 아래 공허성 전제(`files.length > 5`)도 core 만 세므로
- * 새 패키지가 통째로 빠져도 초록이다. 스펙 §5-3 이 `pipeline.ts` 에 `resolve()` 유일 호출
- * 권한을 두므로 그 패키지가 생길 때 열거 범위를 워크스페이스 전체로 넓혀야 한다
- * (백로그 B-41).
+ * **범위 = 워크스페이스 전체다 (B-41 착지).** 초판은 `../src` 와 이 디렉터리로
+ * 하드코딩돼 `packages/core` 만 봤다. `packages/mcp-server/` 가 생긴 뒤로는 그 안의
+ * 제2 해석기가 **파일 열거 단계에서** 보이지 않아 아래 검사 넷이 그 패키지에 대해
+ * 통째로 공허했다. 지금은 모든 패키지의 `src` 와 `test` 를 전부 센다 —
+ * **전수 열거 원칙**이다. 새 패키지가 추가되면 자동으로 범위에 들어온다.
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const SRC = path.resolve(HERE, '../src')
+/** `packages/` — 이 파일은 `packages/core/test/` 에 산다. */
+const PACKAGES = path.resolve(HERE, '../..')
+
+/** 워크스페이스의 패키지 이름 전부. 손목록이 아니라 디렉터리에서 유도한다. */
+const PACKAGE_NAMES = readdirSync(PACKAGES).filter((n) =>
+  statSync(path.join(PACKAGES, n)).isDirectory(),
+)
 
 /**
  * **테스트 디렉터리도 훑는다.** `src` 만 보면 `test/helpers/` 에 부분 매칭 해석 헬퍼를
@@ -35,14 +40,36 @@ const SRC = path.resolve(HERE, '../src')
  *
  * 이 파일 자신은 제외한다 — 금지 패턴을 문자열로 들고 있기 때문이다.
  */
-const TEST_DIR = HERE
-const SELF = path.basename(fileURLToPath(import.meta.url))
+const SELF = fileURLToPath(import.meta.url)
 
-/** 호스트 이름 → 설정 매핑을 하는 **유일한** 파일. */
-const THE_RESOLVER = path.join('inventory', 'file-inventory.ts')
+/**
+ * 한 패키지의 `src`(또는 `test`) 아래 `.ts` 전부를 `<pkg>/<sub>/<...>` 상대경로로 준다.
+ * 디렉터리가 없으면 빈 배열이다 — 패키지마다 둘 다 있으리라 가정하지 않는다.
+ */
+function collect(sub: 'src' | 'test'): { rel: string; full: string }[] {
+  const out: { rel: string; full: string }[] = []
+  for (const pkg of PACKAGE_NAMES) {
+    const root = path.join(PACKAGES, pkg, sub)
+    let isDir = false
+    try {
+      isDir = statSync(root).isDirectory()
+    } catch {
+      isDir = false
+    }
+    if (!isDir) continue
+    for (const full of tsFilesUnder(root)) {
+      if (path.resolve(full) === path.resolve(SELF)) continue
+      out.push({ rel: [pkg, sub, path.relative(root, full).split(path.sep).join('/')].join('/'), full })
+    }
+  }
+  return out
+}
+
+/** 호스트 이름 → 설정 매핑을 하는 **유일한** 파일. 경로는 패키지 이름부터 적는다. */
+const THE_RESOLVER = ['core', 'src', 'inventory', 'file-inventory.ts'].join('/')
 
 /** 설정 로드 시 id 중복을 보는 곳. 해석기가 아니라 게이트다. */
-const CONFIG_GATE = path.join('config', 'schema.ts')
+const CONFIG_GATE = ['core', 'src', 'config', 'schema.ts'].join('/')
 
 function tsFilesUnder(dir: string): string[] {
   const out: string[] = []
@@ -78,24 +105,33 @@ describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
    * *사실*을 단언하는데, 그것은 우리가 원하는 문서다. 프로덕션이 무엇으로 정규화하는가와
    * 테스트가 무엇을 단언하는가는 다른 질문이다.
    */
-  const srcFiles = tsFilesUnder(SRC).map((f) => read(path.relative(SRC, f), f))
+  const srcFiles = collect('src').map((f) => read(f.rel, f.full))
 
   /**
    * **해석기 모양(부분 매칭·대소문자 폴딩)은 테스트까지 본다.** `src` 만 보면
    * `test/helpers/` 에 "편한 해석기" 를 두는 것으로 우회되고, 그렇게 만든 헬퍼가
    * 나중에 `src` 로 옮겨 가는 것이 흔한 경로다(Grok 라운드13 M2).
    */
-  const allFiles = [
-    ...srcFiles,
-    ...tsFilesUnder(TEST_DIR)
-      .filter((f) => path.basename(f) !== SELF)
-      .map((f) => read(`test/${path.relative(TEST_DIR, f)}`, f)),
-  ]
+  const allFiles = [...srcFiles, ...collect('test').map((f) => read(f.rel, f.full))]
 
   const files = srcFiles
 
   it('src 에 파일이 실제로 있다 (이 테스트가 공허하지 않다는 전제)', () => {
     expect(files.length).toBeGreaterThan(5)
+  })
+
+  /**
+   * **B-41 — 열거 범위가 워크스페이스 전체여야 한다.**
+   *
+   * 초판은 `../src` 와 이 디렉터리로 하드코딩돼 있었다. `packages/mcp-server/` 가
+   * 생긴 지금, 그 안의 제2 해석기는 **파일 열거 단계에서** 보이지 않으므로 위의 검사
+   * 넷이 전부 그 패키지에 대해 공허하다. 1-T 가 포트 매처를 거기 넣기 전에 닫는다 —
+   * 나중에 넓히면 오라클이 새 파서를 **"정상" 으로 고정한 뒤**가 된다.
+   */
+  it('열거 범위가 워크스페이스 전체다 — mcp-server 도 센다 (B-41)', () => {
+    const pkgs = new Set(allFiles.map((f) => f.rel.split('/')[0]))
+    expect([...pkgs].sort()).toContain('mcp-server')
+    expect([...pkgs].sort()).toContain('core')
   })
 
   it('id 를 NFC 정규화하는 곳은 해석기와 설정 게이트뿐이다', () => {
