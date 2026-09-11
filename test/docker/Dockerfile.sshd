@@ -7,13 +7,19 @@
 FROM alpine:3
 
 # `dash` 는 alpine 에서 **`/usr/bin/dash`** 다 — `/bin/dash` 가 아니다(실측).
+#
+# `PermitUserEnvironment yes` 는 **B-21 이 요구한다.** 원격 프로필에 `CDPATH` 가 설정된
+# 상태를 실셸로 재현하려면 그 변수가 **exec 세션**에 있어야 하는데, 실측상 `~/.bashrc` 도
+# `~/.profile` 도 `ssh host 'cmd'` 에서는 소싱되지 않는다(라운드50 A1). `~/.ssh/environment`
+# 는 세션마다 읽히므로 **재시작 없이** 테스트별로 심을 수 있고, 파일을 두지 않은
+# 테스트에는 아무 영향이 없다.
 RUN apk add --no-cache openssh-server dash bash \
  && adduser -D -s /bin/ash tester \
  && passwd -u tester \
  && mkdir -p /home/tester/.ssh \
  && chown -R tester:tester /home/tester/.ssh \
  && chmod 700 /home/tester/.ssh \
- && printf 'PermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAcceptEnv *\n' \
+ && printf 'PermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAcceptEnv *\nPermitUserEnvironment yes\n' \
       >> /etc/ssh/sshd_config \
  && printf '#!/bin/sh\n[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null\nexec /usr/sbin/sshd -D -e\n' \
       > /usr/local/bin/start-sshd \
