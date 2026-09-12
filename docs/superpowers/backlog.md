@@ -841,6 +841,34 @@ mutation 14종 전부 사멸([라운드57](reviews/2026-09-11-grok-round57-b120-
 어긋나게 두는 테스트 옵션으로 갈랐다.
 ([라운드60](reviews/2026-09-12-grok-round60-1t-surface.md))
 
+### B-126 · 1-A · ✅ `DONE` · **호출자 Intent 를 네 번 읽었다 — 불변조건 8 이 깨져 있었다** (라운드62 S3-1)
+`runPipeline` 이 `intent` 를 `assemble`(와이어)·`timeoutMs`·`describe`(감사)·
+`policy.evaluate`(판정) 네 자리에서 읽었다. **호출자가 준 객체**이므로 getter 하나면
+그 넷이 서로 다른 값을 본다. 실측:
+
+    sent "'rm' '-rf' '/'"    audit ["df","-h"]    decision allow
+
+⚠ **방어가 이미 절반 있었다** — `timeoutMs` 만 "한 번만 읽는다" 로 막혀 있었고 그 주석이
+위험까지 정확히 적는다(B-24 · R39-06). 같은 논거를 나머지 필드에 옮기지 않은 것이 결함이다.
+⚠ **오늘 MCP 로는 안 열린다**(`tools/exec.ts` 의 `extract` 가 새 평범한 객체를 만든다).
+전송이 늘어나는 날 열리는 **잠복**이고 [B-119] 와 같은 분류다.
+
+**`DONE`** (2026-09-12) — `snapshotIntent` 가 `assemble` **보다 먼저** 한 번 읽고 얼린다.
+`Array.from` 으로 굳혀 인용기(인덱스)와 매처(iterator)가 같은 배열을 보게 한다.
+mutation 4/5 사멸. 규칙은 `.claude/rules/wire-and-vet.md` §1-b 가 갖는다.
+
+### B-127 · 1-C · `vet` 이 `wire.hash` 를 `wire.text` 에 묶지 않는다 (라운드62 S1-1 잔여)
+`frozenShapeIssue` 는 **모양**만 본다 — hash 와 text 가 서로 다른 명령을 말해도 통과한다.
+`assemble` 은 `sha256(sourceKind\0text)` 로 둘을 같이 만들지만, `Operation` 을 손으로
+만드는 코어 내부 호출자는 그 계약 밖이다. 감사·봉투가 싣는 `wireHash` 가 실행된 바이트를
+서술하지 않게 되므로 **불변조건 8 의 출력 쪽**이다.
+
+⚠ **값싸 보이지만 설계 판단이 필요하다.** `vet` 이 해시를 재계산하면 `assemble` 과
+**두 번째 해석기**가 되고, 그것이 레퍼런스 C1 이 만든 사고 클래스다. 술어는 한 곳에 두고
+`vet` 이 그것을 **호출**하는 모양이어야 한다.
+처리: 해시 계산을 `wire/` 의 한 함수로 빼고 `vet` 이 그것으로 대조한다.
+테스트: hash 와 text 가 갈린 동결 Operation 이 `NOT_VETTED` 인가 · 정상 산출물은 통과하는가.
+
 ### B-125 · 1-C · **터널 설정이 운영자 문서에 없다** (2026-09-12 실측)
 1-T 가 착지해 능력이 열렸는데 `tunnels` 가 `docs/operator-guide.md` · `examples/` ·
 `README` 쌍 어디에도 **0건**이다(grep 실측). 즉 운영자는 `allowOpen` 이 **천장**이라는

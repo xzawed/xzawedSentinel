@@ -26,6 +26,35 @@ op.hash                           ← 옛날 값 그대로. 감사와 실행이 
 
 어댑터는 **재조립하지 않는다**. `vetted.wire.text` 를 그대로 보낸다.
 
+**동결은 재할당만 막는다 — 값이 가변 객체면 안을 못 막는다.** `wire.text` 가 `Buffer` 면
+3단 동결을 전부 통과하고도 `buf.write(...)` 로 바이트가 바뀐다. 그래서 `vet` 이
+**문자열인지까지** 본다(라운드62 S1-1). "동결했으니 안전하다" 를 전제하는 나머지 방어가
+전부 그 위에 서 있다.
+
+## 1-b. 호출자 `Intent` 는 **한 번만** 읽는다
+
+`runPipeline` 이 `intent` 를 네 번 읽었다 — `assemble`(와이어) · `timeoutMs` ·
+`describe`(감사) · `policy.evaluate`(판정). `intent` 는 **호출자가 준 객체**이므로
+getter 하나면 그 넷이 다른 값을 본다. 실측:
+
+```
+sent     "'rm' '-rf' '/'"    ← ssh2.exec 에 간 바이트
+audit    ["df","-h"]         ← 감사에 남은 것
+decision allow               ← 정책이 본 것
+```
+
+`snapshotIntent` 가 **`assemble` 보다 먼저** 한 번 읽고 얼린다. **순서가 계약이다** —
+뒤로 가면 와이어만 옛 값으로 굳는다. 그 아래로 `intent` 를 다시 읽는 코드를 넣지 마라.
+
+`Array.from` 인 이유: spread 는 iterator 를, 인덱스 접근은 `get` 을 쓰고 **Proxy 는 그 둘에
+다르게 답할 수 있다** — 인용기(`argv.map`)와 매처(`[head, ...rest]`)가 각각 다른 쪽을 쓴다.
+⚠ 그것을 시험할 때 **인덱스만 바꾸면 안 갈린다**(배열 기본 iterator 도 인덱스 `get` 을
+탄다) — `Symbol.iterator` 자체를 다르게 답해야 재현된다.
+
+⚠ **이 방어는 한때 `timeoutMs` 에만 있었다.** 주석이 위험까지 정확히 적어 두고 한 필드만
+막았다 — 같은 논거를 옮기지 않은 것이 결함이었다. 새 필드를 `Intent` 에 더하면
+`snapshotIntent` 에도 더한다.
+
 ## 2. `Vetted` 이중 경계 — WeakMap 이 경계다
 
 타입 브랜드는 마찰이고 **모듈 private WeakMap 이 경계**다. `as Vetted` 캐스트로 멤버십을

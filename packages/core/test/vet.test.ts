@@ -468,3 +468,55 @@ describe('PolicyEngine.evaluate', () => {
     expect(createPolicyEngine(parseConfig(raw)).epoch).toBe(engine.epoch)
   })
 })
+
+/**
+ * **라운드62 S1-1 — 동결은 프로퍼티 재할당만 막는다.**
+ *
+ * `Object.freeze` 는 **값이 가변 객체면 그 안을 못 막는다.** `wire.text` 가 `Buffer` 면
+ * 3단 동결을 전부 통과하고도 `buf.write(...)` 로 **검증 뒤에 바이트가 바뀐다** —
+ * 그것이 정확히 B-52 의 동결이 막으려던 것이다. 동결만으로는 부족했다.
+ *
+ * ⚠ **제품 경로는 영향이 없다** — `assemble` 은 언제나 문자열을 만든다. 이것은
+ * `Operation` 을 손으로 만드는 **코어 내부 호출자**에 대한 심도방어이고, `vet` 은
+ * 공개 표면에 없으므로(`index.ts`) 오늘 외부에서는 닿지 않는다.
+ * 그래도 막는 이유: 이 저장소의 나머지 방어가 전부 "동결했으니 안전하다" 를 전제한다.
+ */
+describe('라운드62 S1-1 — 동결 통과 + 가변 바이트', () => {
+  /** 3단 동결을 통과하지만 `text` 가 `Buffer` 인 Operation. */
+  const bufOp = (): ReturnType<typeof op> => {
+    const real = op()
+    return Object.freeze({
+      ...real,
+      wire: Object.freeze({
+        ...real.wire,
+        text: Buffer.from(real.wire.text, 'utf8'),
+      }),
+    }) as unknown as ReturnType<typeof op>
+  }
+
+  it('wire.text 가 Buffer 면 vet 이 거부한다', () => {
+    const bad = bufOp()
+    // 전제: 이 물건은 **동결 검사를 통과한다.** 그렇지 않으면 이 테스트가 공허하다.
+    expect(Object.isFrozen(bad) && Object.isFrozen(bad.wire)).toBe(true)
+
+    expect(() => vet(bad, host, input())).toThrow(SentinelError)
+  })
+
+  it('argvCanonical 에 문자열이 아닌 원소가 있으면 거부한다', () => {
+    const real = op()
+    const bad = Object.freeze({
+      ...real,
+      wire: Object.freeze({
+        ...real.wire,
+        argvCanonical: Object.freeze([Buffer.from('df')]),
+      }),
+    }) as unknown as ReturnType<typeof op>
+
+    expect(() => vet(bad, host, input())).toThrow(SentinelError)
+  })
+
+  /** 오탐 가드 — 정상 `assemble` 산출물은 그대로 통과한다. */
+  it('assemble 이 만든 것은 통과한다', () => {
+    expect(() => vet(op(), host, input())).not.toThrow()
+  })
+})
