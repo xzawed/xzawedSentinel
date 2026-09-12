@@ -576,3 +576,111 @@ describe('collectChannel — 부착 이전에 발화한 exit', () => {
     expect(latch.code).toBe(0)
   })
 })
+
+/**
+ * **B-117 — `end` 는 종단이 아니다. exit-status 가 아직 오는 중일 수 있다.**
+ *
+ * [B-92] 가 `latchExit` 로 "부착 이전 exit" 을 고쳤다. **다른 창이 남아 있었고** CI 가
+ * 우분투 러너의 dash 상자에서 재현했다(`expected null to be +0`). 로컬은 150회 초록이라
+ * 반복으로는 안 잡힌다 — 계측이 자리를 확정했다(120회):
+ *
+ *     latchMissed 104 · ownExitFired 104 · end_afterExit 104   ← 정상
+ *     latchSeen    16 · close_afterSettled 104
+ *     FINAL_NULL    0                                          ← 로컬엔 늦은 exit 이 없다
+ *
+ * ## 왜 늦을 수 있는가 (ssh2 실측)
+ *
+ * 와이어 순서는 `CHANNEL_EOF` → `exit-status` → `CHANNEL_CLOSE` 다. ssh2 는
+ * `exit-status` 에서 **동기로** `emit('exit')` 하고(`client.js:670-671`), `end` 는
+ * `onCHANNEL_CLOSE`/EOF 의 `push(null)` 이 만드는 **스트림 이벤트**다(`utils.js:49-50`).
+ * 보통은 둘이 같은 read 에서 처리돼 exit 이 먼저 보인다 — 위 104건이 그것이다.
+ *
+ * **그러나 EOF 와 exit-status 가 다른 read 에 나뉘면 `end` 가 먼저 난다.** 그때 초판은
+ * `later(finishNow, 0)` 로 **매크로태스크 한 번**만 기다렸다. `setTimeout(0)` 은 다음
+ * 루프 반복의 **타이머 단계**에서 발화하고, 아직 안 읽은 패킷은 **poll 단계**에서 온다 —
+ * 즉 타이머가 패킷을 앞지를 수 있다. 부하가 걸린 러너에서 그것이 일어났다.
+ *
+ * ⚠ **유예를 늘리는 것이 여기서는 대증요법이 아니다.** B-92 가 고친 창은 *"이미 잃은
+ * 이벤트"* 라 기다려도 소용이 없었고(그래서 부착 시점을 고쳤다), 이 창은 *"아직 오는 중인
+ * 이벤트"* 다. 기다림의 대상이 다르다.
+ */
+describe('B-117 — end 뒤에 오는 exit 을 잃지 않는다', () => {
+  /**
+   * ⚠ **`setImmediate` 로는 판별이 안 된다.** 초판 유예가 `setTimeout(0)` 인데
+   * `setImmediate` 는 **같은 루프 반복의 check 단계**라 두 번을 돌아도 타이머 단계가
+   * 안 올 수 있다 — 실측으로 그 mutant 가 한 번은 죽고 한 번은 **살아남았다.**
+   * 판별이 타이밍에 기대면 그 테스트는 증거가 아니다. 진짜 타이머로 기다린다.
+   */
+  const afterMacrotasks = (): Promise<void> => new Promise((r) => setTimeout(r, 25))
+
+  it('end 가 exit 보다 먼저 와도 종료값을 받는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+
+    // EOF 만 왔다 — exit-status 는 **아직 오는 중**이다.
+    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+    await afterMacrotasks()
+
+    // 그 뒤에 도착한다. 초판은 이 시점에 이미 `null` 로 결말이 났다.
+    ch.exit(0)
+    ch.end()
+
+    expect((await p).exitCode, 'end 뒤에 온 exit 을 잃었다').toBe(0)
+  })
+
+  /**
+   * **`close` 는 종단이라 기다리지 않는다.** `CHANNEL_CLOSE` 는 exit-status **뒤**에
+   * 오므로 그 시점에 exit 이 없으면 영영 안 온다(premature close). 거기에 유예를 주면
+   * **정상적으로 끝난 실패 경로마다 1초씩** 늦는다 — 고치려던 것과 다른 축의 손해다.
+   */
+  it('close 만 오고 exit 이 없으면 즉시 끝난다 — 유예를 주지 않는다', async () => {
+    const ch = fakeChannel()
+    const started = Date.now()
+    const p = collectChannel(ch, opts({ timeoutMs: 60_000 }))
+
+    ch.end() // 'close' 다 — 종단
+
+    const r = await p
+    expect(r.exitCode).toBeNull()
+    expect(Date.now() - started, 'close 에 유예를 줬다 — premature close 마다 느려진다').toBeLessThan(
+      500,
+    )
+  })
+
+  /**
+   * **오탐 가드 — 영원히 기다리면 안 된다.** exit-status 가 끝내 안 오는 경우
+   * (premature close)는 실재하고, 그때는 유계 안에 `null` 로 결말이 나야 한다.
+   */
+  it('exit 이 끝내 안 오면 유계 안에 끝난다 — 매달리지 않는다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ timeoutMs: 60_000 }))
+
+    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+
+    const r = await Promise.race([
+      p,
+      new Promise<'HUNG'>((res) => setTimeout(() => res('HUNG'), 5_000)),
+    ])
+    expect(r, 'exit 이 안 왔는데 매달렸다 — 타임아웃까지 끌면 안 된다').not.toBe('HUNG')
+    expect((r as Awaited<typeof p>).exitCode).toBeNull()
+  }, 10_000)
+
+  /**
+   * **래치 경로는 건드리지 않는다** (라운드43 T1-01). 래치가 이미 종료값을 들고 있으면
+   * 기다릴 이유가 없고, 한 틱만 줘서 남은 stdout 을 배출한다 — 거기에 긴 유예를 주면
+   * 그 경로가 매번 느려진다(실측상 로컬 실행의 13%가 이 경로다).
+   */
+  it('래치가 이미 본 경우에는 한 틱만 기다린다', async () => {
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    ch.exit(0) // 부착 이전 exit — 래치가 잡는다
+
+    const started = Date.now()
+    const p = collectChannel(ch, opts(), latch)
+    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+
+    const r = await p
+    expect(r.exitCode).toBe(0)
+    expect(Date.now() - started, '래치 경로가 느려졌다').toBeLessThan(500)
+  })
+})
