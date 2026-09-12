@@ -120,7 +120,14 @@ function snapshotIntent(intent: Intent): Intent {
    * `isValidTimeoutMs` 를 통과한다. 검증은 이미 각자의 자리가 있다(스키마 · `assemble` ·
    * `isValidTimeoutMs`). 이 함수의 일은 **읽기를 한 번으로 만드는 것** 하나다.
    */
-  // `kind` 를 **한 번만** 읽는다. 두 번 읽으면 아래 분기와 복사가 갈릴 수 있다.
+  /**
+   * `kind` 를 **한 번만** 읽는다 — 두 번 읽으면 분기와 복사가 갈릴 수 있다.
+   *
+   * ⚠ **이 한 줄은 별도 단언이 없다**(mutation 으로 확인: 여기에 읽기를 하나 더해도
+   * 초록이다). 아래 필드 복사가 이미 한 모양으로 굳히기 때문이다. 그래도 남기는 이유는
+   * 이 함수의 계약이 *"호출자 객체를 한 번만 읽는다"* 이고, 분기가 두 번째 읽기를
+   * 쓰기 시작하면 그 계약이 조용히 깨지기 때문이다. **테스트됐다고 적지 않는다.**
+   */
   const kind: Intent['kind'] = intent.kind
   const cwd = intent.cwd
   const timeoutMs = intent.timeoutMs

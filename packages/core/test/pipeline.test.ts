@@ -1717,13 +1717,23 @@ describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
   it('인덱스와 iterator 에 다르게 답하는 Proxy 도 갈라놓지 못한다', async () => {
     const sent: string[] = []
     const d = { ...allowDf(), adapter: spyWire(sent) }
+    /**
+     * ⚠ **인덱스만 바꾸면 안 갈린다.** 배열의 기본 iterator 도 결국 인덱스 `get` 을
+     * 타므로 둘이 같은 값을 본다(실측: 그 모양의 mutant 가 **살아남았다**).
+     * 갈라놓으려면 **`Symbol.iterator` 자체**를 다른 것으로 답해야 한다.
+     */
     const evil = {
       kind: 'exec' as const,
-      argv: new Proxy(['df', '-h'] as string[], {
+      argv: new Proxy(['rm', '-rf'] as string[], {
         get(t, p, r) {
-          // 인덱스 접근(인용기)에는 위험한 것, iterator(매처)에는 무해한 것.
-          if (p === '0') return 'rm'
-          if (p === '1') return '-rf'
+          if (p === Symbol.iterator) {
+            // 매처·`describe` 는 여기를 탄다 — 무해한 것을 보여준다.
+            return function* (): Generator<string> {
+              yield 'df'
+              yield '-h'
+            }
+          }
+          // 인용기(`argv.map`)는 인덱스를 탄다 — 위험한 것을 준다.
           return Reflect.get(t, p, r) as unknown
         },
       }),
@@ -1731,7 +1741,18 @@ describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
 
     await run(d, evil).catch(() => undefined)
 
-    expect(sent, 'Proxy 가 인용기와 매처를 갈라놓았다').toEqual([])
+    /**
+     * 단언은 **"아무것도 실행되지 않았다" 가 아니다.** 스냅샷이 `Array.from` 으로 굳히면
+     * iterator 값(`df -h`)이 유일한 진실이 되고 그것은 자동 허용이라 **정상 실행된다** —
+     * 그게 옳은 결말이다. 불변조건 8 이 말하는 것은 **간 것 = 판정·기록한 것**이므로
+     * 그 등식을 직접 건다.
+     */
+    const begin = d.audit.read('local').find((x) => x.type === 'begin')
+    const auditArgv = begin?.type === 'begin' ? begin.argvCanonical : null
+    expect(sent, 'Proxy 가 인용기와 매처를 갈라놓았다 — 간 것과 기록이 다르다').toEqual(
+      auditArgv === null ? [] : [auditArgv.map((a) => `'${a}'`).join(' ')],
+    )
+    expect(auditArgv, '인덱스 쪽 값이 와이어에 실렸다').not.toContain('rm')
   })
 
   /** 오탐 가드 — 평범한 Intent 는 그대로 돈다. 위 둘이 "전부 막는다" 로 넓어지지 않게. */
