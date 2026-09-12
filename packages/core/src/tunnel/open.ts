@@ -72,6 +72,14 @@ export type TunnelDeps = {
    * 실행이 아니다). 로컬 포트를 두드리면 누구나 체인에 줄을 쓸 수 있게 되는 것도 피한다.
    */
   readonly warn: (message: string) => void
+  /**
+   * **동시 연결 상한 (B-123 · 설정 `tunnels.maxConcurrent`).**
+   *
+   * 라운드59 실측: 리스너는 무한히 accept 했고 **누수는 없지만**(정리 뒤 채널 0)
+   * listen 백로그가 ~297에서 먼저 무너진다 — 무너지는 방식을 **OS 가 골랐다.**
+   * 상한이 있으면 우리가 고른 방식으로 끊는다. 값은 **설정에서 온다**(B-105 클래스).
+   */
+  readonly maxConcurrent: number
 }
 
 /**
@@ -236,9 +244,28 @@ export async function openTunnel(
     return 0
   }
 
+  /** 넘침 경고를 **합친다.** 연결마다 한 줄이면 경고가 곧 다음 남용 표면이 된다. */
+  let overflowWarned = false
+
   server.onConnection((socket) => {
     if (closed) {
       socket.destroy()
+      return
+    }
+    /**
+     * **상한 (B-123).** 넘친 연결은 **감사 레코드를 남기지 않고** 끊는다 — 터널
+     * 감사는 수명주기이지 연결 단위가 아니고(스펙 §7), 남기면 로컬 포트를 두드리는
+     * 것만으로 누구나 체인에 줄을 쓸 수 있다. 막으려던 것과 같은 축의 남용이 된다.
+     */
+    if (live.size >= deps.maxConcurrent) {
+      socket.destroy()
+      if (!overflowWarned) {
+        overflowWarned = true
+        deps.warn(
+          `터널 ${tunnelId} 가 동시 연결 상한(${String(deps.maxConcurrent)})에 닿았다 — ` +
+            '넘치는 연결을 끊는다. 늘리려면 tunnels.maxConcurrent 를 올려라',
+        )
+      }
       return
     }
     const pair: Pair = { socket }
