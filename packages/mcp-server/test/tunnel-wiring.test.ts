@@ -120,6 +120,13 @@ const setup = (
     addThrows?: boolean
     /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
     auditThrowsOn?: 'tunnel.open' | 'tunnel.bound'
+    /**
+     * grant 저장소의 시계를 런타임 시계와 **어긋나게** 둔다. 부팅에서는 둘 다
+     * `Date.now()` 라 같은 값이고, 그래서 "창의 끝을 grant 에서 가져오는가" 와
+     * "여기서 다시 재는가" 가 **구별되지 않는다**(mutation 으로 확인: 후자로 바꿔도
+     * 초록이었다). 어긋나게 둬야 그 계약이 시험된다.
+     */
+    grantClockSkewMs?: number
   } = {},
 ): Setup => {
   const config = parseConfig(RAW_CFG)
@@ -139,7 +146,7 @@ const setup = (
           read: (t) => inner.read(t),
           verify: (t) => inner.verify(t),
         }
-  const grants = createGrantStore(() => now)
+  const grants = createGrantStore(() => now + (over.grantClockSkewMs ?? 0))
   const registry = createTunnelRegistry({
     audit,
     now: () => now,
@@ -371,6 +378,52 @@ describe('Task 7b — 터널 배선', () => {
       .list({ tenantId: 'local', principalId: 'local' })
       .find((x) => x.tunnelId === structured(r)['tunnelId'])
     expect(t?.expiresAtMs, '방금 승인했는데 창이 짧다').toBe(1_000 + 300_000)
+  })
+
+  /**
+   * **창의 끝은 grant 가 정한다.** 여기서 다시 재면 두 시계가 갈리는 날 조용히 어긋나고,
+   * 그 어긋남은 **터널이 창보다 오래 사는 쪽**으로도 열린다 — S4-1 과 같은 사고다.
+   */
+  it('민트한 창의 끝은 grant 가 정한다 — 다시 재지 않는다', async () => {
+    const s = setup({ grantClockSkewMs: 50_000 })
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    const t = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r)['tunnelId'])
+    // grant 시계 기준 1_000+50_000 에 민트됐으므로 창은 351_000 에 끝난다.
+    expect(t?.expiresAtMs, '창의 끝을 런타임 시계로 다시 쟀다').toBe(351_000)
+  })
+
+  /**
+   * **화면 ≠ 실제 금지 (라운드48 클래스).** 반환한 `expiresAt` 이 레지스트리의 실제
+   * 만료와 다르면, 사람은 5분을 받았다고 읽는데 터널은 다른 시각에 끊긴다 — 혹은 그
+   * 반대다. **창을 타는 경로**로 재야 판별력이 있다(새로 승인하면 두 값이 우연히 같다).
+   */
+  it('반환한 expiresAt 이 실제 만료와 같다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    s.at(300_000)
+    const r2 = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    const t2 = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r2)['tunnelId'])
+    if (t2 === undefined) throw new Error('터널이 등록되지 않았다')
+    expect(structured(r2)['expiresAt'], '말한 만료와 실제 만료가 다르다').toBe(
+      new Date(t2.expiresAtMs).toISOString(),
+    )
+  })
+
+  /** 한 번짜리에는 창이 없다. 그래도 **유계**여야 하고, 0 이어서도 안 된다. */
+  it('한 번짜리도 유계다 — 즉시 만료되지 않는다', async () => {
+    const s = setup()
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+
+    const t = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r)['tunnelId'])
+    expect(t?.expiresAtMs, '한 번짜리 터널의 수명이 이상하다').toBe(1_000 + 300_000)
   })
 
   it('close 는 자기 터널만 닫는다', async () => {
