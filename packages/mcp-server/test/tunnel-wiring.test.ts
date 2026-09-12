@@ -120,6 +120,13 @@ const setup = (
     addThrows?: boolean
     /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
     auditThrowsOn?: 'tunnel.open' | 'tunnel.bound'
+    /**
+     * grant 저장소의 시계를 런타임 시계와 **어긋나게** 둔다. 부팅에서는 둘 다
+     * `Date.now()` 라 같은 값이고, 그래서 "창의 끝을 grant 에서 가져오는가" 와
+     * "여기서 다시 재는가" 가 **구별되지 않는다**(mutation 으로 확인: 후자로 바꿔도
+     * 초록이었다). 어긋나게 둬야 그 계약이 시험된다.
+     */
+    grantClockSkewMs?: number
   } = {},
 ): Setup => {
   const config = parseConfig(RAW_CFG)
@@ -139,7 +146,7 @@ const setup = (
           read: (t) => inner.read(t),
           verify: (t) => inner.verify(t),
         }
-  const grants = createGrantStore(() => now)
+  const grants = createGrantStore(() => now + (over.grantClockSkewMs ?? 0))
   const registry = createTunnelRegistry({
     audit,
     now: () => now,
@@ -334,6 +341,89 @@ describe('Task 7b — 터널 배선', () => {
     expect(isError(r)).toBe(true)
     expect(s.log, '레지스트리 밖 리스너가 남았다 — sweep 이 못 닫는다').toContain('close')
     expect(s.ended(), 'SSH 연결이 남았다').toBe(1)
+  })
+
+  /**
+   * **라운드60 S4-1 — 창 막바지에 탄 터널이 새 창을 사면 안 된다.**
+   *
+   * `openTunnelOp` 은 `expiresAtMs` 를 **항상** `nowMs + ttlMs` 로 찍었다. 그러면 세션
+   * grant 가 끝나기 1초 전에 연 터널이 **거기서부터 다시 5분**을 산다 — 사람이 승인한
+   * 것은 **한 창**인데 마지막 순간의 open 이 창을 하나 더 사는 셈이다. 반복하면 무한히
+   * 이어진다(Grok 실측: grant `expMs=301000` 인데 터널이 `600000` 까지 살았다).
+   *
+   * 터널 안은 정책도 감사도 못 본다(설계 §2-1). 그래서 **기간이 유일한 상한**이고,
+   * 그 상한이 늘어나는 것은 곧 무감사 포워딩이 늘어나는 것이다.
+   */
+  it('창 막바지에 탄 터널은 그 창까지만 산다 — 새 창을 사지 않는다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    // 창은 t=1_000 에 열려 t=301_000 에 끝난다(TTL 300초).
+    s.at(300_000)
+
+    const c2 = handlerCtx('session')
+    const r2 = await s.invoke('ssh_tunnel_open', OPEN_ARGS, c2)
+    expect((c2 as unknown as { askedCount: number }).askedCount, '전제: 창을 타야 한다').toBe(0)
+
+    const t2 = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((t) => t.tunnelId === structured(r2)['tunnelId'])
+    expect(t2?.expiresAtMs, '창이 끝났는데 터널이 그 너머까지 산다').toBeLessThanOrEqual(301_000)
+  })
+
+  /** 오탐 가드 — **새로** 승인한 터널은 온전한 창을 받는다. 위가 "항상 짧게" 로 넓어지지 않게. */
+  it('새로 승인한 터널은 온전한 창을 받는다', async () => {
+    const s = setup()
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    const t = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r)['tunnelId'])
+    expect(t?.expiresAtMs, '방금 승인했는데 창이 짧다').toBe(1_000 + 300_000)
+  })
+
+  /**
+   * **창의 끝은 grant 가 정한다.** 여기서 다시 재면 두 시계가 갈리는 날 조용히 어긋나고,
+   * 그 어긋남은 **터널이 창보다 오래 사는 쪽**으로도 열린다 — S4-1 과 같은 사고다.
+   */
+  it('민트한 창의 끝은 grant 가 정한다 — 다시 재지 않는다', async () => {
+    const s = setup({ grantClockSkewMs: 50_000 })
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    const t = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r)['tunnelId'])
+    // grant 시계 기준 1_000+50_000 에 민트됐으므로 창은 351_000 에 끝난다.
+    expect(t?.expiresAtMs, '창의 끝을 런타임 시계로 다시 쟀다').toBe(351_000)
+  })
+
+  /**
+   * **화면 ≠ 실제 금지 (라운드48 클래스).** 반환한 `expiresAt` 이 레지스트리의 실제
+   * 만료와 다르면, 사람은 5분을 받았다고 읽는데 터널은 다른 시각에 끊긴다 — 혹은 그
+   * 반대다. **창을 타는 경로**로 재야 판별력이 있다(새로 승인하면 두 값이 우연히 같다).
+   */
+  it('반환한 expiresAt 이 실제 만료와 같다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    s.at(300_000)
+    const r2 = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+
+    const t2 = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r2)['tunnelId'])
+    if (t2 === undefined) throw new Error('터널이 등록되지 않았다')
+    expect(structured(r2)['expiresAt'], '말한 만료와 실제 만료가 다르다').toBe(
+      new Date(t2.expiresAtMs).toISOString(),
+    )
+  })
+
+  /** 한 번짜리에는 창이 없다. 그래도 **유계**여야 하고, 0 이어서도 안 된다. */
+  it('한 번짜리도 유계다 — 즉시 만료되지 않는다', async () => {
+    const s = setup()
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+
+    const t = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r)['tunnelId'])
+    expect(t?.expiresAtMs, '한 번짜리 터널의 수명이 이상하다').toBe(1_000 + 300_000)
   })
 
   it('close 는 자기 터널만 닫는다', async () => {
