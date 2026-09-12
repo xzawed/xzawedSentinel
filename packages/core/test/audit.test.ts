@@ -197,7 +197,7 @@ describe('체인 — 기본 계약', () => {
     const b = sink.append('local', endEvent())
     expect(b.prevHash).toBe(a.hash)
     expect(b.seq).toBe(2)
-    expect(verifyChain(sink.read('local'))).toMatchObject({ ok: true })
+    expect(verifyChain(sink.read('local'), undefined, 'local')).toMatchObject({ ok: true })
   })
 
   it('테넌트마다 별개 체인이다', () => {
@@ -232,7 +232,7 @@ describe('체인 — 기본 계약', () => {
     sink.append('local', beginEvent())
     const rows = sink.read('local').map((r) => ({ ...r }))
     ;(rows[0] as Record<string, unknown>)[field] = value
-    expect(verifyChain(rows as AuditRecord[])).toMatchObject({ ok: false })
+    expect(verifyChain(rows as AuditRecord[], undefined, 'local')).toMatchObject({ ok: false })
   })
 
   it('배열 필드를 바꿔도 검증이 깨진다', () => {
@@ -244,7 +244,7 @@ describe('체인 — 기본 계약', () => {
     ] as const) {
       const rows = sink.read('local').map((r) => ({ ...r }))
       ;(rows[0] as Record<string, unknown>)[field] = value
-      expect(verifyChain(rows as AuditRecord[]), field).toMatchObject({ ok: false })
+      expect(verifyChain(rows as AuditRecord[], undefined, 'local'), field).toMatchObject({ ok: false })
     }
   })
 
@@ -268,7 +268,7 @@ describe('체인 — 기본 계약', () => {
     expect(rec.seq).toBe(2)
     expect(rec.prevHash).not.toBe('ff')
     expect(rec.ts).not.toBe('1999-01-01T00:00:00.000Z')
-    expect(verifyChain(sink.read('local'))).toMatchObject({ ok: true })
+    expect(verifyChain(sink.read('local'), undefined, 'local')).toMatchObject({ ok: true })
   })
 
   it('중간을 지우면 검증이 깨진다', () => {
@@ -277,7 +277,7 @@ describe('체인 — 기본 계약', () => {
     sink.append('local', endEvent())
     sink.append('local', beginEvent())
     const rows = sink.read('local')
-    expect(verifyChain([rows[0], rows[2]] as AuditRecord[])).toMatchObject({ ok: false })
+    expect(verifyChain([rows[0], rows[2]] as AuditRecord[], undefined, 'local')).toMatchObject({ ok: false })
   })
 
   it('비밀 키가 체인에 남지 않는다', () => {
@@ -350,24 +350,24 @@ describe('verifyChain — 앵커 (B-46)', () => {
 
   it('앵커 없이는 꼬리 절단이 통과한다 (이 테스트가 앵커의 존재 이유다)', () => {
     const rows = chainOf(3)
-    expect(verifyChain(rows.slice(0, 2))).toMatchObject({ ok: true })
+    expect(verifyChain(rows.slice(0, 2), undefined, 'local')).toMatchObject({ ok: true })
   })
 
   it('앵커가 있으면 꼬리 절단을 잡는다', () => {
     const rows = chainOf(3)
     const anchor = { seq: 3, hash: rows[2]?.hash ?? '' }
-    expect(verifyChain(rows.slice(0, 2), anchor)).toMatchObject({ ok: false, reason: 'anchor' })
-    expect(verifyChain(rows, anchor)).toMatchObject({ ok: true })
+    expect(verifyChain(rows.slice(0, 2), anchor, 'local')).toMatchObject({ ok: false, reason: 'anchor' })
+    expect(verifyChain(rows, anchor, 'local')).toMatchObject({ ok: true })
   })
 
   it('앵커가 있으면 파일 통째 삭제를 잡는다', () => {
     const rows = chainOf(2)
     const anchor = { seq: 2, hash: rows[1]?.hash ?? '' }
-    expect(verifyChain([], anchor)).toMatchObject({ ok: false, reason: 'anchor' })
+    expect(verifyChain([], anchor, 'local')).toMatchObject({ ok: false, reason: 'anchor' })
   })
 
   it('빈 체인 + 앵커 없음은 정상이다', () => {
-    expect(verifyChain([])).toMatchObject({ ok: true })
+    expect(verifyChain([], undefined, 'local')).toMatchObject({ ok: true })
   })
 
   /**
@@ -388,9 +388,9 @@ describe('verifyChain — 앵커 (B-46)', () => {
     b.append('local', beginEvent({ hostId: 'evil' }))
     const swapped = [...b.read('local')]
 
-    expect(verifyChain(swapped)).toMatchObject({ ok: true }) // 체인 자체는 일관적이다
+    expect(verifyChain(swapped, undefined, 'local')).toMatchObject({ ok: true }) // 체인 자체는 일관적이다
     expect(swapped[1]?.seq).toBe(anchor.seq) // 전제: seq 는 같다
-    expect(verifyChain(swapped, anchor)).toMatchObject({ ok: false, reason: 'anchor' })
+    expect(verifyChain(swapped, anchor, 'local')).toMatchObject({ ok: false, reason: 'anchor' })
   })
 
   it('앵커가 체인보다 짧아도 잡는다 (앵커가 낡은 경우)', () => {
@@ -398,7 +398,7 @@ describe('verifyChain — 앵커 (B-46)', () => {
     sink.append('local', beginEvent())
     sink.append('local', beginEvent())
     const rows = [...sink.read('local')]
-    expect(verifyChain(rows, { seq: 1, hash: rows[0]?.hash ?? '' })).toMatchObject({ ok: false })
+    expect(verifyChain(rows, { seq: 1, hash: rows[0]?.hash ?? '' }, 'local')).toMatchObject({ ok: false })
   })
 })
 
@@ -652,5 +652,75 @@ describe('B-33 — 감사가 비밀을 싣지 않는다', () => {
   it('wireHash 는 그대로 싣는다 — 커밋먼트는 남긴다', () => {
     const rec = createMemoryAuditSink(clockFrom()).append('local', beginEvent())
     expect(rec).toHaveProperty('wireHash', 'sha256:abc')
+  })
+})
+
+/**
+ * **라운드64 F1 — 저장 바이트 = 해시 바이트를 읽는 쪽에서도 건다.**
+ *
+ * `hashOf` 는 `canonicalJson(파싱 결과)` 를 해싱한다 — **파스 트리**를 본다. 그래서
+ * 줄 바이트가 달라도 파싱 결과만 같으면 검증이 통과했다. 실측:
+ *
+ *     저장된 줄   {"hostId":"evil","hostId":"web1", …}
+ *     파싱 결과   hostId === 'web1'
+ *     verify      ok: true
+ *
+ * 파일을 **직접 읽는 쪽**(grep · SIEM · 사람)은 `evil` 을 본다 — 같은 파일이 두 가지를
+ * 말하는데 검증은 초록이다. R33-03 이 *"저장 바이트 = 해시 바이트"* 라고 적으며 닫았다고
+ * 한 구멍의 **남은 절반**이다(그때는 쓰는 쪽만 고쳤다).
+ */
+describe('라운드64 F1 — 줄 바이트가 정규형이 아니면 거부한다', () => {
+  const mkDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-chain-'))
+
+  it('중복 키로 바이트를 숨긴 줄을 거부한다', () => {
+    const dir = mkDir()
+    try {
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      sink.append('local', {
+        type: 'security',
+        principalId: 'p',
+        tenantId: 'local',
+        code: 'PROBE',
+      })
+      const file = path.join(dir, 'local.jsonl')
+      const line = fs.readFileSync(file, 'utf8').trim()
+      // 파싱하면 뒤엣것이 이기므로 **파스 트리는 그대로**다. 바이트만 다르다.
+      const sneaky = line.replace('{"', '{"code":"EVIL","')
+      const parsed = (x: string): { code?: unknown } => JSON.parse(x) as { code?: unknown }
+      expect(parsed(sneaky).code, '전제: 파싱 결과가 같아야 이 테스트가 의미 있다').toBe(parsed(line).code)
+      fs.writeFileSync(file, `${sneaky}\n`)
+
+      expect(() => sink.read('local'), '바이트가 다른 줄을 받아들였다').toThrow(SentinelError)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('여분 공백만 달라도 거부한다 — 정규형은 하나다', () => {
+    const dir = mkDir()
+    try {
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'X' })
+      const file = path.join(dir, 'local.jsonl')
+      const line = fs.readFileSync(file, 'utf8').trim()
+      fs.writeFileSync(file, `${JSON.stringify(JSON.parse(line), null, 2)}\n`)
+
+      expect(() => sink.read('local')).toThrow(SentinelError)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 오탐 가드 — 우리가 쓴 줄은 그대로 읽힌다. 위 둘이 "전부 거부" 로 넓어지지 않게. */
+  it('우리가 쓴 줄은 읽힌다', () => {
+    const dir = mkDir()
+    try {
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' })
+      expect(sink.read('local')).toHaveLength(1)
+      expect(sink.verify('local').ok).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
