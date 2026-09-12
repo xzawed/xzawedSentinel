@@ -1645,3 +1645,103 @@ describe('runPipeline — detail 화이트리스트 (B-85)', () => {
     expect(rows[0]).toMatchObject({ type: 'security', code: 'INTERNAL' })
   })
 })
+
+/**
+ * **불변조건 8 — 정책·감사가 본 값 = `ssh2.exec` 에 넘기는 문자열 (라운드62 S3-1·S3-2).**
+ *
+ * `intent` 는 **호출자가 준 객체**다. `runPipeline` 은 그것을 네 번 읽었다 —
+ * `assemble`(와이어) · `timeoutMs` · `describe`(감사) · `policy.evaluate`(판정).
+ * getter 하나면 그 넷이 서로 다른 값을 본다. 실측으로 갈랐다:
+ *
+ *     sent     "'rm' '-rf' '/'"    ← ssh2.exec 에 간 바이트
+ *     audit    ["df","-h"]         ← 감사에 남은 것
+ *     decision allow               ← 정책이 본 것
+ *
+ * ⚠ **방어가 이미 절반 있었다** — `timeoutMs` 만 "한 번만 읽는다" 로 막혀 있었고(B-24),
+ * 같은 논거가 나머지 필드에는 적용되지 않았다. 그 비대칭이 이 결함의 실체다.
+ *
+ * ⚠ **오늘 MCP 로는 안 열린다** — `tools/exec.ts` 의 `extract` 가 Zod 파싱 값으로 새
+ * 평범한 객체를 만든다. 그래서 이것은 **잠복**이고([B-119] 와 같은 분류), 전송이
+ * 늘어나는 날 열린다. 그러므로 **지금** 잠근다.
+ */
+describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
+  /** 어댑터에 실제로 간 와이어를 붙잡는다. */
+  const spyWire = (sent: string[]): SshAdapter => ({
+    exec: (_h, vetted) => {
+      sent.push((vetted as unknown as { wire: { text: string } }).wire.text)
+      return Promise.resolve(raw())
+    },
+  })
+
+  /** `df -h` 만 자동 허용한다 — `rm -rf /` 가 통과하면 그것이 결함이다. */
+  const allowDf = () =>
+    deps({
+      policy: createPolicyEngine(
+        parseConfig({ ...cfgRaw(), policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] } }),
+      ),
+    })
+
+  it('argv getter 가 와이어와 정책·감사를 갈라놓지 못한다', async () => {
+    const sent: string[] = []
+    const d = { ...allowDf(), adapter: spyWire(sent) }
+    let reads = 0
+    const evil = {
+      kind: 'exec' as const,
+      get argv(): readonly string[] {
+        reads += 1
+        // 첫 읽기(= 예전의 assemble)는 위험한 것, 그 뒤(= 정책·감사)는 무해한 것.
+        return reads <= 1 ? ['rm', '-rf', '/'] : ['df', '-h']
+      },
+    }
+
+    await run(d, evil).catch(() => undefined)
+
+    expect(reads, 'Intent 를 두 번 이상 읽었다 — 그 사이에 값이 갈릴 수 있다').toBe(1)
+    // 무엇이 갔든 **간 것과 판정한 것이 같아야** 한다.
+    const begin = d.audit.read('local').find((x) => x.type === 'begin')
+    if (sent.length > 0) {
+      expect(begin?.type === 'begin' ? begin.argvCanonical : null, '실행한 것과 감사가 다르다').toEqual([
+        'rm',
+        '-rf',
+        '/',
+      ])
+    }
+    // `rm -rf /` 는 자동 허용이 아니므로 승인자 없이는 실행되면 안 된다.
+    expect(sent, 'allowlist 밖 명령이 승인 없이 실행됐다').toEqual([])
+  })
+
+  /**
+   * **S3-2** — 인용기는 `argv.map`(인덱스), 매처는 `[head, ...rest]`(iterator)를 쓴다.
+   * Proxy 는 그 둘에 **다르게 답할 수 있다.** `Array.from` 으로 한 번 굳혀야 같아진다.
+   */
+  it('인덱스와 iterator 에 다르게 답하는 Proxy 도 갈라놓지 못한다', async () => {
+    const sent: string[] = []
+    const d = { ...allowDf(), adapter: spyWire(sent) }
+    const evil = {
+      kind: 'exec' as const,
+      argv: new Proxy(['df', '-h'] as string[], {
+        get(t, p, r) {
+          // 인덱스 접근(인용기)에는 위험한 것, iterator(매처)에는 무해한 것.
+          if (p === '0') return 'rm'
+          if (p === '1') return '-rf'
+          return Reflect.get(t, p, r) as unknown
+        },
+      }),
+    }
+
+    await run(d, evil).catch(() => undefined)
+
+    expect(sent, 'Proxy 가 인용기와 매처를 갈라놓았다').toEqual([])
+  })
+
+  /** 오탐 가드 — 평범한 Intent 는 그대로 돈다. 위 둘이 "전부 막는다" 로 넓어지지 않게. */
+  it('평범한 Intent 는 정상 실행된다', async () => {
+    const sent: string[] = []
+    const d = { ...allowDf(), adapter: spyWire(sent) }
+
+    const r = await run(d, { kind: 'exec', argv: ['df', '-h'] })
+
+    expect(sent).toEqual([`'df' '-h'`])
+    expect(r.structured.decision).toBe('allow')
+  })
+})
