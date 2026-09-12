@@ -336,6 +336,43 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.ended(), 'SSH 연결이 남았다').toBe(1)
   })
 
+  /**
+   * **라운드60 S4-1 — 창 막바지에 탄 터널이 새 창을 사면 안 된다.**
+   *
+   * `openTunnelOp` 은 `expiresAtMs` 를 **항상** `nowMs + ttlMs` 로 찍었다. 그러면 세션
+   * grant 가 끝나기 1초 전에 연 터널이 **거기서부터 다시 5분**을 산다 — 사람이 승인한
+   * 것은 **한 창**인데 마지막 순간의 open 이 창을 하나 더 사는 셈이다. 반복하면 무한히
+   * 이어진다(Grok 실측: grant `expMs=301000` 인데 터널이 `600000` 까지 살았다).
+   *
+   * 터널 안은 정책도 감사도 못 본다(설계 §2-1). 그래서 **기간이 유일한 상한**이고,
+   * 그 상한이 늘어나는 것은 곧 무감사 포워딩이 늘어나는 것이다.
+   */
+  it('창 막바지에 탄 터널은 그 창까지만 산다 — 새 창을 사지 않는다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    // 창은 t=1_000 에 열려 t=301_000 에 끝난다(TTL 300초).
+    s.at(300_000)
+
+    const c2 = handlerCtx('session')
+    const r2 = await s.invoke('ssh_tunnel_open', OPEN_ARGS, c2)
+    expect((c2 as unknown as { askedCount: number }).askedCount, '전제: 창을 타야 한다').toBe(0)
+
+    const t2 = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((t) => t.tunnelId === structured(r2)['tunnelId'])
+    expect(t2?.expiresAtMs, '창이 끝났는데 터널이 그 너머까지 산다').toBeLessThanOrEqual(301_000)
+  })
+
+  /** 오탐 가드 — **새로** 승인한 터널은 온전한 창을 받는다. 위가 "항상 짧게" 로 넓어지지 않게. */
+  it('새로 승인한 터널은 온전한 창을 받는다', async () => {
+    const s = setup()
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    const t = s.registry
+      .list({ tenantId: 'local', principalId: 'local' })
+      .find((x) => x.tunnelId === structured(r)['tunnelId'])
+    expect(t?.expiresAtMs, '방금 승인했는데 창이 짧다').toBe(1_000 + 300_000)
+  })
+
   it('close 는 자기 터널만 닫는다', async () => {
     const s = setup()
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))

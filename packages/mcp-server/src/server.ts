@@ -332,10 +332,24 @@ async function openTunnelOp(
   let grant: TunnelGrantRef
   /** **이번 호출이 민트한 것만** 되돌린다. 타고 온 창은 남의 것이다. */
   let mintedId: string | undefined
+  /**
+   * **이 터널을 허가한 창이 끝나는 시각 (라운드60 S4-1).**
+   *
+   * 초판은 `nowMs + ttlMs` 를 **항상** 썼다. 그러면 세션 창이 끝나기 직전에 연 터널이
+   * **거기서부터 다시 온전한 창**을 산다 — 사람이 승인한 것은 한 창인데 마지막 순간의
+   * open 이 창을 하나 더 사는 셈이고, 반복하면 끝없이 이어진다(Grok 실측: grant 가
+   * `301000` 에 죽는데 터널은 `600000` 까지 살았다).
+   *
+   * 터널 안은 정책도 감사도 못 본다(설계 §2-1) — **기간이 유일한 상한**이다.
+   * 그 상한이 늘어나는 것은 곧 무감사 포워딩이 늘어나는 것이다.
+   */
+  let windowEndsMs: number
 
   if (existing !== undefined) {
     grants.use(existing.id)
     grant = { kind: 'session', id: existing.id }
+    // **타고 온 창의 끝**이다. 새로 재지 않는다.
+    windowEndsMs = existing.expMs
   } else {
     const answer = await createTunnelApprover(c, rt.ttlMs).request({
       hostId: frozen.hostId,
@@ -363,10 +377,14 @@ async function openTunnelOp(
       const rec = grants.mint(scope, answer.ttlMs)
       mintedId = rec.id
       grant = { kind: 'session', id: rec.id }
+      // 저장소가 자기 시계로 찍은 값을 쓴다 — 여기서 다시 더하면 둘이 갈린다.
+      windowEndsMs = rec.expMs
     } else {
       // **B-121** — `once` 는 창을 남기지 않는다. `{kind:'once'}` 가 일급 값이라
       // 필드를 채우려고 민트할 이유가 없다.
       grant = { kind: 'once' }
+      // 한 번짜리에는 창이 없다. 그래도 터널의 수명은 유계여야 하므로 같은 길이를 준다.
+      windowEndsMs = nowMs + rt.ttlMs
     }
   }
 
@@ -418,7 +436,7 @@ async function openTunnelOp(
       hostId: frozen.hostId,
       principalId: ctx.principal.id,
       tenantId: ctx.principal.tenantId,
-      expiresAtMs: nowMs + rt.ttlMs,
+      expiresAtMs: windowEndsMs,
       bytes: () => opened.bytes(),
       close: () => {
         opened.close()
@@ -443,7 +461,7 @@ async function openTunnelOp(
     hostId: frozen.hostId,
     remoteHost: frozen.remoteHost,
     remotePort: frozen.remotePort,
-    expiresAt: new Date(nowMs + rt.ttlMs).toISOString(),
+    expiresAt: new Date(windowEndsMs).toISOString(),
   }
 }
 
