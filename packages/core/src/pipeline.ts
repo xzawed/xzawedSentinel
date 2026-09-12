@@ -86,6 +86,83 @@ export type PipelineDeps = {
 
 export type PipelineResult = { readonly structured: StructuredResult; readonly text: string }
 
+/**
+ * **호출자의 `Intent` 를 한 번만 읽어 얼린다 (불변조건 8 · 라운드62 S3-1).**
+ *
+ * `intent` 는 **호출자가 준 객체**다. getter·Proxy 를 달면 읽을 때마다 다른 값을 줄 수
+ * 있고, `runPipeline` 은 그것을 **네 번** 읽었다 — `assemble`(와이어) · `timeoutMs` ·
+ * `describe`(감사) · `policy.evaluate`(판정). 실측으로 갈렸다:
+ *
+ *     sent     "'rm' '-rf' '/'"    ← ssh2.exec 에 간 바이트
+ *     audit    ["df","-h"]         ← 감사에 남은 것
+ *     decision allow               ← 정책이 본 것
+ *
+ * **그것이 정확히 불변조건 8 이 금지하는 것이다** — *"정책·감사가 본 값 = `ssh2.exec` 에
+ * 넘기는 문자열"*.
+ *
+ * ⚠ **이 방어는 이미 절반만 있었다.** 아래 `timeoutMs` 주석이 같은 위험을 적고 그것
+ * **하나만** 막았다(B-24 · R39-06). 같은 논거가 `argv`·`cwd`·`env`·`script`·`kind` 에
+ * 그대로 적용된다 — `kind` 를 포함하는 이유는 그것이 갈리면 **와이어는 shell 인데
+ * 정책은 exec 티어**로 판정하기 때문이다.
+ *
+ * ⚠ **오늘 MCP 로는 안 열린다** — `tools/exec.ts` 의 `extract` 가 Zod 파싱 값으로 **새
+ * 평범한 객체**를 만든다(실측). 그러나 `runPipeline` 은 `core` 의 **공개 exec 진입점**
+ * 이고, 전송이 늘어나는 날(슬라이스 7 HTTP) 그 경계가 사라진다 — [B-119] 와 같은 **잠복**이다.
+ *
+ * 읽기 자체가 던질 수 있으므로 호출부가 `try` 로 감싼다(R37-01 과 같은 이유).
+ */
+function snapshotIntent(intent: Intent): Intent {
+  /**
+   * ⚠ **복사만 한다. 값을 바꾸지 않는다.**
+   *
+   * `String()`·`Number()` 를 씌우고 싶어지지만 그러면 **잘못된 입력의 결말이 달라진다** —
+   * 객체가 `"[object Object]"` 가 되어 조용히 통과하고, `'2'` 가 숫자가 되어
+   * `isValidTimeoutMs` 를 통과한다. 검증은 이미 각자의 자리가 있다(스키마 · `assemble` ·
+   * `isValidTimeoutMs`). 이 함수의 일은 **읽기를 한 번으로 만드는 것** 하나다.
+   */
+  /**
+   * `kind` 를 **한 번만** 읽는다 — 두 번 읽으면 분기와 복사가 갈릴 수 있다.
+   *
+   * ⚠ **이 한 줄은 별도 단언이 없다**(mutation 으로 확인: 여기에 읽기를 하나 더해도
+   * 초록이다). 아래 필드 복사가 이미 한 모양으로 굳히기 때문이다. 그래도 남기는 이유는
+   * 이 함수의 계약이 *"호출자 객체를 한 번만 읽는다"* 이고, 분기가 두 번째 읽기를
+   * 쓰기 시작하면 그 계약이 조용히 깨지기 때문이다. **테스트됐다고 적지 않는다.**
+   */
+  const kind: Intent['kind'] = intent.kind
+  const cwd = intent.cwd
+  const timeoutMs = intent.timeoutMs
+
+  if (kind === 'shell') {
+    const script = (intent as { script: string }).script
+    return Object.freeze({
+      kind: 'shell' as const,
+      script,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    })
+  }
+
+  /**
+   * **`Array.from` 이다.** spread 는 iterator 를, 인덱스 접근은 `get` 을 쓴다 — Proxy 는
+   * 그 둘에 **다르게 답할 수 있고**, 인용기(`argv.map`)와 매처(`[head, ...rest]`)가 각각
+   * 다른 쪽을 쓴다(라운드62 S3-2). 한 번 배열로 굳혀 **양쪽이 같은 것을 보게** 한다.
+   */
+  const argv: readonly string[] = Object.freeze(
+    Array.from((intent as { argv: readonly string[] }).argv),
+  )
+  const envRaw = (intent as { env?: Readonly<Record<string, string>> }).env
+  // spread 는 자기 열거 속성을 **한 번씩** 읽는다 — getter 가 있어도 그 시점 값으로 굳는다.
+  const env = envRaw === undefined ? undefined : Object.freeze({ ...envRaw })
+
+  return Object.freeze({
+    kind: 'exec' as const,
+    argv,
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(env === undefined ? {} : { env }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  })
+}
+
 /** `Intent` 에서 감사·승인·taint 가 공유하는 집합을 뽑는다. **정의를 세 군데로 갈라놓지 않는다.** */
 function describe(intent: Intent, hostId: string): TaintSource & { cwd: string | null; envKeys: readonly string[] } {
   const cwd = intent.cwd ?? null
@@ -208,10 +285,24 @@ export async function runPipeline(
     )
   }
 
+  /**
+   * ── 1.5. **호출자 Intent 를 얼린다 — assemble 보다 먼저다** (불변조건 8 · 라운드62) ──
+   *
+   * 이 줄 아래로는 `intent` 를 **아무도 다시 읽지 않는다.** 읽으면 그 읽기가 다른 값을
+   * 줄 수 있고, 그러면 와이어·정책·감사가 갈린다(`snapshotIntent` 주석에 실측이 있다).
+   * 순서가 계약이다 — 스냅샷이 `assemble` **뒤**로 가면 와이어만 옛 값으로 굳는다.
+   */
+  let snap: Intent
+  try {
+    snap = snapshotIntent(intent)
+  } catch (e) {
+    return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+  }
+
   // ── 2. assemble — 여기서 나온 값이 이후 전 단계의 유일한 진실이다 ──
   let op
   try {
-    op = assemble(intent, host.config.shellFamily)
+    op = assemble(snap, host.config.shellFamily)
   } catch (e) {
     return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
   }
@@ -229,21 +320,18 @@ export async function runPipeline(
   /**
    * **한 번만 읽는다.** 검사할 때와 쓸 때 두 번 읽으면 그 사이에 값이 갈릴 수 있다 —
    * `intent` 는 호출자가 준 객체이고 getter 를 가질 수 있다. 첫 읽기로 통과하고 둘째
-   * 읽기에서 2^31 을 돌려주면 검사가 통째로 무의미해진다. 읽기 자체가 던질 수도 있어
-   * 그것도 여기서 코드로 감싼다(R37-01 이 같은 식을 try 밖에 두는 것을 막았다).
+   * 읽기에서 2^31 을 돌려주면 검사가 통째로 무의미해진다.
+   *
+   * ⚠ **이 방어가 `timeoutMs` 하나에만 있었다는 것이 라운드62 의 발견이다.** 이제
+   * `snapshotIntent` 가 `Intent` **전체**에 같은 것을 한다 — 여기서는 그 스냅샷을 읽는다.
    */
-  let requestedTimeoutMs: number | undefined
-  try {
-    requestedTimeoutMs = intent.timeoutMs
-  } catch (e) {
-    return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
-  }
+  const requestedTimeoutMs: number | undefined = snap.timeoutMs
   if (requestedTimeoutMs !== undefined && !isValidTimeoutMs(requestedTimeoutMs)) {
     return fail(new SentinelError('TIMEOUT_OUT_OF_RANGE', 'timeoutMs 가 허용 범위 밖이다'))
   }
 
   abortCheck()
-  const desc = describe(intent, host.config.id)
+  const desc = describe(snap, host.config.id)
 
   // ── 3. policy ─────────────────────────────────────────────────────
   /**
@@ -263,7 +351,7 @@ export async function runPipeline(
   let decision: Decision
   try {
     policyEpochAtDecision = deps.policy.epoch
-    decision = deps.policy.evaluate(principal, host, intent)
+    decision = deps.policy.evaluate(principal, host, snap)
   } catch (e) {
     return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
   }

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { SentinelError, type PipelineResult } from '@sentinel-ssh/core'
+import { SentinelError, forMessage, type PipelineResult } from '@sentinel-ssh/core'
 import type { ToolDef } from './tool-types.js'
 import { execTool } from './tools/exec.js'
 import { execShellTool } from './tools/exec-shell.js'
@@ -91,13 +91,20 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
  * 돌려줬고, 그러면 호출자가 코드를 집으려면 정규식으로 파싱해야 한다 — 스펙 §8 이 코드로
  * 등급을 가르는데 기계가 읽을 자리가 없었다(라운드39 R39-03).
  *
- * **`detail` 은 싣지 않는다.** 그것은 감사의 것이다(B-85 가 경고한 싱크). 메시지도
- * 자른다 — `core` 의 `forMessage` 가 이미 상한을 걸지만(실측: 모델 조종 경로 전부
- * 60~113자) 여기가 마지막 관문이라 한 번 더 건다.
+ * **`detail` 은 싣지 않는다.** 그것은 감사의 것이다(B-85 가 경고한 싱크).
+ *
+ * ⚠ **위생도 여기서 한 번 더 건다 (라운드65 F1).** 초판 주석은 *"`core` 의 `forMessage`
+ * 가 이미 상한을 걸지만 … 한 번 더 건다"* 라고 적고 **길이만** 다시 걸었다. 그런데
+ * 이 자리에 오는 메시지가 전부 `forMessage` 를 거친 것이 아니다 — **`ZodError` 는
+ * 거치지 않는다.** 그 메시지는 거부된 **키 이름**을 담고, 키 이름은 호출자가 고른다.
+ * 실측: 여분 키 `"‮allow"` 를 보내면 U+202E 가 `content[].text` 로 그대로 나갔다.
+ *
+ * 이 텍스트는 **모델 컨텍스트로 나가는 마지막 표면**이다. `forMessage` 를 그대로
+ * 쓴다 — 정의를 여기서 다시 만들면 이 저장소가 반복해 싸운 두 번째 해석기가 된다.
  */
 export function errorToMcpResult(e: unknown): McpToolResult & { structuredContent: { code: string } } {
   const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
   const message = e instanceof Error ? e.message : String(e)
-  const text = `[${code}] ${message}`.slice(0, MAX_ERROR_TEXT)
+  const text = `[${code}] ${forMessage(message)}`.slice(0, MAX_ERROR_TEXT)
   return { structuredContent: { code }, content: [{ type: 'text', text }], isError: true }
 }

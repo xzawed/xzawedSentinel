@@ -229,9 +229,28 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     return out
   }
 
+  /**
+   * **공허 방지는 바닥이지 백로그 상태가 아니다.**
+   *
+   * 초판은 양쪽에 `> 5` 를 걸었다. 그런데 `ownerTasks()` 는 **살아 있는 항목**만 세므로
+   * 그 수는 일을 할수록 **줄어든다** — 실제로 [B-91] 을 닫자 6→5 가 되어 이 게이트가
+   * 빨개졌다(2026-09-12). 즉 임계값이 "유도가 돌고 있다" 가 아니라 **"백로그가 아직
+   * 이만큼 열려 있다"** 를 인코딩하고 있었다. 그것은 이 테스트의 주제가 아니다.
+   *
+   * 계획 포인터(`pointerTasks`)는 **착지분까지 포함**하므로 줄지 않는다 — 거기만 수를
+   * 지키고, 소유 쪽은 **비어 있지 않음**과 **둘이 실제로 겹침**을 본다. 겹침이 0이면
+   * 아래 대조가 통과해도 아무것도 증명하지 못한다 — 그것이 진짜 공허다.
+   */
   it('포인터 유도가 공허하지 않다', () => {
-    expect(pointerTasks().size).toBeGreaterThan(5)
-    expect(ownerTasks().size).toBeGreaterThan(5)
+    const ptr = pointerTasks()
+    const own = ownerTasks()
+    expect(ptr.size, '계획에서 포인터 줄을 하나도 못 읽었다').toBeGreaterThan(5)
+    expect(own.size, '살아 있는 항목의 소유 태스크를 하나도 못 읽었다').toBeGreaterThan(0)
+    // 둘이 겹치지 않으면 아래 대조는 **공집합 위에서** 초록이 된다.
+    expect(
+      [...own.keys()].filter((id) => ptr.has(id)).length,
+      '두 유도가 한 항목도 공유하지 않는다 — 대조가 공허하다',
+    ).toBeGreaterThan(0)
   })
 
   it('살아 있는 항목의 소유 태스크가 계획 포인터 줄에 실려 있다', () => {

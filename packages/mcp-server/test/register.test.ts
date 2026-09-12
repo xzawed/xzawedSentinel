@@ -376,3 +376,38 @@ describe('예외 → MCP 오류 응답', () => {
     expect(m.content[0]?.text.length).toBeLessThan(1_000)
   })
 })
+
+/**
+ * **라운드65 F1 — 오류 텍스트는 모델 컨텍스트로 나가는 마지막 표면이다.**
+ *
+ * 초판 주석은 *"`core` 의 `forMessage` 가 이미 상한을 걸지만 … 한 번 더 건다"* 라고
+ * 적고 **길이만** 다시 걸었다. 그런데 이 자리에 오는 메시지가 전부 `forMessage` 를
+ * 거친 것이 아니다 — **`ZodError` 는 거치지 않는다.** 그 메시지는 거부된 **키 이름**을
+ * 담고 키 이름은 호출자가 고른다.
+ *
+ * BiDi 오버라이드 하나면 사람이 읽는 오류가 다른 것으로 보인다 — `file-inventory.ts` 의
+ * `DECEPTIVE` 주석이 그 사고를 이미 적어 두었다. 정의는 하나여야 하므로 `forMessage` 를
+ * 그대로 쓴다.
+ */
+describe('라운드65 F1 — 오류 텍스트 위생', () => {
+  it('기만 코드포인트가 모델에게 그대로 가지 않는다', () => {
+    const r = errorToMcpResult(
+      new SentinelError('POLICY_DENIED', 'a\u202eb\u0000c\u001bd\u200be'),
+    )
+    const text = r.content[0]?.type === 'text' ? r.content[0].text : ''
+
+    expect(text, 'BiDi 오버라이드가 그대로 나갔다').not.toContain('\u202e')
+    expect(text, 'NUL 이 그대로 나갔다').not.toContain('\u0000')
+    expect(text, 'ESC 가 그대로 나갔다').not.toContain('\u001b')
+    expect(text, 'zero-width 가 그대로 나갔다').not.toContain('\u200b')
+    // 코드는 여전히 기계가 읽을 수 있어야 한다.
+    expect(r.structuredContent.code).toBe('POLICY_DENIED')
+  })
+
+  /** 오탐 가드 — 평범한 메시지는 알아볼 수 있게 남는다. */
+  it('평범한 메시지는 그대로 읽힌다', () => {
+    const r = errorToMcpResult(new SentinelError('POLICY_DENIED', '허용되지 않은 명령이다'))
+    const text = r.content[0]?.type === 'text' ? r.content[0].text : ''
+    expect(text).toContain('허용되지 않은 명령이다')
+  })
+})

@@ -245,8 +245,17 @@ export type Anchor = { readonly seq: number; readonly hash: string }
  */
 export function verifyChain(
   records: readonly AuditRecord[],
-  anchor?: Anchor,
-  tenantId?: string,
+  anchor: Anchor | undefined,
+  /**
+   * **필수다 (라운드64 F4).** 선택이면 잊을 수 있고, 잊으면 **파티션 결합 검사가 통째로
+   * 건너뛰어진다** — 복사한 `local.jsonl` 을 `other.jsonl` 로 두고 `verifyChain(rows)` 를
+   * 부르면 `ok` 다(실측). R33-01 이 해시에 파티션 키를 묶은 이유가 그것인데, 검증 쪽이
+   * 묻지 않으면 그 결합이 아무것도 하지 않는다.
+   *
+   * 생산 호출부 셋은 이미 전부 넘기고 있었다 — **테스트만 생략했다.** 그래서 이 구멍은
+   * "쓰이지 않는 경로" 가 아니라 **다음 호출자를 기다리는 경로**였다.
+   */
+  tenantId: string,
 ): { ok: boolean; brokenAt?: number; reason?: string } {
   let prev = GENESIS
   for (let i = 0; i < records.length; i++) {
@@ -254,7 +263,7 @@ export function verifyChain(
     if (r === undefined) return { ok: false, brokenAt: i + 1, reason: 'missing' }
     if (r.seq !== i + 1) return { ok: false, brokenAt: i + 1, reason: 'seq' }
     if (r.prevHash !== prev) return { ok: false, brokenAt: i + 1, reason: 'prevHash' }
-    if (tenantId !== undefined && r.tenantId !== tenantId) {
+    if (r.tenantId !== tenantId) {
       return { ok: false, brokenAt: i + 1, reason: 'tenant' }
     }
     const { hash, ...rest } = r
@@ -378,8 +387,34 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
       .filter((l) => l.trim() !== '')
       .map((l, i) => {
         try {
-          return JSON.parse(l) as AuditRecord
-        } catch {
+          const row = JSON.parse(l) as AuditRecord
+          /**
+           * **저장 바이트 = 해시 바이트를 읽는 쪽에서도 건다 (라운드64 F1).**
+           *
+           * `hashOf` 는 `canonicalJson(파싱 결과)` 를 해싱한다 — 즉 **파스 트리**를 본다.
+           * 그래서 줄 바이트가 달라도 파싱 결과만 같으면 `verifyChain` 이 통과한다.
+           * 실측으로 재현했다:
+           *
+           *     저장된 줄   {"hostId":"evil","hostId":"web1", …}
+           *     파싱 결과   hostId === 'web1'
+           *     verify      ok: true
+           *
+           * 파일을 **직접 읽는 쪽**(grep · SIEM · 사람)은 `evil` 을 본다. 같은 파일이
+           * 두 가지를 말하는데 검증은 초록이다 — R33-03 이 *"저장 바이트 = 해시 바이트"*
+           * 라고 적으며 닫았다고 한 구멍의 **남은 절반**이다(그때는 쓰는 쪽만 고쳤다).
+           *
+           * 여분 공백·키 순서·`e` 이스케이프도 같은 경로다. 정규형과 **바이트로**
+           * 같기를 요구하면 전부 닫힌다.
+           */
+          if (l !== serialize(row)) {
+            throw new SentinelError(
+              'AUDIT_WRITE_FAILED',
+              `감사 줄이 정규형이 아니다 (${String(i + 1)}행) — 저장 바이트와 해시 입력이 갈린다`,
+            )
+          }
+          return row
+        } catch (e) {
+          if (e instanceof SentinelError) throw e
           // 손상된 줄을 건너뛰면 그 뒤 전부가 조용히 새 체인이 된다. 실행 전 경로에서
           // 거부하는 편이 낫다 — 불변조건 1은 "감사 없이 실행하지 않는다" 이지
           // "감사가 깨져도 실행한다" 가 아니다.
