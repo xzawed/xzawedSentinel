@@ -673,3 +673,45 @@ describe('ssh-keygen 대조 (있으면)', () => {
     expect(typeof out).toBe('string')
   })
 })
+
+/**
+ * **라운드63 F1 — `keyOf` 의 NUL 접합이 다른 엔드포인트와 겹친다.**
+ *
+ * `trust-store.ts` 의 주석은 이렇게 적었다:
+ *
+ * > 구분자가 NUL 인 이유: `hostId` 와 `hostname` 둘 다 NUL 을 가질 수 없으므로
+ * > 접합 모호성이 없다.
+ *
+ * **그 전제를 집행하는 곳이 없었다** — `HostSchema` 의 `id`·`hostname` 은
+ * `z.string().min(1)` 뿐이다. 그래서 `(id:'a', hostname:'b\0c')` 로 등록한 키가
+ * `(id:'a\0b', hostname:'c')` **다른 엔드포인트의 조회에 그대로 잡힌다.**
+ *
+ * 불변조건 2 는 "미등록/불일치 = 하드 실패" 다. 이것은 **미등록이 등록으로 보이는** 자리다.
+ *
+ * 주석이 주장하는 성질은 **주석이 있는 자리에서 참이어야 한다** — 그래서 키를 무손실로
+ * 바꾼다. 스키마 거부는 그것과 별개로 "위험한 설정은 부팅을 통과하지 않는다"(불변조건 9)다.
+ */
+describe('라운드63 F1 — 신뢰 저장소 키는 모호하지 않다', () => {
+  const KEY_A = Buffer.from([1, 2, 3, 4])
+
+  it('NUL 을 낀 다른 엔드포인트가 서로의 키를 타지 않는다', () => {
+    const s = createMemoryTrustStore()
+    s.put('local', {
+      hostId: 'a',
+      hostname: 'b\u0000c',
+      port: 22,
+      keyType: 'ssh-ed25519',
+      keyBlobBase64: KEY_A.toString('base64'),
+      addedAt: '2026-09-12T00:00:00.000Z',
+      addedBy: 'test',
+    })
+
+    // 접합하면 둘 다 `a\0b\0c\0 22` 다 — 무손실 키라면 갈려야 한다.
+    expect(
+      s.get('local', 'a\u0000b', 'c', 22),
+      '다른 엔드포인트가 남의 신뢰를 탔다 — 미등록이 등록으로 보인다',
+    ).toBeUndefined()
+    // 오탐 가드: 등록한 그 엔드포인트는 여전히 찾힌다.
+    expect(s.get('local', 'a', 'b\u0000c', 22)).toBeDefined()
+  })
+})

@@ -24,11 +24,22 @@ export interface HostKeyStore {
  * 엔트리 키는 `(hostId, hostname, port)` 다. **포트가 다르면 별개 신뢰**다 —
  * 같은 이름·같은 호스트명이라도 다른 포트는 다른 sshd 일 수 있다.
  *
- * 구분자가 NUL 인 이유: `hostId` 와 `hostname` 둘 다 NUL 을 가질 수 없으므로
- * 접합 모호성이 없다(`a\0b` 와 `a` + `b` 가 갈리지 않는다).
+ * ⚠ **접합하지 않는다 (라운드63 F1).** 초판은 NUL 로 이어 붙이며 *"`hostId` 와
+ * `hostname` 둘 다 NUL 을 가질 수 없으므로 접합 모호성이 없다"* 고 적었는데,
+ * **그 전제를 집행하는 곳이 없었다** — `HostSchema` 의 `id`·`hostname` 은
+ * `z.string().min(1)` 뿐이다. 실측으로 겹쳤다:
+ *
+ *     put(hostId:'a',      hostname:'b\0c', 22)   ← 등록
+ *     get(hostId:'a\0b',   hostname:'c',    22)   ← **남의 신뢰를 탄다**
+ *
+ * 불변조건 2 는 "미등록 = 하드 실패" 인데, 그 자리는 **미등록이 등록으로 보이는** 곳이다.
+ *
+ * `JSON.stringify` 는 각 조각을 따옴표로 감싸고 제어문자를 이스케이프하므로 **무손실**이다 —
+ * 주석이 주장하는 성질이 이제 **주석이 있는 자리에서** 참이다. 스키마의 제어문자 거부는
+ * 그것과 **별개**로 존재한다(위험한 설정은 부팅을 통과하지 않는다 — 불변조건 9).
  */
 function keyOf(e: Pick<TrustEntry, 'hostId' | 'hostname' | 'port'>): string {
-  return `${e.hostId}\0${e.hostname}\0${e.port}`
+  return JSON.stringify([e.hostId, e.hostname, e.port])
 }
 
 /**
