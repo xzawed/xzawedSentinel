@@ -312,6 +312,17 @@ async function openTunnelOp(
   const frozen = resolveAllowedResource(ctx.config, a.host, requested)
   const host = ctx.deps.inventory.resolve(ctx.principal, a.host)
 
+  /**
+   * `resolve` 가 통과했으므로 `tunnels` 절은 **반드시 있다**(없으면 전부 거부한다).
+   * 그래도 `??` 로 기본값을 지어내지 않는다 — 그러면 **설정이 말하지 않은 상한**이
+   * 조용히 생기고, 그것이 불변조건 9 가 금지하는 폴백 체인이다. 우리 불변식이
+   * 깨진 것이므로 `INTERNAL` 이다.
+   */
+  const tunnelsCfg = ctx.config.tunnels
+  if (tunnelsCfg === undefined) {
+    throw new SentinelError('INTERNAL', 'resolve 가 통과했는데 tunnels 절이 없다')
+  }
+
   // 2. scope 는 **동결 튜플 하나**에서 만든다 — 리터럴을 따로 쓰면 mint 와 find 의
   //    `canonicalJson` 이 갈려 방금 준 창을 못 찾는다(라운드54 A1).
   const scope: GrantScope = {
@@ -420,6 +431,7 @@ async function openTunnelOp(
         tunnelId,
         grant,
         warn: rt.warn,
+        maxConcurrent: tunnelsCfg.maxConcurrent,
       },
       requested,
     )

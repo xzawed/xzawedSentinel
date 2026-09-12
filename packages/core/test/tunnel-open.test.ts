@@ -97,6 +97,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
     tunnelId: 't1',
     grant: { kind: 'session', id: 'g1' },
     warn: () => undefined,
+    maxConcurrent: 32,
     ...over,
   }
   return { ...base, calls, log }
@@ -673,6 +674,66 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       await tick()
       expect(t.bytes().up, '역압이 풀렸는데 흐름이 안 돌아왔다').toBe(6)
 
+      t.close()
+    })
+
+    /**
+     * **B-123 — 동시 연결 상한 (소유자 결정 2026-09-12: 설정값 · 기본 32).**
+     *
+     * 라운드59 실측: 리스너는 무한히 accept 하고 **누수는 없지만**(정리 뒤 채널 0)
+     * listen 백로그가 ~297에서 먼저 무너진다 — 무너지는 방식을 **OS 가 고른다.**
+     * 상한이 있으면 우리가 고른 방식으로 끊는다.
+     *
+     * ⚠ **넘친 연결에는 감사 레코드를 남기지 않는다.** 터널 감사는 수명주기이지
+     * 연결 단위가 아니고(스펙 §7), 남기면 로컬 포트를 두드리는 것만으로 누구나 체인에
+     * 줄을 쓸 수 있다 — 상한으로 막으려던 것과 같은 축의 남용이 된다.
+     */
+    it('상한을 넘긴 연결은 채널을 열지 않고 끊는다', async () => {
+      const client = holdingClient()
+      const d = deps({ client, maxConcurrent: 2 })
+      const t = await openTunnel(d, REQUESTED)
+
+      const socks = [new PassThrough(), new PassThrough(), new PassThrough()]
+      for (const s of socks) fireOn(t, s)
+
+      expect(socks[2]?.destroyed, '상한을 넘겼는데 받아들였다').toBe(true)
+      expect(socks[0]?.destroyed, '상한 안인데 끊었다').toBe(false)
+      expect(socks[1]?.destroyed).toBe(false)
+      expect(d.audit.read('local').length, '넘친 연결이 감사에 줄을 썼다').toBe(2) // open + bound 뿐
+      t.close()
+    })
+
+    /** 끊긴 자리는 **다시 열린다** — 상한은 누적이 아니라 동시값이다. */
+    it('연결이 끝나면 자리가 돌아온다', async () => {
+      const client = holdingClient()
+      const t = await openTunnel(deps({ client, maxConcurrent: 1 }), REQUESTED)
+
+      const first = new PassThrough()
+      fireOn(t, first)
+      first.destroy()
+      await new Promise<void>((r) => setImmediate(r))
+
+      const second = new PassThrough()
+      fireOn(t, second)
+
+      expect(second.destroyed, '앞 연결이 끝났는데 자리가 안 돌아왔다').toBe(false)
+      t.close()
+    })
+
+    /** 넘칠 때마다 stderr 를 한 줄씩 쓰면 **경고가 곧 다음 남용 표면**이 된다. */
+    it('넘침 경고는 합쳐서 낸다 — 연결마다 한 줄씩이 아니다', async () => {
+      const client = holdingClient()
+      const warns: string[] = []
+      const t = await openTunnel(
+        deps({ client, maxConcurrent: 1, warn: (m: string) => warns.push(m) }),
+        REQUESTED,
+      )
+
+      fireOn(t, new PassThrough())
+      for (let i = 0; i < 50; i += 1) fireOn(t, new PassThrough())
+
+      const overflow = warns.filter((w) => w.includes('상한'))
+      expect(overflow.length, `넘침 경고가 ${String(overflow.length)}줄이다`).toBe(1)
       t.close()
     })
 

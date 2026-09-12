@@ -344,6 +344,13 @@ export const TunnelAllowSchema = z
 /** 만료·설정 강화 시 살아 있는 터널에 주는 유예. 하한 1ms · 상한 1시간. */
 export const CLOSE_GRACE_MS_DEFAULT = 5_000
 
+/**
+ * 터널 하나가 동시에 붙일 수 있는 로컬 연결 수 (B-123 · 소유자 결정 2026-09-12).
+ *
+ * 프로토콜 세션(psql · JDBC · 브라우저)은 보통 한 자릿수라 32 면 넉넉하고, 폭주는 막는다.
+ */
+export const MAX_CONCURRENT_DEFAULT = 32
+
 export const TunnelsSchema = z
   .object({
     allowOpen: z.array(TunnelAllowSchema).min(1),
@@ -352,6 +359,19 @@ export const TunnelsSchema = z
      * B-105 클래스(미검증 상수가 문서를 건너오며 사실이 됨)를 반복한다.
      */
     closeGraceMs: z.number().int().min(1).max(3_600_000).default(CLOSE_GRACE_MS_DEFAULT),
+    /**
+     * **동시 연결 상한 (B-123 · 라운드59 F3).**
+     *
+     * 리스너는 무한히 accept 했다. 실측상 **누수는 아니었지만**(정리 뒤 채널 0) 상한이
+     * 없으면 listen 백로그가 ~297에서 먼저 무너진다 — 무너지는 방식을 **OS 가 고른다.**
+     *
+     * ⚠ **하한이 1 이다.** `0` 은 "터널 기능이 켜져 있는데 아무것도 못 연다" 라 설정
+     * 실수이고, 그런 설정은 스키마가 만들어 주지 않는다(불변조건 9). 기능을 끄고
+     * 싶으면 `tunnels` 절을 **지운다** — 그것이 fail-closed 한 표현이다.
+     *
+     * 상한 1024 는 "사실상 무제한" 을 설정으로 쓰지 못하게 하는 자리다.
+     */
+    maxConcurrent: z.number().int().min(1).max(1_024).default(MAX_CONCURRENT_DEFAULT),
   })
   .strict()
 

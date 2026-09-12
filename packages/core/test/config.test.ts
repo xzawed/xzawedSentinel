@@ -695,3 +695,42 @@ describe('tunnels.allowOpen — 죽은 규칙 거부 (라운드54 A2)', () => {
     expect(() => parseConfig(withOpen([ok, { ...ok, remotePort: 6379 }]))).not.toThrow()
   })
 })
+
+/**
+ * **B-123 — 로컬 리스너에 동시 연결 상한 (소유자 결정 2026-09-12).**
+ *
+ * 라운드59 실측: 리스너는 무한히 accept 하고, **누수는 없지만**(정리 뒤 채널 0) 상한이
+ * 없어 listen 백로그가 ~297에서 먼저 무너진다. 그 상태에서 무너지는 방식은 우리가 고른
+ * 것이 아니라 OS 가 고른 것이다.
+ *
+ * ⚠ **값을 코드에 박지 않는다** — `closeGraceMs` 와 같은 이유다(B-105 클래스).
+ * 기본 32 는 소유자가 정했다: 프로토콜 세션(psql · JDBC · 브라우저)은 보통 한 자릿수라
+ * 넉넉하고, 폭주는 막는다.
+ */
+describe('tunnels.maxConcurrent — 상한은 설정에서 온다 (B-123)', () => {
+  const withTunnels = (t: Record<string, unknown>) => ({
+    ...minimal,
+    tunnels: { allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }], ...t },
+  })
+
+  it('없으면 32 다 — 기본이 열려 있지 않다', () => {
+    expect(parseConfig(withTunnels({})).tunnels?.maxConcurrent).toBe(32)
+  })
+
+  it('설정한 값을 그대로 쓴다', () => {
+    expect(parseConfig(withTunnels({ maxConcurrent: 4 })).tunnels?.maxConcurrent).toBe(4)
+  })
+
+  /** 0 은 "터널 기능이 켜져 있는데 아무것도 못 연다" 라 설정 실수다 — 부팅에서 거부한다. */
+  it('0 은 부팅을 거부한다 — 켜 두고 못 여는 설정은 실수다', () => {
+    expect(() => parseConfig(withTunnels({ maxConcurrent: 0 }))).toThrow(SentinelError)
+  })
+
+  it('상한을 넘으면 부팅을 거부한다 — 사실상 무제한을 설정으로 쓰지 못한다', () => {
+    expect(() => parseConfig(withTunnels({ maxConcurrent: 1_025 }))).toThrow(SentinelError)
+  })
+
+  it('정수가 아니면 거부한다', () => {
+    expect(() => parseConfig(withTunnels({ maxConcurrent: 2.5 }))).toThrow(SentinelError)
+  })
+})
