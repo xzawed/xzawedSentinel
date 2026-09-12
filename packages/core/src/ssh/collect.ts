@@ -290,11 +290,46 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
      * exit 을 못 본 상태로 즉시 resolve 하면 "정상 종료 코드 0" 과 "종료 정보 없음" 이
      * 구분되지 않는다. 한 틱만 더 기다렸다가 마무리한다.
      */
-    const onEnd = (): void => {
+    /**
+     * **`end` 는 종단이 아니다 — exit-status 가 아직 오는 중일 수 있다 (B-117).**
+     *
+     * 와이어 순서는 `CHANNEL_EOF` → `exit-status` → `CHANNEL_CLOSE` 다. ssh2 는
+     * `exit-status` 에서 **동기로** `emit('exit')` 하고(`client.js:670-671`), `end` 는
+     * `push(null)` 이 만드는 **스트림 이벤트**다(`utils.js:49-50`). 보통은 둘이 같은
+     * read 에서 처리돼 exit 이 먼저 보인다 — 계측상 120회 중 104회가 그랬다.
+     *
+     * **그러나 EOF 와 exit-status 가 다른 read 에 나뉘면 `end` 가 먼저 난다.** 초판은
+     * 그때 `later(finishNow, 0)` 로 **매크로태스크 한 번**만 기다렸는데, `setTimeout(0)`
+     * 은 다음 루프 반복의 **타이머 단계**에서 발화하고 아직 안 읽은 패킷은 **poll 단계**
+     * 에서 온다 — 타이머가 패킷을 앞지른다. CI 가 dash 상자에서 그것을 재현했고(B-117),
+     * 로컬 150회는 전부 초록이었다.
+     *
+     * ⚠ **세 갈래를 갈라 둔다. 하나로 합치면 하나가 반드시 망가진다:**
+     *
+     * - `sawExit` — 이미 봤다. 기다릴 것이 없다.
+     * - 래치가 봤다 — 값은 이미 손에 있다. **한 틱**만 줘서 남은 stdout 을 배출한다
+     *   (라운드43 T1-01: 즉시 끝내면 `bytes=0`, 한 틱 주면 `bytes=5`). 여기에 긴 유예를
+     *   주면 이 경로가 매번 느려진다 — 계측상 로컬 실행의 13%다.
+     * - 아무도 못 봤다 — **오는 중일 수 있다.** 유계로 기다린다.
+     */
+    const onEnd = (terminal: boolean): void => {
       if (sawExit) finishNow()
-      else later(finishNow, 0)
+      else if (terminal || latch?.seen === true) later(finishNow, 0)
+      else later(finishNow, GRACE_MS)
     }
-    ch.on('close', onEnd)
-    ch.on('end', onEnd)
+    /**
+     * ⚠ **`close` 와 `end` 는 다른 패킷에서 온다 (실측).**
+     *
+     * `close` 는 `CHANNEL_CLOSE` 에서 오고 그 패킷은 **exit-status 뒤**다 — 이 시점에
+     * exit 이 없으면 영영 안 온다(premature close). 그래서 **종단**이고 기다리지 않는다.
+     *
+     * `end` 는 `CHANNEL_EOF` 에서도 난다(`client.js:697-698` 의 `push(null)`). 그 패킷은
+     * **exit-status 앞**이므로 `end` 뒤에 exit 이 올 수 있다 — 거기만 유예가 필요하다.
+     *
+     * 둘을 같은 핸들러로 묶어 두면 둘 중 하나가 반드시 틀린다: `close` 에 유예를 주면
+     * premature close 마다 1초씩 늦고, `end` 에 유예를 안 주면 B-117 이 되살아난다.
+     */
+    ch.on('close', (() => onEnd(true)))
+    ch.on('end', (() => onEnd(false)))
   })
 }
