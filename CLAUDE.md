@@ -176,6 +176,11 @@ Windows + Git Bash. 호스트에서 `dash`·`bash` 는 직접 잴 수 있고 **b
 그 축은 **Task 13 Docker 하네스**로 닿는다(`test/docker/`). 셸 동작을 적을 때는 **어느 셸로
 쟀는지 함께 적는다.** 보안 경계가 POSIX 인용기라 실제 셸로만 증명된다.
 
+⚠ **테스트에서 `/home/...` 같은 가짜 절대경로를 쓰지 마라.** Windows 에서는 `D:\home\...`
+로 풀려 **만들어지고**, 리눅스 CI 에서는 `EACCES` 다. 로컬이 초록인 채로 CI 세 버전이
+전부 죽는다(실측 2026-09-13: 부팅 쓰기 탐침이 붙자마자 그렇게 됐다).
+**`mkdtempSync(path.join(tmpdir(), …))` 를 쓴다.**
+
 **docker 를 부를 때는 `MSYS_NO_PATHCONV=1` 이 필수다** — Git Bash 가 `/bin/ash` 를
 `C:/Program Files/Git/usr/bin/ash` 로 바꿔 버린다. 하네스는 모든 호출에 그것을 건다.
 그 밖의 환경 함정은 `HANDOFF.md` 「셸·컨테이너 검증 환경」에 있다.

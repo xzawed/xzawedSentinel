@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
 import { ALL_TOOLS, PipelineOutputSchema } from '../src/register.js'
@@ -114,12 +114,40 @@ const ctx = (signal = new AbortController().signal): HandlerCtx => ({
   },
 })
 
+/**
+ * **가짜 홈은 리눅스에서 만들 수 없다 (CI 실측 2026-09-13).**
+ *
+ * 초판은 `homedir: () => '/home/op'` 였다. 부팅이 파일시스템을 안 건드리던 동안에는
+ * 아무 문제가 없었는데, 쓰기 탐침(라운드67 S3-1)이 붙으면서 부팅이 상태 디렉터리를
+ * 만들게 됐다. 그 순간 **호스트마다 답이 갈렸다**:
+ *
+ *     Windows   '/home/op' → D:\home\op      → 만들어진다      → 초록
+ *     Linux CI  '/home/op' → /home/op        → EACCES(부모 /home) → 빨강
+ *
+ * 로컬이 초록이라 세 테스트가 CI 세 버전에서 전부 죽고 나서야 보였다. 그러므로
+ * **실제로 쓸 수 있는 임시 디렉터리**를 준다 — 그러면 `defaultBuildDeps` 를 타는
+ * 테스트가 진짜 파일시스템을 상대로 돈다(그것이 원래 의도였다).
+ *
+ * ⚠ 첫 호출에만 만든다. `homedir` 은 부팅 중 여러 번 불리는데 매번 새 디렉터리를
+ * 주면 설정 경로와 상태 경로가 갈린다.
+ */
+const TEMP_HOMES: string[] = []
+const tempHome = (): string => {
+  const d = mkdtempSync(path.join(tmpdir(), 'sentinel-home-'))
+  TEMP_HOMES.push(d)
+  return d
+}
+afterAll(() => {
+  for (const d of TEMP_HOMES) rmSync(d, { recursive: true, force: true })
+})
+
 const io = (over: Partial<BootIo> = {}): BootIo & { errs: string[]; exits: number[] } => {
   const errs: string[] = []
   const exits: number[] = []
+  let home: string | undefined
   return {
     env: {},
-    homedir: () => '/home/op',
+    homedir: () => (home ??= tempHome()),
     readFile: () => JSON.stringify(RAW_CFG),
     stderr: (s) => errs.push(s),
     // 진짜 process.exit 은 돌아오지 않지만, 던져서 흉내내면 main 이 거부돼
