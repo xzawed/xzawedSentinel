@@ -145,6 +145,7 @@ const setup = (
           },
           read: (t) => inner.read(t),
           verify: (t) => inner.verify(t),
+          probeWritable: (t) => inner.probeWritable(t),
         }
   const grants = createGrantStore(() => now + (over.grantClockSkewMs ?? 0))
   const registry = createTunnelRegistry({

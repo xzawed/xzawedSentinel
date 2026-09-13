@@ -113,6 +113,7 @@ const throwingSink = (failOn: AuditEvent['type']): AuditSink => {
     },
     read: (t: string) => inner.read(t),
     verify: (t: string) => inner.verify(t),
+    probeWritable: (t: string) => inner.probeWritable(t),
   }
 }
 

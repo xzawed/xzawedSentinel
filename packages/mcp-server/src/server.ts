@@ -647,6 +647,80 @@ export function bootFailureDetail(e: unknown): readonly string[] {
   return shown
 }
 
+/**
+ * **부팅 실패는 여기 하나로 죽는다 (라운드67 S1-1·S2-1).**
+ *
+ * 두 가지를 한 자리에 묶는다.
+ *
+ * ① **보고가 종료의 전제조건이 아니다.** 초판은 `io.stderr(...)` 뒤에 `io.exit(1)`
+ *    이었고, 그 사이에서 던지면 종료가 통째로 건너뛰어졌다 — 실측으로 `connect` 가
+ *    전송을 켠 뒤 던진 경우 `serving=true exits=[]` 를 재현했다. 불변조건 9 는
+ *    "알린다" 가 아니라 "죽는다" 이므로 `finally` 다.
+ *
+ * ② **`trust` 경로도 같은 그물을 탄다.** `cli.ts` 의 `runTrust` 는 `bootConfig` 를
+ *    부르는데 그물 밖이었다. 실측: 설정이 없으면 원시 스택트레이스가 나왔다 —
+ *    종료 코드 1 은 났으므로 fail-closed 이긴 하다. 문제는 **불변조건 2 의 유일한
+ *    복구 경로**가 운영자에게 내부 경로를 보여 주고, 그물 밖이라 아무 테스트도
+ *    그 경로의 종료를 세지 않았다는 것이다.
+ *
+ * 반환형이 `never` 다 — 호출한 뒤에 무언가 할 수 있다고 타입이 말하면 안 된다.
+ */
+/** 알 수 없는 인자에 보여 줄 사용법. `runCli` 가 쓰므로 여기 산다. */
+export const CLI_USAGE =
+  '쓸 수 있는 것: sentinel-ssh trust add <hostId> [--replace] | sentinel-ssh trust list' +
+  '\n인자 없이 실행하면 stdio MCP 서버가 된다.\n'
+
+/** `runCli` 가 부를 실물 동작. 주입이라 테스트가 세 갈래를 전부 흔들 수 있다. */
+export type CliActions = {
+  readonly runTrust: () => Promise<number>
+  readonly serve: () => Promise<void>
+}
+
+/**
+ * **진입점의 분기 (라운드67 S2-1·S2-2).**
+ *
+ * 초판은 이 세 갈래가 `cli.ts` 의 최상위 `if/else if` 였고 **아무 테스트도 없었다.**
+ * 그래서 둘이 붙어 있었다:
+ *
+ * ① **`trust` 가 그물 밖이었다.** `runTrust` 는 `bootConfig` 를 부르는데 `try` 가
+ *    없어 설정이 깨지면 원시 스택트레이스가 나왔다(실측: `node dist/cli.js trust list`).
+ *    종료 코드는 1 이라 fail-closed 이긴 했지만, **불변조건 2 의 유일한 복구 경로**가
+ *    운영자에게 내부 경로를 보여 주는 것은 그 자체로 결함이다.
+ *
+ * ② **`else` 가 없어 `exit` 뒤로 흘렀다.** 실물에서는 도달 불가다 — `process.exit` 이
+ *    돌아오지 않기 때문이고, 실측 2회로 그것을 확인했다. 그러나 그 성질을 떠받치는
+ *    것이 **타입 주석 하나**(`exit: … => never`)뿐이었다. 여기서는 `return` 이 짊어진다.
+ *
+ * 각 갈래가 `return` 으로 끝나므로 **종료가 돌아와도 다음 갈래로 새지 않는다.**
+ */
+export async function runCli(argv: readonly string[], io: BootIo, actions: CliActions): Promise<void> {
+  if (argv[0] === 'trust') {
+    try {
+      io.exit(await actions.runTrust())
+    } catch (e) {
+      reportBootFailure(io, e)
+    }
+    return
+  }
+  if (argv.length > 0) {
+    io.stderr(`[알 수 없는 서브커맨드] ${argv.join(' ')}\n${CLI_USAGE}`)
+    io.exit(2)
+    return
+  }
+  await actions.serve()
+}
+
+export function reportBootFailure(io: BootIo, e: unknown): never {
+  try {
+    const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
+    const message = e instanceof Error ? e.message : String(e)
+    io.stderr(`[${code}] 부팅 실패: ${message}\n`)
+    for (const line of bootFailureDetail(e)) io.stderr(`  - ${line}\n`)
+  } finally {
+    io.exit(1)
+  }
+}
+
 export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
   try {
     // **가장 먼저 건다.** 조립 중에 의존성이 한 줄이라도 stdout 에 쓰면 전송이 죽는다.
@@ -700,6 +774,26 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
           '증적을 먼저 확인하라. 체인이 거짓이면 이후 기록도 거짓 위에 쌓인다',
       )
     }
+
+    /**
+     * **라운드67 S3-1 — `verify` 는 읽기다. 쓸 수 있는지도 여기서 묻는다.**
+     *
+     * 실측(Windows 11 · Node v22.18.0): 감사 파일을 `0o444` 로 두면 `verify` 는
+     * `{ok:true}` 를 주고 `main()` 은 `exits=[] connected=true` 로 떴다. 그 서버는
+     * 첫 `exec` 에서 `AUDIT_WRITE_FAILED` 로 죽는다 — 실행이 열리는 것은 아니지만
+     * **불변조건 9 가 금지하는 부분 로드**다. 감사 반쪽이 죽은 채로 서비스가 산다.
+     *
+     * **체인 검증 뒤에 온다.** 탐침은 파일이 없으면 만들므로, 깨진 체인을 먼저
+     * 거르지 않으면 죽을 자리에 파일을 하나 남긴다.
+     */
+    const writable = built.deps.audit.probeWritable(cfg.tenantId)
+    if (!writable.ok) {
+      throw new SentinelError(
+        'AUDIT_WRITE_FAILED',
+        `감사를 쓸 수 없다 (${writable.reason ?? '알 수 없음'}) — ` +
+          '상태 디렉터리 권한을 먼저 고쳐라. 무감사 실행은 없다(불변조건 1)',
+      )
+    }
     const registrar = hooks.registrar ?? new (await import('@modelcontextprotocol/server')).McpServer({
       name: 'sentinel-ssh',
       version: '0.1.0',
@@ -746,10 +840,6 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
 
     await hooks.connect(registrar)
   } catch (e) {
-    const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
-    const message = e instanceof Error ? e.message : String(e)
-    io.stderr(`[${code}] 부팅 실패: ${message}\n`)
-    for (const line of bootFailureDetail(e)) io.stderr(`  - ${line}\n`)
-    io.exit(1)
+    reportBootFailure(io, e)
   }
 }

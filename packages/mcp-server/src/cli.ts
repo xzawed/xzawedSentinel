@@ -7,7 +7,7 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { Client } from 'ssh2'
 import { configPath, createFileTrustStore, harvestHostKey } from '@sentinel-ssh/core'
-import { bootConfig, main, type BootIo } from './server.js'
+import { bootConfig, main, runCli, type BootIo } from './server.js'
 import { trustCommand } from './trust-cli.js'
 
 /**
@@ -75,36 +75,31 @@ const io: BootIo = {
 // stdout 가드는 `main` 이 **가장 먼저** 건다. 여기 두면 아무 테스트도 그것이
 // 실제로 걸리는지 못 본다(라운드40 R40-07).
 
-const args = process.argv.slice(2)
-
 /**
- * **`trust` 서브커맨드 (B-89).** 여기가 불변조건 2 의 유일한 복구 경로다 —
- * `exec.ts` 가 미등록 호스트에 대해 안내하는 바로 그 명령이고, 오랫동안 **없었다**.
+ * **분기는 `runCli` 가 갖는다 (라운드67 S2-1·S2-2).**
  *
+ * 여기 최상위 `if/else if` 로 두면 **아무 테스트도 못 본다** — 실제로 못 봤고,
+ * 그 사이에 `trust` 가 부팅 그물 밖으로 새어 있었다. 이 파일은 이제 **무엇을 주입할지**
+ * 만 말한다.
+ *
+ * **`trust` 서브커맨드 (B-89)** 는 불변조건 2 의 유일한 복구 경로다 — `exec.ts` 가
+ * 미등록 호스트에 대해 안내하는 바로 그 명령이고, 오랫동안 **없었다.**
  * 서버로 뜨지 않는다: 등록은 사람이 지문을 읽고 끝내는 단발 행위다.
  */
-if (args[0] === 'trust') {
-  io.exit(await runTrust(args, io))
-} else if (args.length > 0) {
-  io.stderr(
-    `[알 수 없는 서브커맨드] ${args.join(' ')}\n` +
-      '쓸 수 있는 것: sentinel-ssh trust add <hostId> [--replace] | sentinel-ssh trust list\n' +
-      '인자 없이 실행하면 stdio MCP 서버가 된다.\n',
-  )
-  io.exit(2)
-}
+await runCli(process.argv.slice(2), io, {
+  runTrust: () => runTrust(process.argv.slice(2), io),
 
-
-await main(io, {
   // 등록기는 `main` 이 만든다 — 여기서 미리 만들면 가드보다 먼저 생긴다.
-
-  // **`serveStdio` 는 서버가 아니라 팩토리를 받는다**(실측: McpServerFactory =
-  // (ctx) => McpServer). 인스턴스를 그대로 넘기면 타입이 거부한다 — 계획 스니펫은
-  // '6. serveStdio' 한 줄이라 이 모양을 적지 않았다.
-  // 이 함수는 동기다(실측: await-thenable 이 잡았다). 연결은 여기서 끝나고 이후
-  // 프로세스는 전송이 살아 있는 동안 돈다.
-  connect: (registrar) => {
-    serveStdio(() => registrar as McpServer)
-    return Promise.resolve()
-  },
+  serve: () =>
+    main(io, {
+      // **`serveStdio` 는 서버가 아니라 팩토리를 받는다**(실측: McpServerFactory =
+      // (ctx) => McpServer). 인스턴스를 그대로 넘기면 타입이 거부한다 — 계획 스니펫은
+      // '6. serveStdio' 한 줄이라 이 모양을 적지 않았다.
+      // 이 함수는 동기다(실측: await-thenable 이 잡았다). 연결은 여기서 끝나고 이후
+      // 프로세스는 전송이 살아 있는 동안 돈다.
+      connect: (registrar) => {
+        serveStdio(() => registrar as McpServer)
+        return Promise.resolve()
+      },
+    }),
 })

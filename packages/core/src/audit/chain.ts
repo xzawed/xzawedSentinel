@@ -295,6 +295,20 @@ export interface AuditSink {
    * 던지지 않고 판정을 **반환**한다 — 부르는 쪽(부팅)이 종료를 소유한다.
    */
   verify(tenantId: string): VerifyResult
+  /**
+   * **감사를 쓸 수 있는지 묻는다 (라운드67 S3-1).**
+   *
+   * `verify` 는 **읽기**다. 그것만으로 부팅을 통과시키면 감사 파일이 읽히기만 하고
+   * 쓰이지 않는 상태에서 서버가 뜬다 — 실측으로 재현했다(`audit.test.ts`). 불변조건 9
+   * 가 금지하는 부분 로드라, 부팅이 `verify` 옆에서 이것도 묻는다.
+   *
+   * 던지지 않고 판정을 **반환**한다 — `verify` 와 같은 이유로 종료는 부르는 쪽이 소유한다.
+   *
+   * ⚠ **지금 이 순간만 답한다.** 부팅 뒤에 권한이 바뀌면 여전히 `append` 에서 죽는다 —
+   * 그것을 막을 수 있다고 적지 않는다. 여기서 닫는 것은 **처음부터 못 쓰는 경우**이고,
+   * 그것이 잘못된 상태 디렉터리·읽기 전용 마운트의 실제 모습이다.
+   */
+  probeWritable(tenantId: string): VerifyResult
 }
 
 export function createMemoryAuditSink(clock: Clock): AuditSink {
@@ -312,6 +326,8 @@ export function createMemoryAuditSink(clock: Clock): AuditSink {
     read: (tenantId) => byTenant.get(tenantId) ?? [],
     // 메모리 싱크에는 체인 밖 앵커가 없다 — 프로세스와 수명이 같아 절단이 성립하지 않는다.
     verify: (tenantId) => verifyChain(byTenant.get(tenantId) ?? [], undefined, tenantId),
+    // 프로세스 메모리는 권한이 없다 — 물어볼 것이 없으므로 항상 쓸 수 있다.
+    probeWritable: () => ({ ok: true }),
   }
   return Object.freeze(sink)
 }
@@ -562,6 +578,35 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
       }
       try {
         return verifyChain(readRaw(tenantId).rows, readAnchor(tenantId), tenantId)
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : String(e) }
+      }
+    },
+    /**
+     * **`append` 가 실제로 하는 것을 그대로 한다 — 바이트만 0이다.**
+     *
+     * `mkdir` + `open(a)` 는 `append` 의 첫 두 동작이고, 실측에서 EPERM 으로 죽은 것이
+     * 정확히 그 `open` 이다. `access(W_OK)` 를 쓰지 않는다 — Windows 에서 디렉터리에
+     * 대해 읽기 전용 속성만 보므로 **거짓 초록**을 준다.
+     *
+     * 파일을 새로 만들면 `append` 와 **같은 규율**로 0600 을 건다. 다르게 만들면 첫
+     * 부팅이 만든 파일만 열려 있게 된다.
+     *
+     * ⚠ 앵커 쓰기(tmp+rename)까지는 증명하지 않는다. 파일이 없을 때는 `open` 자체가
+     * 디렉터리 쓰기를 요구해 같이 닫히지만, **이미 있을 때는 아니다.** 그 경우는 첫
+     * `append` 에서 잡힌다 — 여기서 잡는다고 적지 않는다.
+     */
+    probeWritable: (tenantId) => {
+      if (!isValidTenantId(tenantId)) {
+        return { ok: false, reason: `tenantId 가 상태 파일명 규칙에 맞지 않는다: ${JSON.stringify(tenantId)}` }
+      }
+      try {
+        fs.mkdirSync(dir, { recursive: true })
+        const target = chainFile(tenantId)
+        const existed = fs.existsSync(target)
+        fs.closeSync(fs.openSync(target, "a", 0o600))
+        if (!existed) fs.chmodSync(target, 0o600)
+        return { ok: true }
       } catch (e) {
         return { ok: false, reason: e instanceof Error ? e.message : String(e) }
       }

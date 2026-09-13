@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
@@ -14,6 +15,7 @@ import {
   installStdoutGuard,
   main,
   registerAll,
+  runCli,
   type BootIo,
   type HandlerCtx,
   type RegisterContext,
@@ -351,7 +353,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
         return Promise.resolve()
       },
       buildDeps: () => ({
-        deps: { audit: { verify: () => ({ ok: true }) } } as unknown as PipelineDeps,
+        deps: okAudit as unknown as PipelineDeps,
         trust: () => 'ok' as const,
         tunnelConnector: FAKE_CONNECTOR,
       }),
@@ -616,7 +618,8 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
  * **온전한 체인**을 준다 — 스텁이 `verify` 를 빠뜨리면 부팅이 거기서 멈춰
  * 정작 시험하려던 이음매에 도달하지 못한다.
  */
-const okAudit = { audit: { verify: () => ({ ok: true }) } }
+/** 부팅은 이제 **읽기(`verify`)와 쓰기(`probeWritable`) 둘 다** 묻는다(라운드67 S3-1). */
+const okAudit = { audit: { verify: () => ({ ok: true }), probeWritable: () => ({ ok: true }) } }
 
 describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드40)', () => {
   /** `main` 이 등록한 **진짜 핸들러**를 잡아 부른다. 스텁을 시험하지 않기 위해서. */
@@ -973,6 +976,254 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
       session: true,
       ttlMs: GRANT_TTL_MS,
     })
+  })
+})
+
+
+/**
+ * **라운드67 S3-1·S1-1 — 부팅 그물의 두 구멍.**
+ *
+ * B-128 축 1(부팅 그물)을 Grok 에 물렸고, 실측으로 살아남은 것이 둘이다.
+ *
+ * **S3-1** 부팅의 감사 검사는 `verify` **하나**였는데 그것은 읽기다. 감사 파일이 읽히고
+ * 쓰이지 않는 상태에서 서버가 떴다 — 실측(Windows 11 · Node v22.18.0):
+ *
+ *     fs.chmodSync(chain, 0o444)
+ *     verify → {ok:true} · append → AUDIT_WRITE_FAILED(EPERM) · main → exits=[] connected=true
+ *
+ * 실행은 여전히 거부되니 fail-open 은 아니지만, **불변조건 9 가 금지하는 부분 로드**다.
+ *
+ * **S1-1** catch 안에서 `io.stderr` 가 던지면 `io.exit(1)` 이 **안 불린다**. 실측으로
+ * `connect` 가 전송을 켠 뒤 던진 경우 `serving=true exits=[]` 를 재현했다.
+ * 실물 `process.stderr.write` 가 던지는 것은 재현하지 못했다(닫힌 fd 2 에도 안 던졌다) —
+ * **유발원 미증명**이다. 그래도 닫는 이유는 불변조건 9 가 "알린다" 가 아니라 "죽는다"
+ * 이기 때문이다. 보고가 종료의 전제조건이면 안 된다.
+ */
+describe("부팅 그물 — 알리기 전에 죽는다 (라운드67)", () => {
+  const auditStub = (over: Record<string, unknown> = {}) => ({
+    audit: { verify: () => ({ ok: true }), probeWritable: () => ({ ok: true }), ...over },
+  })
+
+  it("감사를 쓸 수 없으면 부팅이 죽는다 — verify 만으로는 못 본다 (S3-1)", async () => {
+    const i = io()
+    let connected = false
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => () => undefined,
+      buildDeps: () => ({
+        deps: auditStub({
+          probeWritable: () => ({ ok: false, reason: "EPERM: operation not permitted" }),
+        }) as unknown as PipelineDeps,
+        trust: () => "ok" as const,
+        tunnelConnector: FAKE_CONNECTOR,
+      }),
+      connect: () => {
+        connected = true
+        return Promise.resolve()
+      },
+    })
+    expect(i.exits, "쓸 수 없는 감사인데 종료하지 않았다").toEqual([1])
+    expect(connected, "감사가 죽었는데 전송을 켰다").toBe(false)
+    expect(i.errs.join("")).toContain("AUDIT_WRITE_FAILED")
+    expect(i.errs.join(""), "운영자에게 이유를 안 보여준다").toContain("EPERM")
+  })
+
+  /** 오탐 가드 — 탐침을 넣고 정상 감사까지 막으면 아무도 못 뜬다. */
+  it("쓸 수 있으면 뜬다", async () => {
+    const i = io()
+    let connected = false
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => () => undefined,
+      buildDeps: () => ({
+        deps: auditStub() as unknown as PipelineDeps,
+        trust: () => "ok" as const,
+        tunnelConnector: FAKE_CONNECTOR,
+      }),
+      connect: () => {
+        connected = true
+        return Promise.resolve()
+      },
+    })
+    expect(i.exits).toEqual([])
+    expect(connected).toBe(true)
+  })
+
+  /**
+   * **탐침을 실제로 부르는지**를 순서로 잰다. `verify` 만 보고 통과시키는 mutant 는
+   * 위 테스트가 잡지만, 탐침을 `verify` **앞**에 두면 깨진 체인에 대해 파일을 만든다.
+   */
+  it("체인 검증이 쓰기 탐침보다 먼저다 — 깨진 체인에 파일을 만들지 않는다", async () => {
+    const order: string[] = []
+    const i = io()
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => () => undefined,
+      buildDeps: () => ({
+        deps: {
+          audit: {
+            verify: () => {
+              order.push("verify")
+              return { ok: false, reason: "체인 파손" }
+            },
+            probeWritable: () => {
+              order.push("probeWritable")
+              return { ok: true }
+            },
+          },
+        } as unknown as PipelineDeps,
+        trust: () => "ok" as const,
+        tunnelConnector: FAKE_CONNECTOR,
+      }),
+      connect: () => Promise.resolve(),
+    })
+    expect(order, "깨진 체인인데 쓰기 탐침이 파일을 건드렸다").toEqual(["verify"])
+    expect(i.exits).toEqual([1])
+  })
+
+  it("catch 안에서 stderr 가 던져도 종료는 부른다 (S1-1)", async () => {
+    const exits: number[] = []
+    const i: BootIo = {
+      env: {},
+      homedir: () => "/home/op",
+      readFile: () => {
+        throw new Error("설정 없음")
+      },
+      stderr: () => {
+        throw new Error("stderr-boom")
+      },
+      exit: ((code: number) => {
+        exits.push(code)
+      }) as unknown as BootIo["exit"],
+    }
+    // 종료가 진짜 `never` 면 여기서 끝난다. 가짜라 흐름이 이어지고 원래 예외가 샌다 —
+    // 우리가 재는 것은 **종료가 불렸는가** 하나다.
+    await main(i, {
+      registrar: fakeRegistrar().registrar,
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(),
+    }).catch(() => undefined)
+    expect(exits, "보고가 실패하자 종료를 건너뛰었다").toEqual([1])
+  })
+
+  /**
+   * **실배선 조립기가 진짜 탐침을 갖는가** (라운드40 R40-03b 와 같은 논거).
+   * 위 테스트들은 전부 `buildDeps` 를 주입한다 — 그러면 `defaultBuildDeps` 가 만드는
+   * 실물 싱크에 탐침이 없어도 전부 초록이다.
+   */
+  it("defaultBuildDeps 가 만든 싱크가 쓰기 탐침을 실제로 갖는다", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "sentinel-boot-probe-"))
+    try {
+      const i = io({ homedir: () => home })
+      const built: PipelineDeps[] = []
+      await main(i, {
+        registrar: fakeRegistrar().registrar,
+        connect: () => Promise.resolve(),
+        buildDeps: (cfg, bio) => {
+          const r = defaultBuildDeps(cfg, bio)
+          built.push(r.deps)
+          return r
+        },
+      })
+      expect(i.exits, "정상 디렉터리인데 부팅이 죽었다").toEqual([])
+      expect(built[0]?.audit.probeWritable("local")).toEqual({ ok: true })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
+
+/**
+ * **라운드67 S2-1·S2-2 — 진입점 분기가 그물 밖이었다.**
+ *
+ * `cli.ts` 는 세 갈래(`trust` · 알 수 없는 인자 · 서버)인데 **아무 테스트도 없었다.**
+ * 실측으로 둘이 나왔다:
+ *
+ * **S2-1** `runTrust` 는 `bootConfig` 를 부르는데 `try` 밖이었다. 실측
+ * (`node dist/cli.js trust list`, 설정 없음): 원시 스택트레이스 + 내부 경로.
+ * 종료 코드는 1 이라 **fail-closed 이긴 했다** — Grok 의 "종료하지 않는다" 는 과장이고,
+ * 진짜 문제는 불변조건 2 의 **유일한 복구 경로**가 그물 밖이라 아무도 안 셌다는 것이다.
+ *
+ * **S2-2** `io.exit(2)` 뒤에 `await main(...)` 이 `else` 없이 이어졌다. **실물에서는
+ * 도달 불가**다 — 실측 2회(`cli.js bogus` → EXIT=2, `cli.js trust list` → EXIT=0,
+ * 둘 다 서버가 뜨지 않았다) 로 반박됐다. `process.exit` 이 돌아오지 않기 때문이다.
+ * 그래도 닫는 이유: 그 성질을 **타입 주석 하나**(`exit: … => never`)가 떠받치고 있었고,
+ * 이 저장소는 "주석이 주장하고 아무도 집행하지 않는" 형태로 세 번 무너졌다.
+ */
+describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67)", () => {
+  const acts = (over: Partial<Parameters<typeof runCli>[2]> = {}) => {
+    const log: string[] = []
+    return {
+      log,
+      actions: {
+        runTrust: () => {
+          log.push("trust")
+          return Promise.resolve(0)
+        },
+        serve: () => {
+          log.push("serve")
+          return Promise.resolve()
+        },
+        ...over,
+      },
+    }
+  }
+
+  it("인자가 없으면 서버가 뜬다", async () => {
+    const i = io()
+    const a = acts()
+    await runCli([], i, a.actions)
+    expect(a.log).toEqual(["serve"])
+    expect(i.exits).toEqual([])
+  })
+
+  it("trust 는 trust 만 돈다 — 끝나고 서버가 뜨지 않는다 (S2-2)", async () => {
+    const i = io()
+    const a = acts()
+    await runCli(["trust", "list"], i, a.actions)
+    expect(a.log, "trust 뒤에 서버까지 떴다").toEqual(["trust"])
+    expect(i.exits).toEqual([0])
+  })
+
+  it("알 수 없는 인자는 사용법 + exit 2 다 — 서버가 뜨지 않는다 (S2-2)", async () => {
+    const i = io()
+    const a = acts()
+    await runCli(["bogus"], i, a.actions)
+    expect(a.log, "알 수 없는 인자인데 서버가 떴다").toEqual([])
+    expect(i.exits).toEqual([2])
+    expect(i.errs.join("")).toContain("bogus")
+  })
+
+  it("trust 의 종료 코드가 그대로 나간다", async () => {
+    const i = io()
+    await runCli(["trust", "add", "web1"], i, acts({ runTrust: () => Promise.resolve(3) }).actions)
+    expect(i.exits).toEqual([3])
+  })
+
+  /** **이것이 S2-1 이다** — 그물 밖이라 원시 스택이 나왔다. */
+  it("trust 가 부팅에서 던지면 같은 그물로 죽는다 (S2-1)", async () => {
+    const i = io()
+    const a = acts({
+      runTrust: () =>
+        Promise.reject(new SentinelError("CONFIG_INVALID", "설정 검증 실패", { issues: ["hosts.0.user: 비었다"] })),
+    })
+    await runCli(["trust", "list"], i, a.actions).catch(() => undefined)
+    expect(i.exits, "trust 실패가 종료를 안 불렀다").toEqual([1])
+    const out = i.errs.join("")
+    expect(out, "부팅 실패 문안을 안 쓴다").toContain("[CONFIG_INVALID] 부팅 실패")
+    expect(out, "issues 를 안 보여준다").toContain("hosts.0.user")
+    expect(out, "내부 경로가 샌다").not.toContain("node:internal")
+  })
+
+  /**
+   * **실물 진입점이 이 함수를 실제로 쓰는가.** 안 쓰면 위 다섯이 전부 초록인 채로
+   * `cli.ts` 만 옛 모양으로 남는다 — 라운드40 R40-03b 와 같은 형태다.
+   */
+  it("cli.ts 가 runCli 를 통해 분기한다 — 자기 분기를 따로 갖지 않는다", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const src = readFileSync(path.join(here, "../src/cli.ts"), "utf8")
+    expect(src, "진입점이 runCli 를 안 쓴다").toContain("runCli(")
+    expect(src, "진입점에 자기 분기가 남아 있다").not.toContain("if (args[0]")
   })
 })
 
