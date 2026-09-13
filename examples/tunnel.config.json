@@ -1,0 +1,32 @@
+{
+  "tenantId": "local",
+
+  "hosts": [
+    {
+      "id": "db1",
+      "hostname": "10.0.0.21",
+      "port": 22,
+      "user": "deploy",
+      "auth": { "kind": "key", "identityFile": "/home/me/.ssh/id_ed25519" },
+      "maxOutputBytes": 102400,
+      "defaultTimeoutMs": 120000
+    }
+  ],
+
+  "policy": {
+    "autoAllow": [
+      { "argv0": "uptime", "args": [] },
+      { "argv0": "df", "args": [{ "arg": "-h" }] }
+    ]
+  },
+
+  "tunnels": {
+    "allowOpen": [
+      { "hostId": "db1", "remoteHost": "127.0.0.1", "remotePort": 5432 },
+      { "hostId": "db1", "remoteHost": "127.0.0.1", "remotePort": 6379 }
+    ],
+
+    "maxConcurrent": 8,
+    "closeGraceMs": 5000
+  }
+}

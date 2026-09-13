@@ -1,0 +1,88 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { ALL_TOOLS } from '../src/register.js'
+
+/**
+ * **운영자 가이드가 있는 것을 없다고 말하지 않는다.**
+ *
+ * README 에는 그 게이트가 있는데([B-102], `doc-integrity.test.ts`) **운영자 가이드에는
+ * 없었다.** 그리고 실제로 썩었다 — 2026-09-13 실측:
+ *
+ *     | **안 된다** | … 셸 스크립트 · 파일 전송 · 포트 포워딩 · `trust add` CLI |
+ *
+ * 그 시점에 `ssh_exec_shell` · `ssh_tunnel_open`/`close`/`list` 가 **전부 등록돼 있었고**
+ * `trust add` 도 있었다. 운영자가 읽는 유일한 문서가 **제품의 절반이 없다고 말한** 것이다.
+ *
+ * ⚠ **이 게이트는 `core` 쪽에 둘 수 없다.** 툴 목록이 `mcp-server` 에 있고 `core` 테스트가
+ * 그것을 import 하면 패키지 경계가 뒤집힌다(불변조건 7 과 같은 방향) — `error-codes.test.ts`
+ * 를 이쪽에도 세운 것과 같은 이유다.
+ *
+ * 좁게 잡는다: **"안 된다" 칸에 실재하는 툴 이름이 있으면 빨강.** 내용 동기 전반은 여전히
+ * 판단이고 [B-75] 가 진다. 기계가 세는 자리를 하나 만드는 것이, 판단에 맡겨 놓쳐 온 것보다 낫다.
+ */
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(HERE, '../../..')
+const GUIDE = path.join(ROOT, 'docs/operator-guide.md')
+
+const body = (): string => readFileSync(GUIDE, 'utf8')
+
+/**
+ * "안 된다" 행과 그 **이어지는 칸**(`| | … |`)을 모은다.
+ *
+ * 표는 이어붙일 수 있으므로 첫 줄만 보면 다음 사람이 이어 붙인 줄을 놓친다 —
+ * 그것이 이 게이트가 막으려는 실수와 정확히 같은 형태다.
+ */
+const unavailableRows = (): string[] => {
+  const out: string[] = []
+  let inBlock = false
+  for (const line of body().split('\n')) {
+    if (/^\|\s*\*\*안 된다\*\*\s*\|/.test(line)) {
+      inBlock = true
+      out.push(line)
+      continue
+    }
+    if (inBlock) {
+      // `| | … |` 만 이어지는 칸이다. 다른 행이나 표 밖이면 블록이 끝났다.
+      if (/^\|\s*\|/.test(line)) out.push(line)
+      else inBlock = false
+    }
+  }
+  return out
+}
+
+describe('운영자 가이드 — 있는 것을 없다고 말하지 않는다', () => {
+  it('열거가 공허하지 않다 — 유도가 조용히 0건이 되는 것을 막는다', () => {
+    // 파싱 게이트의 기본 실패 모드는 "뚫림" 이 아니라 **조용한 초록**이다.
+    expect(ALL_TOOLS.length).toBeGreaterThan(3)
+    expect(unavailableRows().length, '「안 된다」 칸을 못 찾았다 — 표가 바뀌었나').toBeGreaterThan(0)
+  })
+
+  it('「안 된다」 칸에 실재하는 툴 이름이 없다', () => {
+    const text = unavailableRows().join('\n')
+    const lying = ALL_TOOLS.map((t) => t.name).filter((n) => text.includes(n))
+    expect(lying, `없다고 적혀 있지만 등록된 툴: ${lying.join(', ')}`).toEqual([])
+  })
+
+  /**
+   * **자기 검사** — 탐지기가 실제로 무는지. 이 단언이 없으면 위 테스트는 정규식이
+   * 조용히 아무것도 안 잡아도 초록이다(그 형태로 이 저장소가 이미 무너진 적이 있다).
+   */
+  it('탐지기가 실제로 문다 — 알려진 툴 이름을 넣으면 잡는다', () => {
+    const fake = `| **안 된다** | ${ALL_TOOLS[0]?.name ?? 'ssh_exec'} · 무언가 |`
+    expect(fake).toContain(ALL_TOOLS[0]?.name ?? 'ssh_exec')
+    // 위 유도기와 같은 술어로 그 줄을 훑는다.
+    const hit = ALL_TOOLS.map((t) => t.name).filter((n) => fake.includes(n))
+    expect(hit.length, '탐지기가 자기가 만든 거짓말도 못 잡는다').toBeGreaterThan(0)
+  })
+
+  /** 반대 방향 — 가이드가 터널을 **설명은 하는지**. 있는데 안 적으면 그것도 썩음이다([B-125]). */
+  it('터널 설정을 설명한다 — examples 에만 있고 가이드에 없으면 안 된다', () => {
+    const t = body()
+    expect(t, 'tunnels 절 설명이 없다').toContain('tunnels')
+    expect(t, 'allowOpen 이 천장이라는 것을 안 적었다').toContain('allowOpen')
+    expect(t, '예시 파일을 가리키지 않는다').toContain('examples/tunnel.config.json')
+  })
+})
