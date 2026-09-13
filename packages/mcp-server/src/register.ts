@@ -123,6 +123,12 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
  * | `AUDIT_WRITE_FAILED` | 감사가 죽었다 — 권한·용량을 고친다 (불변조건 1) |
  * | `CONFIG_INVALID` | 부팅 뒤에 났다면 설정 파일이 바뀐 것이다 (불변조건 9) |
  * | `NOT_VETTED` · `INTERNAL` | 불변조건이 깨졌다 — 버그다 |
+ * | `SSH_CONNECT_FAILED` | 에이전트·키·주소·방화벽 — 전부 사람이 고친다 |
+ *
+ * ⚠ **`SSH_CONNECT_FAILED` 는 라운드73 이 지목했는데 그때 안 넣었다** — 리뷰 표에는
+ * "채택" 이라고 적고 집합에는 안 넣었다(라운드74 가 실측으로 잡았다). 그래서 연결
+ * 실패는 그 라운드 뒤에도 운영자에게 침묵했다. **표에 적는 것과 코드에 넣는 것은
+ * 다른 일이다.**
  */
 export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
   'HOST_KEY_MISMATCH',
@@ -131,6 +137,7 @@ export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
   'CONFIG_INVALID',
   'NOT_VETTED',
   'INTERNAL',
+  'SSH_CONNECT_FAILED',
 ])
 
 /**
@@ -166,7 +173,11 @@ function detailLine(e: SentinelError): string {
   const d = e.detail
   if (d === undefined) return ''
   const parts: string[] = []
-  for (const k of ['known', 'offered', 'fingerprint']) {
+  /**
+   * `why` 는 라이브러리 원문이다 (B-139) — 모델 문안에서는 뺐지만 **운영자에게는
+   * 그것이 실제 진단**이다. `forMessage` 가 제어문자와 길이를 막는다.
+   */
+  for (const k of ['known', 'offered', 'fingerprint', 'why']) {
     const v = d[k]
     if (typeof v === 'string') parts.push(`${k}=${forMessage(v)}`)
   }

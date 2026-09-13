@@ -1408,3 +1408,57 @@ describe('운영자 통보 — 모델만 아는 실패를 없앤다 (B-137)', ()
     expect(all, 'db1 의 불일치가 web1 에 가려졌다').toContain('db1')
   })
 })
+
+/**
+ * **연결 실패도 운영자에게 간다 (B-139 · 라운드74).**
+ *
+ * 라운드73 이 D1-2 로 지목했고 저자가 리뷰 표에 **"채택"** 이라고 적었는데,
+ * `OPERATOR_VISIBLE_CODES` 에는 **넣지 않았다.** 라운드74 가 실측으로 잡았다 —
+ * 표에 적는 것과 코드에 넣는 것은 다른 일이다. 이 테스트가 그 자리를 센다.
+ */
+describe('연결 실패도 운영자에게 간다 (B-139)', () => {
+  const RAW2 = {
+    tenantId: 'local',
+    hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+    policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
+  }
+
+  it('SSH_CONNECT_FAILED 가 stderr 에 가고 원문(why)이 같이 실린다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({ readFile: () => JSON.stringify(RAW2) })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      scheduleSweep: () => () => undefined,
+      buildDeps: (cfg, bio) => {
+        const r = defaultBuildDeps(cfg, bio)
+        return {
+          ...r,
+          deps: {
+            ...r.deps,
+            adapter: {
+              exec: () =>
+                Promise.reject(
+                  new SentinelError('SSH_CONNECT_FAILED', 'SSH 연결이 실패했다 (EAI_AGAIN)', {
+                    why: 'getaddrinfo EAI_AGAIN leak-canary.invalid',
+                  }),
+                ),
+            },
+          },
+        }
+      },
+      connect: () => Promise.resolve(),
+    })
+    i.errs.length = 0
+    const res = (await invoke(
+      'ssh_exec',
+      { host: 'web1', argv: ['uptime'] },
+      ctx(),
+    )) as { content: { text: string }[] }
+    const out = i.errs.join("")
+    expect(out, '연결 실패가 운영자에게 안 간다').toContain('SSH_CONNECT_FAILED')
+    expect(out, '원문이 운영자에게 안 간다 — 진단이 사라진다').toContain('leak-canary.invalid')
+    // **모델에게는 여전히 없다** — 양쪽을 같이 단언해야 한쪽만 고친 것이 안 된다.
+    expect(res.content[0]?.text, '원문이 모델에게 샌다').not.toContain('leak-canary.invalid')
+  })
+})

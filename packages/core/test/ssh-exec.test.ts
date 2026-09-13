@@ -209,8 +209,14 @@ describe('openChannel — 호스트키 판정을 오류 코드로 옮긴다', ()
     } catch (e) {
       const err = e as SentinelError
       expect(err.code).toBe('HOST_KEY_UNKNOWN')
-      expect(err.message).toContain('SHA256:aaa')
       expect(err.message).toContain('trust add') // 운영자가 할 일을 말한다
+      /**
+       * **지문은 `detail` 로 옮겼다 (B-139).** 문안은 모델 컨텍스트로 나가는 마지막
+       * 표면이고, 지문이 필요한 것은 운영자다(모델은 `trust add` 를 할 수 없다).
+       * **버린 것이 아니라 자리를 옮긴 것**이므로 양쪽을 다 단언한다.
+       */
+      expect(err.message, '지문이 아직 모델 문안에 있다').not.toContain('SHA256:aaa')
+      expect(err.detail?.['fingerprint'], '지문이 아무 데도 안 남았다').toBe('SHA256:aaa')
     }
   })
 
@@ -400,5 +406,80 @@ describe('identityFile 오류 메시지 — 경로를 흘리지 않는다 (S44-0
     expect(e.code).toBe('SSH_CONNECT_FAILED')
     expect(e.message).toContain('ENOENT')
     expect(e.message).toContain('identityFile')
+  })
+})
+
+/**
+ * **모델에게 가는 문안은 코드화한다 (B-139 · 라운드73 D2-1, 라운드74 재판정).**
+ *
+ * ⚠ **백로그의 원래 서술이 틀렸다 — 실측으로 반증했다.** "설정에만 있는 값이 샌다" 로
+ * 적혀 있었는데, `ssh_list_hosts` 가 **같은 hostname·port·user 를 이미 모델에게 준다**
+ * (등록된 툴이고 의도된 표면이다). 그러므로 비밀 누설이 아니다.
+ *
+ * 살아 있는 문제는 **다른 둘**이다:
+ *
+ * ① `err.message` 는 ssh2·libuv 가 만든 **경계 없는 문자열**이고 그것이 모델 컨텍스트로
+ *    그대로 들어간다. 오늘은 `getaddrinfo EAI_AGAIN <host>` 지만 내일 무엇이 들어올지는
+ *    라이브러리가 정한다. `forMessage` 는 길이·제어문자만 막고 **내용은 못 막는다.**
+ * ② 운영자는 **아무것도 못 본다** — 연결 실패는 사람이 고쳐야 하는 일인데도 그렇다.
+ *
+ * 그래서 `identityFile` 이 이미 하는 것과 **같은 모양**으로 바꾼다: 모델에게는 errno
+ * **분류**를, 원문은 `detail.why` 로 옮겨 운영자 stderr 가 받는다.
+ *
+ * ⚠ **픽스처에 주소를 반드시 넣는다.** 주소 없는 오류로 시험하면 `+ err.message` 를
+ * 되살린 mutant 가 **살아남는다**(라운드74 Q4 가 지목한 실패 모드).
+ */
+describe('연결 실패 문안 — 모델에게는 분류만 (B-139)', () => {
+  const CANARY = 'leak-canary.invalid:2222'
+
+  /** 주소를 담은 진짜 모양의 오류 — libuv 가 만드는 것과 같은 형태다. */
+  const addrError = (code: string): NodeJS.ErrnoException => {
+    const e = new Error(`getaddrinfo ${code} ${CANARY}`) as NodeJS.ErrnoException
+    e.code = code
+    return e
+  }
+
+  it('connect 오류의 원문이 모델 문안에 실리지 않는다', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('error', addrError('EAI_AGAIN'))
+    const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
+    expect(err?.code).toBe('SSH_CONNECT_FAILED')
+    expect(err?.message, '라이브러리 원문이 모델 문안에 그대로 실린다').not.toContain(CANARY)
+    expect(err?.message, 'errno 분류를 안 말한다 — 운영자도 모델도 뭘 할지 모른다').toContain('EAI_AGAIN')
+  })
+
+  /** **원문은 버리지 않는다** — 운영자에게는 그것이 필요하다. */
+  it('원문은 detail.why 로 남는다 — 운영자 통로가 그것을 싣는다', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('error', addrError('ECONNREFUSED'))
+    const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
+    expect(String(err?.detail?.['why']), '원문이 아무 데도 안 남는다 — 운영자가 더 눈멀었다').toContain(CANARY)
+  })
+
+  /** `client.exec` 콜백도 같은 자리다 — 하나만 고치면 나머지가 샌다. */
+  it('exec 콜백 오류의 원문도 모델 문안에 없다', async () => {
+    const c = fakeClient({ execFails: `handshake ${CANARY}` })
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
+    expect(err?.code).toBe('SSH_CONNECT_FAILED')
+    expect(err?.message).not.toContain(CANARY)
+  })
+
+  /**
+   * **오탐 가드 — 호스트키 판정은 그대로다.** `hostKeyErrorOf` 는 `outcome` 이 있으면
+   * fallback 을 안 본다. 코드화가 그 우선순위를 흔들면 불변조건 2 의 문안이 바뀐다.
+   */
+  it('호스트키 불일치면 여전히 그 코드가 이긴다 — fallback 을 안 본다', async () => {
+    const c = fakeClient()
+    const p = open(
+      c,
+      verifierWith({ kind: 'mismatch', keyType: 'ssh-ed25519', fingerprint: 'SHA256:bbb', knownFingerprint: 'SHA256:aaa' }),
+    )
+    c.fire('error', addrError('ECONNREFUSED'))
+    const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
+    expect(err?.code).toBe('HOST_KEY_MISMATCH')
   })
 })

@@ -123,11 +123,26 @@ export function makeHostVerifier(
  * `outcome` 이 없다는 것은 **호스트키 단계에 닿지도 못했다**는 뜻이다(DNS·TCP·인증).
  * 그때만 `fallback` 이 쓰인다.
  */
-export function hostKeyErrorOf(outcome: VerifyOutcome | undefined, fallback: string): SentinelError {
+/**
+ * **`fallbackDetail` 은 운영자용이다 (B-139).** 모델에게 가는 것은 `message` 뿐이고
+ * `detail` 은 감사와 운영자 stderr 로만 간다(`register.ts` 의 통보기). 라이브러리가
+ * 만든 **경계 없는 원문**을 모델 컨텍스트에 넣지 않으면서도 버리지 않는 자리다.
+ */
+export function hostKeyErrorOf(
+  outcome: VerifyOutcome | undefined,
+  fallback: string,
+  fallbackDetail?: Record<string, unknown>,
+): SentinelError {
   if (outcome?.kind === 'unknown') {
     return new SentinelError(
       'HOST_KEY_UNKNOWN',
-      `호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라: ${outcome.fingerprint}`,
+      /**
+       * **지문을 문안에 넣지 않는다 (B-139 · 라운드73 D2-2).** 초판은 그것을
+       * 문자열에 박았고, 그 문자열은 **모델 컨텍스트로 나가는 마지막 표면**이다.
+       * 지문이 필요한 것은 **운영자**이고 그쪽은 `detail` 로 받는다 — 모델은
+       * `trust add` 를 할 수 없으므로 알아도 할 일이 없다.
+       */
+      '호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라',
       { keyType: outcome.keyType, fingerprint: outcome.fingerprint },
     )
   }
@@ -149,5 +164,5 @@ export function hostKeyErrorOf(outcome: VerifyOutcome | undefined, fallback: str
   if (outcome?.kind === 'malformed') {
     return new SentinelError('HOST_KEY_UNKNOWN', '호스트가 해석할 수 없는 키를 제시했다')
   }
-  return new SentinelError('SSH_CONNECT_FAILED', fallback)
+  return new SentinelError('SSH_CONNECT_FAILED', fallback, fallbackDetail)
 }
