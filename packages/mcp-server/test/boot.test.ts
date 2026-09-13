@@ -1281,7 +1281,10 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
 describe('운영자 통보 — 모델만 아는 실패를 없앤다 (B-137)', () => {
   const RAW = {
     tenantId: 'local',
-    hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+    hosts: [
+      { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } },
+      { id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'agent' } },
+    ],
     policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
   }
 
@@ -1369,5 +1372,39 @@ describe('운영자 통보 — 모델만 아는 실패를 없앤다 (B-137)', ()
     await invoke('ssh_exec', { host: 'web1', argv: ['uptime'] }, ctx())
     const hits = i.errs.filter((s) => s.includes('HOST_KEY_MISMATCH'))
     expect(hits, '같은 사유를 매번 찍는다 — 로그가 죽는다').toHaveLength(1)
+  })
+
+  /**
+   * **호스트가 다르면 다른 사건이다.** 억제 키에서 호스트를 빼면 한 호스트의 불일치가
+   * **다른 호스트의 불일치를 가린다** — 그쪽이 진짜 중간자일 수 있다.
+   *
+   * 실측으로 필요를 확인했다: 키를 코드만으로 바꾼 mutant 가 **살아남았다**(호스트
+   * 하나만 쓰는 테스트로는 구별되지 않는다).
+   */
+  it('호스트가 다르면 둘 다 찍는다 — 한쪽이 다른 쪽을 가리지 않는다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({ readFile: () => JSON.stringify(RAW) })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      scheduleSweep: () => () => undefined,
+      buildDeps: (cfg, bio) => {
+        const r = defaultBuildDeps(cfg, bio)
+        return {
+          ...r,
+          deps: {
+            ...r.deps,
+            adapter: { exec: () => Promise.reject(new SentinelError('HOST_KEY_MISMATCH', '다르다')) },
+          },
+        }
+      },
+      connect: () => Promise.resolve(),
+    })
+    i.errs.length = 0
+    await invoke('ssh_exec', { host: 'web1', argv: ['uptime'] }, ctx())
+    await invoke('ssh_exec', { host: 'db1', argv: ['uptime'] }, ctx())
+    const all = i.errs.join("")
+    expect(all, 'web1 의 불일치가 안 찍혔다').toContain('web1')
+    expect(all, 'db1 의 불일치가 web1 에 가려졌다').toContain('db1')
   })
 })
