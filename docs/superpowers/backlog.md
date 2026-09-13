@@ -921,7 +921,7 @@ append 가 계속된다. 다만 `verifyChain` 은 그것을 잡고 부팅이 `ve
 처리: 해시 계산을 `wire/` 의 한 함수로 빼고 `vet` 이 그것으로 대조한다.
 테스트: hash 와 text 가 갈린 동결 Operation 이 `NOT_VETTED` 인가 · 정상 산출물은 통과하는가.
 
-### B-125 · 1-C · **터널 설정이 운영자 문서에 없다** (2026-09-12 실측)
+### B-125 · 1-C · ✅ `DONE` · **터널 설정이 운영자 문서에 없다** (2026-09-12 실측)
 1-T 가 착지해 능력이 열렸는데 `tunnels` 가 `docs/operator-guide.md` · `examples/` ·
 `README` 쌍 어디에도 **0건**이다(grep 실측). 즉 운영자는 `allowOpen` 이 **천장**이라는
 것도, `maxConcurrent`·`closeGraceMs` 가 있다는 것도, **미등재 자원은 승인해도 안
@@ -933,6 +933,16 @@ append 가 계속된다. 다만 `verifyChain` 은 그것을 잡고 부팅이 `ve
 처리: 운영자 가이드에 절 하나 + `examples/` 에 터널 프리셋. 예제는 **테스트가 파싱·
 판정을 잠근다**(B-109 선례). README 쌍은 뼈대 게이트가 있으니 절 개수를 맞춘다.
 테스트: 예제가 `parseConfig` 를 통과하는가 · 등재된 자원만 `resolve` 를 통과하는가.
+
+**`DONE`** (2026-09-13) — `examples/tunnel.config.json` + 운영자 가이드 §6.
+예제는 `example-tunnel-config.test.ts`(10건)가 잠근다 — **B-109 의 교훈대로 집합을**
+**정확히 못 박아** 자원을 하나 더하면 빨강이다(mutation 2/2 사멸).
+
+⚠ **가이드가 그보다 넓게 썩어 있었다.** §6 이 셸 스크립트·포트 포워딩·`trust add` 를
+**"안 된다"** 로 적고 있었는데 셋 다 실재한다(실측: `ALL_TOOLS` 6개 · `trust-cli` 의
+`add|list`). 운영자가 읽는 유일한 문서가 **제품의 절반이 없다고 말했다.**
+README 에는 그 게이트가 있는데([B-102]) 가이드에는 없어서다 —
+`packages/mcp-server/test/operator-guide.test.ts` 가 이제 `ALL_TOOLS` 에서 유도해 센다.
 
 ### B-123 · 1-T · ✅ `DONE` · **로컬 연결에 상한이 없다** (라운드59 F3)
 리스너는 무한히 accept 한다. 실측(Grok 프로브):
