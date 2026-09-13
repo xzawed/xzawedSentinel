@@ -243,3 +243,64 @@ describe('공급망 — `--ignore-scripts` 를 기계가 집행한다 (라운드
     expect(offenders, 'lifecycle 스크립트가 생겼다 — .npmrc 가 그것을 조용히 끈다').toEqual([])
   })
 })
+
+/**
+ * **CI 게이트의 범위를 기계가 센다 (라운드69 Q5 — 생존한 변이).**
+ *
+ * 공급망 작업을 끝내고 mutation 을 돌렸더니 **CI 의 dev 축 audit 줄을 지워도 전부
+ * 초록**이었다. `ci.yml` 을 읽는 테스트가 하나도 없었기 때문이다.
+ *
+ * 그 줄은 지금 **백로그와 커밋 메시지가 "넓혔다" 고 주장하는 대상**이다. 주장하는
+ * 성질에 집행자가 없으면 조용히 거짓이 된다 — 이 저장소가 세 번 당한 형태이고
+ * `CLAUDE.md` 의 다섯째 규칙이 그것이다.
+ *
+ * ⚠ **좁게 잡는다.** YAML 모양 전반을 고정하면 워크플로를 못 고치게 된다. 여기서
+ * 세는 것은 **audit 잡이 두 범위를 다 도는가** 하나다.
+ */
+describe('CI — audit 게이트가 좁아지지 않는다 (라운드69)', () => {
+  const ci = (): string => readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
+
+  /** `npm audit` 을 부르는 줄만 모은다. */
+  const auditSteps = (): string[] =>
+    ci()
+      .split(String.fromCharCode(10))
+      .map((l) => l.trim())
+      .filter((l) => l.includes('npm audit'))
+
+  it('열거가 공허하지 않다 — audit 줄을 못 찾으면 아래가 전부 무의미하다', () => {
+    expect(auditSteps().length, 'ci.yml 에서 npm audit 줄을 못 찾았다').toBeGreaterThan(0)
+  })
+
+  /** 출하되는 것 — 가장 엄격한 자리. 이것이 빠지면 런타임 취약점이 통과한다. */
+  it('런타임 의존을 high 에서 문다', () => {
+    const hit = auditSteps().filter((l) => l.includes('--omit=dev') && l.includes('--audit-level=high'))
+    expect(hit, '런타임 audit 줄이 없다').toHaveLength(1)
+  })
+
+  /**
+   * **dev 축 (B-74 잔여의 답).** `--omit=dev` 가 **없는** audit 줄이 있어야 빌드
+   * 머신에서 도는 코드까지 센다. 이 줄을 지우는 변이가 실제로 살아남았었다.
+   */
+  it('dev 를 포함한 전체를 moderate 에서 문다 — 좁히면 빨개진다', () => {
+    const hit = auditSteps().filter((l) => !l.includes('--omit=dev') && l.includes('--audit-level=moderate'))
+    expect(hit, 'dev 축 audit 줄이 사라졌다 — B-74 가 되돌려졌다').toHaveLength(1)
+  })
+
+  /** 자기 검사 — 유도기가 실제로 무는지. 없으면 필터가 조용히 0건이어도 초록이다. */
+  it('탐지기가 실제로 문다 — 좁힌 형태를 구분한다', () => {
+    const narrowed = ['- run: npm audit --omit=dev --audit-level=high']
+    const dev = narrowed.filter((l) => !l.includes('--omit=dev') && l.includes('--audit-level=moderate'))
+    expect(dev, '좁힌 워크플로를 넓은 것으로 읽는다').toHaveLength(0)
+  })
+
+  /** 설치 경로가 전부 같은 규칙을 타는가 — 한 잡만 빠져도 그 잡은 무방비다. */
+  it('모든 설치 단계가 --ignore-scripts 를 붙인다', () => {
+    const installs = ci()
+      .split(String.fromCharCode(10))
+      .map((l) => l.trim())
+      .filter((l) => /^-\s*run:\s*npm (ci|install)\b/.test(l))
+    expect(installs.length, '설치 단계를 못 찾았다').toBeGreaterThan(0)
+    const bare = installs.filter((l) => !l.includes('--ignore-scripts'))
+    expect(bare, `--ignore-scripts 없는 설치 단계: ${bare.join(' | ')}`).toEqual([])
+  })
+})
