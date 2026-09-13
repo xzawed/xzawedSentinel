@@ -441,6 +441,80 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
   }
 
   /**
+   * **앵커 경로가 실제로 쓰이는지 확인한다 (B-132 · 라운드72).**
+   *
+   * `open(체인, "a")` 만으로는 부족하다 — 체인 파일이 **이미 있으면** 그 열기는
+   * 디렉터리 쓰기 권한을 요구하지 않는데, 앵커는 **tmp 를 새로 만들어 rename**
+   * 하므로 그 권한이 필요하다. 실측(Docker · node:22-alpine · uid 1000):
+   *
+   *     디렉터리 0555 + 체인파일 존재 → verify ok · probe ok · append 가 앵커에서 EACCES
+   *
+   * `writeAnchor` 가 하는 것을 **그대로** 한다 — 같은 디렉터리에 `wx`(O_EXCL)로
+   * 만들고, 한 바이트 쓰고, `chmod` 하고, 지운다. 넷 다 `writeAnchor` 의 단계이고
+   * 라운드72 가 각각에서 부팅 통과 + append 실패를 재현했다(tmp 가 디렉터리 · FIFO ·
+   * 남의 소유 파일 · 0바이트라 못 본 ENOSPC).
+   *
+   * **`writeAnchor` 와 정확히 같은 경로를 쓴다.** 처음엔 다른 이름(`.probe`)을 썼는데,
+   * 그러면 **경로별 장애물을 못 본다** — 그 자리를 디렉터리나 FIFO 가 점유한 경우가
+   * 라운드72 Z1-1·Z1-2 이고, 테스트가 그것을 바로 드러냈다. 권한 장애는 두 경로가
+   * 같이 걸리지만 **점유는 그 경로에만** 걸린다.
+   *
+   * 충돌하지 않는다: `probeWritable` 과 `writeAnchor` 는 같은 프로세스 안에서 둘 다
+   * 동기이고 겹칠 수 없으며, 다른 프로세스는 pid 가 다르다. `O_EXCL` 이라 그 자리가
+   * 이미 있으면 실패로 떨어지는데 **그것도 옳은 답이다** — 막혀 있다는 뜻이다.
+   *
+   * ⚠ **ENOSPC 는 절반만 닫힌다.** 한 바이트가 써진다고 261바이트 레코드가 써진다는
+   * 보장은 없다. 여기서 닫는 것은 **처음부터 못 쓰는 경우**다.
+   */
+  const probeAnchorPath = (t: string): void => {
+    const probe = `${anchorFile(t)}.${String(process.pid)}.tmp`
+    let fd: number | undefined
+    try {
+      fd = fs.openSync(probe, 'wx', 0o600)
+      fs.writeSync(fd, '0')
+      fs.closeSync(fd)
+      fd = undefined
+      fs.chmodSync(probe, 0o600)
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd)
+        } catch {
+          // 닫기 실패는 원래 오류를 가리지 않는다.
+        }
+      }
+      try {
+        fs.unlinkSync(probe)
+      } catch {
+        // 애초에 안 만들어졌으면 지울 것도 없다.
+      }
+    }
+  }
+
+  /**
+   * **우리가 붙인 줄만 되돌린다 (라운드72 Z2-1).**
+   *
+   * `append` 는 체인을 먼저 쓰고 앵커를 나중에 쓴다(순서는 fail-closed 방향이라
+   * 그대로 둔다). 앵커에서 던지면 이미 쓴 줄이 **유령**으로 남으므로 여기서 되돌린다.
+   *
+   * ⚠ **파일이 정확히 우리가 만든 모양일 때만 자른다.** 그렇지 않으면 — 다른 쓰는
+   * 이가 끼어들었거나 크기가 예상과 다르면 — **건드리지 않는다.** 절단은 앵커가
+   * 막으려던 공격 그 자체이고(B-46), 잘못 자르면 우리가 그 공격을 대신 해 주는 것이다.
+   * 그 경우 앵커가 뒤처진 채로 남아 **다음 부팅이 거부한다**(실측) — 그것이 옳은 답이다.
+   */
+  const rollbackOwnLine = (t: string, sizeBefore: number, line: string): void => {
+    try {
+      const target = chainFile(t)
+      const expected = sizeBefore + Buffer.byteLength(line, 'utf8')
+      if (fs.statSync(target).size !== expected) return
+      fs.truncateSync(target, sizeBefore)
+    } catch {
+      // 되돌리기 실패는 원래 오류를 가리지 않는다 — 앵커가 뒤처진 상태로 남고
+      // 다음 부팅의 `verify` 가 그것을 거부한다.
+    }
+  }
+
+  /**
    * **B-3 — tail 캐시.** 매 이벤트마다 전체를 읽으면 O(n²) 이고, `audit.begin` 은
    * **실행 전 경로**라 성능 실패가 곧 실행 거부로 증폭된다.
    *
@@ -551,8 +625,23 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
         tail.delete(tenantId)
         throw new SentinelError('AUDIT_WRITE_FAILED', `감사 레코드를 쓸 수 없다: ${String(e)}`)
       }
-      // 앵커가 먼저 밀리면 "체인이 앵커보다 짧다" 가 되어 fail-closed 다. 순서가 중요하다.
-      writeAnchor(tenantId, { seq: rec.seq, hash: rec.hash })
+      /**
+       * **앵커가 먼저 밀리면 "체인이 앵커보다 짧다" 가 되어 fail-closed 다. 순서가 중요하다.**
+       *
+       * 그런데 순서에는 대가가 있다 — 여기서 던지면 **체인에는 이미 줄이 있다.**
+       * 호출자는 실패를 듣고 실행하지 않으므로(불변조건 1) 그 줄은 **유령**이다:
+       * 감사는 "시작했다" 고 말하는데 아무 일도 일어나지 않았다. 실패를 반복하면
+       * 유령이 계속 쌓인다(라운드72 Z1-1 실측: 재시도마다 seq 가 늘었다).
+       *
+       * 그래서 **전부 아니면 전무**로 만든다 — 우리가 붙인 바이트만 되돌린다.
+       */
+      try {
+        writeAnchor(tenantId, { seq: rec.seq, hash: rec.hash })
+      } catch (e) {
+        rollbackOwnLine(tenantId, t.size, line)
+        tail.delete(tenantId)
+        throw e
+      }
       tail.set(tenantId, { hash: rec.hash, seq: rec.seq, size: t.size + Buffer.byteLength(line, 'utf8') })
       return rec
     },
@@ -606,6 +695,7 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
         const existed = fs.existsSync(target)
         fs.closeSync(fs.openSync(target, "a", 0o600))
         if (!existed) fs.chmodSync(target, 0o600)
+        probeAnchorPath(tenantId)
         return { ok: true }
       } catch (e) {
         return { ok: false, reason: e instanceof Error ? e.message : String(e) }

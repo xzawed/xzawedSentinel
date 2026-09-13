@@ -851,3 +851,128 @@ describe('probeWritable — 부팅이 "쓸 수 있는가" 를 묻는 자리 (라
     expect(createMemoryAuditSink(() => new Date(0)).probeWritable('local').ok).toBe(true)
   })
 })
+
+/**
+ * **부팅 탐침이 답하지 않던 창 (B-132 · 라운드72).**
+ *
+ * 라운드67 이 `probeWritable` 을 세우며 **스스로 구멍을 적고 남겼다** — 탐침은
+ * `mkdir` + `open(체인, "a")` + `close` 만 하는데, `append` 는 그 뒤에 **앵커**를
+ * tmp + `chmod` + `fsync` + `rename` 으로 쓴다. 체인 파일이 **이미 있으면**
+ * `open(a)` 는 디렉터리 쓰기 권한을 요구하지 않으므로 탐침이 통과한다.
+ *
+ * 실측(Docker · node:22-alpine · uid 1000 — **이 호스트는 디렉터리 읽기전용을
+ * 표현하지 못한다**):
+ *
+ *     디렉터리 0555 + 체인파일 존재 → verify ok · probe ok · append 가 앵커에서 EACCES
+ *
+ * 그리고 라운드72 가 **더 큰 것**을 찾았다 — 그 실패가 **체인에 줄을 남긴다.**
+ * `append` 는 체인을 먼저 쓰고 앵커를 나중에 쓰는데, 앵커에서 던지면 이미 쓴 줄이
+ * 그대로 남는다. 호출자는 실패를 들었으므로(= 실행되지 않았다) 그 줄은 **유령**이다.
+ * 실패를 반복하면 유령이 계속 쌓인다(실측: 재시도마다 seq 가 는다).
+ */
+describe('감사 쓰기 경로 — 부팅이 앵커까지 본다 (B-132)', () => {
+  const mkDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-b132-'))
+
+  /**
+   * 권한 없이 **앵커 쓰기만** 실패시키는 덫. tmp 경로를 디렉터리가 점유하면
+   * `writeFileSync` 가 `EISDIR` 로 죽는다 — Windows·리눅스 둘 다에서 재현된다
+   * (권한 기반 재현은 이 호스트가 표현하지 못한다).
+   */
+  const blockAnchor = (dir: string): void => {
+    fs.mkdirSync(path.join(dir, `local.anchor.json.${String(process.pid)}.tmp`))
+  }
+
+  it('앵커를 쓸 수 없으면 부팅 탐침이 잡는다', () => {
+    const dir = mkDir()
+    try {
+      fs.writeFileSync(path.join(dir, 'local.jsonl'), '')
+      blockAnchor(dir)
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      // 체인은 멀쩡하다 — `verify` 로는 못 본다는 것이 이 테스트의 요점이다.
+      expect(sink.verify('local').ok, 'verify 는 앵커 쓰기를 보지 않는다').toBe(true)
+      expect(sink.probeWritable('local').ok).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 오탐 가드 — 정상 디렉터리를 막으면 아무도 못 뜬다. */
+  it('정상이면 탐침이 통과한다 — 그리고 잔해를 남기지 않는다', () => {
+    const dir = mkDir()
+    try {
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      expect(sink.probeWritable('local').ok).toBe(true)
+      const strays = fs.readdirSync(dir).filter((f) => f.includes('tmp'))
+      expect(strays, '탐침이 tmp 를 남겼다').toEqual([])
+      // 탐침 뒤에도 정상 동작한다.
+      sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' })
+      expect(sink.verify('local').ok).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /**
+   * **앵커 쓰기가 실패하면 체인에 줄을 남기지 않는다 (라운드72 Z2-1).**
+   *
+   * 호출자는 `AUDIT_WRITE_FAILED` 를 듣고 **실행하지 않는다**(불변조건 1). 그런데
+   * 체인에는 `begin` 이 남아 있으면, 감사는 "시작했다" 고 말하는데 아무 일도 일어나지
+   * 않은 것이다. 실패는 **전부 아니면 전무**여야 한다.
+   */
+  it('앵커 쓰기가 실패하면 체인이 원래 길이로 돌아온다 (Z2-1)', () => {
+    const dir = mkDir()
+    try {
+      const chain = path.join(dir, 'local.jsonl')
+      fs.writeFileSync(chain, '')
+      blockAnchor(dir)
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      expect(() =>
+        sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' }),
+      ).toThrow(SentinelError)
+      expect(fs.readFileSync(chain, 'utf8'), '유령 레코드가 남았다').toBe('')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** **반복 실패가 유령을 쌓지 않는다** — 실측으로 seq 가 늘어나는 것을 봤다. */
+  it('앵커 실패를 반복해도 체인이 자라지 않는다 (Z2-1)', () => {
+    const dir = mkDir()
+    try {
+      const chain = path.join(dir, 'local.jsonl')
+      fs.writeFileSync(chain, '')
+      blockAnchor(dir)
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      for (let i = 0; i < 3; i += 1) {
+        expect(() =>
+          sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' }),
+        ).toThrow(SentinelError)
+      }
+      const lines = fs.readFileSync(chain, 'utf8').split(String.fromCharCode(10)).filter((l) => l !== '')
+      expect(lines.length, '실패마다 줄이 붙는다').toBe(0)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /**
+   * **이미 기록된 체인은 건드리지 않는다** — 되돌리기가 남의 줄을 자르면 그것이
+   * 앵커가 막으려던 **꼬리 절단** 그 자체가 된다(B-46).
+   */
+  it('되돌리기는 자기 줄만 자른다 — 앞선 기록은 남는다 (Z2-1 오탐 가드)', () => {
+    const dir = mkDir()
+    try {
+      const chain = path.join(dir, 'local.jsonl')
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'SEED' })
+      const before = fs.readFileSync(chain, 'utf8')
+      blockAnchor(dir)
+      expect(() =>
+        sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'X' }),
+      ).toThrow(SentinelError)
+      expect(fs.readFileSync(chain, 'utf8'), '앞선 기록이 잘렸다').toBe(before)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
