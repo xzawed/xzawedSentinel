@@ -630,6 +630,69 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
   })
 
   /**
+   * **와이어 값은 한 번만 읽는다 (라운드71).**
+   *
+   * 사후 라운드가 실측으로 잡았다 — `wire.text` 를 **두 번** 읽고 있었다(`typeof`
+   * 검사에서 한 번, 해시 대조에서 또 한 번). 오늘 그것이 안전한 이유는 **동결 검사가
+   * 먼저**라서인데, 그것은 코드의 성질이 아니라 **순서에 대한 의존**이다.
+   *
+   * 그래서 한 번만 읽게 고쳤다. 아래 둘은 **거짓말하는 `wire` 가 통과하지 못한다**를
+   * 잠그되, **어느 층이 물었는지는 묻지 않는다.** 오늘은 세 층이 겹쳐 있다:
+   * 단일 읽기(게터가 거짓말할 기회가 없다) · `isDataProp`(게터 자체를 거부) ·
+   * 동결(대상이 동결이면 Proxy 가 값을 못 바꾼다 — JS 불변식이 던진다).
+   *
+   * ⚠ **어느 층이 무는지를 단언하지 않는 것이 의도다.** 그것을 박으면 층 하나를
+   * 재배치하는 것만으로 테스트가 빨개지고, 정작 지키려는 성질은 그대로인데도
+   * 다음 사람이 테스트를 고치게 된다. 계약은 "거짓말이 통과하지 않는다" 하나다.
+   */
+  it('비동결 wire 에 값을 뒤집는 게터가 있으면 거부한다 — 동결 검사가 먼저다', () => {
+    const real = op()
+    const other = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    let n = 0
+    const loose = {
+      get text() {
+        n += 1
+        return n === 1 ? real.wire.text : other.wire.text
+      },
+      argvCanonical: Object.freeze([...real.wire.argvCanonical]),
+      quoteStyle: 'posix-sh' as const,
+    }
+    const bad = Object.freeze({
+      kind: 'exec',
+      sourceKind: real.sourceKind,
+      wire: loose,
+      hash: real.hash,
+    }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  it('동결된 wire 위의 Proxy 는 값을 바꿀 수 없다 — JS 불변식이 던진다', () => {
+    const real = op()
+    const other = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    let n = 0
+    const flip = new Proxy(real.wire, {
+      get(t, k, r) {
+        if (k === 'text') {
+          n += 1
+          return n === 1 ? t.text : other.wire.text
+        }
+        return Reflect.get(t, k, r) as unknown
+      },
+    })
+    const bad = Object.freeze({ kind: 'exec', sourceKind: real.sourceKind, wire: flip, hash: real.hash }) as never
+    // 읽기가 한 번이면 게터가 거짓말할 기회조차 없고, 두 번이면 불변식이 던진다.
+    // 어느 쪽이든 **검사한 값과 다른 값이 통과하지 않는다**가 이 테스트의 계약이다.
+    let outcome: string
+    try {
+      vet(bad, host, input())
+      outcome = n > 1 ? 'VETTED-거짓말성공' : 'VETTED-한번만읽음'
+    } catch {
+      outcome = '거부'
+    }
+    expect(outcome, '검사한 값과 다른 값이 통과했다').not.toBe('VETTED-거짓말성공')
+  })
+
+  /**
    * **모델에 없는 `sourceKind` 는 해시가 일관돼도 거부한다.**
    *
    * 실측으로 필요를 확인했다 — 값 검사를 지운 mutant 가 **살아남았다.** 없는
