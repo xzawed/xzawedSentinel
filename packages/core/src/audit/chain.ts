@@ -332,6 +332,37 @@ export function createMemoryAuditSink(clock: Clock): AuditSink {
   return Object.freeze(sink)
 }
 
+/**
+ * **우리가 붙인 줄만 되돌린다 (라운드72 Z2-1).**
+ *
+ * `append` 는 체인을 먼저 쓰고 앵커를 나중에 쓴다 — 순서는 fail-closed 방향이라
+ * 그대로 둔다. 앵커에서 던지면 이미 쓴 줄이 **유령**으로 남으므로 여기서 되돌린다:
+ * 호출자는 실패를 듣고 실행하지 않는데(불변조건 1) 감사만 "시작했다" 고 말하는 상태다.
+ *
+ * ⚠ **파일이 우리보다 커졌으면 건드리지 않는다.** 그것은 다른 쓰는 이가 끼어들었다는
+ * 뜻이고(스펙 §9-15 는 단일 writer 를 요구하지만 그것을 집행하지는 않는다), 그때
+ * 자르면 **남의 기록을 지운다** — 절단은 앵커가 막으려던 공격 그 자체다(B-46).
+ * 그 경우 앵커가 뒤처진 채로 남아 **다음 부팅이 거부한다**(실측) — 그것이 옳은 답이다.
+ *
+ * 반대로 **작으면 우리 줄이 부분만 써진 것**이다(파일을 줄이는 쓰는 이는 없다).
+ * 그 반쪽은 정규형이 아니라 다음 `readRaw` 가 거부하므로, 잘라 내는 편이 낫다.
+ *
+ * ⚠ **export 인 이유**: 이 조건은 단일 프로세스 테스트로 `append` 를 통해 도달할 수
+ * 없다(동기 코드 사이에 남이 끼어들 수 없다). 변이로 확인했다 — 조건을 지워도 전부
+ * 초록이었다. `pathUnderIssue` 가 같은 이유로 열려 있다: **검사받지 않는 방어는
+ * 다음 사람이 지운다.**
+ */
+export function rollbackOwnLine(target: string, sizeBefore: number, line: string): void {
+  try {
+    const expected = sizeBefore + Buffer.byteLength(line, 'utf8')
+    if (fs.statSync(target).size > expected) return
+    fs.truncateSync(target, sizeBefore)
+  } catch {
+    // 되돌리기 실패는 원래 오류를 가리지 않는다 — 앵커가 뒤처진 상태로 남고
+    // 다음 부팅의 `verify` 가 그것을 거부한다.
+  }
+}
+
 export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
   const chainFile = (t: string): string => path.resolve(dir, `${t}.jsonl`)
   const anchorFile = (t: string): string => path.resolve(dir, `${t}.anchor.json`)
@@ -491,28 +522,6 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
     }
   }
 
-  /**
-   * **우리가 붙인 줄만 되돌린다 (라운드72 Z2-1).**
-   *
-   * `append` 는 체인을 먼저 쓰고 앵커를 나중에 쓴다(순서는 fail-closed 방향이라
-   * 그대로 둔다). 앵커에서 던지면 이미 쓴 줄이 **유령**으로 남으므로 여기서 되돌린다.
-   *
-   * ⚠ **파일이 정확히 우리가 만든 모양일 때만 자른다.** 그렇지 않으면 — 다른 쓰는
-   * 이가 끼어들었거나 크기가 예상과 다르면 — **건드리지 않는다.** 절단은 앵커가
-   * 막으려던 공격 그 자체이고(B-46), 잘못 자르면 우리가 그 공격을 대신 해 주는 것이다.
-   * 그 경우 앵커가 뒤처진 채로 남아 **다음 부팅이 거부한다**(실측) — 그것이 옳은 답이다.
-   */
-  const rollbackOwnLine = (t: string, sizeBefore: number, line: string): void => {
-    try {
-      const target = chainFile(t)
-      const expected = sizeBefore + Buffer.byteLength(line, 'utf8')
-      if (fs.statSync(target).size !== expected) return
-      fs.truncateSync(target, sizeBefore)
-    } catch {
-      // 되돌리기 실패는 원래 오류를 가리지 않는다 — 앵커가 뒤처진 상태로 남고
-      // 다음 부팅의 `verify` 가 그것을 거부한다.
-    }
-  }
 
   /**
    * **B-3 — tail 캐시.** 매 이벤트마다 전체를 읽으면 O(n²) 이고, `audit.begin` 은
@@ -638,7 +647,7 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
       try {
         writeAnchor(tenantId, { seq: rec.seq, hash: rec.hash })
       } catch (e) {
-        rollbackOwnLine(tenantId, t.size, line)
+        rollbackOwnLine(chainFile(tenantId), t.size, line)
         tail.delete(tenantId)
         throw e
       }

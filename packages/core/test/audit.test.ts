@@ -9,6 +9,7 @@ import {
   GENESIS,
   createFileAuditSink,
   createMemoryAuditSink,
+  rollbackOwnLine,
   verifyChain,
   type AuditEvent,
   type AuditRecord,
@@ -870,6 +871,52 @@ describe('probeWritable — 부팅이 "쓸 수 있는가" 를 묻는 자리 (라
  * 그대로 남는다. 호출자는 실패를 들었으므로(= 실행되지 않았다) 그 줄은 **유령**이다.
  * 실패를 반복하면 유령이 계속 쌓인다(실측: 재시도마다 seq 가 는다).
  */
+/**
+ * **되돌리기의 조건을 직접 겨눈다 (라운드72 Z2-1).**
+ *
+ * 이 조건은 `append` 를 통해서는 **단일 프로세스 테스트로 도달할 수 없다** — 동기
+ * 코드 사이에 남이 끼어들 수 없기 때문이다. 변이로 확인했다: 조건을 지워도 전부
+ * 초록이었다. 그래서 함수를 열었고(`pathUnderIssue` 와 같은 이유 —
+ * **검사받지 않는 방어는 다음 사람이 지운다**) 여기서 세 경우를 직접 센다.
+ */
+describe('rollbackOwnLine — 남의 기록을 지우지 않는다 (라운드72 Z2-1)', () => {
+  const mkFile = (body: string): string => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-rb-'))
+    const f = path.join(d, 'chain.jsonl')
+    fs.writeFileSync(f, body)
+    return f
+  }
+
+  const LINE = 'our-line' + String.fromCharCode(10)
+  const BEFORE = 'kept' + String.fromCharCode(10)
+
+  it('정확히 우리 줄만 있으면 자른다', () => {
+    const f = mkFile(BEFORE + LINE)
+    rollbackOwnLine(f, Buffer.byteLength(BEFORE), LINE)
+    expect(fs.readFileSync(f, 'utf8')).toBe(BEFORE)
+  })
+
+  /** **이것이 그 조건이다** — 남이 끼어들었으면 건드리지 않는다. */
+  it('파일이 더 커졌으면 건드리지 않는다 — 남의 기록을 지우지 않는다', () => {
+    const other = 'someone-else' + String.fromCharCode(10)
+    const f = mkFile(BEFORE + LINE + other)
+    rollbackOwnLine(f, Buffer.byteLength(BEFORE), LINE)
+    expect(fs.readFileSync(f, 'utf8'), '남의 줄을 잘랐다').toBe(BEFORE + LINE + other)
+  })
+
+  /** 부분 쓰기는 **우리 것**이다 — 파일을 줄이는 쓰는 이는 없다. */
+  it('우리 줄이 반만 써졌으면 그 반쪽을 지운다', () => {
+    const f = mkFile(BEFORE + 'our-li')
+    rollbackOwnLine(f, Buffer.byteLength(BEFORE), LINE)
+    expect(fs.readFileSync(f, 'utf8')).toBe(BEFORE)
+  })
+
+  /** 파일이 없으면 조용히 넘어간다 — 되돌리기 실패가 원래 오류를 가리면 안 된다. */
+  it('대상이 없어도 던지지 않는다', () => {
+    expect(() => rollbackOwnLine(path.join(os.tmpdir(), 'sentinel-nope-' + String(process.pid)), 0, LINE)).not.toThrow()
+  })
+})
+
 describe('감사 쓰기 경로 — 부팅이 앵커까지 본다 (B-132)', () => {
   const mkDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-b132-'))
 
