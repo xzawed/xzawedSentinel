@@ -84,7 +84,18 @@ function frozenShapeIssue(op: Operation): string | undefined {
    * **`Operation` 을 손으로 만드는 코어 내부 호출자**에 대한 심도방어다.
    * `vet` 은 공개 표면에 없으므로(`index.ts`) 오늘 외부에서는 닿지 않는다.
    */
-  if (typeof (w as { text: unknown }).text !== 'string') return 'wire.text 가 문자열이 아니다'
+  /**
+   * **한 번만 읽는다 (라운드71).** 초판은 여기서 한 번, 아래 해시 대조에서 또 한 번
+   * 읽었다(실측: `wire.text` GET 2회). 오늘 그것이 안전한 이유는 **위의 동결 검사가
+   * 먼저**여서다 — 동결 대상 위의 Proxy 는 값을 바꿔 줄 수 없고(JS 불변식) 비동결
+   * 이면 동결 검사에서 먼저 걸린다(둘 다 실측으로 확인했다).
+   *
+   * 그러나 그것은 **검사 순서에 대한 의존**이다. 누가 순서를 바꾸면 두 번 읽기가
+   * 그대로 구멍이 된다. 한 번 읽어 붙잡으면 그 의존이 사라진다 —
+   * `wire-and-vet.md` §1-b 가 `Intent` 에 대해 세운 것과 같은 규율이다.
+   */
+  const text: unknown = (w as { text: unknown }).text
+  if (typeof text !== 'string') return 'wire.text 가 문자열이 아니다'
   if (!isDataProp(w, 'argvCanonical')) return 'wire.argvCanonical 이 데이터 프로퍼티가 아니다'
   if (!Object.isFrozen(op.wire.argvCanonical)) return 'wire.argvCanonical 이 동결되지 않았다'
   // 같은 이유 — 배열이 동결돼도 원소가 가변 객체면 그 안은 계속 바뀐다.
@@ -113,7 +124,7 @@ function frozenShapeIssue(op: Operation): string | undefined {
    *
    * 식을 여기 다시 적지 않는다. `wire/hash.ts` 의 술어를 `assemble` 과 **같이** 부른다.
    */
-  if (op.hash !== wireHashOf(op.sourceKind, op.wire.text)) {
+  if (op.hash !== wireHashOf(op.sourceKind, text)) {
     return 'hash 가 wire.text 를 서술하지 않는다'
   }
   return undefined
