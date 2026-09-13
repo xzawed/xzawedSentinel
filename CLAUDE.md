@@ -15,7 +15,7 @@ Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ taint ─�
          (동결)      (allowlist)  (WeakMap)  (ssh2)
 ```
 
-- `assemble` 이 유일한 인용기이고 결과 `Operation` 은 **3단 동결**된다 — 검증 뒤에
+- `assemble` 이 유일한 인용기이고 결과 `Operation` 은 **2단 동결**된다(`Operation`·`wire`) — 검증 뒤에
   바이트를 갈아끼울 수 없다.
 - `vet` 이 `Vetted` 를 만드는 유일한 경로이고 **모듈 private WeakMap 이 경계**다.
   타입 브랜드는 마찰일 뿐이다. 어댑터는 `Vetted` 만 받고 **재조립하지 않는다.**

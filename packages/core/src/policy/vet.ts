@@ -78,7 +78,7 @@ function frozenShapeIssue(op: Operation): string | undefined {
    *
    * 동결은 **프로퍼티 재할당**만 막는다 — 값이 `Buffer` 면 `Object.freeze` 를 통과하고도
    * `buf.write(...)` 로 **바이트가 바뀐다.** 그러면 검증 뒤에 와이어를 갈아끼울 수 있고,
-   * 그것이 정확히 `assemble` 의 3단 동결이 막으려던 것이다(B-52). 동결만으로는 부족했다.
+   * 그것이 정확히 `assemble` 의 동결이 막으려던 것이다(B-52). 동결만으로는 부족했다.
    *
    * `assemble` 은 언제나 문자열을 만들므로 제품 경로는 영향이 없다 — 이 검사는
    * **`Operation` 을 손으로 만드는 코어 내부 호출자**에 대한 심도방어다.
@@ -96,12 +96,7 @@ function frozenShapeIssue(op: Operation): string | undefined {
    */
   const text: unknown = (w as { text: unknown }).text
   if (typeof text !== 'string') return 'wire.text 가 문자열이 아니다'
-  if (!isDataProp(w, 'argvCanonical')) return 'wire.argvCanonical 이 데이터 프로퍼티가 아니다'
-  if (!Object.isFrozen(op.wire.argvCanonical)) return 'wire.argvCanonical 이 동결되지 않았다'
-  // 같은 이유 — 배열이 동결돼도 원소가 가변 객체면 그 안은 계속 바뀐다.
-  if (!op.wire.argvCanonical.every((a) => typeof a === 'string')) {
-    return 'wire.argvCanonical 에 문자열이 아닌 원소가 있다'
-  }
+
   /**
    * **해시 정의역의 두 필드도 데이터여야 한다 (라운드70 W1-2·W3-1).**
    *

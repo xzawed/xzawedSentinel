@@ -13,7 +13,6 @@ describe('assemble — exec', () => {
     expect(op.kind).toBe('exec')
     if (op.kind !== 'exec') throw new Error('unreachable')
     expect(op.wire.text).toBe("'df' '-h'")
-    expect(op.wire.argvCanonical).toEqual(['df', '-h'])
     expect(op.wire.quoteStyle).toBe('posix-sh')
   })
 
@@ -178,11 +177,10 @@ describe('assemble — exec', () => {
 describe('assemble — 동결 (불변조건 8)', () => {
   const op = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
 
-  it('Operation · wire · argvCanonical 이 모두 동결돼 있다', () => {
+  it('Operation 과 wire 가 모두 동결돼 있다', () => {
     const o = op()
     expect(Object.isFrozen(o)).toBe(true)
     expect(Object.isFrozen(o.wire)).toBe(true)
-    expect(Object.isFrozen(o.wire.argvCanonical)).toBe(true)
   })
 
   it('wire.text 를 바꾸려 하면 던진다 — 검증 이후 바이트 교체를 막는다', () => {
@@ -200,17 +198,16 @@ describe('assemble — 동결 (불변조건 8)', () => {
     }).toThrow(TypeError)
   })
 
-  it('argvCanonical 에 push 할 수 없다 — 배열 동결이 빠지면 여기서 걸린다', () => {
-    const o = op()
-    expect(() => (o.wire.argvCanonical as string[]).push('--evil')).toThrow(TypeError)
-    expect(o.wire.argvCanonical).toEqual(['df', '-h'])
-  })
-
-  it('shell 분기도 같다 — argvCanonical 이 빈 배열이어도 동결된다', () => {
+  /**
+   * ⚠ **한때 3단이었다.** 셋째 단은 `wire.argvCanonical` 배열이었고, 그 필드는
+   * 소비자가 없어 없앴다([B-136]). 남은 값은 문자열 `text` 하나이고 **문자열은 그
+   * 자체로 불변**이라 셋째 단이 필요 없다 — 다만 그것이 문자열이라는 것은 `vet` 이
+   * `typeof` 로 집행한다(`Buffer` 는 동결을 통과하고도 `write()` 로 바뀐다).
+   */
+  it('shell 분기도 같다', () => {
     const o = assemble({ kind: 'shell', script: 'df -h' }, 'posix-sh')
     expect(Object.isFrozen(o)).toBe(true)
     expect(Object.isFrozen(o.wire)).toBe(true)
-    expect(Object.isFrozen(o.wire.argvCanonical)).toBe(true)
   })
 })
 
@@ -219,7 +216,6 @@ describe('assemble — shell', () => {
     const op = assemble({ kind: 'shell', script: "df -h | awk '{print $5}'" }, 'posix-sh')
     if (op.kind !== 'exec') throw new Error('unreachable')
     expect(op.wire.text).toBe("df -h | awk '{print $5}'")
-    expect(op.wire.argvCanonical).toEqual([])
   })
 
   it('cwd 가 있으면 cd 접두를 붙인다 (&& 가 아니라 || exit $? — 치명 1)', () => {
@@ -232,7 +228,6 @@ describe('assemble — shell', () => {
     const op = assemble({ kind: 'shell', script: 'rm -rf /tmp/x || true' }, 'posix-sh')
     if (op.kind !== 'exec') throw new Error('unreachable')
     expect(op.wire.text).toBe('rm -rf /tmp/x || true')
-    expect(op.wire.argvCanonical).toEqual([])
   })
 
   it('NUL 을 포함한 스크립트를 거부한다', () => {
@@ -541,4 +536,46 @@ describe('assemble — 접두 조립을 셸 관점에서 검증 (C2 재현 방�
       expect(shellSplit(cdLine)).toEqual(['CDPATH=', 'cd', '--', normForCorpus(s), '||', 'exit', '$?'])
     },
   )
+})
+
+/**
+ * **소비자 없는 파생 필드는 두지 않는다 (B-136 · 소유자 결정 2026-09-13).**
+ *
+ * `WireCommand` 는 `argvCanonical` 을 날랐다. 스펙은 그것을 *"정책 tier 판정용"* 이라고
+ * 적었는데 **정책 API 는 `Intent` 를 받는다** — 실측: `op.wire.argvCanonical` 을 읽는
+ * 제품 코드가 **0건**이었다(`vet` 의 모양 검사가 유일한 독자였다).
+ *
+ * 스펙은 이미 그 원칙을 갖고 있었다 — `cwdCanonical` 을 더하자는 안을 기각하며
+ * *"소비자 없는 파생 필드는 이중 표현이고, 이중 표현은 어긋남의 씨앗이다"* 라고 적었다.
+ * `argvCanonical` 에 준 예외는 **"정책 API 가 `Operation` 을 받게 될 때"** 를 전제로
+ * 했고 그날은 오지 않았다.
+ *
+ * 라운드70 이 실측으로 그 씨앗을 보였다 — `text` 와 `argvCanonical` 을 묶는 것이
+ * 아무것도 없어, 누가 읽는 순간 화면·감사가 실행된 것과 다른 명령을 서술한다([B-110]).
+ *
+ * ⚠ **감사·봉투·승인화면의 `argvCanonical` 은 그대로다** — 그쪽은 `Intent` 스냅샷에서
+ * 온다(`describe(snap)`). 없앤 것은 `Operation` 이 나르던 **사본**뿐이다.
+ */
+describe('WireCommand — 소비자 없는 파생 필드를 두지 않는다 (B-136)', () => {
+  it('exec 의 wire 는 text 와 quoteStyle 뿐이다', () => {
+    const op = assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
+    expect(Object.keys(op.wire).sort()).toEqual(['quoteStyle', 'text'])
+  })
+
+  it('shell 의 wire 도 같다 — 종류에 따라 모양이 갈리지 않는다', () => {
+    const op = assemble({ kind: 'shell', script: 'echo hi' }, 'posix-sh')
+    expect(Object.keys(op.wire).sort()).toEqual(['quoteStyle', 'text'])
+  })
+
+  /**
+   * **재발 게이트.** 다음 사람이 편의로 파생 필드를 하나 더 다는 것을 막는다 —
+   * 그것이 정당해지는 날은 **그 필드를 읽는 소비자가 생길 때**이고, 그때는 이
+   * 테스트를 같이 고치면서 그 사실을 적게 된다.
+   */
+  it('cwd·env 가 있어도 wire 모양은 같다 — 접두사는 text 안에 있다', () => {
+    const op = assemble({ kind: 'exec', argv: ['df', '-h'], cwd: '/tmp', env: { A: '1' } }, 'posix-sh')
+    expect(Object.keys(op.wire).sort()).toEqual(['quoteStyle', 'text'])
+    expect(op.wire.text).toContain('/tmp')
+    expect(op.wire.text).toContain("A='1'")
+  })
 })

@@ -894,7 +894,7 @@ mutation 4/5 사멸. 규칙은 `.claude/rules/wire-and-vet.md` §1-b 가 갖는�
 덧붙이거나(이미 §9-14 경고가 있다), 규칙별 매칭 카운터를 운영 지표로 내보내는 것이다.
 테스트: 경고 문안에 그 한 줄이 있는가 · 오탐(살아 있는 패턴)에 경고가 붙지 않는가.
 
-### B-136 · 1-C · `wire.argvCanonical` 을 아무도 읽지 않는다 — 소유자 결정 (라운드70 W2)
+### B-136 · 1-C · `DONE` · `wire.argvCanonical` 을 아무도 읽지 않는다 (라운드70 W2)
 `Operation` 은 `wire.text`(실행 바이트)와 `wire.argvCanonical`(정책이 매칭한 argv)을 같이
 나르는데 **둘을 묶는 것이 아무것도 없다.** 그리고 실측: **`op.wire.argvCanonical` 을 읽는
 제품 코드가 0건이다** — 정책·감사·승인화면·taint 는 전부 `Intent` 스냅샷(`describe(snap)`)을
@@ -911,9 +911,26 @@ mutation 4/5 사멸. 규칙은 `.claude/rules/wire-and-vet.md` §1-b 가 갖는�
 `Intent` 에 있고 `Operation` 에 없다 — **`vet` 이 재구성할 수 없다.** 그것을 `vet` 에
 적으면 `assemble` 의 접두사 문법과 **두 번째 해석기**가 된다(B-127 이 피한 바로 그것).
 
-처리: 소유자가 셋 중 고른다 — ① `argvCanonical` 을 해시 정의역에 넣는다(**스펙 §2-1
-변경**이다) ② `Operation` 에서 그 필드를 **없앤다**(아무도 안 읽으므로) ③ 그대로 두고
-"읽지 마라" 를 규칙으로 남긴다. **지어내지 말고 물어라.**
+**소유자 결정 (2026-09-13): ② 없앤다.**
+
+**`DONE`** — `WireCommand` 는 이제 `text`·`quoteStyle` 뿐이다. 스펙이 **이미 그 원칙을
+갖고 있었다** — `cwdCanonical` 을 기각하며 *"소비자 없는 파생 필드는 이중 표현이고,
+이중 표현은 어긋남의 씨앗이다"* 라고 적었고, `argvCanonical` 에 준 예외는 *"정책 API 가
+`Operation` 을 받게 될 때"* 를 전제로 했는데 그날은 오지 않았다. 스펙에 후기를 달았다.
+
+동결이 **3단 → 2단**이 됐다(`Operation`·`wire`). 셋째 단은 그 배열이었고, 남은 값은
+문자열 `text` 하나라 **문자열은 그 자체로 불변**이다 — 그것이 문자열이라는 것은 `vet`
+이 `typeof` 로 집행한다(`Buffer` 는 동결을 통과하고도 `write()` 로 바뀐다, 라운드62).
+살아 있는 코드·문서의 "3단" 표기를 전부 고쳤다(`reviews/` 는 이력이라 두었다).
+
+⚠ **감사·봉투·승인화면의 `argvCanonical` 은 그대로다** — 그쪽은 `Intent` 스냅샷
+(`describe(snap)`)에서 온다. 없앤 것은 `Operation` 이 나르던 **사본**뿐이다.
+
+테스트 둘을 지웠다(`argvCanonical` 미동결 · 접근자 · 비문자열 원소) — 방어가 약해진
+것이 아니라 **지킬 대상이 없어진 것**이다. 그중 R21-02 의 **살아남은 절반**
+(`wire: undefined` 가 `isFrozen` 을 통과한다)은 별도 테스트로 세웠고, R28-M1 의
+**교훈**(픽스처에 게터가 없으면 `isDataProp` mutant 가 살아남는다)은 `hash`·`sourceKind`
+게터 테스트의 주석으로 옮겼다 — 발견이 증발하지 않게(B-44).
 테스트: 어느 쪽이든 — 갈린 쌍이 거부되는가 · 실물 `assemble` 산출물 다섯(맨몸·cwd·env·
 shell·shell+cwd)이 전부 통과하는가.
 

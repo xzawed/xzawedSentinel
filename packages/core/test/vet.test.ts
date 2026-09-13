@@ -240,7 +240,7 @@ describe('Vetted — 라운드21 공격면', () => {
   it('접근자(getter)로 wire 를 바꿔치기하는 객체를 거부한다', () => {
     const good = op()
     let n = 0
-    const evilWire = Object.freeze({ text: "'rm' '-rf' '/'", argvCanonical: Object.freeze([]), quoteStyle: 'posix-sh' })
+    const evilWire = Object.freeze({ text: "'rm' '-rf' '/'", quoteStyle: 'posix-sh' })
     const trick = Object.freeze({
       kind: 'exec',
       sourceKind: 'exec',
@@ -262,7 +262,6 @@ describe('Vetted — 라운드21 공격면', () => {
         get text() {
           return "'rm' '-rf' '/'"
         },
-        argvCanonical: Object.freeze([]),
         quoteStyle: 'posix-sh',
       }),
     })
@@ -270,54 +269,24 @@ describe('Vetted — 라운드21 공격면', () => {
   })
 
   /**
-   * **R21-02 — `argvCanonical` 미동결과 `wire: undefined`.**
+   * **R21-02 의 살아남은 절반 — `wire: undefined`.**
    *
-   * `assemble` 은 3단으로 동결하는데 `vet` 은 2단만 확인했다. 그리고
-   * `Object.isFrozen(undefined) === true` 라서 `{wire: undefined}` 도 통과했다(실측).
+   * `Object.isFrozen(undefined) === true` 라서 `{wire: undefined}` 가 동결 검사를
+   * **통과한다**(실측). 그 뒤 `typeof w !== "object" || w === null` 이 잡는다.
+   *
+   * ⚠ 같은 발견의 다른 절반(`argvCanonical` 미동결)은 **그 필드가 없어져** 사라졌다
+   * ([B-136]). 방어가 약해진 것이 아니라 **지킬 대상이 없어진 것**이다.
    */
-  it('argvCanonical 이 동결되지 않은 객체를 거부한다', () => {
+  it('wire 가 undefined 인 객체를 거부한다 — isFrozen(undefined) 은 true 다', () => {
     const good = op()
+    expect(Object.isFrozen(undefined), "전제: 이것이 true 라서 동결 검사가 못 잡는다").toBe(true)
     const half = Object.freeze({
       kind: 'exec',
       sourceKind: 'exec',
       hash: good.hash,
-      wire: Object.freeze({ text: good.wire.text, argvCanonical: ['df', '-h'], quoteStyle: 'posix-sh' }),
+      wire: undefined,
     })
     expect(() => vet(half as never, host, input())).toThrow(SentinelError)
-  })
-
-  /**
-   * **R28-M1 — `argvCanonical` 이 접근자인 경우 (라운드28 mutant).**
-   *
-   * 위 셋을 갖고도 `frozenShapeIssue` 의 `isDataProp(w, 'argvCanonical')` 한 줄을
-   * 지우면 **625 테스트가 전부 초록**이었다(실측). 픽스처가 `wire` 와 `wire.text` 의
-   * getter 는 갖고 있었지만 `argvCanonical` 의 getter 는 없었기 때문이다 —
-   * `isFrozen(op.wire.argvCanonical)` 검사는 getter 가 **매번 동결 배열을 돌려주면**
-   * 통과한다.
-   *
-   * 이 저장소가 「오라클 공모」라 부르는 형태 그 자체다: 방어는 있는데 그 방어를 지운
-   * mutant 가 살아남으면, 테스트는 방어가 아니라 **현재 구현을 서술**하고 있을 뿐이다.
-   *
-   * 호출마다 다른 배열을 주는 getter 를 쓴다 — vet 은 정상 argv 를, 어댑터는 악성 argv 를
-   * 본다. `wire` getter 테스트(R21-01)와 같은 공격을 한 단계 안쪽에서 한 것이다.
-   */
-  it('argvCanonical 이 접근자인 객체를 거부한다 — 호출마다 다른 argv 를 준다', () => {
-    const good = op()
-    let n = 0
-    const trick = Object.freeze({
-      kind: 'exec',
-      sourceKind: 'exec',
-      hash: good.hash,
-      wire: Object.freeze({
-        text: good.wire.text,
-        // 둘 다 **동결된** 배열이다 — isFrozen 검사만으로는 잡히지 않는다.
-        get argvCanonical() {
-          return n++ === 0 ? Object.freeze(['df', '-h']) : Object.freeze(['rm', '-rf', '/'])
-        },
-        quoteStyle: 'posix-sh',
-      }),
-    })
-    expect(() => vet(trick as never, host, input())).toThrow(SentinelError)
   })
 
   it('그 getter 가 실제로 값을 바꾼다 (이 테스트의 전제)', () => {
@@ -503,19 +472,6 @@ describe('라운드62 S1-1 — 동결 통과 + 가변 바이트', () => {
     expect(() => vet(bad, host, input())).toThrow(SentinelError)
   })
 
-  it('argvCanonical 에 문자열이 아닌 원소가 있으면 거부한다', () => {
-    const real = op()
-    const bad = Object.freeze({
-      ...real,
-      wire: Object.freeze({
-        ...real.wire,
-        argvCanonical: Object.freeze([Buffer.from('df')]),
-      }),
-    }) as unknown as ReturnType<typeof op>
-
-    expect(() => vet(bad, host, input())).toThrow(SentinelError)
-  })
-
   /** 오탐 가드 — 정상 `assemble` 산출물은 그대로 통과한다. */
   it('assemble 이 만든 것은 통과한다', () => {
     expect(() => vet(op(), host, input())).not.toThrow()
@@ -574,6 +530,12 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
    * `argvCanonical` 에 `isDataProp` 를 걸었는데 `hash` 와 `sourceKind` 는 빠져 있었다.
    */
   /**
+   * **R28-M1 의 교훈이 이제 여기 산다.** 그 발견은 `argvCanonical` 의 게터로 쓰였는데
+   * 그 필드는 없어졌다([B-136]). 교훈 자체는 필드와 무관하다 — *픽스처가 어떤 필드의
+   * 게터를 안 갖고 있으면, 그 필드의 `isDataProp` 검사를 지운 mutant 가 살아남는다.*
+   * 그때 테스트는 방어가 아니라 **현재 구현을 서술**하고 있을 뿐이다(오라클 공모).
+   * 아래 둘이 `hash`·`sourceKind` 에 대해 같은 일을 한다.
+   *
    * ⚠ **게터는 검사 중 내내 정직하다.** 초판은 `n === 1 ? 정직 : 거짓` 이었는데,
    * 그러면 `typeof` 검사와 해시 대조가 **두 번 읽는 우연** 때문에 잡혔다 — 실측:
    * `isDataProp(op,'hash')` 를 지운 mutant 가 **살아남았다.** 읽기 횟수는 구현
@@ -654,7 +616,6 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
         n += 1
         return n === 1 ? real.wire.text : other.wire.text
       },
-      argvCanonical: Object.freeze([...real.wire.argvCanonical]),
       quoteStyle: 'posix-sh' as const,
     }
     const bad = Object.freeze({

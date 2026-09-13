@@ -16,9 +16,25 @@ export type Intent =
     }
   | { readonly kind: 'shell'; readonly script: string; readonly cwd?: string; readonly timeoutMs?: number }
 
+/**
+ * ⚠ **`argvCanonical` 은 여기 없다 — 소유자 결정 2026-09-13 ([B-136]).**
+ *
+ * 있었다. 스펙은 그것을 "정책 tier 판정용" 이라고 적었는데 **정책 API 는 `Intent` 를
+ * 받는다** — 실측: `op.wire.argvCanonical` 을 읽는 제품 코드가 **0건**이었고 `vet` 의
+ * 모양 검사가 유일한 독자였다. 그리고 `text` 와 그것을 묶는 것이 아무것도 없어,
+ * 누가 읽는 순간 화면·감사가 실행된 것과 다른 명령을 서술한다(라운드70 실측).
+ *
+ * 스펙이 이미 그 원칙을 갖고 있었다 — `cwdCanonical` 을 더하자는 안을 기각하며
+ * **"소비자 없는 파생 필드는 이중 표현이고, 이중 표현은 어긋남의 씨앗이다"** 라고
+ * 적었다. `argvCanonical` 에 준 예외는 *"정책 API 가 `Operation` 을 받게 될 때"* 를
+ * 전제로 했고 그날은 오지 않았다.
+ *
+ * **다시 넣지 마라 — 읽는 소비자가 생기기 전에는.** 그때는 `text` 와의 결합도 같이
+ * 설계해야 한다(`endsWith` 는 거짓 수정이다 — 실측으로 뚫린다).
+ * 감사·봉투·승인화면의 `argvCanonical` 은 **그대로다**: 그쪽은 `Intent` 스냅샷에서 온다.
+ */
 export type WireCommand = {
   readonly text: string
-  readonly argvCanonical: readonly string[]
   readonly quoteStyle: ShellFamily
 }
 
