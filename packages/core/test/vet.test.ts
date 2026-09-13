@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { vet, vetRecordOf, type VetInput } from '../src/policy/vet.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
 import { assemble } from '../src/wire/assemble.js'
+import { wireHashOf } from '../src/wire/hash.js'
 import { parseConfig } from '../src/config/load.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
@@ -518,5 +519,236 @@ describe('라운드62 S1-1 — 동결 통과 + 가변 바이트', () => {
   /** 오탐 가드 — 정상 `assemble` 산출물은 그대로 통과한다. */
   it('assemble 이 만든 것은 통과한다', () => {
     expect(() => vet(op(), host, input())).not.toThrow()
+  })
+})
+
+/**
+ * **해시가 텍스트를 서술하는지 `vet` 이 묻는다 (B-127 · 라운드70 W1).**
+ *
+ * `frozenShapeIssue` 는 **모양**만 봤다 — hash 와 text 가 서로 다른 명령을 말해도
+ * 통과했다. 실측(2026-09-13):
+ *
+ *     hash = sha256('exec\u0000' + "'df' '-h'")   ← df 의 해시
+ *     wire.text = "'rm' '-rf' '/'"                    ← 보낼 것은 rm
+ *     vet → VETTED
+ *
+ * 감사와 봉투는 `op.hash` 를 싣고(`pipeline.ts`) 어댑터는 `wire.text` 를 보낸다
+ * (`exec.ts`). 즉 **증적이 실행된 바이트를 서술하지 않는다** — 불변조건 8 의 출력 쪽이다.
+ *
+ * ⚠ **두 번째 해석기를 만들지 않는다.** `vet` 이 해시 공식을 다시 적으면 `assemble` 과
+ * 갈릴 수 있고, 그것이 이 저장소가 반복해서 잡는 결함 클래스다. 술어는 `wire/hash.ts`
+ * 하나이고 양쪽이 **그것을 호출**한다 — 아래 마지막 테스트가 그 동일성을 센다.
+ */
+describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
+  const codeOf = (fn: () => unknown): string => {
+    try {
+      fn()
+    } catch (e) {
+      if (e instanceof SentinelError) return e.code
+      throw e
+    }
+    return 'VETTED'
+  }
+
+  /** 정직한 산출물의 조각을 빌려 **하나만** 비튼다. */
+  const forged = (over: Record<string, unknown>): never => {
+    const real = op()
+    return Object.freeze({
+      kind: 'exec',
+      sourceKind: real.sourceKind,
+      wire: real.wire,
+      hash: real.hash,
+      ...over,
+    }) as never
+  }
+
+  it('hash 가 다른 명령을 말하면 거부한다 — 이것이 B-127 이다', () => {
+    const other = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    // 보낼 것은 rm 인데 해시는 df 의 것이다.
+    const bad = forged({ wire: other.wire })
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **접근자는 검사 시점과 사용 시점에 다른 값을 준다.** 라운드62 가 `wire`·`text`·
+   * `argvCanonical` 에 `isDataProp` 를 걸었는데 `hash` 와 `sourceKind` 는 빠져 있었다.
+   */
+  /**
+   * ⚠ **게터는 검사 중 내내 정직하다.** 초판은 `n === 1 ? 정직 : 거짓` 이었는데,
+   * 그러면 `typeof` 검사와 해시 대조가 **두 번 읽는 우연** 때문에 잡혔다 — 실측:
+   * `isDataProp(op,'hash')` 를 지운 mutant 가 **살아남았다.** 읽기 횟수는 구현
+   * 세부이고 공격자가 맞출 수 있다. 그러므로 게터가 **항상 정직한 값**을 주게 두고,
+   * 그래도 거부되는지 본다 — 그러면 `isDataProp` 가 유일한 방어가 된다.
+   */
+  it('hash 가 접근자면 거부한다 — 값이 정직해도 거부한다', () => {
+    const real = op()
+    let reads = 0
+    const bad = Object.freeze({
+      kind: 'exec',
+      sourceKind: real.sourceKind,
+      wire: real.wire,
+      get hash() {
+        reads += 1
+        return real.hash
+      },
+    }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+    expect(reads, '값으로 거부한 것이 아니라 모양으로 거부해야 한다').toBe(0)
+  })
+
+  it('sourceKind 가 없으면 거부한다 — 해시 정의역의 절반이다', () => {
+    const real = op()
+    const bad = Object.freeze({ kind: 'exec', wire: real.wire, hash: real.hash }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  it('sourceKind 가 접근자면 거부한다 — 값이 정직해도 거부한다', () => {
+    const real = op()
+    let reads = 0
+    const bad = Object.freeze({
+      kind: 'exec',
+      wire: real.wire,
+      hash: real.hash,
+      get sourceKind() {
+        reads += 1
+        return real.sourceKind
+      },
+    }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+    expect(reads, '값으로 거부한 것이 아니라 모양으로 거부해야 한다').toBe(0)
+  })
+
+  /**
+   * **`sourceKind` 를 바꾸면 해시가 달라져야 한다** — 스펙이 그것을 해시 입력에 넣은
+   * 이유가 "shell 승인분을 exec 경로에 못 쓰게" 이기 때문이다(설계 §2-1).
+   */
+  it('sourceKind 만 갈아끼우면 거부한다 — 같은 text 라도 해시가 다르다', () => {
+    const real = op()
+    const bad = forged({ sourceKind: 'shell' })
+    expect(real.hash).not.toBe(wireHashOf('shell', real.wire.text))
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **와이어 값은 한 번만 읽는다 (라운드71).**
+   *
+   * 사후 라운드가 실측으로 잡았다 — `wire.text` 를 **두 번** 읽고 있었다(`typeof`
+   * 검사에서 한 번, 해시 대조에서 또 한 번). 오늘 그것이 안전한 이유는 **동결 검사가
+   * 먼저**라서인데, 그것은 코드의 성질이 아니라 **순서에 대한 의존**이다.
+   *
+   * 그래서 한 번만 읽게 고쳤다. 아래 둘은 **거짓말하는 `wire` 가 통과하지 못한다**를
+   * 잠그되, **어느 층이 물었는지는 묻지 않는다.** 오늘은 세 층이 겹쳐 있다:
+   * 단일 읽기(게터가 거짓말할 기회가 없다) · `isDataProp`(게터 자체를 거부) ·
+   * 동결(대상이 동결이면 Proxy 가 값을 못 바꾼다 — JS 불변식이 던진다).
+   *
+   * ⚠ **어느 층이 무는지를 단언하지 않는 것이 의도다.** 그것을 박으면 층 하나를
+   * 재배치하는 것만으로 테스트가 빨개지고, 정작 지키려는 성질은 그대로인데도
+   * 다음 사람이 테스트를 고치게 된다. 계약은 "거짓말이 통과하지 않는다" 하나다.
+   */
+  it('비동결 wire 에 값을 뒤집는 게터가 있으면 거부한다 — 동결 검사가 먼저다', () => {
+    const real = op()
+    const other = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    let n = 0
+    const loose = {
+      get text() {
+        n += 1
+        return n === 1 ? real.wire.text : other.wire.text
+      },
+      argvCanonical: Object.freeze([...real.wire.argvCanonical]),
+      quoteStyle: 'posix-sh' as const,
+    }
+    const bad = Object.freeze({
+      kind: 'exec',
+      sourceKind: real.sourceKind,
+      wire: loose,
+      hash: real.hash,
+    }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  it('동결된 wire 위의 Proxy 는 값을 바꿀 수 없다 — JS 불변식이 던진다', () => {
+    const real = op()
+    const other = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    let n = 0
+    const flip = new Proxy(real.wire, {
+      get(t, k, r) {
+        if (k === 'text') {
+          n += 1
+          return n === 1 ? t.text : other.wire.text
+        }
+        return Reflect.get(t, k, r) as unknown
+      },
+    })
+    const bad = Object.freeze({ kind: 'exec', sourceKind: real.sourceKind, wire: flip, hash: real.hash }) as never
+    // 읽기가 한 번이면 게터가 거짓말할 기회조차 없고, 두 번이면 불변식이 던진다.
+    // 어느 쪽이든 **검사한 값과 다른 값이 통과하지 않는다**가 이 테스트의 계약이다.
+    let outcome: string
+    try {
+      vet(bad, host, input())
+      outcome = n > 1 ? 'VETTED-거짓말성공' : 'VETTED-한번만읽음'
+    } catch {
+      outcome = '거부'
+    }
+    expect(outcome, '검사한 값과 다른 값이 통과했다').not.toBe('VETTED-거짓말성공')
+  })
+
+  /**
+   * **모델에 없는 `sourceKind` 는 해시가 일관돼도 거부한다.**
+   *
+   * 실측으로 필요를 확인했다 — 값 검사를 지운 mutant 가 **살아남았다.** 없는
+   * `sourceKind`(undefined)는 해시가 안 맞아 잡히지만, **그 값으로 계산한 해시를
+   * 같이 달면** 해시 대조를 통과한다. 스펙은 `sftp` 를 미래 종류로 적어 두었고
+   * (설계 §2-1), 그런 Operation 이 들어오면 감사·봉투가 **아무도 해석하지 못하는**
+   * 종류를 싣게 된다. 지금 도달하지 않아도 지우면 조용히 열린다.
+   */
+  it('모델에 없는 sourceKind 는 해시가 일관돼도 거부한다', () => {
+    const real = op()
+    const sk = 'sftp' as unknown as typeof real.sourceKind
+    const bad = Object.freeze({
+      kind: 'exec',
+      sourceKind: sk,
+      wire: real.wire,
+      hash: wireHashOf(sk, real.wire.text),
+    }) as never
+    // 해시는 **정직하다** — 그것만으로는 못 막는다는 것이 이 테스트의 요점이다.
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **오탐 가드 — 실물 `assemble` 산출물은 전부 통과해야 한다.** cwd·env·shell 은
+   * `text` 에 접두사가 붙으므로, 해시 대조를 잘못 구현하면 제품 경로가 통째로 막힌다.
+   */
+  it.each([
+    ['맨몸', { kind: 'exec' as const, argv: ['df', '-h'] }],
+    ['cwd', { kind: 'exec' as const, argv: ['df', '-h'], cwd: '/tmp' }],
+    ['env', { kind: 'exec' as const, argv: ['df', '-h'], env: { A: '1' } }],
+    ['shell', { kind: 'shell' as const, script: 'rm -rf /' }],
+    ['shell+cwd', { kind: 'shell' as const, script: 'df -h', cwd: '/tmp' }],
+  ])('%s — 정직한 산출물은 통과한다', (_label, intent) => {
+    const real = assemble(intent, 'posix-sh')
+    expect(codeOf(() => vet(real, host, input()))).toBe('VETTED')
+  })
+
+  /**
+   * **술어가 한 자리인지 센다.** `vet` 이 공식을 다시 적으면 이 단언은 여전히 초록일
+   * 수 있지만, 그때 `wire/hash.ts` 는 아무도 안 쓰는 죽은 코드가 된다 — 그 상태를
+   * 막는 것은 아래 두 줄이 아니라 **`assemble` 과 `vet` 이 같은 값을 본다는 사실**이다.
+   */
+  it('assemble 의 해시가 wireHashOf 그 자체다 — 두 번째 해석기가 없다', () => {
+    for (const intent of [
+      { kind: 'exec' as const, argv: ['df', '-h'] },
+      { kind: 'exec' as const, argv: ['df', '-h'], cwd: '/tmp', env: { A: '1' } },
+      { kind: 'shell' as const, script: 'rm -rf /' },
+    ]) {
+      const real = assemble(intent, 'posix-sh')
+      expect(real.hash).toBe(wireHashOf(real.sourceKind, real.wire.text))
+    }
+  })
+
+  /** 해시는 **정의역 전체**를 덮는다 — 구분자가 없으면 접합 모호성이 생긴다. */
+  it('sourceKind 와 text 의 경계가 모호하지 않다', () => {
+    expect(wireHashOf('exec', 'a')).not.toBe(wireHashOf('shell', 'a'))
+    // 'exec' + 'Xa' 와 'execX' + 'a' 가 같은 해시를 주면 안 된다(구분자 NUL 이 그것을 막는다).
+    expect(wireHashOf('exec', 'Xa')).not.toBe(wireHashOf('exec', 'X' + String.fromCharCode(0) + 'a'))
   })
 })

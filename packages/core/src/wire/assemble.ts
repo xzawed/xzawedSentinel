@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
 import { SentinelError } from '../errors.js'
 import type { Intent, Operation, ShellFamily, WireCommand } from '../types.js'
+import { wireHashOf } from './hash.js'
 import { assertWireEncodable, posixQuote, quoteArgv } from './quote.js'
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -30,9 +30,7 @@ const PROTOTYPE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ])
 
-function sha256(s: string): string {
-  return `sha256:${createHash('sha256').update(s, 'utf8').digest('hex')}`
-}
+
 
 /**
  * 빈 `cwd` 는 거부한다.
@@ -185,12 +183,13 @@ function wire(
     argvCanonical: Object.freeze([...argvCanonical]),
     quoteStyle: 'posix-sh',
   })
-  // 구분자 NUL 은 wire.text 에 올 수 없으므로(§4-1) 접합 모호성이 없다.
+  // **해시 식은 여기 없다** — `wire/hash.ts` 하나가 갖고 `vet` 도 그것으로 대조한다.
+  // 여기 다시 적으면 검증과 생성이 갈릴 수 있다(B-127 · 두 번째 해석기).
   return Object.freeze({
     kind: 'exec',
     sourceKind,
     wire: w,
-    hash: sha256(`${sourceKind}\0${text}`),
+    hash: wireHashOf(sourceKind, text),
   })
 }
 
