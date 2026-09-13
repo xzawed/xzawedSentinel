@@ -7,6 +7,9 @@ import {
   parseConfig,
 } from '../src/config/load.js'
 import { pathUnderIssue } from '../src/config/schema.js'
+import { matchAllowRule } from '../src/policy/allowlist.js'
+import { MAX_AUTO_ALLOW_ARG_BYTES } from '../src/policy/rules.js'
+import { assertWireEncodable, wireEncodableIssue } from '../src/wire/quote.js'
 import { SentinelError } from '../src/errors.js'
 
 const minimal = {
@@ -732,5 +735,123 @@ describe('tunnels.maxConcurrent — 상한은 설정에서 온다 (B-123)', () =
 
   it('정수가 아니면 거부한다', () => {
     expect(() => parseConfig(withTunnels({ maxConcurrent: 2.5 }))).toThrow(SentinelError)
+  })
+})
+
+/**
+ * **라운드68 — 게이트가 받는데 매처가 절대 안 무는 규칙 (B-128 잔여 축).**
+ *
+ * `deadRuleIssue` 는 `{arg}` 에만 걸려 있었다. 같은 이유로 죽는 규칙이 **두 종류 더**
+ * 게이트를 통과한다 — 실측(2026-09-13):
+ *
+ *     pathUnder=4094B  child=4096B  게이트=ACCEPT  매처=true
+ *     pathUnder=4095B  child=4097B  게이트=ACCEPT  매처=false   ← 죽었다
+ *     arg  a<NUL>b     게이트=ACCEPT  · assemble = UNQUOTABLE_ARG  ← 죽었다
+ *     argv0 ca<NUL>t   게이트=ACCEPT  · assemble = UNQUOTABLE_ARG  ← 죽었다
+ *
+ * 방향이 중요하다. 이것들은 **더 넓게 여는 쪽이 아니라 조용히 안 여는 쪽**이다 —
+ * 운영자는 auto-allow 를 썼는데 매번 승인을 묻게 된다. fail-closed 이지만
+ * `CLAUDE.md` 가 못박은 원칙("조용히 죽은 규칙보다 부팅 오류가 낫다")을 어긴다.
+ *
+ * ⚠ **원시 제어문자를 소스에 두지 않는다** — `repo-hygiene.test.ts` 가 그 이유를 갖는다.
+ * NUL·서로게이트는 반드시 \u 이스케이프로 적는다. 이 파일이 한 번 그렇게 데었다.
+ */
+describe('라운드68 — 게이트가 받는 죽은 규칙', () => {
+  const withRule = (rule: unknown) => ({ ...minimal, policy: { autoAllow: [rule] } })
+  const codeOf = (fn: () => unknown): string => {
+    try {
+      fn()
+    } catch (e) {
+      if (e instanceof SentinelError) return e.code
+      throw e
+    }
+    return 'ACCEPT'
+  }
+
+  /**
+   * 매처는 **자식**을 요구한다(`arg.startsWith(pathUnder + "/")`). 그러므로 가장 짧은
+   * 매칭 인자는 `pathUnder` + 2바이트이고, 그것이 상한을 넘으면 규칙은 죽는다.
+   */
+  it('가장 짧은 자식조차 상한을 넘는 pathUnder 는 거부한다 (G1-1)', () => {
+    const tooLong = '/' + 'a'.repeat(MAX_AUTO_ALLOW_ARG_BYTES - 2)
+    expect(Buffer.byteLength(tooLong)).toBe(MAX_AUTO_ALLOW_ARG_BYTES - 1)
+    expect(codeOf(() => parseConfig(withRule({ argv0: 'ls', args: [{ pathUnder: tooLong }] })))).toBe(
+      'CONFIG_INVALID',
+    )
+  })
+
+  /** **오탐 가드** — 딱 한 바이트 짧은 것은 살아 있다. 실제로 매처가 문다. */
+  it('자식이 상한에 딱 맞으면 통과하고 실제로 매칭된다 — 오탐 가드', () => {
+    const ok = '/' + 'a'.repeat(MAX_AUTO_ALLOW_ARG_BYTES - 3)
+    const rule = { argv0: 'ls', args: [{ pathUnder: ok }] }
+    expect(codeOf(() => parseConfig(withRule(rule)))).toBe('ACCEPT')
+    const child = ok + '/x'
+    expect(Buffer.byteLength(child)).toBe(MAX_AUTO_ALLOW_ARG_BYTES)
+    expect(matchAllowRule(rule as never, ['ls', child]), '게이트는 받았는데 매처가 안 문다').toBe(true)
+  })
+
+  /**
+   * `pathUnderIssue` 는 NUL·고립 서로게이트를 **이미** 죽은 규칙으로 거부한다
+   * (근거: "그런 인자는 §4-1 이 이미 거부하므로"). 같은 근거가 `arg`·`argv0` 에도
+   * 그대로 적용되는데 거기엔 안 걸려 있었다 — **결정이 아니라 누락**이다.
+   */
+  it.each([
+    ['arg NUL', { argv0: 'ls', args: [{ arg: 'a\u0000b' }] }],
+    ['arg 고립 서로게이트', { argv0: 'ls', args: [{ arg: 'a\uD800b' }] }],
+    ['argv0 NUL', { argv0: 'ca\u0000t', args: [] }],
+    ['argv0 고립 서로게이트', { argv0: 'ca\uD800t', args: [] }],
+  ])('와이어에 실을 수 없는 %s 규칙은 거부한다 (G3-1)', (_label, rule) => {
+    expect(codeOf(() => parseConfig(withRule(rule)))).toBe('CONFIG_INVALID')
+  })
+
+  /** 오탐 가드 — 평범한 규칙은 통과한다. 위 넷이 "전부 거부" 로 넓어지지 않게. */
+  it('평범한 arg·argv0 는 통과한다 — 오탐 가드', () => {
+    expect(codeOf(() => parseConfig(withRule({ argv0: 'grep', args: [{ arg: '--color=never' }] })))).toBe(
+      'ACCEPT',
+    )
+    // 비ASCII 는 와이어에 실린다 — 막으면 안 된다.
+    expect(codeOf(() => parseConfig(withRule({ argv0: 'ls', args: [{ arg: '한글-π-😀' }] })))).toBe('ACCEPT')
+  })
+})
+
+/**
+ * **술어는 하나다 (라운드68 A1 — 저자 발견).**
+ *
+ * 게이트(`config/schema.ts`)와 와이어(`wire/quote.ts`)가 `\p{Surrogate}` 정규식을
+ * **각자 하나씩** 갖고 있었다. 오늘 둘은 같은 답을 주지만 그것은 **유지보수의 우연**이다.
+ * 이 저장소가 반복해서 잡고 있는 결함 클래스가 정확히 그 모양이다.
+ *
+ * `deadRuleIssue` 가 판정 근거를 `policy/rules.js` 에서 가져오는 것과 같은 이유로,
+ * 와이어 정의역의 주인은 `wire/quote.js` 하나여야 한다.
+ */
+describe('와이어 정의역 술어는 한 자리다 (라운드68 A1)', () => {
+  const CORPUS = [
+    '', 'ls', '--color=never', '/var/log', '한글', '😀', 'a b',
+    'a\u0000b', '\u0000', 'a\uD800b', '\uDFFFz', '\uD83D', '😀\uD800',
+  ]
+
+  it('열거가 공허하지 않다 — 양쪽에 실제 사례가 있다', () => {
+    const bad = CORPUS.filter((s) => wireEncodableIssue(s) !== undefined)
+    expect(bad.length, '거부 사례가 없다').toBeGreaterThan(3)
+    expect(CORPUS.length - bad.length, '통과 사례가 없다').toBeGreaterThan(3)
+  })
+
+  it('판정 함수와 던지는 함수가 전 코퍼스에서 일치한다', () => {
+    for (const s of CORPUS) {
+      let threw = false
+      try {
+        assertWireEncodable(s, '인자')
+      } catch {
+        threw = true
+      }
+      expect(threw, `갈렸다: ${JSON.stringify(s)}`).toBe(wireEncodableIssue(s) !== undefined)
+    }
+  })
+
+  /** 게이트가 그 술어를 **실제로 태우는지**. 자기 사본을 쓰면 위 둘이 초록인 채 갈린다. */
+  it('게이트가 같은 술어로 pathUnder 를 거부한다', () => {
+    for (const s of CORPUS.filter((x) => wireEncodableIssue(x) !== undefined)) {
+      expect(pathUnderIssue('/x' + s), `게이트가 통과시킨다: ${JSON.stringify(s)}`).toBeDefined()
+    }
   })
 })

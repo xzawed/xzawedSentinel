@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { z } from 'zod'
 import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
+import { wireEncodableIssue } from '../wire/quote.js'
 
 /**
  * **영원히 매칭되지 않는 규칙을 부팅에서 거부한다 (R20-01, 라운드20).**
@@ -24,6 +25,21 @@ function deadRuleIssue(s: string): string | undefined {
   if (Buffer.byteLength(s, 'utf8') > MAX_AUTO_ALLOW_ARG_BYTES) {
     return `${MAX_AUTO_ALLOW_ARG_BYTES}바이트를 넘는다 — 길이 상한을 넘는 인자는 auto-allow 되지 않으므로 이 규칙은 영원히 매칭되지 않는다`
   }
+  /**
+   * **와이어에 실을 수 없는 값은 죽은 규칙이다 (라운드68 G3-1).**
+   *
+   * `pathUnderIssue` 가 **이미** 같은 근거로 거부하고 있었는데(§4-1 이 그런 인자를
+   * 먼저 거부한다) `arg`·`argv0` 에는 안 걸려 있었다 — 결정이 아니라 누락이다.
+   * 실측: NUL 을 담은 `arg` 규칙은 부팅을 통과하고 매처도 물지만, `assemble` 이
+   * `UNQUOTABLE_ARG` 로 죽인다. 그 규칙은 **영원히 발동하지 않는다.**
+   *
+   * ⚠ 여기서 닫는 것은 **와이어 정의역**(NUL · 고립 서로게이트)뿐이다. BiDi·zero-width
+   * 같은 표시 계열은 [B-129] 소관이고 아직 소유자 결정을 기다린다 — 섞지 않는다.
+   */
+  const wire = wireEncodableIssue(s)
+  if (wire !== undefined) {
+    return `${wire} — §4-1 이 그런 인자를 이미 거부하므로 이 규칙은 영원히 매칭되지 않는다`
+  }
   return undefined
 }
 
@@ -43,11 +59,12 @@ function deadRuleIssue(s: string): string | undefined {
  * - **끝의 `/` 금지**: `"/var/log/"` 는 정규화 항등이라 그냥은 통과하는데 `"/var/log"` 와
  *   같은 범위다. 같은 범위에 표기가 둘이면 정규형이 둘인 셈이고, 그게 없애려던 것이다.
  * - **NUL·고립 서로게이트 금지**: §4-1 이 그런 *인자*를 이미 거부하므로 그런 규칙은
- *   **영원히 매칭되지 않는다.** 조용히 죽은 규칙보다 부팅 오류가 낫다.
- */
-const LONE_SURROGATE = /\p{Surrogate}/u
-
-/**
+ *   **영원히 매칭되지 않는다.** 조용히 죽은 규칙보다 부팅 오류가 낫다. 그 정의역의
+ *   주인은 `wire/quote.js` 하나다 — 여기 사본을 두면 둘이 갈린다(라운드68 A1).
+ *
+ * 라운드68 이 **여섯째**를 더했다: 가장 짧은 자식조차 전역 가드의 길이 상한을 넘으면
+ * 그 규칙도 영원히 매칭되지 않는다(G1-1).
+ *
  * ⚠ **export 인 이유 (R28-M2, 라운드28).**
  *
  * 아래 주석은 이 함수의 두 줄이 mutation 에서 생존한다는 것을 이미 알고 있었고
@@ -77,8 +94,22 @@ export function pathUnderIssue(p: string): string | undefined {
   if (path.posix.normalize(p) !== p) {
     return `정규형이 아니다: ${JSON.stringify(path.posix.normalize(p))} 로 정규화된다 — 규칙은 매칭 시점에 정규화되지 않으므로 쓴 그대로 검사된다`
   }
-  if (p.includes('\0') || LONE_SURROGATE.test(p)) {
-    return 'NUL 또는 고립 서로게이트를 포함한다 — 그런 인자는 §4-1 이 이미 거부하므로 이 규칙은 영원히 매칭되지 않는다'
+  const wire = wireEncodableIssue(p)
+  if (wire !== undefined) {
+    return `${wire} — 그런 인자는 §4-1 이 이미 거부하므로 이 규칙은 영원히 매칭되지 않는다`
+  }
+  /**
+   * **매처는 자식을 요구한다 (라운드68 G1-1).**
+   *
+   * `matchArgRule` 은 `arg.startsWith(pathUnder + "/")` 다 — 가장 짧은 매칭 인자가
+   * `pathUnder` + 2바이트(구분자 + 한 글자)이고, 그것이 전역 가드의 상한을 넘으면
+   * 규칙은 **영원히 발동하지 않는다.** 실측:
+   *
+   *     pathUnder 4094B → child 4096B → 매처 true
+   *     pathUnder 4095B → child 4097B → 매처 false   ← 게이트는 통과시켰다
+   */
+  if (Buffer.byteLength(p, 'utf8') + 2 > MAX_AUTO_ALLOW_ARG_BYTES) {
+    return `가장 짧은 자식 인자조차 ${MAX_AUTO_ALLOW_ARG_BYTES}바이트를 넘는다 — 매칭은 자식(구분자 + 최소 한 글자)을 요구하므로 이 규칙은 영원히 매칭되지 않는다`
   }
   return undefined
 }
@@ -428,7 +459,7 @@ export const ConfigSchema = z
 
         // `pathUnderIssue` 가 같은 이유로 거부하는 값이다. NUL 은 C 층에서 문자열을
         // 자를 수 있어 **검사한 값과 `forwardOut` 에 넘긴 값이 갈린다.**
-        if (t.remoteHost.includes('\0') || LONE_SURROGATE.test(t.remoteHost)) {
+        if (wireEncodableIssue(t.remoteHost) !== undefined) {
           ctx.addIssue({
             code: 'custom',
             message: 'remoteHost 에 NUL 또는 고립 서로게이트가 있다 — 검사한 값과 넘긴 값이 갈릴 수 있다',
