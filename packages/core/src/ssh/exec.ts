@@ -111,8 +111,27 @@ export function openChannel(
      * 호스트키 판정을 오류 코드로 옮긴다. 판정은 이미 `verifier` 안에서 끝났다.
      * **술어는 `hostKeyErrorOf` 하나다** — 터널도 같은 것을 쓴다(1-T Task 7b).
      */
-    const hostKeyError = (fallback: string): SentinelError =>
-      hostKeyErrorOf(verifier.outcome(), fallback)
+    const hostKeyError = (fallback: string, detail?: Record<string, unknown>): SentinelError =>
+      hostKeyErrorOf(verifier.outcome(), fallback, detail)
+
+    /**
+     * **라이브러리 원문을 모델 문안에 싣지 않는다 (B-139).**
+     *
+     * `err.message` 는 ssh2·libuv 가 만드는 **경계 없는 문자열**이다. 실측:
+     * `getaddrinfo EAI_AGAIN leak-canary.invalid` — 오늘은 이 모양이지만 내일
+     * 무엇이 들어올지는 라이브러리가 정한다. `forMessage` 는 길이·제어문자만 막고
+     * **내용은 못 막는다.**
+     *
+     * 모델에게는 **errno 분류**를 준다 — `identityFile` 이 이미 그렇게 한다
+     * (`resolveAuth`). 원문은 `detail.why` 로 옮겨 **감사와 운영자 stderr** 가 받는다.
+     *
+     * ⚠ 이것은 "주소가 비밀" 이라서가 아니다 — `ssh_list_hosts` 가 같은 hostname·
+     * port 를 이미 모델에게 준다(의도된 표면). 막는 것은 **경계 없는 통과**다.
+     */
+    const connectFailure = (err: Error, what: string): SentinelError => {
+      const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN'
+      return hostKeyError(`${what} (${code})`, { why: err.message })
+    }
 
     if (opts.signal.aborted) {
       queueMicrotask(onAbort)
@@ -125,7 +144,7 @@ export function openChannel(
         // 어댑터는 **재조립하지 않는다.** `vetted.wire.text` 를 그대로 보낸다(불변조건 8).
         client.exec(wireText, (err, ch) => {
           if (err) {
-            fail(new SentinelError('SSH_CONNECT_FAILED', err.message))
+            fail(connectFailure(err, '원격이 명령 채널을 열지 못했다'))
             return
           }
           /**
@@ -138,7 +157,7 @@ export function openChannel(
           succeed({ channel: ch, latch: latchExit(ch) })
         })
       }))
-      .on('error', ((err: Error) => fail(hostKeyError(err.message))))
+      .on('error', ((err: Error) => fail(connectFailure(err, 'SSH 연결이 실패했다'))))
       // **R31-03.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
       .on('close', (() =>
         fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
