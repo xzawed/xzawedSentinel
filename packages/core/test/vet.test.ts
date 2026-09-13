@@ -573,19 +573,27 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
    * **접근자는 검사 시점과 사용 시점에 다른 값을 준다.** 라운드62 가 `wire`·`text`·
    * `argvCanonical` 에 `isDataProp` 를 걸었는데 `hash` 와 `sourceKind` 는 빠져 있었다.
    */
-  it('hash 가 접근자면 거부한다 — 읽을 때마다 달라질 수 있다', () => {
+  /**
+   * ⚠ **게터는 검사 중 내내 정직하다.** 초판은 `n === 1 ? 정직 : 거짓` 이었는데,
+   * 그러면 `typeof` 검사와 해시 대조가 **두 번 읽는 우연** 때문에 잡혔다 — 실측:
+   * `isDataProp(op,'hash')` 를 지운 mutant 가 **살아남았다.** 읽기 횟수는 구현
+   * 세부이고 공격자가 맞출 수 있다. 그러므로 게터가 **항상 정직한 값**을 주게 두고,
+   * 그래도 거부되는지 본다 — 그러면 `isDataProp` 가 유일한 방어가 된다.
+   */
+  it('hash 가 접근자면 거부한다 — 값이 정직해도 거부한다', () => {
     const real = op()
-    let n = 0
+    let reads = 0
     const bad = Object.freeze({
       kind: 'exec',
       sourceKind: real.sourceKind,
       wire: real.wire,
       get hash() {
-        n += 1
-        return n === 1 ? real.hash : 'deadbeef'
+        reads += 1
+        return real.hash
       },
     }) as never
     expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+    expect(reads, '값으로 거부한 것이 아니라 모양으로 거부해야 한다').toBe(0)
   })
 
   it('sourceKind 가 없으면 거부한다 — 해시 정의역의 절반이다', () => {
@@ -594,19 +602,20 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
     expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
   })
 
-  it('sourceKind 가 접근자면 거부한다', () => {
+  it('sourceKind 가 접근자면 거부한다 — 값이 정직해도 거부한다', () => {
     const real = op()
-    let n = 0
+    let reads = 0
     const bad = Object.freeze({
       kind: 'exec',
       wire: real.wire,
       hash: real.hash,
       get sourceKind() {
-        n += 1
-        return n === 1 ? 'exec' : 'shell'
+        reads += 1
+        return real.sourceKind
       },
     }) as never
     expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+    expect(reads, '값으로 거부한 것이 아니라 모양으로 거부해야 한다').toBe(0)
   })
 
   /**
@@ -617,6 +626,28 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
     const real = op()
     const bad = forged({ sourceKind: 'shell' })
     expect(real.hash).not.toBe(wireHashOf('shell', real.wire.text))
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **모델에 없는 `sourceKind` 는 해시가 일관돼도 거부한다.**
+   *
+   * 실측으로 필요를 확인했다 — 값 검사를 지운 mutant 가 **살아남았다.** 없는
+   * `sourceKind`(undefined)는 해시가 안 맞아 잡히지만, **그 값으로 계산한 해시를
+   * 같이 달면** 해시 대조를 통과한다. 스펙은 `sftp` 를 미래 종류로 적어 두었고
+   * (설계 §2-1), 그런 Operation 이 들어오면 감사·봉투가 **아무도 해석하지 못하는**
+   * 종류를 싣게 된다. 지금 도달하지 않아도 지우면 조용히 열린다.
+   */
+  it('모델에 없는 sourceKind 는 해시가 일관돼도 거부한다', () => {
+    const real = op()
+    const sk = 'sftp' as unknown as typeof real.sourceKind
+    const bad = Object.freeze({
+      kind: 'exec',
+      sourceKind: sk,
+      wire: real.wire,
+      hash: wireHashOf(sk, real.wire.text),
+    }) as never
+    // 해시는 **정직하다** — 그것만으로는 못 막는다는 것이 이 테스트의 요점이다.
     expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
   })
 

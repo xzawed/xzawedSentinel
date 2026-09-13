@@ -894,6 +894,29 @@ mutation 4/5 사멸. 규칙은 `.claude/rules/wire-and-vet.md` §1-b 가 갖는�
 덧붙이거나(이미 §9-14 경고가 있다), 규칙별 매칭 카운터를 운영 지표로 내보내는 것이다.
 테스트: 경고 문안에 그 한 줄이 있는가 · 오탐(살아 있는 패턴)에 경고가 붙지 않는가.
 
+### B-136 · 1-C · `wire.argvCanonical` 을 아무도 읽지 않는다 — 소유자 결정 (라운드70 W2)
+`Operation` 은 `wire.text`(실행 바이트)와 `wire.argvCanonical`(정책이 매칭한 argv)을 같이
+나르는데 **둘을 묶는 것이 아무것도 없다.** 그리고 실측: **`op.wire.argvCanonical` 을 읽는
+제품 코드가 0건이다** — 정책·감사·승인화면·taint 는 전부 `Intent` 스냅샷(`describe(snap)`)을
+쓰고 어댑터는 `wire.text` 만 본다. `vet` 의 모양 검사가 유일한 독자다.
+
+오늘은 결과가 없지만, **누가 그것을 읽는 순간** 화면·감사가 실행된 것과 다른 명령을
+서술하게 된다 — [B-110] 이 "최대 위험" 으로 부른 화면 ≠ 와이어 그대로다.
+
+⚠ **`endsWith` 는 거짓 수정이다(실측).** `text = "'rm' '-rf' '/' && 'df' '-h'"` 는
+`endsWith(quoteArgv([df,-h]))` 를 통과하고 해시도 정직하다. 그리고 `shell` 은 `argv` 가
+비어 `quoteArgv([]) === ""` 이라 **무엇이든 통과**한다.
+
+진짜 관계는 `text === cdPrefix? + envPrefix? + quoteArgv(argv)` 인데 `cwd`·`env` 는
+`Intent` 에 있고 `Operation` 에 없다 — **`vet` 이 재구성할 수 없다.** 그것을 `vet` 에
+적으면 `assemble` 의 접두사 문법과 **두 번째 해석기**가 된다(B-127 이 피한 바로 그것).
+
+처리: 소유자가 셋 중 고른다 — ① `argvCanonical` 을 해시 정의역에 넣는다(**스펙 §2-1
+변경**이다) ② `Operation` 에서 그 필드를 **없앤다**(아무도 안 읽으므로) ③ 그대로 두고
+"읽지 마라" 를 규칙으로 남긴다. **지어내지 말고 물어라.**
+테스트: 어느 쪽이든 — 갈린 쌍이 거부되는가 · 실물 `assemble` 산출물 다섯(맨몸·cwd·env·
+shell·shell+cwd)이 전부 통과하는가.
+
 ### B-132 · 1-C · 쓰기 탐침이 답하지 않는 창 (라운드67 S3-1 잔여)
 `probeWritable` 은 **부팅 시점만** 답한다. 둘이 열려 있다: ① 부팅 뒤 권한이 바뀌면 여전히
 `append` 에서 죽는다 ② 체인 파일이 **이미 있을 때**는 앵커 쓰기(tmp+rename, 디렉터리 쓰기
@@ -942,7 +965,7 @@ append 가 계속된다. 다만 `verifyChain` 은 그것을 잡고 부팅이 `ve
 중 소유자가 고른다.
 테스트: 고른 안에 따라 다르다 — 결정 뒤에 적는다.
 
-### B-127 · 1-C · `vet` 이 `wire.hash` 를 `wire.text` 에 묶지 않는다 (라운드62 S1-1 잔여)
+### B-127 · 1-C · `DONE` · `vet` 이 `wire.hash` 를 `wire.text` 에 묶지 않는다 (라운드62 S1-1 잔여)
 `frozenShapeIssue` 는 **모양**만 본다 — hash 와 text 가 서로 다른 명령을 말해도 통과한다.
 `assemble` 은 `sha256(sourceKind\0text)` 로 둘을 같이 만들지만, `Operation` 을 손으로
 만드는 코어 내부 호출자는 그 계약 밖이다. 감사·봉투가 싣는 `wireHash` 가 실행된 바이트를
@@ -953,6 +976,16 @@ append 가 계속된다. 다만 `verifyChain` 은 그것을 잡고 부팅이 `ve
 `vet` 이 그것을 **호출**하는 모양이어야 한다.
 처리: 해시 계산을 `wire/` 의 한 함수로 빼고 `vet` 이 그것으로 대조한다.
 테스트: hash 와 text 가 갈린 동결 Operation 이 `NOT_VETTED` 인가 · 정상 산출물은 통과하는가.
+
+**`DONE`** (2026-09-13 · [라운드70](reviews/2026-09-13-grok-round70-wire-single-truth.md)) —
+`wire/hash.ts` 의 `wireHashOf(sourceKind, text)` 하나를 `assemble` 과 `vet` 이 **같이**
+부른다. `assemble` 의 지역 `sha256` 헬퍼는 죽은 코드가 되어 지웠다. 스펙 §2-1 이 값을
+고정하므로 **정의역은 건드리지 않았다**.
+
+라운드70 이 같은 자리에서 둘을 더 찾았다 — 라운드62 가 `isDataProp` 를 `wire`·`text`·
+`argvCanonical` 에만 걸어 `hash`·`sourceKind` 가 **접근자여도 통과**했다(실측). 둘 다
+데이터 프로퍼티 + 값 검사를 걸었다. 변이 S1~S5 사멸(S3·S5 는 처음에 **생존**해 테스트를
+고쳤다 — 게터가 "읽기 횟수의 우연" 으로 잡히고 있었고, 값 검사는 해시 대조에 가려 있었다).
 
 ### B-125 · 1-C · ✅ `DONE` · **터널 설정이 운영자 문서에 없다** (2026-09-12 실측)
 1-T 가 착지해 능력이 열렸는데 `tunnels` 가 `docs/operator-guide.md` · `examples/` ·
