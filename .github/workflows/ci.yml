@@ -11,6 +11,14 @@
 #                     같은 변환이 러너마다 다르다는 것이 [B-91] 이다.
 #
 # **`npm ci --ignore-scripts` 는 협상 대상이 아니다** — 공급망 규칙이고 로컬과 같아야 한다.
+# `.npmrc` 가 그것을 기본값으로도 집행한다(플래그는 명시로 남긴다).
+#
+# **`uses:` 는 태그가 아니라 커밋 SHA 다 (B-135, 소유자 결정 2026-09-13).** 태그는
+# 옮길 수 있으므로 같은 워크플로가 어느 날 다른 코드를 돈다 — 그리고 그 코드는
+# **저장소 전체와 `GITHUB_TOKEN` 을 본다.** 의존 설치만 못박고 러너 쪽을 비워 두면
+# 공급망 규칙이 절반이다. 옆의 `# vX.Y.Z` 주석은 장식이 아니라 **dependabot 이 읽어
+# SHA 를 갱신하는 입력**이다([B-134] 가 그것을 켰다) — 지우면 핀이 영원히 낡는다.
+# `repo-hygiene.test.ts` 가 둘 다(SHA 형태 · 버전 주석) 전수로 센다.
 name: CI
 
 on:
@@ -40,8 +48,8 @@ jobs:
       matrix:
         node: ['20.19', '22.12', '24']
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -57,8 +65,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '22.12'
           cache: npm
@@ -88,8 +96,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '22.12'
           cache: npm
