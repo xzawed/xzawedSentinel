@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { vet, vetRecordOf, type VetInput } from '../src/policy/vet.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
 import { assemble } from '../src/wire/assemble.js'
+import { wireHashOf } from '../src/wire/hash.js'
 import { parseConfig } from '../src/config/load.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
@@ -518,5 +519,142 @@ describe('라운드62 S1-1 — 동결 통과 + 가변 바이트', () => {
   /** 오탐 가드 — 정상 `assemble` 산출물은 그대로 통과한다. */
   it('assemble 이 만든 것은 통과한다', () => {
     expect(() => vet(op(), host, input())).not.toThrow()
+  })
+})
+
+/**
+ * **해시가 텍스트를 서술하는지 `vet` 이 묻는다 (B-127 · 라운드70 W1).**
+ *
+ * `frozenShapeIssue` 는 **모양**만 봤다 — hash 와 text 가 서로 다른 명령을 말해도
+ * 통과했다. 실측(2026-09-13):
+ *
+ *     hash = sha256('exec\u0000' + "'df' '-h'")   ← df 의 해시
+ *     wire.text = "'rm' '-rf' '/'"                    ← 보낼 것은 rm
+ *     vet → VETTED
+ *
+ * 감사와 봉투는 `op.hash` 를 싣고(`pipeline.ts`) 어댑터는 `wire.text` 를 보낸다
+ * (`exec.ts`). 즉 **증적이 실행된 바이트를 서술하지 않는다** — 불변조건 8 의 출력 쪽이다.
+ *
+ * ⚠ **두 번째 해석기를 만들지 않는다.** `vet` 이 해시 공식을 다시 적으면 `assemble` 과
+ * 갈릴 수 있고, 그것이 이 저장소가 반복해서 잡는 결함 클래스다. 술어는 `wire/hash.ts`
+ * 하나이고 양쪽이 **그것을 호출**한다 — 아래 마지막 테스트가 그 동일성을 센다.
+ */
+describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
+  const codeOf = (fn: () => unknown): string => {
+    try {
+      fn()
+    } catch (e) {
+      if (e instanceof SentinelError) return e.code
+      throw e
+    }
+    return 'VETTED'
+  }
+
+  /** 정직한 산출물의 조각을 빌려 **하나만** 비튼다. */
+  const forged = (over: Record<string, unknown>): never => {
+    const real = op()
+    return Object.freeze({
+      kind: 'exec',
+      sourceKind: real.sourceKind,
+      wire: real.wire,
+      hash: real.hash,
+      ...over,
+    }) as never
+  }
+
+  it('hash 가 다른 명령을 말하면 거부한다 — 이것이 B-127 이다', () => {
+    const other = assemble({ kind: 'exec', argv: ['rm', '-rf', '/'] }, 'posix-sh')
+    // 보낼 것은 rm 인데 해시는 df 의 것이다.
+    const bad = forged({ wire: other.wire })
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **접근자는 검사 시점과 사용 시점에 다른 값을 준다.** 라운드62 가 `wire`·`text`·
+   * `argvCanonical` 에 `isDataProp` 를 걸었는데 `hash` 와 `sourceKind` 는 빠져 있었다.
+   */
+  it('hash 가 접근자면 거부한다 — 읽을 때마다 달라질 수 있다', () => {
+    const real = op()
+    let n = 0
+    const bad = Object.freeze({
+      kind: 'exec',
+      sourceKind: real.sourceKind,
+      wire: real.wire,
+      get hash() {
+        n += 1
+        return n === 1 ? real.hash : 'deadbeef'
+      },
+    }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  it('sourceKind 가 없으면 거부한다 — 해시 정의역의 절반이다', () => {
+    const real = op()
+    const bad = Object.freeze({ kind: 'exec', wire: real.wire, hash: real.hash }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  it('sourceKind 가 접근자면 거부한다', () => {
+    const real = op()
+    let n = 0
+    const bad = Object.freeze({
+      kind: 'exec',
+      wire: real.wire,
+      hash: real.hash,
+      get sourceKind() {
+        n += 1
+        return n === 1 ? 'exec' : 'shell'
+      },
+    }) as never
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **`sourceKind` 를 바꾸면 해시가 달라져야 한다** — 스펙이 그것을 해시 입력에 넣은
+   * 이유가 "shell 승인분을 exec 경로에 못 쓰게" 이기 때문이다(설계 §2-1).
+   */
+  it('sourceKind 만 갈아끼우면 거부한다 — 같은 text 라도 해시가 다르다', () => {
+    const real = op()
+    const bad = forged({ sourceKind: 'shell' })
+    expect(real.hash).not.toBe(wireHashOf('shell', real.wire.text))
+    expect(codeOf(() => vet(bad, host, input()))).toBe('NOT_VETTED')
+  })
+
+  /**
+   * **오탐 가드 — 실물 `assemble` 산출물은 전부 통과해야 한다.** cwd·env·shell 은
+   * `text` 에 접두사가 붙으므로, 해시 대조를 잘못 구현하면 제품 경로가 통째로 막힌다.
+   */
+  it.each([
+    ['맨몸', { kind: 'exec' as const, argv: ['df', '-h'] }],
+    ['cwd', { kind: 'exec' as const, argv: ['df', '-h'], cwd: '/tmp' }],
+    ['env', { kind: 'exec' as const, argv: ['df', '-h'], env: { A: '1' } }],
+    ['shell', { kind: 'shell' as const, script: 'rm -rf /' }],
+    ['shell+cwd', { kind: 'shell' as const, script: 'df -h', cwd: '/tmp' }],
+  ])('%s — 정직한 산출물은 통과한다', (_label, intent) => {
+    const real = assemble(intent, 'posix-sh')
+    expect(codeOf(() => vet(real, host, input()))).toBe('VETTED')
+  })
+
+  /**
+   * **술어가 한 자리인지 센다.** `vet` 이 공식을 다시 적으면 이 단언은 여전히 초록일
+   * 수 있지만, 그때 `wire/hash.ts` 는 아무도 안 쓰는 죽은 코드가 된다 — 그 상태를
+   * 막는 것은 아래 두 줄이 아니라 **`assemble` 과 `vet` 이 같은 값을 본다는 사실**이다.
+   */
+  it('assemble 의 해시가 wireHashOf 그 자체다 — 두 번째 해석기가 없다', () => {
+    for (const intent of [
+      { kind: 'exec' as const, argv: ['df', '-h'] },
+      { kind: 'exec' as const, argv: ['df', '-h'], cwd: '/tmp', env: { A: '1' } },
+      { kind: 'shell' as const, script: 'rm -rf /' },
+    ]) {
+      const real = assemble(intent, 'posix-sh')
+      expect(real.hash).toBe(wireHashOf(real.sourceKind, real.wire.text))
+    }
+  })
+
+  /** 해시는 **정의역 전체**를 덮는다 — 구분자가 없으면 접합 모호성이 생긴다. */
+  it('sourceKind 와 text 의 경계가 모호하지 않다', () => {
+    expect(wireHashOf('exec', 'a')).not.toBe(wireHashOf('shell', 'a'))
+    // 'exec' + 'Xa' 와 'execX' + 'a' 가 같은 해시를 주면 안 된다(구분자 NUL 이 그것을 막는다).
+    expect(wireHashOf('exec', 'Xa')).not.toBe(wireHashOf('exec', 'X' + String.fromCharCode(0) + 'a'))
   })
 })

@@ -3,6 +3,7 @@ import { SentinelError } from '../errors.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { Principal } from '../principal.js'
 import type { Operation } from '../types.js'
+import { wireHashOf } from '../wire/hash.js'
 
 /** 호출자가 정하는 부분. 호스트 결합 필드는 여기 없다 — `vet` 이 `host` 에서 파생한다. */
 export type VetInput = {
@@ -89,6 +90,31 @@ function frozenShapeIssue(op: Operation): string | undefined {
   // 같은 이유 — 배열이 동결돼도 원소가 가변 객체면 그 안은 계속 바뀐다.
   if (!op.wire.argvCanonical.every((a) => typeof a === 'string')) {
     return 'wire.argvCanonical 에 문자열이 아닌 원소가 있다'
+  }
+  /**
+   * **해시 정의역의 두 필드도 데이터여야 한다 (라운드70 W1-2·W3-1).**
+   *
+   * 라운드62 가 `wire`·`text`·`argvCanonical` 에 `isDataProp` 를 걸었는데 `hash` 와
+   * `sourceKind` 는 빠져 있었다. 접근자면 **검사 시점과 사용 시점에 다른 값**을 주므로
+   * 아래 해시 대조가 통째로 무의미해진다 — 실측으로 재현했다(첫 읽기는 정직한 해시,
+   * 이후 읽기는 다른 해시).
+   */
+  if (!isDataProp(op, 'sourceKind')) return 'sourceKind 가 데이터 프로퍼티가 아니다'
+  if (op.sourceKind !== 'exec' && op.sourceKind !== 'shell') return 'sourceKind 가 exec·shell 이 아니다'
+  if (!isDataProp(op, 'hash')) return 'hash 가 데이터 프로퍼티가 아니다'
+  if (typeof op.hash !== 'string') return 'hash 가 문자열이 아니다'
+  /**
+   * **해시가 실제로 그 와이어를 서술하는가 (B-127).**
+   *
+   * 모양만 보던 초판은 hash 와 text 가 **서로 다른 명령을 말해도** 통과했다. 실측:
+   * df 의 해시를 단 채 `rm -rf /` 를 담은 동결 Operation 이 `VETTED` 였다. 감사와
+   * 봉투는 `op.hash` 를 싣고 어댑터는 `wire.text` 를 보내므로, **증적이 실행된
+   * 바이트를 서술하지 않게 된다** — 불변조건 8 의 출력 쪽이다.
+   *
+   * 식을 여기 다시 적지 않는다. `wire/hash.ts` 의 술어를 `assemble` 과 **같이** 부른다.
+   */
+  if (op.hash !== wireHashOf(op.sourceKind, op.wire.text)) {
+    return 'hash 가 wire.text 를 서술하지 않는다'
   }
   return undefined
 }
