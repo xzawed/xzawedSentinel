@@ -168,3 +168,139 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
     }
   })
 })
+
+/**
+ * **공급망 규칙을 기계가 집행한다 (라운드69 P1-1).**
+ *
+ * `CLAUDE.md`·`README`·`HANDOFF`·운영자 가이드가 전부 `npm install --ignore-scripts` 를
+ * 적고 CI 도 그렇게 부르는데, **`.npmrc` 가 없어 맨손 `npm install` 은 스크립트를 돌렸다.**
+ * 실측(npm 10.9.3, 임시 디렉터리에 postinstall 을 가진 의존 하나):
+ *
+ *     npm install (맨손)                      → 스크립트 실행됨
+ *     npm install --ignore-scripts            → 안 됨
+ *     .npmrc ignore-scripts=true + 맨손       → 안 됨
+ *     npm exec (맨손, npx 캐시 비우고)        → lifecycle 실행됨
+ *     .npmrc ignore-scripts=true + npm exec   → lifecycle 안 됨 (bin 은 돈다 — npx 의 본질)
+ *
+ * 즉 규칙은 **사람이 매번 플래그를 기억하는 것**이었다. 이 저장소가 반복해서 잡는
+ * 결함 클래스 그대로다 — 문서가 성질을 주장하고 집행자는 없다. 2026-08-10 거버넌스
+ * 리뷰가 이미 "가능하면 ignore-scripts 기본" 을 권고했고, 그대로 남아 있었다.
+ *
+ * ⚠ **`.npmrc` 가 지워지는 것을 막는 자리가 여기다.** 파일 하나로 닫은 구멍은 파일
+ * 하나가 사라지면 다시 열리고, 그때 아무것도 빨개지지 않으면 아무도 모른다.
+ *
+ * ⚠ `ignore-scripts` 는 **lifecycle 만** 끈다. `npm run check` 처럼 명시적으로 부른
+ * 스크립트는 그대로 돈다(pre/post 만 안 돈다 — 이 저장소엔 그것이 없다).
+ */
+describe('공급망 — `--ignore-scripts` 를 기계가 집행한다 (라운드69)', () => {
+  const NPMRC = path.join(REPO_ROOT, '.npmrc')
+
+  /** 주석·빈 줄을 걷어내고 **설정으로서** 켜져 있는지만 본다. */
+  const ignoreScriptsOn = (body: string): boolean =>
+    body
+      .split(String.fromCharCode(10))
+      .map((l) => l.trim())
+      .filter((l) => l !== '' && !l.startsWith(';') && !l.startsWith('#'))
+      .some((l) => /^ignore-scripts[ \t]*=[ \t]*true$/.test(l))
+
+  it('.npmrc 가 추적되고 있다 — 로컬에만 있으면 clone 한 사람은 무방비다', () => {
+    const tracked = execFileSync('git', ['ls-files', '.npmrc'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
+    expect(tracked, '.npmrc 가 git 에 없다').toBe('.npmrc')
+  })
+
+  it('.npmrc 가 ignore-scripts=true 를 켠다', () => {
+    expect(ignoreScriptsOn(readFileSync(NPMRC, 'utf8')), '.npmrc 에 ignore-scripts=true 가 없다').toBe(true)
+  })
+
+  /**
+   * **자기 검사** — 위 술어가 실제로 무는지. 없으면 정규식이 조용히 아무것도 안 잡아도
+   * 초록이다(그 형태로 이 저장소가 이미 무너진 적이 있다).
+   */
+  it('탐지기가 실제로 문다 — 주석 처리된 설정은 통과시키지 않는다', () => {
+    expect(ignoreScriptsOn('ignore-scripts=true'), '참인 경우를 못 잡는다').toBe(true)
+    expect(ignoreScriptsOn('ignore-scripts = true'), '공백이 있으면 못 잡는다').toBe(true)
+    expect(ignoreScriptsOn('# ignore-scripts=true'), '주석을 설정으로 읽는다').toBe(false)
+    expect(ignoreScriptsOn('; ignore-scripts=true'), '세미콜론 주석을 설정으로 읽는다').toBe(false)
+    expect(ignoreScriptsOn('ignore-scripts=false'), 'false 를 true 로 읽는다').toBe(false)
+    expect(ignoreScriptsOn(''), '빈 파일을 통과시킨다').toBe(false)
+  })
+
+  /**
+   * **우리 쪽 lifecycle 스크립트가 없어야 `.npmrc` 가 안전하다.** 누가 `prepare` 를
+   * 하나 더하면 그것은 조용히 안 돌게 되고, 빌드가 절반만 된 채로 초록이 된다.
+   */
+  it('워크스페이스에 lifecycle 스크립트가 없다 — 있으면 .npmrc 가 그것도 끈다', () => {
+    const manifests = ['package.json', 'packages/core/package.json', 'packages/mcp-server/package.json']
+    const offenders: string[] = []
+    for (const m of manifests) {
+      const parsed = JSON.parse(readFileSync(path.join(REPO_ROOT, m), 'utf8')) as {
+        scripts?: Record<string, unknown>
+      }
+      for (const k of Object.keys(parsed.scripts ?? {})) {
+        if (/^(pre|post)?(install|prepare|prepack|publish)/.test(k)) offenders.push(`${m}:${k}`)
+      }
+    }
+    expect(offenders, 'lifecycle 스크립트가 생겼다 — .npmrc 가 그것을 조용히 끈다').toEqual([])
+  })
+})
+
+/**
+ * **CI 게이트의 범위를 기계가 센다 (라운드69 Q5 — 생존한 변이).**
+ *
+ * 공급망 작업을 끝내고 mutation 을 돌렸더니 **CI 의 dev 축 audit 줄을 지워도 전부
+ * 초록**이었다. `ci.yml` 을 읽는 테스트가 하나도 없었기 때문이다.
+ *
+ * 그 줄은 지금 **백로그와 커밋 메시지가 "넓혔다" 고 주장하는 대상**이다. 주장하는
+ * 성질에 집행자가 없으면 조용히 거짓이 된다 — 이 저장소가 세 번 당한 형태이고
+ * `CLAUDE.md` 의 다섯째 규칙이 그것이다.
+ *
+ * ⚠ **좁게 잡는다.** YAML 모양 전반을 고정하면 워크플로를 못 고치게 된다. 여기서
+ * 세는 것은 **audit 잡이 두 범위를 다 도는가** 하나다.
+ */
+describe('CI — audit 게이트가 좁아지지 않는다 (라운드69)', () => {
+  const ci = (): string => readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
+
+  /** `npm audit` 을 부르는 줄만 모은다. */
+  const auditSteps = (): string[] =>
+    ci()
+      .split(String.fromCharCode(10))
+      .map((l) => l.trim())
+      .filter((l) => l.includes('npm audit'))
+
+  it('열거가 공허하지 않다 — audit 줄을 못 찾으면 아래가 전부 무의미하다', () => {
+    expect(auditSteps().length, 'ci.yml 에서 npm audit 줄을 못 찾았다').toBeGreaterThan(0)
+  })
+
+  /** 출하되는 것 — 가장 엄격한 자리. 이것이 빠지면 런타임 취약점이 통과한다. */
+  it('런타임 의존을 high 에서 문다', () => {
+    const hit = auditSteps().filter((l) => l.includes('--omit=dev') && l.includes('--audit-level=high'))
+    expect(hit, '런타임 audit 줄이 없다').toHaveLength(1)
+  })
+
+  /**
+   * **dev 축 (B-74 잔여의 답).** `--omit=dev` 가 **없는** audit 줄이 있어야 빌드
+   * 머신에서 도는 코드까지 센다. 이 줄을 지우는 변이가 실제로 살아남았었다.
+   */
+  it('dev 를 포함한 전체를 moderate 에서 문다 — 좁히면 빨개진다', () => {
+    const hit = auditSteps().filter((l) => !l.includes('--omit=dev') && l.includes('--audit-level=moderate'))
+    expect(hit, 'dev 축 audit 줄이 사라졌다 — B-74 가 되돌려졌다').toHaveLength(1)
+  })
+
+  /** 자기 검사 — 유도기가 실제로 무는지. 없으면 필터가 조용히 0건이어도 초록이다. */
+  it('탐지기가 실제로 문다 — 좁힌 형태를 구분한다', () => {
+    const narrowed = ['- run: npm audit --omit=dev --audit-level=high']
+    const dev = narrowed.filter((l) => !l.includes('--omit=dev') && l.includes('--audit-level=moderate'))
+    expect(dev, '좁힌 워크플로를 넓은 것으로 읽는다').toHaveLength(0)
+  })
+
+  /** 설치 경로가 전부 같은 규칙을 타는가 — 한 잡만 빠져도 그 잡은 무방비다. */
+  it('모든 설치 단계가 --ignore-scripts 를 붙인다', () => {
+    const installs = ci()
+      .split(String.fromCharCode(10))
+      .map((l) => l.trim())
+      .filter((l) => /^-\s*run:\s*npm (ci|install)\b/.test(l))
+    expect(installs.length, '설치 단계를 못 찾았다').toBeGreaterThan(0)
+    const bare = installs.filter((l) => !l.includes('--ignore-scripts'))
+    expect(bare, `--ignore-scripts 없는 설치 단계: ${bare.join(' | ')}`).toEqual([])
+  })
+})
