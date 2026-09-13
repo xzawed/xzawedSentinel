@@ -205,9 +205,14 @@ export type Intent =
 // (2) assemble 이 만드는 것 — "실제로 수행될 연산" 의 확정 표현
 export type WireCommand = {
   readonly text: string             // ssh2.exec()에 들어가는 문자열 그 자체
-  readonly argvCanonical: string[]  // 정책 tier 판정용. shell kind 는 [] 
   readonly quoteStyle: 'posix-sh'   // host.shellFamily 에서 결정
 }
+// ⚠ `argvCanonical` 은 **없앴다** (소유자 결정 2026-09-13, [B-136]).
+//    이 표가 그것을 "정책 tier 판정용" 이라고 적었는데 **정책 API 는 `Intent` 를 받는다** —
+//    실측: 그 필드를 읽는 제품 코드가 0건이었고 `vet` 의 모양 검사가 유일한 독자였다.
+//    아래 §"기각된 안" 이 세운 원칙이 그대로 적용된다: **소비자 없는 파생 필드는
+//    이중 표현이고, 이중 표현은 어긋남의 씨앗이다.** 거기서 `argvCanonical` 에 준
+//    예외는 *"정책 API 가 `Operation` 을 받게 될 때"* 를 전제로 했고 그날은 오지 않았다.
 export type SftpOperation = {
   readonly direction: 'upload' | 'download'
   readonly remotePathAbsolute: string   // SFTP realpath 결과
@@ -328,6 +333,12 @@ norm(cwd) = cwd            if cwd starts with "/" or "./" or "../"
 > 정책 신호지만, cwd는 접두 문법에서 복원 가능하고 A단계에 소비자가 없다. **소비자 없는
 > 파생 필드는 이중 표현이고, 이중 표현은 어긋남의 씨앗이다.** 필드가 정당해지는 날은
 > 정책 API가 `Operation`을 받게 될 때다.
+>
+> ⚠ **2026-09-13 후기**: 그날은 오지 않았고, `argvCanonical` 도 같은 이유로 없앴다
+> ([B-136], 소유자 결정). 위 문단이 `argvCanonical` 에 준 예외 — *"`shell` 에서 `[]`인
+> 것 자체가 정책 신호"* — 는 **아무도 그 신호를 읽지 않아** 성립하지 않았다(실측: 읽는
+> 제품 코드 0건). 정책은 `sourceKind` 로 그 구분을 이미 하고 있다. **원칙이 예외를
+> 이겼다** — 다시 넣으려면 먼저 소비자를 보여라.
 - **`CDPATH=` 접두**는 원격 프로필의 `CDPATH`를 무력화한다. 두 가지를 동시에 막는다:
   (1) 상대 `cwd`가 **다른 디렉터리로 해석**되는 것, (2) POSIX가 요구하는 **`cd`의 stdout
   출력** — `CDPATH`로 디렉터리를 찾으면 `cd`는 결과 절대경로를 stdout에 쓴다. 실측:

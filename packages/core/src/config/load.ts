@@ -20,7 +20,7 @@ export function configPath(env: NodeJS.ProcessEnv, home: string): string {
  *     cfg.policy.autoAllow.push({argv0:'rm', args:[{anyOne:true},{anyOne:true}]})
  *     → 판정 needs-approval → allow, 그런데 engine.epoch 은 그대로
  *
- * `readonly` 는 타입 마찰일 뿐 런타임에 아무것도 막지 않는다 — `Operation` 3단 동결이
+ * `readonly` 는 타입 마찰일 뿐 런타임에 아무것도 막지 않는다 — `Operation` 2단 동결이
  * 같은 이유로 필요했다. ESM 은 strict mode 라 동결 뒤 쓰기는 **조용히 무시되지 않고
  * throw** 된다. 그것이 목적이다.
  *
