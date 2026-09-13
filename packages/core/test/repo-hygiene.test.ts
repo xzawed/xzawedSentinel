@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -302,5 +302,121 @@ describe('CI — audit 게이트가 좁아지지 않는다 (라운드69)', () =>
     expect(installs.length, '설치 단계를 못 찾았다').toBeGreaterThan(0)
     const bare = installs.filter((l) => !l.includes('--ignore-scripts'))
     expect(bare, `--ignore-scripts 없는 설치 단계: ${bare.join(' | ')}`).toEqual([])
+  })
+})
+
+/**
+ * **CI 러너 쪽에도 같은 공급망 규율을 건다 (B-135, 소유자 결정 2026-09-13).**
+ *
+ * 의존 설치는 `--ignore-scripts` 로 못박아 두고 **워크플로가 부르는 액션은 떠 있는
+ * 태그**였다(`actions/checkout@v5`). 태그는 옮길 수 있으므로 같은 워크플로가 어느 날
+ * 다른 코드를 돈다 — 그리고 그 코드는 **저장소 전체와 `GITHUB_TOKEN` 을 본다.**
+ *
+ * 그래서 `uses:` 는 **40자 커밋 SHA** 여야 한다. 버전은 그 옆 주석이 말하고, dependabot
+ * 이 그 주석을 읽어 SHA 를 갱신한다([B-134] 가 그것을 켰다) — 핀의 유지 부담이
+ * 거기서 사라진다.
+ *
+ * ⚠ **좁게 잡는다.** 액션의 신뢰성 자체(누가 만들었나)는 여기서 못 센다. 세는 것은
+ * **불변성**뿐이다 — 어제 돈 것과 오늘 돌 것이 같은 바이트인가.
+ */
+describe('CI — 액션이 SHA 로 핀돼 있다 (B-135)', () => {
+  const WORKFLOW_DIR = path.join(REPO_ROOT, '.github/workflows')
+
+  const usesLines = (): { file: string; line: number; ref: string }[] => {
+    const out: { file: string; line: number; ref: string }[] = []
+    for (const f of readdirSync(WORKFLOW_DIR)) {
+      if (!f.endsWith('.yml') && !f.endsWith('.yaml')) continue
+      readFileSync(path.join(WORKFLOW_DIR, f), 'utf8')
+        .split(String.fromCharCode(10))
+        .forEach((l, i) => {
+          const m = /^[-\s]*uses:\s*(\S+)/.exec(l)
+          if (m?.[1] !== undefined) out.push({ file: f, line: i + 1, ref: m[1] })
+        })
+    }
+    return out
+  }
+
+  it('열거가 공허하지 않다 — uses 를 못 찾으면 아래가 무의미하다', () => {
+    expect(usesLines().length, '워크플로에서 uses: 를 못 찾았다').toBeGreaterThan(0)
+  })
+
+  it('모든 uses 가 40자 커밋 SHA 다 — 떠 있는 태그 금지', () => {
+    const floating = usesLines()
+      .filter(({ ref }) => !/@[0-9a-f]{40}$/.test(ref))
+      .map(({ file, line, ref }) => `${file}:${String(line)} ${ref}`)
+    expect(floating, `SHA 로 핀되지 않은 액션: ${floating.join(' | ')}`).toEqual([])
+  })
+
+  /** 자기 검사 — 탐지기가 실제로 무는지. 없으면 정규식이 조용히 0건이어도 초록이다. */
+  it('탐지기가 실제로 문다 — 태그와 SHA 를 구분한다', () => {
+    const bad = /@[0-9a-f]{40}$/.test('actions/checkout@v5')
+    const short = /@[0-9a-f]{40}$/.test('actions/checkout@fbc6f39')
+    const good = /@[0-9a-f]{40}$/.test('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09')
+    expect(bad, '태그를 SHA 로 읽는다').toBe(false)
+    expect(short, '짧은 SHA 를 통과시킨다').toBe(false)
+    expect(good, '진짜 SHA 를 못 잡는다').toBe(true)
+  })
+
+  /**
+   * **버전 주석이 있어야 dependabot 이 갱신한다.** SHA 만 있으면 사람도 봇도 그것이
+   * 무슨 버전인지 모르고, 핀은 영원히 낡는다 — 그것이 [B-135] 가 저울질한 비용이다.
+   */
+  it('핀마다 버전 주석이 붙어 있다 — 없으면 핀이 영원히 낡는다', () => {
+    const missing: string[] = []
+    for (const f of readdirSync(WORKFLOW_DIR)) {
+      if (!f.endsWith('.yml') && !f.endsWith('.yaml')) continue
+      readFileSync(path.join(WORKFLOW_DIR, f), 'utf8')
+        .split(String.fromCharCode(10))
+        .forEach((l, i) => {
+          if (!/^[-\s]*uses:/.test(l)) return
+          if (!/#\s*v?\d+\.\d+\.\d+/.test(l)) missing.push(`${f}:${String(i + 1)}`)
+        })
+    }
+    expect(missing, `버전 주석 없는 핀: ${missing.join(' | ')}`).toEqual([])
+  })
+})
+
+/**
+ * **의존 자동 상향 PR 을 켰다 (B-134, 소유자 결정 2026-09-13).**
+ *
+ * 켜기 전에는 **경보만** 있었고, 이번 상향은 푸시할 때 GitHub 이 알려 준 것을 사람이
+ * 눈치채서 시작됐다. 그 지연 자체가 위험이다 — 보안 도구에서 패치가 늦는 것은
+ * 그 자체로 결함이다.
+ *
+ * **자동 병합은 켜지 않았다.** 리뷰 없이 병합되는 의존 변경은 공급망 그 자체이고,
+ * 이 저장소가 `--ignore-scripts` 로 막으려는 것과 같은 종류다. dependabot 은 PR 을
+ * **열어 주기만** 하고 CI 다섯 잡이 거기 그대로 걸린다.
+ *
+ * 여기서 세는 것은 **설정이 존재하고 두 생태계를 덮는가** 하나다 — 켜 놓고 npm 만
+ * 보면 [B-135] 의 SHA 핀이 갱신되지 않아 조용히 낡는다.
+ */
+describe('의존 자동 상향 PR 설정 (B-134)', () => {
+  const cfg = (): string => readFileSync(path.join(REPO_ROOT, '.github/dependabot.yml'), 'utf8')
+
+  it('dependabot.yml 이 추적되고 있다', () => {
+    const tracked = execFileSync('git', ['ls-files', '.github/dependabot.yml'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    }).trim()
+    expect(tracked, 'dependabot.yml 이 git 에 없다').toBe('.github/dependabot.yml')
+  })
+
+  it('npm 과 github-actions 를 모두 덮는다 — 한쪽만 보면 핀이 조용히 낡는다', () => {
+    const body = cfg()
+    expect(body, 'npm 생태계가 없다').toMatch(/package-ecosystem:\s*["\']?npm/)
+    expect(body, 'github-actions 생태계가 없다').toMatch(/package-ecosystem:\s*["\']?github-actions/)
+  })
+
+  /**
+   * **자동 병합을 켜지 않았다는 것을 여기서 못 센다** — 그것은 저장소 설정이거나 별도
+   * 워크플로다. 셀 수 있는 것만 센다: **병합을 자동화하는 워크플로가 없다.**
+   */
+  it('자동 병합 워크플로가 없다 — 리뷰 없는 의존 병합을 만들지 않는다', () => {
+    const offenders: string[] = []
+    for (const f of readdirSync(path.join(REPO_ROOT, '.github/workflows'))) {
+      const body = readFileSync(path.join(REPO_ROOT, '.github/workflows', f), 'utf8')
+      if (/gh pr merge|pull-request-merge|automerge|auto-merge/i.test(body)) offenders.push(f)
+    }
+    expect(offenders, `자동 병합을 하는 워크플로: ${offenders.join(', ')}`).toEqual([])
   })
 })
