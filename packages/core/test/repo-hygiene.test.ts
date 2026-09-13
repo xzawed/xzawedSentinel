@@ -168,3 +168,78 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
     }
   })
 })
+
+/**
+ * **공급망 규칙을 기계가 집행한다 (라운드69 P1-1).**
+ *
+ * `CLAUDE.md`·`README`·`HANDOFF`·운영자 가이드가 전부 `npm install --ignore-scripts` 를
+ * 적고 CI 도 그렇게 부르는데, **`.npmrc` 가 없어 맨손 `npm install` 은 스크립트를 돌렸다.**
+ * 실측(npm 10.9.3, 임시 디렉터리에 postinstall 을 가진 의존 하나):
+ *
+ *     npm install (맨손)                      → 스크립트 실행됨
+ *     npm install --ignore-scripts            → 안 됨
+ *     .npmrc ignore-scripts=true + 맨손       → 안 됨
+ *     npm exec (맨손, npx 캐시 비우고)        → lifecycle 실행됨
+ *     .npmrc ignore-scripts=true + npm exec   → lifecycle 안 됨 (bin 은 돈다 — npx 의 본질)
+ *
+ * 즉 규칙은 **사람이 매번 플래그를 기억하는 것**이었다. 이 저장소가 반복해서 잡는
+ * 결함 클래스 그대로다 — 문서가 성질을 주장하고 집행자는 없다. 2026-08-10 거버넌스
+ * 리뷰가 이미 "가능하면 ignore-scripts 기본" 을 권고했고, 그대로 남아 있었다.
+ *
+ * ⚠ **`.npmrc` 가 지워지는 것을 막는 자리가 여기다.** 파일 하나로 닫은 구멍은 파일
+ * 하나가 사라지면 다시 열리고, 그때 아무것도 빨개지지 않으면 아무도 모른다.
+ *
+ * ⚠ `ignore-scripts` 는 **lifecycle 만** 끈다. `npm run check` 처럼 명시적으로 부른
+ * 스크립트는 그대로 돈다(pre/post 만 안 돈다 — 이 저장소엔 그것이 없다).
+ */
+describe('공급망 — `--ignore-scripts` 를 기계가 집행한다 (라운드69)', () => {
+  const NPMRC = path.join(REPO_ROOT, '.npmrc')
+
+  /** 주석·빈 줄을 걷어내고 **설정으로서** 켜져 있는지만 본다. */
+  const ignoreScriptsOn = (body: string): boolean =>
+    body
+      .split(String.fromCharCode(10))
+      .map((l) => l.trim())
+      .filter((l) => l !== '' && !l.startsWith(';') && !l.startsWith('#'))
+      .some((l) => /^ignore-scripts[ \t]*=[ \t]*true$/.test(l))
+
+  it('.npmrc 가 추적되고 있다 — 로컬에만 있으면 clone 한 사람은 무방비다', () => {
+    const tracked = execFileSync('git', ['ls-files', '.npmrc'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
+    expect(tracked, '.npmrc 가 git 에 없다').toBe('.npmrc')
+  })
+
+  it('.npmrc 가 ignore-scripts=true 를 켠다', () => {
+    expect(ignoreScriptsOn(readFileSync(NPMRC, 'utf8')), '.npmrc 에 ignore-scripts=true 가 없다').toBe(true)
+  })
+
+  /**
+   * **자기 검사** — 위 술어가 실제로 무는지. 없으면 정규식이 조용히 아무것도 안 잡아도
+   * 초록이다(그 형태로 이 저장소가 이미 무너진 적이 있다).
+   */
+  it('탐지기가 실제로 문다 — 주석 처리된 설정은 통과시키지 않는다', () => {
+    expect(ignoreScriptsOn('ignore-scripts=true'), '참인 경우를 못 잡는다').toBe(true)
+    expect(ignoreScriptsOn('ignore-scripts = true'), '공백이 있으면 못 잡는다').toBe(true)
+    expect(ignoreScriptsOn('# ignore-scripts=true'), '주석을 설정으로 읽는다').toBe(false)
+    expect(ignoreScriptsOn('; ignore-scripts=true'), '세미콜론 주석을 설정으로 읽는다').toBe(false)
+    expect(ignoreScriptsOn('ignore-scripts=false'), 'false 를 true 로 읽는다').toBe(false)
+    expect(ignoreScriptsOn(''), '빈 파일을 통과시킨다').toBe(false)
+  })
+
+  /**
+   * **우리 쪽 lifecycle 스크립트가 없어야 `.npmrc` 가 안전하다.** 누가 `prepare` 를
+   * 하나 더하면 그것은 조용히 안 돌게 되고, 빌드가 절반만 된 채로 초록이 된다.
+   */
+  it('워크스페이스에 lifecycle 스크립트가 없다 — 있으면 .npmrc 가 그것도 끈다', () => {
+    const manifests = ['package.json', 'packages/core/package.json', 'packages/mcp-server/package.json']
+    const offenders: string[] = []
+    for (const m of manifests) {
+      const parsed = JSON.parse(readFileSync(path.join(REPO_ROOT, m), 'utf8')) as {
+        scripts?: Record<string, unknown>
+      }
+      for (const k of Object.keys(parsed.scripts ?? {})) {
+        if (/^(pre|post)?(install|prepare|prepack|publish)/.test(k)) offenders.push(`${m}:${k}`)
+      }
+    }
+    expect(offenders, 'lifecycle 스크립트가 생겼다 — .npmrc 가 그것을 조용히 끈다').toEqual([])
+  })
+})

@@ -70,14 +70,21 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:integration
 
-  # ── 출하되는 것의 취약점 ──────────────────────────────────────────────
-  # **`--omit=dev` 로 좁힌 것은 의도다.** 지금 dev 쪽에 advisory 가 셋 있고(vitest 계열,
-  # 전부 fix available) 그것을 상향하는 것은 별도 커밋의 일이다(HANDOFF 규칙).
-  # 여기서 전체를 걸면 첫날부터 빨갛고, 빨간 게이트는 곧 꺼진다.
-  # **런타임 의존(ssh2 · zod · MCP SDK)은 지금 0건이므로 이 게이트는 실제로 문다.**
-  # dev 축은 [B-74] 의 잔여로 남는다.
+  # ── 취약점 ────────────────────────────────────────────────────────────
+  # **dev 축까지 넓혔다 (B-74 잔여, 2026-09-13).** 그전에는 `--omit=dev` 였다 —
+  # dev 쪽에 advisory 가 셋 있었고 "첫날부터 빨간 게이트는 곧 꺼진다" 는 이유였다.
+  # 그 셋을 상향해 **0건**으로 만들었으므로 이제 좁힐 이유가 없다.
+  #
+  # **두 줄인 것이 의도다.** 런타임(`--omit=dev`)은 `high` 에서 물고, 전체는 `moderate`
+  # 에서 문다. 한 줄로 합치면 "출하되는 것" 과 "빌드 머신에서 도는 것" 의 등급이
+  # 같아지는데, 그 둘은 위험이 다르다. 그리고 dev 축이 언젠가 상향 불가한 advisory 로
+  # 빨개졌을 때 **런타임 게이트를 같이 끄게 되는 것**이 가장 피하고 싶은 결말이다.
+  #
+  # ⚠ **`npm ci` 는 락파일을 그대로 설치하고 peer 를 다시 풀지 않는다** — 그래서
+  # npm 10.9.3 에서도 이 락파일이 돈다. 락파일을 **갱신**할 때는 npm 11 이 필요하다
+  # (npm 10.9.3 의 arborist 가 vitest 4.x 의 peer 그래프에서 죽는다 — HANDOFF 참조).
   audit:
-    name: audit (runtime deps)
+    name: audit (deps)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -87,4 +94,8 @@ jobs:
           node-version: '22.12'
           cache: npm
       - run: npm ci --ignore-scripts
+      # 출하되는 것 — 가장 엄격하게.
       - run: npm audit --omit=dev --audit-level=high
+      # 빌드 머신에서 도는 것까지. `--ignore-scripts` 가 설치 시 실행을 막지만
+      # 테스트·린트는 이 코드를 **실제로 돌린다**.
+      - run: npm audit --audit-level=moderate

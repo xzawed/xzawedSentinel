@@ -1282,7 +1282,7 @@ B-31 이 세운 "규칙과 인자가 같은 계약" 이 두 번째 표면에 적
 coverage 설정이 없다. 3축 감사가 "커버리지 1회면 몇 초에 나왔을 `canonicalJson` 의 `.filter` 구멍을
 mutant 45개로 찾았다" 고 적었는데 항목이 되지 못했다. Task 7~13 이 코드량을 3배로 만들기 전에 붙이는 것이 싸다.
 
-### B-74 · `DONE-PARTIAL` · 1-C · `npm audit` 과 의존 상향에 집행자가 없다
+### B-74 · `DONE` · 1-C · `npm audit` 과 의존 상향에 집행자가 없다
 `HANDOFF` 가 "의존 상향은 별도 커밋으로만" · "vitest 를 내리면 critical 1건이 되살아난다" 고 적지만
 둘 다 사람 기억으로 집행된다 — `npm run check` 에 audit 단계가 없고 dependabot/renovate 설정도 없다.
 Task 8(ssh2) · Task 12(MCP SDK)가 의존을 둘 더 들이므로 그 전에 축을 세우는 것이 맞다.
@@ -1300,6 +1300,31 @@ Task 8(ssh2) · Task 12(MCP SDK)가 의존을 둘 더 들이므로 그 전에 �
 `npm audit fix` 와 `npm update --package-lock-only` 가 **둘 다 npm 오류로 죽었다**(실측).
 의존 상향은 HANDOFF 규칙상 **별도 커밋**이므로 여기서 하지 않았다. dev 축까지 게이트를
 넓히는 것은 그 상향이 끝난 뒤다 — 첫날부터 빨간 게이트는 곧 꺼진다.
+
+**`DONE`** (2026-09-13) — 셋 다 상향하고 게이트를 넓혔다. `npm audit` **전체 0건**.
+
+    vitest · @vitest/mocker  4.1.10 → 4.1.11
+    js-yaml                  4.3.1  → 4.3.2   (eslint → @eslint/eslintrc 경유, override 불필요)
+
+**"npm 오류로 죽었다" 의 근본원인을 찾았다** — 이 저장소가 아니라 `npm 10.9.3` 의
+arborist 다(`#loadPeerSet` 이 null 을 밟는다). 빈 디렉터리에 `vitest` 만 넣어도 같고,
+**`vitest@4.1.10` 도 똑같이 죽는다** — 4.1.11 만의 문제가 아니다. `npm 11` 은 통한다.
+우회로와 재현은 `HANDOFF.md` 「락파일을 갱신하려면 npm 11 이 필요하다」가 갖는다.
+
+CI 의 `audit` 잡은 이제 **두 줄**이다 — 런타임은 `high`, 전체는 `moderate`. 합치지
+않은 이유는 dev 축이 언젠가 상향 불가 advisory 로 빨개졌을 때 **런타임 게이트를 같이
+끄게 되는 것**이 가장 피하고 싶은 결말이기 때문이다.
+
+⚠ 잔여였던 "dependabot/renovate 설정" 은 **열지 않았다** — dependabot 경보는 이미
+켜져 있고(이 작업이 그 경보에서 시작됐다) 자동 PR 은 소유자 결정이다([B-134]).
+
+### B-134 · 1-C · 의존 자동 상향 PR 을 켤 것인가 — 소유자 결정 (B-74 잔여)
+dependabot **경보**는 켜져 있고 실제로 물었다(2026-09-13 의 셋이 그것이다). 켜지지 않은
+것은 **자동 PR**(`.github/dependabot.yml` · renovate)이다. 보안 도구에서 자동 상향 PR 은
+양날이다 — 늦은 패치도 위험하지만, **리뷰 없이 병합되는 의존 변경**은 공급망 그 자체다.
+처리: 소유자가 셋 중 고른다 — ① 안 켠다(지금) ② 경보만 보고 손으로 올린다
+③ dependabot PR 을 켜되 **자동 병합은 끈다**. **지어내지 말고 물어라.**
+테스트: 켠다면 `dependabot.yml` 이 `--ignore-scripts` 규칙과 충돌하지 않는지.
 
 ### B-75 · 1-C · README 쌍의 **내용** 동기에 게이트가 없다
 `doc-integrity` 의 README 쌍 검사는 `## ` 절 개수와 상대링크 과녁 집합만 본다. 두 벌의 **주장**이

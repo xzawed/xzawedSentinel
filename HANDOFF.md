@@ -29,12 +29,45 @@ npm run check                    # 전부 초록이 정상
 | | 버전 |
 |---|---|
 | Node | **v24.14.1** · npm 11.19.0 |
-| typescript | 5.9.3 · **vitest 4.1.10** · zod 4.4.3 |
+| typescript | 5.9.3 · **vitest 4.1.11** · zod 4.4.3 |
 | eslint | 9.39.5 · typescript-eslint 8.67.0 · @types/node 22.20.1 |
 
 vitest 를 2.x 로 내리면 `test.projects` 문법이 깨지고 npm audit critical 1건이 되살아난다(B-17).
 `engines.node` 는 `^20.19.0 || >=22.12.0` 이다 — vitest 가 끌어오는 vite 8 의 실제 하한이고,
 그 전에는 `>=20` 이라 20.0~20.18 에서 **조용히 통과**했다(B-56, 실측으로 고쳤다).
+
+### ⚠ 락파일을 갱신하려면 **npm 11 이 필요하다**
+
+`npm 10.9.3` 의 arborist 는 **vitest 4.x 의 peer 그래프에서 죽는다.** 실측(2026-09-13):
+
+```
+npm install --ignore-scripts --package-lock-only vitest@4.1.11
+npm error Cannot read properties of null (reading 'edgesOut')
+  at #loadPeerSet (…/arborist/lib/arborist/build-ideal-tree.js:1289:38)
+```
+
+**이 저장소 문제가 아니다** — 아무것도 없는 빈 디렉터리에 `vitest` 만 넣어도 같다.
+그리고 **4.1.11 만의 문제도 아니다**: 같은 자리에서 `vitest@4.1.10` 도 똑같이 죽는다.
+지금 락파일은 다른 npm 이 만든 것이다. `npm 11` 은 같은 명령이 그대로 통한다.
+
+그래서 [B-74] 가 "`npm audit fix` 와 `npm update --package-lock-only` 가 둘 다 죽었다" 로
+적고 멈춰 있었다. **우회로는 이것이다**:
+
+```bash
+npx -y npm@11.19.0 install --ignore-scripts --package-lock-only   # 갱신은 npm 11 로
+npm ci --ignore-scripts                                           # 설치는 아무 npm 이나
+```
+
+⚠ **`npx` 는 그 자체가 다운로드 후 실행이다.**
+`.npmrc` 의 `ignore-scripts=true` 가 **받아 온 패키지의 lifecycle 은 막지만**,
+받아 온 **bin 은 그대로 실행된다**(실측: `npm exec` 은 `.npmrc` 가 있어도 bin 을
+돌린다 — npx 의 본질이다). 그래서 **버전을 핀한다**: `npm@11` 은 "오늘의 npm 11" 이고
+`npm@11.19.0` 은 이 저장소가 검증한 그 바이너리다. 자주 갱신한다면 `npm i -g npm@11.19.0`
+으로 한 번만 받아 두는 편이 낫다.
+
+`npm ci` 는 **락파일을 그대로 설치하고 peer 를 다시 풀지 않으므로** npm 10 에서도 돈다
+(실측: npm 10.9.3 · `added 166 packages` · `found 0 vulnerabilities`). CI 가 `npm ci` 만
+쓰는 이유가 그것이기도 하다.
 
 ### 셸·컨테이너 검증 환경
 
