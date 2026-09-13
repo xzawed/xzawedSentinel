@@ -102,6 +102,77 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
  * 이 텍스트는 **모델 컨텍스트로 나가는 마지막 표면**이다. `forMessage` 를 그대로
  * 쓴다 — 정의를 여기서 다시 만들면 이 저장소가 반복해 싸운 두 번째 해석기가 된다.
  */
+/**
+ * **운영자가 지금 알아야 하는 실패 (B-137 · 라운드73).**
+ *
+ * 실측(2026-09-13): 감사가 죽은 상태로 `ssh_exec` 을 부르면 **모델은 전부 보고
+ * 운영자는 아무것도 못 봤다** — `io.stderr` 도 `process.stderr` 도 비어 있었다.
+ * 라운드73 이 그 형태가 감사만이 아님을 보였다: `HOST_KEY_MISMATCH` 도 같았다.
+ * **불변조건 2 의 하드 실패**, 즉 중간자일 수 있는 사건이 그렇게 침묵했다.
+ *
+ * 실행은 거부되므로 **fail-open 이 아니다.** 깨지는 것은 **조치 가능성**이다.
+ *
+ * ⚠ **집합을 좁게 잡는다.** `POLICY_DENIED` 처럼 제품이 **제 일을 한** 실패까지
+ * 찍으면 운영자 로그가 그것으로 덮이고, 그때 진짜 신호가 묻힌다. 여기 있는 것은
+ * 전부 **사람이 손을 대야 풀리는** 것이다:
+ *
+ * | 코드 | 운영자가 할 일 |
+ * |---|---|
+ * | `HOST_KEY_MISMATCH` | 중간자를 의심하고 키를 확인한다 (불변조건 2) |
+ * | `HOST_KEY_UNKNOWN` | `trust add` 하거나 신뢰 저장소를 고친다 |
+ * | `AUDIT_WRITE_FAILED` | 감사가 죽었다 — 권한·용량을 고친다 (불변조건 1) |
+ * | `CONFIG_INVALID` | 부팅 뒤에 났다면 설정 파일이 바뀐 것이다 (불변조건 9) |
+ * | `NOT_VETTED` · `INTERNAL` | 불변조건이 깨졌다 — 버그다 |
+ */
+export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
+  'HOST_KEY_MISMATCH',
+  'HOST_KEY_UNKNOWN',
+  'AUDIT_WRITE_FAILED',
+  'CONFIG_INVALID',
+  'NOT_VETTED',
+  'INTERNAL',
+])
+
+/**
+ * **같은 사유를 반복해 찍지 않는다.** 모델은 같은 요청을 수십 번 보낼 수 있고,
+ * 매번 찍으면 운영자 로그가 덮인다 — **죽은 로그는 곧 꺼진다.**
+ *
+ * 억제 키는 `코드 + 호스트`다. 호스트가 다르면 다른 사건이다 — 한 호스트의
+ * 불일치가 다른 호스트의 불일치를 가리면 안 된다.
+ *
+ * ⚠ **억제는 프로세스 수명이다.** 재시작하면 다시 한 번 찍는다. 그것이 의도다 —
+ * 운영자가 서버를 다시 띄웠다는 것은 문제를 보러 왔다는 뜻이다.
+ */
+export function createFailureNotifier(warn: (message: string) => void): (e: unknown, hostId?: string) => void {
+  const seen = new Set<string>()
+  return (e, hostId) => {
+    if (!(e instanceof SentinelError) || !OPERATOR_VISIBLE_CODES.has(e.code)) return
+    const where = hostId ?? '?'
+    const key = `${e.code}\u0000${where}`
+    if (seen.has(key)) return
+    seen.add(key)
+    /**
+     * **`detail` 을 여기서는 싣는다.** 모델에게 가는 응답과 달리(B-85) 이쪽은
+     * 운영자의 터미널이고, 지문 없이 "다르다" 만 보면 할 수 있는 것이 없다.
+     * 다만 **정제는 거친다** — 원격이 고른 바이트가 그대로 터미널에 닿으면 안 된다.
+     */
+    const extra = detailLine(e)
+    warn(`[${e.code}] ${where}: ${forMessage(e.message)}${extra}`)
+  }
+}
+
+/** 운영자에게만 보이는 보조 정보. 지금은 호스트키 지문 한 쌍뿐이다. */
+function detailLine(e: SentinelError): string {
+  const d = e.detail
+  if (d === undefined) return ''
+  const parts: string[] = []
+  for (const k of ['known', 'offered', 'fingerprint']) {
+    const v = d[k]
+    if (typeof v === 'string') parts.push(`${k}=${forMessage(v)}`)
+  }
+  return parts.length === 0 ? '' : ` (${parts.join(' ')})`
+}
+
 export function errorToMcpResult(e: unknown): McpToolResult & { structuredContent: { code: string } } {
   const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
   const message = e instanceof Error ? e.message : String(e)

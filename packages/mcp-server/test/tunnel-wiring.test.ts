@@ -179,6 +179,7 @@ const setup = (
     principal: { tenantId: 'local', id: 'local', source: 'stdio-local' },
     runPipeline: () => Promise.reject(new Error('여기 오면 안 된다')),
     listHosts: () => [],
+    warn: () => undefined,
     deps,
     tunnels: {
       registry,
