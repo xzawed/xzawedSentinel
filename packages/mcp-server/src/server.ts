@@ -36,7 +36,13 @@ import {
 } from '@sentinel-ssh/core'
 import { createElicitApprover } from './approver/elicit.js'
 import { createTunnelApprover } from './approver/tunnel-elicit.js'
-import { ALL_TOOLS, PipelineOutputSchema, errorToMcpResult, toMcpResult } from './register.js'
+import {
+  ALL_TOOLS,
+  PipelineOutputSchema,
+  createFailureNotifier,
+  errorToMcpResult,
+  toMcpResult,
+} from './register.js'
 import type { ToolDef } from './tool-types.js'
 import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
 
@@ -147,6 +153,14 @@ export type RegisterContext = {
     signal: AbortSignal,
   ) => Promise<PipelineResult>
   readonly listHosts: () => readonly PublicHostView[]
+  /**
+   * **운영자에게 가는 통로 (B-137).** `core` 는 MCP 를 모르고(불변조건 7) 여기는
+   * `process` 를 모른다 — 터널이 이미 쓰는 것과 같은 모양이다. `main` 이 이것을
+   * `io.stderr` 에 잇는다(stdout 은 불변조건 10 이 막는다).
+   *
+   * **필수다.** 선택이면 잊을 수 있고, 잊으면 보안 실패가 다시 조용해진다.
+   */
+  readonly warn: (message: string) => void
   /** **필수다.** 선택이면 잊을 수 있고, 잊으면 파이프라인 툴이 런타임에야 깨진다. */
   readonly deps: PipelineDeps
   readonly tools?: readonly ToolDef[]
@@ -164,6 +178,14 @@ export type RegisterContext = {
  * 등록하면 게이트 없는 툴이 생긴다. 둘 다 안 된다.
  */
 export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): void {
+  /**
+   * **운영자에게 갈 것을 여기서 한 번 만든다 (B-137).**
+   *
+   * 억제 상태(같은 코드·호스트는 한 번만)가 이 클로저에 산다 — 툴마다 만들면
+   * `ssh_exec` 의 불일치와 `ssh_exec_shell` 의 같은 불일치가 **따로 세어져** 두 번
+   * 찍힌다. 등록 한 판에 하나다.
+   */
+  const notify = createFailureNotifier(ctx.warn)
   for (const def of ctx.tools ?? ALL_TOOLS) {
     const policy = def.policy
     let cb: (args: unknown, c: HandlerCtx) => Promise<unknown>
@@ -184,6 +206,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
           return toMcpResult(await ctx.runPipeline(deps, ctx.principal, host, intent, c.mcpReq.signal))
         } catch (e) {
           // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
+          notify(e, hostIdOf(args))
           return errorToMcpResult(e)
         }
       }
@@ -197,6 +220,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
             isError: false,
           })
         } catch (e) {
+          notify(e)
           return Promise.resolve(errorToMcpResult(e))
         }
       }
@@ -218,6 +242,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
           return toTunnelResult(await runTunnelOp(op, ctx, args, c))
         } catch (e) {
           // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
+          notify(e, hostIdOf(args))
           return errorToMcpResult(e)
         }
       }
@@ -499,6 +524,15 @@ function listTunnelsOp(ctx: RegisterContext): TunnelView[] {
 }
 
 /** `host` 는 `Intent` 에 들어가지 않으므로 따로 꺼낸다. 스키마가 이미 `string` 을 보장했다. */
+/**
+ * 통보용 호스트 이름. **던지지 않는다** — 통보가 요청을 죽이면 안 된다.
+ * `hostRefOf` 는 인자가 없으면 던지는데, 그 던짐 자체가 통보 대상일 수 있다.
+ */
+function hostIdOf(args: unknown): string | undefined {
+  const host = (args as { host?: unknown }).host
+  return typeof host === 'string' && host !== '' ? host : undefined
+}
+
 function hostRefOf(args: unknown): string {
   const host = (args as { host?: unknown }).host
   if (typeof host !== 'string' || host === '') {
@@ -826,6 +860,9 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       runPipeline,
       deps: built.deps,
       listHosts: () => cfg.hosts.map((h) => publicHostView(h, built.trust(h.id))),
+      // **모델만 아는 실패를 없앤다 (B-137).** 터널의 `warn` 과 같은 통로다.
+      warn: (m) => io.stderr(`[실패] ${m}
+`),
       tunnels: {
         registry,
         connector: built.tunnelConnector,

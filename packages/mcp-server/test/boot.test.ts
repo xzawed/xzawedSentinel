@@ -186,6 +186,7 @@ const wired = (over: Record<string, unknown> = {}) => ({
   listHosts: () => [
     { id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const },
   ],
+  warn: () => undefined,
   ...over,
 })
 
@@ -198,6 +199,7 @@ describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
     // 핸들러는 이것을 **보지 못한다** — 그대로 파이프라인에 넘길 뿐이다(DI 경계).
     deps: { marker: 'injected' } as unknown as PipelineDeps,
     listHosts: () => [{ id: 'web1', hostname: 'h', port: 22, user: 'u', authKind: 'agent', trust: 'ok' as const }],
+    warn: () => undefined,
     ...over,
   })
 
@@ -1256,3 +1258,116 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
 })
 
 /* eslint-enable no-console */
+
+/**
+ * **모델은 아는데 운영자는 모른다 (B-137 · 라운드73).**
+ *
+ * 실측(2026-09-13) — 감사가 죽은 상태에서 `ssh_exec` 을 부르면:
+ *
+ *     모델(도구 응답) : [AUDIT_WRITE_FAILED] 감사 레코드를 쓸 수 없다: EPERM …
+ *     운영자(stderr)  : (아무것도 없다)
+ *
+ * 라운드73 이 **그 형태가 감사만이 아니라는 것**을 보였다. 같은 침묵이
+ * `HOST_KEY_MISMATCH` 에도 걸린다 — **불변조건 2 의 하드 실패**, 즉 중간자일 수 있는
+ * 사건인데 `io.stderr` 도 `process.stderr` 도 완전히 비어 있었다(실측).
+ *
+ * 실행은 거부되므로 **fail-open 이 아니다.** 깨지는 것은 **조치 가능성**이다 —
+ * 고칠 수 있는 사람에게 아무것도 닿지 않는다.
+ *
+ * ⚠ **전부를 찍지 않는다.** `exitCode !== 0` 같은 정상 실패까지 찍으면 로그가 죽고,
+ * 죽은 로그는 곧 꺼진다(CI 게이트에서 배운 것과 같은 이치). **보안 통제가 무너졌거나
+ * 시스템이 제 일을 못 하는 경우**만 올린다.
+ */
+describe('운영자 통보 — 모델만 아는 실패를 없앤다 (B-137)', () => {
+  const RAW = {
+    tenantId: 'local',
+    hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+    policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
+  }
+
+  /** `main` 을 구동해 **실제 등록된 핸들러**를 잡고, 어댑터만 흔든다. */
+  const driveWith = async (err: Error) => {
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({ readFile: () => JSON.stringify(RAW) })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      scheduleSweep: () => () => undefined,
+      buildDeps: (cfg, bio) => {
+        const r = defaultBuildDeps(cfg, bio)
+        return { ...r, deps: { ...r.deps, adapter: { exec: () => Promise.reject(err) } } }
+      },
+      connect: () => Promise.resolve(),
+    })
+    i.errs.length = 0
+    const res = (await invoke(
+      'ssh_exec',
+      { host: 'web1', argv: ['uptime'] },
+      ctx(),
+    )) as { structuredContent: { code: string } }
+    return { code: res.structuredContent.code, errs: i.errs.join("") }
+  }
+
+  it('호스트키 불일치는 운영자에게 간다 — 불변조건 2 의 하드 실패다', async () => {
+    const r = await driveWith(
+      new SentinelError('HOST_KEY_MISMATCH', '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.', {
+        known: 'SHA256:KNOWN_bbbb',
+        offered: 'SHA256:OFFERED_aaaa',
+      }),
+    )
+    expect(r.code).toBe('HOST_KEY_MISMATCH')
+    expect(r.errs, '운영자에게 아무것도 안 갔다').toContain('HOST_KEY_MISMATCH')
+    expect(r.errs, '어느 호스트인지 안 적었다').toContain('web1')
+  })
+
+  it('감사를 쓸 수 없으면 운영자에게 간다 (B-137)', async () => {
+    const r = await driveWith(new SentinelError('AUDIT_WRITE_FAILED', '감사 레코드를 쓸 수 없다'))
+    expect(r.errs).toContain('AUDIT_WRITE_FAILED')
+  })
+
+  it('호스트키 미등록도 간다 — 운영자가 trust add 를 해야 한다', async () => {
+    const r = await driveWith(new SentinelError('HOST_KEY_UNKNOWN', '호스트 키가 등록되어 있지 않다'))
+    expect(r.errs).toContain('HOST_KEY_UNKNOWN')
+  })
+
+  /**
+   * **오탐 가드 — 평범한 실패는 안 찍는다.** 여기가 넓어지면 로그가 죽고,
+   * 죽은 로그는 꺼진다. 정책 거부는 제품이 **제 일을 한** 것이다.
+   */
+  it('정책 거부는 운영자 로그에 안 나간다 — 그것은 정상 동작이다', async () => {
+    const r = await driveWith(new SentinelError('POLICY_DENIED', 'denylist 에 걸렸다'))
+    expect(r.code).toBe('POLICY_DENIED')
+    expect(r.errs, '정상 동작까지 찍는다').toBe('')
+  })
+
+  /**
+   * **같은 사유를 반복해 찍지 않는다.** 모델은 같은 요청을 수십 번 보낼 수 있고,
+   * 매번 찍으면 운영자 로그가 그것으로 덮인다 — 그때 **진짜 신호가 묻힌다.**
+   */
+  it('같은 (코드·호스트) 는 한 번만 찍는다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({ readFile: () => JSON.stringify(RAW) })
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      scheduleSweep: () => () => undefined,
+      buildDeps: (cfg, bio) => {
+        const r = defaultBuildDeps(cfg, bio)
+        return {
+          ...r,
+          deps: {
+            ...r.deps,
+            adapter: { exec: () => Promise.reject(new SentinelError('HOST_KEY_MISMATCH', '다르다')) },
+          },
+        }
+      },
+      connect: () => Promise.resolve(),
+    })
+    i.errs.length = 0
+    await invoke('ssh_exec', { host: 'web1', argv: ['uptime'] }, ctx())
+    await invoke('ssh_exec', { host: 'web1', argv: ['uptime'] }, ctx())
+    await invoke('ssh_exec', { host: 'web1', argv: ['uptime'] }, ctx())
+    const hits = i.errs.filter((s) => s.includes('HOST_KEY_MISMATCH'))
+    expect(hits, '같은 사유를 매번 찍는다 — 로그가 죽는다').toHaveLength(1)
+  })
+})

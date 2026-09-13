@@ -212,6 +212,19 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
   'executingOn',
 ])
 
+/**
+ * ⚠ **호스트키 지문은 여기로 못 들어온다 — 그 자리가 아니다 ([B-138]).**
+ *
+ * 라운드73 D1-1 은 불일치의 `known`/`offered` 를 이 집합에 더하라고 제안했다.
+ * **실측으로 틀렸다**: 이 화이트리스트는 `security` 이벤트에만 걸리는데
+ * `HOST_KEY_MISMATCH` 는 실행 **중**(어댑터)에 나므로 `end` 레코드로 간다. 그리고
+ * `end` 에는 `detail` 필드가 **아예 없다**(`audit/chain.ts` 의 이벤트 타입).
+ * 여기에 키를 더해도 아무 일도 일어나지 않는다 — 죽은 항목만 는다.
+ *
+ * 그래서 지문은 지금 **운영자 stderr 로만** 간다(B-137 의 통보기). 증적에도 남기려면
+ * `end` 의 모양을 바꿔야 하고 그것은 감사 레코드 스키마 변경이라 [B-138] 이 갖는다.
+ */
+
 function whitelistDetail(
   detail: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
