@@ -724,3 +724,130 @@ describe('라운드64 F1 — 줄 바이트가 정규형이 아니면 거부한�
     }
   })
 })
+
+/**
+ * **라운드67 S3-1 — `verify` 는 "읽을 수 있는가" 만 묻는다.**
+ *
+ * 부팅의 감사 검사는 `verify` 하나였고 그것은 **읽기**다. 그래서 감사 파일이 **쓸 수
+ * 없는** 상태여도 부팅이 초록이었다. 실측(2026-09-13, Windows 11 · Node v22.18.0):
+ *
+ *     fs.chmodSync(chain, 0o444)
+ *     verify('local')  → {"ok":true}
+ *     append('local')  → AUDIT_WRITE_FAILED: EPERM … open
+ *     main()           → exits=[] connected=true      ← 떴다
+ *
+ * 실행은 여전히 거부되므로 **fail-open 은 아니다** — 그러나 불변조건 9 가 금지하는
+ * **부분 로드**다. 서버는 살아 있는데 감사는 죽어 있고, 운영자는 첫 `exec` 에 가서야
+ * 안다. "부팅은 그물 하나" 라는 계약이 거짓이었다.
+ *
+ * ⚠ **`verify` 에 얹지 않는다.** 그 이름은 체인 무결성이고 읽기 경로도 부른다.
+ * 묻는 것이 다르면 자리도 다르다 — 섞으면 다음 사람이 어느 쪽이 깨진 건지 못 읽는다.
+ */
+describe('probeWritable — 부팅이 "쓸 수 있는가" 를 묻는 자리 (라운드67 S3-1)', () => {
+  const mkDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-probe-'))
+
+  /**
+   * 이 환경이 **읽기 전용을 표현할 수 있는지** 먼저 잰다. root 로 돌면 `0444` 가
+   * 쓰기를 막지 못해 **조용한 초록**이 된다 — 그 형태로 이 저장소가 이미 무너진 적이 있다.
+   */
+  const canLock = ((): boolean => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-lockprobe-'))
+    try {
+      const f = path.join(d, 'x')
+      fs.writeFileSync(f, '')
+      fs.chmodSync(f, 0o444)
+      try {
+        fs.closeSync(fs.openSync(f, 'a'))
+        return false
+      } catch {
+        return true
+      }
+    } finally {
+      try {
+        fs.chmodSync(path.join(d, 'x'), 0o666)
+      } catch {
+        /* 이미 지워졌으면 그만이다 */
+      }
+      fs.rmSync(d, { recursive: true, force: true })
+    }
+  })()
+
+  it.skipIf(!canLock)('쓸 수 없으면 not-ok 다 — verify 는 이것을 못 본다', () => {
+    const dir = mkDir()
+    const chainPath = path.join(dir, 'local.jsonl')
+    try {
+      fs.writeFileSync(chainPath, '')
+      fs.chmodSync(chainPath, 0o444)
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      // **이 두 줄이 결함 그 자체다** — 같은 상태를 두 술어가 다르게 본다.
+      expect(sink.verify('local').ok, 'verify 는 읽기만 한다').toBe(true)
+      expect(sink.probeWritable('local').ok).toBe(false)
+      expect(sink.probeWritable('local').reason).toBeTruthy()
+    } finally {
+      try {
+        fs.chmodSync(chainPath, 0o666)
+      } catch {
+        /* 만들어지지 않았으면 그만이다 */
+      }
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 오탐 가드 — 정상 디렉터리를 막아 버리면 아무도 못 뜬다. */
+  it('쓸 수 있으면 ok 다', () => {
+    const dir = mkDir()
+    try {
+      expect(createFileAuditSink(dir, () => new Date(0)).probeWritable('local').ok).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /**
+   * **탐침이 체인에 바이트를 쓰면 안 된다.** 쓰면 검사가 검사 대상을 오염시키고,
+   * `verify` 가 다음 부팅에서 자기가 만든 줄에 걸린다.
+   */
+  it('체인에 한 바이트도 붙이지 않는다', () => {
+    const dir = mkDir()
+    try {
+      const sink = createFileAuditSink(dir, () => new Date(0))
+      sink.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' })
+      const before = fs.readFileSync(path.join(dir, 'local.jsonl'))
+      expect(sink.probeWritable('local').ok).toBe(true)
+      expect(fs.readFileSync(path.join(dir, 'local.jsonl'))).toEqual(before)
+      expect(sink.verify('local').ok).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /**
+   * 탐침이 파일을 **새로 만들면** `append` 와 같은 규율이어야 한다 — 0600 이다.
+   * 여기서 느슨하면 첫 부팅이 만든 파일만 세상에 열려 있게 된다.
+   */
+  it.skipIf(process.platform === 'win32')('없던 파일을 만들면 0600 이다', () => {
+    const dir = mkDir()
+    try {
+      createFileAuditSink(dir, () => new Date(0)).probeWritable('local')
+      expect(fs.statSync(path.join(dir, 'local.jsonl')).mode & 0o777).toBe(0o600)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 파일명이 되는 값이라 `read`·`verify` 와 같은 게이트를 탄다. */
+  it('탈출하는 tenantId 는 not-ok 다', () => {
+    const dir = mkDir()
+    try {
+      expect(createFileAuditSink(dir, () => new Date(0)).probeWritable('../evil').ok).toBe(false)
+      expect(fs.existsSync(path.join(dir, '..', 'evil.jsonl'))).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 메모리 싱크는 항상 쓸 수 있다 — 그렇지 않으면 테스트가 전부 못 뜬다. */
+  it('메모리 싱크는 ok 다', () => {
+    expect(createMemoryAuditSink(() => new Date(0)).probeWritable('local').ok).toBe(true)
+  })
+})

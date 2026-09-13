@@ -42,6 +42,24 @@ const LONE_SURROGATE = /\p{Surrogate}/u
  *
  * @param what 오류 메시지에 들어갈 대상 이름 (`'인자'` · `'스크립트'` …)
  */
+/**
+ * **와이어 정의역의 단일 서술 (라운드68 A1).**
+ *
+ * 던지지 않고 **사유를 반환**한다. 던지는 쪽(`assertWireEncodable`)과 **부팅 게이트**
+ * (`config/schema.ts` 의 `pathUnderIssue`·`deadRuleIssue`)가 둘 다 이것을 태운다.
+ *
+ * 초판은 게이트가 `\p{Surrogate}` 정규식의 **자기 사본**을 갖고 있었다. 오늘 둘은 같은
+ * 답을 주지만 그것은 **유지보수의 우연**이다 — 한쪽만 고쳐지는 순간 "부팅이 죽었다고
+ * 판정한 규칙" 과 "와이어가 실제로 거부하는 값" 이 갈린다. 그 형태가 이 저장소가
+ * 반복해서 잡고 있는 결함 클래스이고, `deadRuleIssue` 가 판정 근거를
+ * `policy/rules.js` 에서 가져오는 것과 같은 이유다.
+ */
+export function wireEncodableIssue(s: string): string | undefined {
+  if (s.includes('\0')) return 'NUL 바이트를 포함한다'
+  if (LONE_SURROGATE.test(s)) return '고립 서로게이트를 포함한다 — UTF-8 로 왕복할 수 없다'
+  return undefined
+}
+
 export function assertWireEncodable(s: string, what: string): void {
   if (s.includes('\0')) {
     throw new SentinelError('UNQUOTABLE_ARG', `NUL 바이트를 포함한 ${what}는 셸로 전달할 수 없다`)
