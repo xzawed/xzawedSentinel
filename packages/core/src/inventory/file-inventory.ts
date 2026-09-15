@@ -79,6 +79,22 @@ export function forMessage(name: string): string {
  */
 const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
 
+/**
+ * **감사 레코드용 정제 (B-138).**
+ *
+ * `forMessage` 와 **같은 술어**(`DECEPTIVE`)를 쓰되 `JSON.stringify` 로 감싸지 않는다 —
+ * 감사 레코드는 그 자체가 직렬화되므로 여기서 감싸면 따옴표가 두 겹이 된다. 술어를 이
+ * 모듈에 두고 공유하는 이유는, 복사하면 **두 번째 해석기**가 되기 때문이다.
+ *
+ * 상한은 호출자가 정한다 — 지문(유계)과 라이브러리 원문(무계)은 다른 값이다.
+ */
+export function forAuditDetail(value: string, maxPoints: number): string {
+  const points = [...value]
+  const clipped = points.length > maxPoints ? `${points.slice(0, maxPoints).join('')}…` : value
+  // **이스케이프 표기는 `escapeCodePoint` 하나가 갖는다** — 여기 다시 적으면 갈린다.
+  return clipped.replace(DECEPTIVE, escapeCodePoint)
+}
+
 /** 지우지 않고 `\uXXXX` 로 남긴다 — 지우면 서로 다른 두 이름이 **같은 메시지**를 낸다. */
 function escapeCodePoint(c: string): string {
   const n = c.codePointAt(0) ?? 0

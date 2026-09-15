@@ -1770,3 +1770,124 @@ describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
     expect(r.structured.decision).toBe('allow')
   })
 })
+
+/**
+ * **증적이 "무엇이 제시됐는지" 를 남긴다 (B-138 · 라운드75).**
+ *
+ * `HOST_KEY_MISMATCH` 는 실행 **중**에 나므로 감사 `end` 로 가는데, `end` 에는
+ * `detail` 필드가 **아예 없었다.** 그래서 증적에 남는 것이 `error:"HOST_KEY_MISMATCH"`
+ * 뿐이었고 — **중간자일 수 있는 사건인데 어떤 키가 제시됐는지 복원할 수 없었다.**
+ * 지문은 [B-137] 이 운영자 stderr 로 보내지만 **그것은 영구 증적이 아니다.**
+ *
+ * ⚠ **집합은 `security` 와 따로다 (라운드75 S2).** 하나로 합치면 한쪽을 위해 넓힌 키가
+ * 다른 쪽에도 열린다 — 특히 `why`(라이브러리 원문)가 실행 **전** `security` 이벤트에
+ * 실리게 된다. **거르는 함수는 하나, 키 집합은 둘**이다.
+ *
+ * ⚠ **성공한 `end` 에는 `detail` 이 없다.** `canonicalJson` 은 `undefined` 는 지우지만
+ * **빈 객체는 남긴다**(실측) — `detail: {}` 를 쓰면 새 레코드의 해시가 이유 없이 바뀐다.
+ */
+describe('감사 end 가 호스트키 지문을 남긴다 (B-138)', () => {
+  const FP_RE = /^SHA256:[A-Za-z0-9+/]{43}$/
+  const KNOWN = 'SHA256:' + 'a'.repeat(43)
+  const OFFERED = 'SHA256:' + 'b'.repeat(43)
+
+  const lastOf = async (err: SentinelError) => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const d = deps({ audit: inner, adapter: throwingAdapter(err) })
+    await codeOf(run(d))
+    const rows = inner.read('local')
+    return rows[rows.length - 1] as unknown as Record<string, unknown>
+  }
+
+  it('불일치의 지문 한 쌍이 end 레코드에 남는다', async () => {
+    const last = await lastOf(
+      new SentinelError('HOST_KEY_MISMATCH', '등록된 호스트 키와 다르다', {
+        known: KNOWN,
+        offered: OFFERED,
+        keyType: 'ssh-ed25519',
+      }),
+    )
+    expect(last['error'], '전제: 이 실행이 불일치로 끝났다').toBe('HOST_KEY_MISMATCH')
+    const detail = last['detail'] as Record<string, unknown> | undefined
+    expect(detail, '지문이 증적에서 사라졌다').toBeDefined()
+    expect(String(detail?.['known'])).toMatch(FP_RE)
+    expect(String(detail?.['offered'])).toMatch(FP_RE)
+    expect(detail?.['keyType']).toBe('ssh-ed25519')
+  })
+
+  /** **화이트리스트 밖은 버린다** — 심어 넣은 키가 증적에 실리면 안 된다. */
+  it('화이트리스트 밖 키는 end 에 안 실린다', async () => {
+    const last = await lastOf(
+      new SentinelError('HOST_KEY_MISMATCH', '다르다', {
+        known: KNOWN,
+        script: 'rm -rf /',
+        identityFile: '/home/me/.ssh/id_ed25519',
+      }),
+    )
+    const detail = last['detail'] as Record<string, unknown> | undefined
+    expect(detail?.['known'], '정상 키까지 버렸다').toBe(KNOWN)
+    expect(JSON.stringify(last), '화이트리스트 밖 값이 증적에 실렸다').not.toContain('rm -rf')
+    expect(JSON.stringify(last)).not.toContain('id_ed25519')
+  })
+
+  /**
+   * **성공한 실행에는 `detail` 키 자체가 없다.** 빈 객체를 쓰면 `canonicalJson` 이
+   * 그것을 남겨 **새 레코드의 해시가 이유 없이 바뀐다**(실측).
+   */
+  it('성공한 end 에는 detail 키가 없다', async () => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const d = deps({ audit: inner })
+    await run(d)
+    const rows = inner.read('local')
+    const last = rows[rows.length - 1] as unknown as Record<string, unknown>
+    expect(last['exitCode'], '전제: 정상 종료한 실행이다').toBe(0)
+    expect(Object.hasOwn(last, 'detail'), '성공 경로에 빈 detail 이 붙었다').toBe(false)
+  })
+
+  /**
+   * **예외 경로인데 실을 것이 없으면 `detail` 키 자체가 없다.**
+   *
+   * ⚠ 이 자리를 처음엔 **성공 경로**로 시험했고, 그래서 `detail: {}` 를 붙이는 변이가
+   * **살아남았다**(Y5) — 성공 경로는 다른 append 를 쓴다. 분기가 있는 곳을 겨눠야 한다.
+   *
+   * 빈 객체를 쓰면 `canonicalJson` 이 그것을 남겨 새 레코드의 해시가 이유 없이 바뀐다
+   * (실측). 기존 체인과의 호환은 **없는 키가 없는 채로 남는 것**에 달려 있다.
+   */
+  it('예외 경로라도 화이트리스트에 걸리는 키가 없으면 detail 이 없다', async () => {
+    const last = await lastOf(new SentinelError('SSH_CONNECT_FAILED', '연결 실패', { irrelevant: 'x' }))
+    expect(last['error'], '전제: 예외 경로로 끝났다').toBe('SSH_CONNECT_FAILED')
+    expect(Object.hasOwn(last, 'detail'), '빈 detail 이 붙었다 — 새 레코드 해시가 바뀐다').toBe(false)
+  })
+
+  /**
+   * **`why`(라이브러리 원문)는 유계여야 한다.** ssh2·libuv 가 만드는 문자열이고,
+   * 무한정 실으면 꼬리 캐시의 64KiB 창을 넘겨 전체 재독을 강제한다.
+   */
+  it('why 는 잘리고 위생을 거친다', async () => {
+    const last = await lastOf(
+      new SentinelError('SSH_CONNECT_FAILED', '연결 실패 (EAI_AGAIN)', {
+        why: 'x'.repeat(5000) + String.fromCharCode(0x202e) + 'evil',
+      }),
+    )
+    const why = String((last['detail'] as Record<string, unknown> | undefined)?.['why'])
+    expect(why.length, 'why 가 무한정이다').toBeLessThan(1200)
+    expect(why, 'BiDi 가 증적에 그대로 들어간다').not.toContain(String.fromCharCode(0x202e))
+  })
+
+  /** **`security` 집합은 안 넓어진다** — 합치면 `why` 가 실행 전 이벤트에도 실린다. */
+  it('why 는 security 이벤트에는 실리지 않는다', async () => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const d = deps({
+      audit: inner,
+      inventory: {
+        epoch: 'i1',
+        list: () => [],
+        resolve: () => {
+          throw new SentinelError('HOST_NOT_FOUND', '없다', { why: 'LEAK-CANARY' })
+        },
+      } as unknown as PipelineDeps['inventory'],
+    })
+    await codeOf(run(d))
+    expect(JSON.stringify(inner.read('local')), 'why 가 security 로 샜다').not.toContain('LEAK-CANARY')
+  })
+})
