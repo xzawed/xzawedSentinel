@@ -188,6 +188,109 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(archived.length).toBeGreaterThan(0)
   })
 
+  // ── 5-b. 계획의 마지막 도장 ↔ 백로그 헤더 (B-93) ──────────────────
+  //
+  // **기존 포인터 검사는 `DONE` 을 건너뛴다**(아래 `ownerTasks`). 그래서 계획이
+  // `**DONE**` 을 찍는 순간 그 ID 는 **어떤 게이트도 안 보는 영역**으로 들어갔다.
+  // 실측(2026-09-08): 계획이 [B-18] 을 닫았다고 적는 동안 백로그는 표기가 없었고,
+  // 실물은 둘 다 아니었다 — 세 자리가 다른 말을 하는데 `npm run check` 는 초록이었다.
+  //
+  // ⚠ **마지막 도장만 본다.** 포인터 줄은 태스크 시점의 기록이라 한 ID 에 도장이
+  // 여럿인 것은 **정상**이다([B-2] 는 Task 10 에서 `DONE-PARTIAL`, Task 11 에서 `DONE`).
+  // 전부 대조하면 정상 이력이 전부 빨개지고, **빨간 게이트는 곧 꺼진다.**
+  //
+  // ⚠ **한 방향만 본다.** 백로그 `DONE` 인데 계획에 도장이 없는 것은 **계획 밖에서
+  // 닫힌 항목**이라 정상이다(그런 것이 수십 개다).
+
+  /** 계획 포인터 줄에서 (ID → 마지막 도장) 을 유도한다. */
+  const planStamps = (): Map<number, string> => {
+    const out = new Map<number, string>()
+    for (const raw of read(PLAN).split('\n')) {
+      const line = raw.replace(/\r+$/, '')
+      if (!line.startsWith('> **백로그**:')) continue
+      /**
+       * **도장은 링크 *바로 뒤*여야 한다.** 그 줄은 ` · ` 로 이어진 목록이라, 느슨하게
+       * 잡으면 옆 항목의 도장이 이 ID 에 붙는다. 그리고 `**종결(…)**`·`**소유가 …**`
+       * 같은 산문 강조는 **도장이 아니다** — 실측으로 둘 다 존재한다.
+       */
+      const re = /\[B-(\d+)\]\(\.\.\/backlog\.md\)\s*(\*\*[^*]+\*\*)?/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(line)) !== null) {
+        const tok = m[2]
+        if (tok === undefined) continue
+        if (/DONE-PARTIAL/.test(tok)) out.set(Number(m[1]), 'PARTIAL')
+        else if (/DONE/.test(tok)) out.set(Number(m[1]), 'DONE')
+      }
+    }
+    return out
+  }
+
+  /** 백로그 헤더의 상태. **`DONE-PARTIAL` 을 먼저 본다** — 아니면 `DONE` 이 삼킨다. */
+  const headerState = (): Map<number, string> => {
+    const out = new Map<number, string>()
+    for (const raw of read(BACKLOG).split('\n')) {
+      const line = raw.replace(/\r+$/, '')
+      const m = /^### B-(\d+)(.*)/.exec(line)
+      if (m === null) continue
+      const rest = m[2] ?? ''
+      const fam = /`DONE-PARTIAL`/.test(rest)
+        ? 'PARTIAL'
+        : /`DONE`/.test(rest)
+          ? 'DONE'
+          : /`DEFERRED`/.test(rest)
+            ? 'DEFERRED'
+            : 'OPEN'
+      out.set(Number(m[1]), fam)
+    }
+    return out
+  }
+
+  /**
+   * **공허 방지는 파서가 살아 있는지를 본다 — 백로그 상태가 아니다.**
+   *
+   * 이 저장소는 임계값이 백로그 개수를 인코딩해 항목이 닫히자 빨개진 적이 있다(위 5절).
+   * 도장은 **쌓이기만** 하므로 도장 수에 바닥을 거는 것은 그 함정이 아니다. 그리고
+   * **대조 대상이 하나라도 있어야** 한다 — 헤더를 못 읽으면 비교가 공집합이 되어
+   * 조용히 초록이 된다(실측: CRLF 때문에 헤더 유도가 0건이 된 적이 있다).
+   */
+  it('유도가 공허하지 않다 — 파서가 양쪽에서 실제로 읽는다', () => {
+    const stamps = planStamps()
+    const heads = headerState()
+    expect(stamps.size, '계획에서 도장을 하나도 못 읽었다').toBeGreaterThan(10)
+    expect(heads.size, '백로그 헤더를 하나도 못 읽었다').toBeGreaterThan(50)
+    const overlap = [...stamps.keys()].filter((id) => heads.has(id))
+    expect(overlap.length, '대조 대상이 없다 — 비교가 공집합이다').toBeGreaterThan(10)
+  })
+
+  /** **자기 검사** — 파서가 도장과 산문을, `DONE` 과 `DONE-PARTIAL` 을 실제로 가르는가. */
+  it('도장 파서가 실제로 문다 — 산문 강조를 도장으로 읽지 않는다', () => {
+    const heads = headerState()
+    expect(heads.size, '전제: 헤더를 읽는다').toBeGreaterThan(50)
+    // 계획에 실재하는 표기들(실측): `**DONE**` · `**DONE-PARTIAL**` · `**종결(2026-08-13)**`
+    // · `**소유가 Task 12 로 옮겨졌다**`. 뒤 둘은 도장이 아니다.
+    const stamps = planStamps()
+    const fams = new Set([...stamps.values()])
+    expect(fams.has('DONE'), 'DONE 을 하나도 못 읽었다').toBe(true)
+    expect(fams.has('PARTIAL'), 'DONE-PARTIAL 을 DONE 으로 뭉갰다').toBe(true)
+    expect([...fams].every((f) => f === 'DONE' || f === 'PARTIAL'), '산문을 도장으로 읽었다').toBe(true)
+  })
+
+  /**
+   * **이것이 B-93 이다.** 계획의 마지막 도장과 백로그 헤더가 갈리면 빨강이다.
+   * 어느 쪽이 맞는지는 기계가 모른다 — **사람이 보게 만드는 것**이 이 게이트의 일이다.
+   */
+  it('계획의 마지막 도장이 백로그 헤더와 같다', () => {
+    const stamps = planStamps()
+    const heads = headerState()
+    const split: string[] = []
+    for (const [id, fam] of stamps) {
+      const h = heads.get(id)
+      if (h === undefined) continue // 헤더가 없는 것은 결번 검사(1절)의 몫이다
+      if (h !== fam) split.push(`B-${String(id)}: 계획=${fam} · 백로그=${h}`)
+    }
+    expect(split, `계획과 백로그가 다른 말을 한다: ${split.join(' | ')}`).toEqual([])
+  })
+
   // ── 5. 포인터 양방향 ───────────────────────────────────────────────
   // B-55 가 경고한 형태. 백로그 소유 태스크와 계획 포인터 줄의 태스크가 갈리면,
   // **그 태스크가 닫힐 때 항목도 닫힌 것처럼 보인다.**
