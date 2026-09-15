@@ -299,7 +299,7 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 | | **셸 스크립트**(`ssh_exec_shell` — 항상 다시 묻는다) |
 | | **포트 포워딩**(`ssh_tunnel_open`·`close`·`list` — 위 절) |
 | | 호스트 목록 · 감사 체인 · 출력 봉투 · `trust add`/`list` CLI |
-| **안 된다** | 파일 전송(SFTP) · 커넥션 풀 · `trust remove` CLI |
+| **안 된다** | 파일 전송(SFTP) · 커넥션 풀 · `trust remove` CLI — **지우고 다시 등록하면 그 `add` 가 첫 등록이 되어 재-TOFU 다.** 키 교체는 `trust add --replace` 로 하고, 두 지문을 한 화면에서 비교한다 |
 
 **모니터링은 설정만으로 된다.** 관찰 명령이 allowlist 에 있으면 승인 경로를 아예 타지
 않는다 — 그래서 모니터링 프리셋이 관찰 명령만 담는다.
