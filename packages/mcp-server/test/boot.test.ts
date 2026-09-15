@@ -1462,3 +1462,91 @@ describe('연결 실패도 운영자에게 간다 (B-139)', () => {
     expect(res.content[0]?.text, '원문이 모델에게 샌다').not.toContain('leak-canary.invalid')
   })
 })
+
+/**
+ * **결말 경보의 억제 키 (B-140 · 라운드76 E3).**
+ *
+ * ⚠ **"[B-137] 과 억제를 맞춘다" 를 *같은 키를 쓴다* 로 읽으면 안 된다.** Grok 이 그것을
+ * 가장 유력한 실패 모드로 지목했고, 변이 Z4(키를 잘라 쓰기)가 **살아남아** 이 게이트가
+ * 없다는 것을 드러냈다.
+ *
+ * 감사 저장소는 **테넌트 단위**다. 호스트로 나누면 같은 디스크 가득이 호스트 수만큼
+ * 찍히고, 더 나쁘게는 **앞선 `begin` 실패가 나중 `end` 실패를 가린다** — 앞은
+ * "아무것도 안 돌았다" 이고 뒤는 **"돌았는데 증적이 열려 있다"** 라 합치면 안 된다.
+ *
+ * 그래서 키는 **문안 전체**다: 사유가 다르면 조치가 갈리므로 둘 다 찍히고, 같으면 한 번.
+ */
+describe('결말 경보의 억제 — 사유가 다르면 둘 다 찍는다 (B-140)', () => {
+  const RAW3 = {
+    tenantId: 'local',
+    hosts: [
+      { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } },
+      { id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'agent' } },
+    ],
+    policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
+  }
+
+  /** `end` 만 실패시킨다 — `begin` 은 통과해야 "이미 실행됐다" 가 성립한다. */
+  const driveEndFailures = async (reasons: readonly string[]) => {
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({ readFile: () => JSON.stringify(RAW3) })
+    let n = 0
+    await main(i, {
+      registrar,
+      installGuard: () => () => undefined,
+      scheduleSweep: () => () => undefined,
+      buildDeps: (cfg, bio) => {
+        const r = defaultBuildDeps(cfg, bio)
+        const inner = r.deps.audit
+        return {
+          ...r,
+          deps: {
+            ...r.deps,
+            audit: {
+              ...inner,
+              append: (t: string, ev: { type: string }) => {
+                if (ev.type !== 'end') return inner.append(t, ev as never)
+                const why = reasons[Math.min(n, reasons.length - 1)] ?? '?'
+                n += 1
+                throw new SentinelError('AUDIT_WRITE_FAILED', why)
+              },
+            } as unknown as PipelineDeps['audit'],
+            adapter: {
+              exec: () =>
+                Promise.resolve({
+                  stdout: 'ok',
+                  stderr: '',
+                  exitCode: 0,
+                  exitSignal: null,
+                  coreDumped: false,
+                  truncated: false,
+                  timedOut: false,
+                  bytesRawStdout: 2,
+                  bytesRawStderr: 0,
+                }),
+            } as unknown as PipelineDeps['adapter'],
+          },
+        }
+      },
+      connect: () => Promise.resolve(),
+    })
+    i.errs.length = 0
+    for (let k = 0; k < reasons.length; k += 1) {
+      await invoke('ssh_exec', { host: k % 2 === 0 ? 'web1' : 'db1', argv: ['uptime'] }, ctx())
+    }
+    return i.errs.filter((s) => s.includes('감사 결말을 남기지 못했다'))
+  }
+
+  it('사유가 다르면 둘 다 찍는다 — 조치가 갈린다', async () => {
+    const hits = await driveEndFailures(['디스크 가득', '체인이 깨져 있다'])
+    expect(hits, '사유 둘이 하나로 뭉개졌다').toHaveLength(2)
+    expect(hits.join(''), '첫 사유가 없다').toContain('디스크 가득')
+    expect(hits.join(''), '둘째 사유가 가려졌다 — 조치가 정반대인데').toContain('체인이 깨져')
+  })
+
+  /** 같은 사유는 한 번 — 모델이 수십 번 불러도 로그가 덮이지 않는다. */
+  it('같은 사유는 호스트가 달라도 한 번만 찍는다', async () => {
+    const hits = await driveEndFailures(['디스크 가득', '디스크 가득', '디스크 가득'])
+    expect(hits, '같은 사유를 매번 찍는다 — 로그가 죽는다').toHaveLength(1)
+  })
+})
