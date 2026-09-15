@@ -150,7 +150,12 @@ export function hostKeyErrorOf(
     return new SentinelError(
       'HOST_KEY_MISMATCH',
       '등록된 호스트 키와 다르다. 자동으로 갱신하지 않는다.',
-      { known: outcome.knownFingerprint, offered: outcome.fingerprint },
+      /**
+       * **`keyType` 도 싣는다 (B-138 · 라운드75).** 미등록 경로는 이미 싣고 있었는데
+       * 불일치는 빠져 있었다 — 조사하는 사람에게 "무슨 종류의 키가 왔나" 는 지문만큼
+       * 이나 먼저 보는 것이다(알고리즘이 바뀌었으면 서버 교체일 수 있다).
+       */
+      { known: outcome.knownFingerprint, offered: outcome.fingerprint, keyType: outcome.keyType },
     )
   }
   if (outcome?.kind === 'store-unavailable') {

@@ -112,6 +112,21 @@ export type AuditEvent =
       readonly auditIncomplete?: true
       /** `auditIncomplete` 일 때의 `SentinelErrorCode` 또는 `'UNKNOWN'`. */
       readonly error?: string
+      /**
+       * **왜 그렇게 끝났는지의 유계 증적 (B-138 · 라운드75).**
+       *
+       * `error` 는 코드 하나뿐이라 `HOST_KEY_MISMATCH` 가 나도 **어떤 키가
+       * 제시됐는지** 복원할 수 없었다 — 중간자일 수 있는 사건인데 그렇다.
+       *
+       * ⚠ **값은 문자열만이고 키는 화이트리스트다**(`pipeline.ts` 의 `END_DETAIL_KEYS`).
+       * 원격이 고른 바이트가 증적에 무한정 들어가면 꼬리 캐시 창(64KiB)을 넘겨
+       * 전체 재독을 강제한다. 그리고 **빈 객체는 쓰지 않는다** — `canonicalJson` 은
+       * `undefined` 는 지우지만 `{}` 는 남겨 새 레코드의 해시를 이유 없이 바꾼다(실측).
+       *
+       * 기존 줄에는 이 키가 없고 `canonicalJson` 이 없는 키를 만들어 내지 않으므로
+       * **기존 체인·앵커·바이트 동일성 검사에 영향이 없다**(실측으로 확인).
+       */
+      readonly detail?: Record<string, string>
     }
   | {
       readonly type: 'security'
