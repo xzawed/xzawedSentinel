@@ -1510,7 +1510,7 @@ describe('결말 경보의 억제 — 사유가 다르면 둘 다 찍는다 (B-1
                 n += 1
                 throw new SentinelError('AUDIT_WRITE_FAILED', why)
               },
-            } as unknown as PipelineDeps['audit'],
+            },
             adapter: {
               exec: () =>
                 Promise.resolve({
