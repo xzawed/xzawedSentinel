@@ -243,18 +243,42 @@ describe('openChannel — 호스트키 판정을 오류 코드로 옮긴다', ()
    * 운영자에게 시킬 조치가 다르다. `trust add` 를 시키면 손상된 파일 위에 덮어써
    * **남아 있던 키까지 잃는다.** 코드는 같아도 메시지가 달라야 한다.
    */
-  it('저장소 오류는 등록을 시키지 않는다', async () => {
+  it('저장소 오류는 등록을 시키지 않고, 제 코드를 갖는다', async () => {
     const c = fakeClient()
-    const p = open(c, verifierWith({ kind: 'store-unavailable', detail: 'EACCES' }))
+    const p = open(c, verifierWith({ kind: 'store-unavailable', detail: 'EACCES: open /s/t.json' }))
     c.fire('error', new Error('handshake failed'))
     try {
       await p
       expect.unreachable('거부되지 않았다')
     } catch (e) {
       const err = e as SentinelError
-      expect(err.code).toBe('HOST_KEY_UNKNOWN')
+      expect(err.code, '미등록과 같은 코드였다 — 자동화는 코드를 본다').toBe('TRUST_STORE_UNREADABLE')
       expect(err.message).not.toContain('trust add')
-      expect(err.message).toContain('EACCES')
+    }
+  })
+
+  /**
+   * **B-139 부류가 이 자리에 살아 있었다 (라운드79).**
+   *
+   * 초판은 `String(e)` 를 **모델이 보는 `message` 에** 박고 `detail` 을 비워 뒀다.
+   * 같은 파일의 주석이 "모델에게 가는 것은 message 뿐" 이라고 적은 바로 아래였다.
+   * 그리고 **이전 테스트가 그것을 고정하고 있었다** — `toContain('EACCES')`.
+   * 오라클이 취약점을 정상 동작으로 잠근 여섯 번째 사례다.
+   *
+   * `open` 단계 fs 오류는 **경로를 싣는다**(실측: `EBUSY … open 'C:pagefile.sys'`).
+   */
+  it('라이브러리 원문은 문안이 아니라 why 로 간다', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'store-unavailable', detail: 'EACCES: open /s/t.json' }))
+    c.fire('error', new Error('handshake failed'))
+    try {
+      await p
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      const err = e as SentinelError
+      expect(err.message, '모델 문안에 원문이 실렸다').not.toContain('EACCES')
+      expect(err.message, '모델 문안에 경로가 실렸다').not.toContain('/s/t.json')
+      expect(err.detail?.why, '운영자가 받을 진단이 비었다').toBe('EACCES: open /s/t.json')
     }
   })
 
@@ -265,11 +289,14 @@ describe('openChannel — 호스트키 판정을 오류 코드로 옮긴다', ()
     expect(await codeOf(p)).toBe('SSH_CONNECT_FAILED')
   })
 
-  it('malformed 키도 SSH_CONNECT_FAILED 로 떨어지지 않고 구분된다', async () => {
+  it('malformed 키는 연결 실패도 미등록도 아닌 제 코드다', async () => {
     const c = fakeClient()
     const p = open(c, verifierWith({ kind: 'malformed' }))
     c.fire('error', new Error('handshake failed'))
-    expect(await codeOf(p)).toBe('HOST_KEY_UNKNOWN')
+    // SSH_CONNECT_FAILED 면 "에이전트·주소·방화벽을 고쳐라" 가 되는데, 알 수 없는
+    // 바이트를 제시한 것은 **중간자일 수 있다.** HOST_KEY_UNKNOWN 이면 trust add 를
+    // 시키는데 그 키는 harvest 가 다시 거부한다. 둘 다 사람을 잘못 이끈다.
+    expect(await codeOf(p)).toBe('HOST_KEY_MALFORMED')
   })
 })
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
-import { ALL_TOOLS, PipelineOutputSchema } from '../src/register.js'
+import { ALL_TOOLS, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
 import { execTool } from '../src/tools/exec.js'
 import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
 import {
@@ -861,7 +861,9 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
       connect: () => Promise.resolve(),
     })
     expect(i.exits).toEqual([1])
-    expect(i.errs.join('\n')).toContain('HOST_KEY_UNKNOWN')
+    // 깨진 저장소는 **미등록이 아니다** (B-130 F2 · 라운드79) — 운영자가 고칠 것은
+    // 신뢰가 아니라 파일이다.
+    expect(i.errs.join('\n')).toContain('TRUST_STORE_UNREADABLE')
   })
 })
 
@@ -1548,5 +1550,49 @@ describe('결말 경보의 억제 — 사유가 다르면 둘 다 찍는다 (B-1
   it('같은 사유는 호스트가 달라도 한 번만 찍는다', async () => {
     const hits = await driveEndFailures(['디스크 가득', '디스크 가득', '디스크 가득'])
     expect(hits, '같은 사유를 매번 찍는다 — 로그가 죽는다').toHaveLength(1)
+  })
+})
+
+/**
+ * **호스트키 판정이 내는 코드는 전부 운영자에게 보여야 한다 (B-130 · 라운드79).**
+ *
+ * 손목록이 아니라 **유도**다. `hostKeyErrorOf` 에 코드를 하나 더 만들고
+ * `OPERATOR_VISIBLE_CODES` 에 넣는 것을 잊으면 그 결말은 **운영자에게 침묵하고**,
+ * 나머지 테스트는 전부 초록이다. 라운드74 가 `SSH_CONNECT_FAILED` 에서 정확히 그
+ * 사고를 실측으로 잡았고(표에는 "채택", 집합에는 없음), 라운드79 가 **이 변경이
+ * 같은 모양으로 재발한다**고 지목했다(A6 mutant).
+ *
+ * ⚠ 손으로 센 목록을 여기 적지 마라 — 그러면 다음 코드에서 같은 것이 재발한다.
+ */
+describe('호스트키 결말 코드가 운영자에게 침묵하지 않는다 (B-130)', () => {
+  const VERIFIER_SRC = path.join(
+    fileURLToPath(new URL('.', import.meta.url)),
+    '..',
+    '..',
+    'core',
+    'src',
+    'ssh',
+    'host-verifier.ts',
+  )
+
+  /** 매핑 함수 **본문에서만** 센다 — 파일 위쪽의 다른 throw 를 섞지 않는다. */
+  const codesThrownByMapping = (): string[] => {
+    const src = readFileSync(VERIFIER_SRC, 'utf8')
+    const body = src.slice(src.indexOf('export function hostKeyErrorOf'))
+    return [
+      ...body.matchAll(/new SentinelError\(\s*'([A-Z_]+)'/g),
+    ].map((m) => m[1] as string)
+  }
+
+  it('유도가 공허하지 않다 — 0건이면 이 게이트는 아무것도 세지 않는다', () => {
+    expect(codesThrownByMapping().length).toBeGreaterThan(3)
+    expect(codesThrownByMapping()).toContain('HOST_KEY_MISMATCH')
+  })
+
+  it('그 코드가 전부 OPERATOR_VISIBLE_CODES 에 있다', () => {
+    const missing = codesThrownByMapping()
+      .filter((c) => !OPERATOR_VISIBLE_CODES.has(c))
+      .sort()
+    expect(missing, `운영자에게 침묵하는 호스트키 결말: ${missing.join(' · ')}`).toEqual([])
   })
 })

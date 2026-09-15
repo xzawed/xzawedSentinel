@@ -280,7 +280,7 @@ describe('makeHostVerifier — 판정', () => {
 describe('makeHostVerifier — never-throw 보증', () => {
   const throwingStore = (): HostKeyStore => ({
     get: () => {
-      throw new SentinelError('HOST_KEY_UNKNOWN', '신뢰 저장소를 읽을 수 없다')
+      throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소를 읽을 수 없다')
     },
     put: () => undefined,
     list: () => [],
@@ -291,6 +291,35 @@ describe('makeHostVerifier — never-throw 보증', () => {
     expect(() => v.verify(blobOf('ssh-ed25519'))).not.toThrow()
     expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
     expect(v.outcome()?.kind).toBe('store-unavailable')
+  })
+
+  /**
+   * **한 겹 더 감싸지 않는다 (라운드79 A3 · M6 이 여기서 살아남았다).**
+   *
+   * 저장소는 진단 원문을 `detail.why` 에 담아 던진다. 받는 쪽이 `String(e)` 를
+   * 쓰면 `SentinelError: <문안>` 이 되어 **원문이 문안 뒤에 숨고** 운영자 줄은
+   * 64 코드포인트에서 잘린다 — 진단이 잘리는 자리가 앞당겨진다.
+   *
+   * ⚠ 다른 테스트는 결말을 **직접 주입**하므로 이 경로를 지나지 않는다. 변이
+   * 실측에서 `whyOf` 를 `String(e)` 로 되돌려도 **전부 초록이었다.**
+   */
+  it('저장소가 실은 why 는 한 겹 더 감싸지 않고 그대로 온다', () => {
+    const withWhy = (): HostKeyStore => ({
+      get: () => {
+        throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소를 읽을 수 없다', {
+          why: 'EACCES: permission denied, open /state/local.json',
+        })
+      },
+      put: () => undefined,
+      list: () => [],
+    })
+    const v = makeHostVerifier(withWhy(), 'local', host())
+    v.verify(blobOf('ssh-ed25519'))
+    const o = v.outcome()
+    expect(o?.kind).toBe('store-unavailable')
+    const detail = o?.kind === 'store-unavailable' ? o.detail : ''
+    expect(detail).toBe('EACCES: permission denied, open /state/local.json')
+    expect(detail, 'SentinelError 로 한 겹 더 감쌌다').not.toContain('SentinelError')
   })
 
   it.each([
@@ -506,7 +535,8 @@ describe('createFileTrustStore', () => {
       expect(e).toBeInstanceOf(SentinelError)
       code = (e as SentinelError).code
     }
-    expect(code).toBe('HOST_KEY_UNKNOWN')
+    // **미등록과 다른 코드여야 한다** (B-130 F2) — 문안만 다르면 자동화가 못 가른다.
+    expect(code).toBe('TRUST_STORE_UNREADABLE')
     // 그리고 verifier 를 통해 보면 미등록이 아니라 저장소 문제로 보여야 한다.
     const v = makeHostVerifier(store, 'local', host())
     expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
@@ -600,7 +630,7 @@ describe('createFileTrustStore', () => {
       expect.unreachable('거부되지 않았다')
     } catch (e) {
       expect(e).toBeInstanceOf(SentinelError)
-      expect((e as SentinelError).code).toBe('HOST_KEY_UNKNOWN')
+      expect((e as SentinelError).code).toBe('TRUST_STORE_UNREADABLE')
     }
     const v = makeHostVerifier(store, 'local', host())
     expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)

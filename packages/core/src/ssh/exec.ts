@@ -79,7 +79,7 @@ export function openChannel(
      * 초판은 `client.end()` 가 `collectChannel` 뒤의 `finally` 에만 있었다. 그 `finally` 는
      * **채널을 얻은 뒤에만** 도달한다 — 즉 연결이 실패하면 소켓·타이머가 살아남는다.
      *
-     * 그리고 이 경로는 예외가 아니다. `HOST_KEY_UNKNOWN`(미등록)과 `HOST_KEY_MISMATCH`
+     * 그리고 이 경로는 예외가 아니다. `HOST_KEY_UNKNOWN`(미등록)·`TRUST_STORE_UNREADABLE`·`HOST_KEY_MALFORMED` 과 `HOST_KEY_MISMATCH`
      * (키 변경)는 이 설계가 **기대하는** 실패다 — 운영자가 `trust add` 를 하기 전까지
      * 모든 호출이 여기로 온다.
      *

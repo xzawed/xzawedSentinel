@@ -119,7 +119,9 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
  * | 코드 | 운영자가 할 일 |
  * |---|---|
  * | `HOST_KEY_MISMATCH` | 중간자를 의심하고 키를 확인한다 (불변조건 2) |
- * | `HOST_KEY_UNKNOWN` | `trust add` 하거나 신뢰 저장소를 고친다 |
+ * | `HOST_KEY_UNKNOWN` | 저장소는 멀쩡하고 이 호스트가 없다 — `trust add` 한다 |
+ * | `TRUST_STORE_UNREADABLE` | **고칠 것은 파일이다** — `trust add` 를 하지 않는다 |
+ * | `HOST_KEY_MALFORMED` | 해석 불가한 키가 왔다 — 중간자를 의심한다 (재시도가 아니다) |
  * | `AUDIT_WRITE_FAILED` | 감사가 죽었다 — 권한·용량을 고친다 (불변조건 1) |
  * | `CONFIG_INVALID` | 부팅 뒤에 났다면 설정 파일이 바뀐 것이다 (불변조건 9) |
  * | `NOT_VETTED` · `INTERNAL` | 불변조건이 깨졌다 — 버그다 |
@@ -133,6 +135,9 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
 export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
   'HOST_KEY_MISMATCH',
   'HOST_KEY_UNKNOWN',
+  // B-130 · 라운드79. **집합과 위 표를 같이 고친다** — 라운드74 가 표만 고쳤다.
+  'TRUST_STORE_UNREADABLE',
+  'HOST_KEY_MALFORMED',
   'AUDIT_WRITE_FAILED',
   'CONFIG_INVALID',
   'NOT_VETTED',
