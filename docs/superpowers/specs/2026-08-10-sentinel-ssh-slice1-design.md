@@ -122,8 +122,17 @@ hostId + exp` 이고 **`wireHash` 결합을 푼다.** 승인 1회가 그 기간 
 **호스트키 등록은 MCP 툴이 아니라 CLI 서브커맨드다.**
 
 ```
-sentinel-ssh trust add <host> [--replace]   sentinel-ssh trust list   sentinel-ssh trust remove <host>
+sentinel-ssh trust add <host> [--replace]   sentinel-ssh trust list
 ```
+
+⚠ **`trust remove` 는 없다 — 2026-09-15 소유자 결정으로 이 줄에서 지웠다**([B-112]).
+초안은 셋을 적었지만 **지우는 문은 재-TOFU 버튼**이다: `remove` 뒤 `add` 는 옛 지문을
+**먼저 파괴한** 같은 교체이고, 호스트를 미등록으로 되돌리면 다음 `add` 가 **첫 등록**이
+되어 불변조건 2 를 단계만 늘려 우회한다. 키 교체는 `--replace` 가 지문 둘을 한 화면에
+보이면서 한다. 폐기(decommission)도 이 문을 필요로 하지 않는다 — 남은 항목은 **안전망**
+이라 재사용된 정체성을 깨끗한 첫 등록이 아니라 **불일치**로 떨어뜨린다.
+`HostKeyStore` 는 `get`·`put`·`list` 뿐이고 **`delete` 를 "나중을 위해" 더하지 않는다.**
+**"없으니 만든다" 로 되살리지 마라** — 판정 근거는 라운드78 에 있다.
 
 초안은 이것을 `ssh_approve_host_key`라는 local-only 툴로 두고 "사람 확인 전용"이라 규정했다.
 그런데 **확인시킬 사람이 툴 경로에는 없다** — 등록을 요청하는 것도 모델이고 인자를 채우는 것도

@@ -32,8 +32,12 @@ A단계에서는 **`NeedsApproval` ≡ `DENY`**로 동작한다. 승인이 붙�
 ```bash
 sentinel-ssh trust add web1     # 연결해 제시된 키를 받아 지문을 출력하고, 사람이 y 를 눌러야 저장
 sentinel-ssh trust list
-sentinel-ssh trust remove web1
+sentinel-ssh trust remove web1   # ← 만들지 않았다 (아래)
 ```
+
+⚠ **`trust remove` 는 착지하지 않았고 스펙에서도 지웠다**(2026-09-15 · [B-112]) —
+위 블록은 **그때의 계획**이라 남겨 둔다. 지우는 문은 재-TOFU 버튼이고, 키 교체는
+`trust add --replace` 가 한다. **이 줄을 "미구현 잔여" 로 읽지 마라.**
 
 이건 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차다. **A단계의 MCP 툴 표면은
 `ssh_exec` · `ssh_list_hosts` 두 개**로 줄어든다 — 툴 개수는 그 자체가 공격 표면이다.
