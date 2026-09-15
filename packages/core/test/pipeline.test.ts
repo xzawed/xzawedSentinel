@@ -1845,6 +1845,21 @@ describe('감사 end 가 호스트키 지문을 남긴다 (B-138)', () => {
   })
 
   /**
+   * **예외 경로인데 실을 것이 없으면 `detail` 키 자체가 없다.**
+   *
+   * ⚠ 이 자리를 처음엔 **성공 경로**로 시험했고, 그래서 `detail: {}` 를 붙이는 변이가
+   * **살아남았다**(Y5) — 성공 경로는 다른 append 를 쓴다. 분기가 있는 곳을 겨눠야 한다.
+   *
+   * 빈 객체를 쓰면 `canonicalJson` 이 그것을 남겨 새 레코드의 해시가 이유 없이 바뀐다
+   * (실측). 기존 체인과의 호환은 **없는 키가 없는 채로 남는 것**에 달려 있다.
+   */
+  it('예외 경로라도 화이트리스트에 걸리는 키가 없으면 detail 이 없다', async () => {
+    const last = await lastOf(new SentinelError('SSH_CONNECT_FAILED', '연결 실패', { irrelevant: 'x' }))
+    expect(last['error'], '전제: 예외 경로로 끝났다').toBe('SSH_CONNECT_FAILED')
+    expect(Object.hasOwn(last, 'detail'), '빈 detail 이 붙었다 — 새 레코드 해시가 바뀐다').toBe(false)
+  })
+
+  /**
    * **`why`(라이브러리 원문)는 유계여야 한다.** ssh2·libuv 가 만드는 문자열이고,
    * 무한정 실으면 꼬리 캐시의 64KiB 창을 넘겨 전체 재독을 강제한다.
    */
