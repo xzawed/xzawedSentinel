@@ -3,7 +3,7 @@ import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import type { ApprovalAnswer } from './approve/types.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
-import { forAuditDetail } from './inventory/file-inventory.js'
+import { forAuditDetail, forMessage } from './inventory/file-inventory.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
 import { makeEnvelope } from './output/envelope.js'
 import type { Decision, PolicyEngine } from './policy/engine.js'
@@ -76,6 +76,22 @@ export type PipelineDeps = {
   readonly adapter: SshAdapter
   readonly audit: AuditSink
   readonly taint: TaintSession
+  /**
+   * **운영자에게 가는 통로 (B-140 · 라운드76).**
+   *
+   * 설계 §8 이 `audit.end` 기록 실패에 **stderr 경보**를 요구하는데 실물은 그것을
+   * 조용히 삼키고 있었다. [B-137] 의 통보기는 **던진 오류**만 보므로 이 경로에
+   * 닿지 않는다 — 결말 기록 실패는 던지지 않기 때문이다.
+   *
+   * ⚠ **필수다.** 선택이면 잊을 수 있고, 잊으면 이 경로가 **다시 조용해진다** —
+   * `approver?`·`grants?` 는 "없는 것이 기능" 이지만 이것은 아니다.
+   * 터널(`tunnel/open.ts`·`registry.ts`)이 쓰는 것과 **같은 모양**의 문자열 싱크라
+   * `core` 가 MCP 를 알 필요가 없다(불변조건 7).
+   *
+   * ⚠ **억제는 여기 없다.** 주입하는 쪽이 갖는다 — `runPipeline` 안에 두면 호출마다
+   * 새로 생겨 무의미하고, 모듈 전역에 두면 테스트가 서로 오염된다.
+   */
+  readonly warn: (message: string) => void
   readonly approver?: Approver
   /** 없으면 세션 승인이 발급되지 않는다 — 매번 묻는다. */
   readonly grants?: GrantStore
@@ -308,6 +324,28 @@ export async function runPipeline(
    * 실행 **전** 거부의 흔적. 스펙 §8: 아무것도 실행되지 않았으므로 **기록 실패가 툴을
    * 막지 않는다** — best-effort 다. 실행 이후의 결말(`end`)과는 지위가 다르다.
    */
+  /**
+   * **결말 기록 실패를 운영자에게 (B-140 · 설계 §8).**
+   *
+   * 문안만 만든다 — **억제는 주입한 쪽이 한다.** 여기서 하면 호출마다 새로 생겨
+   * 무의미하고, 모듈 전역에 두면 테스트가 서로 오염된다(라운드76 E5).
+   *
+   * ⚠ **경보가 실행을 막지 않는다.** 여기 온 시점에 원격은 이미 돌았거나 이미
+   * 실패했다. `warn` 이 던져도 그것 때문에 결과가 사라지면 안 된다.
+   */
+  const warnAuditEnd = (e: unknown): void => {
+    const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
+    const why = e instanceof Error ? e.message : String(e)
+    try {
+      deps.warn(
+        `[${code}] 감사 결말을 남기지 못했다 (${principal.tenantId}) — ` +
+          `${forMessage(why)} · 원격은 이미 실행됐을 수 있다`,
+      )
+    } catch {
+      // 경보 실패가 결과를 삼키면 안 된다 — 그것이 이 경로의 요점과 반대다.
+    }
+  }
+
   const securityEvent = (code: string, detail?: Record<string, unknown>): void => {
     const safeDetail = whitelistDetail(detail, DETAIL_KEYS)
     try {
@@ -641,7 +679,10 @@ export async function runPipeline(
         wireHash: op.hash,
         ...fields,
       } as Parameters<AuditSink['append']>[1])
-    } catch {
+    } catch (endErr) {
+      // **같은 자리다 (B-140).** 실행이 실패해 결말을 남기려 했는데 그것마저 실패하면
+      // 증적에는 **결말 없는 `begin`** 만 남는다 — 그것도 운영자가 알아야 한다.
+      warnAuditEnd(endErr)
       /**
        * **결말 쓰기 실패가 원래 오류를 가리면 안 된다 (R37-01).**
        * 실측: 스니펫 모양이면 `디스크 가득` 이 밖으로 나가고 원인(`연결 실패`)이 사라져
@@ -721,9 +762,16 @@ export async function runPipeline(
         timedOut: rawResult.timedOut,
         taintId: ref.id,
       })
-    } catch {
-      // 결과는 유효하나 증적이 불완전하다 — 그 사실을 결과에 싣는다.
+    } catch (e) {
+      // 결과는 유효하나 증적이 불완전하다 — 그 사실을 **결과에** 싣는다(모델용).
       auditIncomplete = true
+      /**
+       * **그리고 운영자에게 말한다 (B-140).** 여기 온 것은 **원격이 이미 돌았는데**
+       * 증적에 결말이 없다는 뜻이다. 사유가 조치를 가른다 — `EPERM`·`ENOSPC` 는
+       * 고치고 계속하는 것이지만 **체인 파손은 멈추는 것**이다(자르거나 덮어쓰면
+       * 남은 증적까지 잃는다). 그래서 코드만이 아니라 **사유를 싣는다.**
+       */
+      warnAuditEnd(e)
     }
 
     return {

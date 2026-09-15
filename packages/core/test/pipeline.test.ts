@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createMemoryAuditSink, verifyChain, type AuditRecord } from '../src/audit/chain.js'
+import { createMemoryAuditSink, verifyChain, type AuditEvent, type AuditRecord } from '../src/audit/chain.js'
 import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
@@ -81,6 +81,9 @@ const deps = (over: Partial<PipelineDeps> = {}): PipelineDeps => {
     audit: createMemoryAuditSink(() => new Date(0)),
     taint: createTaintSession(),
     ...over,
+    // **필수 주입이다 (B-140)** — 잊으면 결말 실패가 다시 조용해진다.
+    // `...over` **뒤**에 둔다: `Partial` 스프레드가 `undefined` 로 덮는 것을 막는다.
+    warn: over.warn ?? (() => undefined),
   }
 }
 
@@ -787,6 +790,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
       adapter: okAdapter(),
       audit: createMemoryAuditSink(() => new Date(0)),
       taint: createTaintSession(),
+      warn: () => undefined,
     }
     const who = { tenantId: 'acme', id: 'operator-7', source: 'stdio-local' } as const
     const p = runPipeline(d, who, 'web1', DENIED, new AbortController().signal)
@@ -1889,5 +1893,96 @@ describe('감사 end 가 호스트키 지문을 남긴다 (B-138)', () => {
     })
     await codeOf(run(d))
     expect(JSON.stringify(inner.read('local')), 'why 가 security 로 샜다').not.toContain('LEAK-CANARY')
+  })
+})
+
+/**
+ * **결말 기록이 실패하면 운영자에게 말한다 (B-140 · 라운드76).**
+ *
+ * 설계 §8 오류표가 이미 요구한다: `audit.end | 기록 실패 (원격은 이미 실행됨) |
+ * 결과 반환 + auditIncomplete:true + **stderr 경보** + 재시도 큐`. 실물은
+ * `catch { auditIncomplete = true }` 로 **조용히 삼켰다**(라운드75 실측).
+ *
+ * ⚠ **[B-137] 의 통보기가 이 경로에 닿지 않는다** — 그것은 툴 catch 에 걸려 있고
+ * 이 실패는 **던지지 않는다.** 그래서 같은 근본 원인(감사가 죽음)이 `begin` 에서
+ * 나면 보이고 `end` 에서 나면 안 보였다.
+ *
+ * ⚠ **억제 키를 `code+host` 로 쓰면 안 된다 (라운드76 E3).** 감사 저장소는 호스트별이
+ * 아니라 테넌트별이고, 그 키를 쓰면 **앞선 `begin` 실패가 나중 `end` 실패를 가린다** —
+ * 앞은 "아무것도 안 돌았다" 이고 뒤는 "돌았는데 증적이 열려 있다" 라 **합치면 안 된다.**
+ * 억제는 주입하는 쪽(`mcp-server`)이 갖고, core 는 문자열만 만든다.
+ */
+describe('결말 기록 실패를 운영자에게 알린다 (B-140)', () => {
+  const warnsOf = async (over: Parameters<typeof deps>[0]) => {
+    const warns: string[] = []
+    const d = deps({ ...over, warn: (m: string) => warns.push(m) })
+    await codeOf(run(d)).catch(() => undefined)
+    return warns
+  }
+
+  /** 성공 경로의 `audit.end` 가 실패하는 경우 — 원격은 **이미 돌았다**. */
+  it('end 쓰기가 실패하면 경보가 나간다 — 원격은 이미 실행됐다', async () => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const warns = await warnsOf({
+      audit: {
+        verify: (t: string) => inner.verify(t),
+        probeWritable: (t: string) => inner.probeWritable(t),
+        read: (t: string) => inner.read(t),
+        append: (t: string, ev: AuditEvent) => {
+          if (ev.type === 'end') throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
+          return inner.append(t, ev)
+        },
+      },
+    })
+    expect(warns.join(''), '결말 실패가 운영자에게 안 간다').toContain('AUDIT_WRITE_FAILED')
+    expect(warns.join(''), '왜 실패했는지가 없다 — 조치가 갈린다').toContain('디스크 가득')
+  })
+
+  /**
+   * **예외 경로의 `endRecord` 도 같은 자리다 (라운드76).** 실행이 실패해 결말을 남기려
+   * 했는데 그것마저 실패하면, 증적에는 **결말 없는 `begin`** 만 남는다.
+   */
+  it('예외 경로의 결말 기록이 실패해도 경보가 나간다', async () => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const warns = await warnsOf({
+      adapter: throwingAdapter(new SentinelError('SSH_CONNECT_FAILED', '연결 실패')),
+      audit: {
+        verify: (t: string) => inner.verify(t),
+        probeWritable: (t: string) => inner.probeWritable(t),
+        read: (t: string) => inner.read(t),
+        append: (t: string, ev: AuditEvent) => {
+          if (ev.type === 'end') throw new SentinelError('AUDIT_WRITE_FAILED', '체인이 깨져 있다')
+          return inner.append(t, ev)
+        },
+      },
+    })
+    expect(warns.join(''), '예외 경로의 결말 실패가 조용하다').toContain('체인이 깨져 있다')
+  })
+
+  /** **오탐 가드** — 정상 실행은 조용해야 한다. 아니면 매 요청이 로그를 채운다. */
+  it('정상 실행은 아무것도 안 찍는다', async () => {
+    expect(await warnsOf({})).toEqual([])
+  })
+
+  /**
+   * **`auditIncomplete` 는 여전히 결과에 실린다** — 경보는 운영자용이고 모델에게 가는
+   * 신호를 대체하지 않는다. 한쪽을 고치다 다른 쪽을 지우는 것을 막는다.
+   */
+  it('경보를 내도 auditIncomplete 는 그대로 결과에 실린다', async () => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const d = deps({
+      warn: () => undefined,
+      audit: {
+        verify: (t: string) => inner.verify(t),
+        probeWritable: (t: string) => inner.probeWritable(t),
+        read: (t: string) => inner.read(t),
+        append: (t: string, ev: AuditEvent) => {
+          if (ev.type === 'end') throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
+          return inner.append(t, ev)
+        },
+      },
+    })
+    const r = await run(d)
+    expect(r.structured.auditIncomplete).toBe(true)
   })
 })
