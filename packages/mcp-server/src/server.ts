@@ -610,6 +610,24 @@ export type BootHooks = {
 
 /** 테스트가 감쌀 수 있게 export 한다 — 실배선 조립기를 아무도 실제로 돌리지 않으면
  * `trust: () => 'ok'` 같은 스텁이 초록으로 살아남는다(라운드40 R40-03b). */
+/**
+ * **같은 사유는 한 번만 (B-140 · 라운드76 E3).**
+ *
+ * 모델은 같은 요청을 수십 번 보낼 수 있고, 매번 찍으면 운영자 로그가 덮여 **진짜
+ * 신호가 묻힌다.** 키는 **문안 전체**다 — 사유가 다르면(디스크 가득 → 체인 파손)
+ * 조치가 갈리므로 **둘 다 찍혀야 한다.**
+ *
+ * 프로세스 수명이다. 재시작하면 다시 한 번 찍는다 — 그것이 의도다.
+ */
+function onceByReason(sink: (message: string) => void): (message: string) => void {
+  const seen = new Set<string>()
+  return (message) => {
+    if (seen.has(message)) return
+    seen.add(message)
+    sink(message)
+  }
+}
+
 export function defaultBuildDeps(
   cfg: SentinelConfig,
   io: BootIo,
@@ -625,6 +643,15 @@ export function defaultBuildDeps(
     adapter: createSsh2Adapter({ store, tenantId: cfg.tenantId }),
     audit: createFileAuditSink(path.join(stateDir, 'audit'), () => new Date()),
     taint: createTaintSession(),
+    /**
+     * **결말 기록 실패를 운영자에게 (B-140).** 억제는 **여기**가 갖는다 — `core` 는
+     * 문안만 만든다. 키는 **사유 자체**이지 호스트가 아니다: 감사 저장소는 테넌트
+     * 단위라 호스트로 나누면 같은 디스크 가득이 호스트 수만큼 찍히고, 더 나쁘게는
+     * 앞선 `begin` 실패가 나중 `end` 실패를 **가린다**(라운드76 E3). 앞은 "아무것도
+     * 안 돌았다" 이고 뒤는 "돌았는데 증적이 열려 있다" 라 합치면 안 된다.
+     */
+    warn: onceByReason((m) => io.stderr(`[감사] ${m}
+`)),
     // **프로세스 수명이다.** 여기서 한 번만 만든다 — 요청마다 만들면 한 요청이 딴
     // 세션 grant 가 다음 요청에 절대 보이지 않아 기능이 조용히 죽는다. 재시작이
     // 미결 grant 를 전부 무효화하는 것은 의도된 동작이다(스펙 §3-1).

@@ -102,6 +102,8 @@ const pipeDeps = (over: Partial<PipelineDeps> = {}): PipelineDeps => ({
   audit: createMemoryAuditSink(() => new Date(0)),
   taint: createTaintSession(),
   ...over,
+  // **필수 주입 (B-140)** — `...over` 뒤에 둬 `Partial` 이 undefined 로 덮는 것을 막는다.
+  warn: over.warn ?? (() => undefined),
 })
 const noOutcome: HostVerifier = { verify: () => false, outcome: () => undefined }
 
