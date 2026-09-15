@@ -158,17 +158,23 @@ export function createFileTrustStore(dir: string): HostKeyStore {
       raw = fs.readFileSync(file(t), 'utf8')
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw new SentinelError('HOST_KEY_UNKNOWN', `신뢰 저장소를 읽을 수 없다: ${String(e)}`)
+      // 원문은 **문안이 아니라 `why`** 다 (B-139 부류 · 라운드79) — `open` 단계 fs
+      // 오류는 경로를 싣고, 문안은 모델이 보는 마지막 표면이다.
+      throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소를 읽을 수 없다', {
+        why: String(e),
+      })
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch (e) {
-      throw new SentinelError('HOST_KEY_UNKNOWN', `신뢰 저장소가 손상됐다: ${String(e)}`)
+      throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소가 손상됐다', {
+        why: String(e),
+      })
     }
     const r = TrustFileSchema.safeParse(parsed)
     if (!r.success) {
-      throw new SentinelError('HOST_KEY_UNKNOWN', '신뢰 저장소의 형상이 맞지 않는다', {
+      throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소의 형상이 맞지 않는다', {
         issues: r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
       })
     }

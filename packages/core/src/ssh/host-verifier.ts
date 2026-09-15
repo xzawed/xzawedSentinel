@@ -35,6 +35,15 @@ export interface HostVerifier {
  * **verifier 는 연결 하나짜리다.** `outcome()` 은 마지막 판정을 돌려주므로, 하나를
  * 여러 연결에 재사용하면 남의 결말을 읽게 된다. Task 8 이 연결마다 새로 만든다.
  */
+/** 저장소가 담아 보낸 진단 원문을 꺼낸다 — 없으면 원래 문자열로 떨어진다. */
+function whyOf(e: unknown): string {
+  if (e instanceof SentinelError) {
+    const why = e.detail?.['why']
+    return typeof why === 'string' ? why : e.message
+  }
+  return String(e)
+}
+
 export function makeHostVerifier(
   store: HostKeyStore,
   tenantId: string,
@@ -105,7 +114,9 @@ export function makeHostVerifier(
         })
         return false
       } catch (e) {
-        settle({ kind: 'store-unavailable', detail: String(e) })
+        // `String(e)` 는 `SentinelError: <문안>` 으로 **한 겹 더 감싼다** — 저장소가
+        // 이미 `why` 에 원문을 담아 던지므로 그것을 꺼낸다(라운드79 A3).
+        settle({ kind: 'store-unavailable', detail: whyOf(e) })
         return false // fail-closed. 모르면 연결하지 않는다.
       }
     },
@@ -159,15 +170,27 @@ export function hostKeyErrorOf(
     )
   }
   if (outcome?.kind === 'store-unavailable') {
-    // P2-05. 미등록과 구별한다 — 운영자에게 시킬 조치가 다르다.
-    // "trust add" 를 시키면 손상된 파일 위에 덮어써 남은 키까지 잃는다.
+    /**
+     * **P2-05 는 문안만 갈랐다 — 코드까지 가른다 (B-130 F2 · 라운드79).**
+     *
+     * 초판 주석은 "미등록과 구별한다" 고 적었는데 **구별한 것은 문장뿐**이고
+     * 코드는 `HOST_KEY_UNKNOWN` 그대로였다. 자동화와 모델은 코드를 본다 —
+     * 규칙 5 가 말하는 "주석이 방어를 서술하고 코드는 절반만" 의 여섯 번째다.
+     *
+     * **그리고 원문을 문안에서 뺀다 (B-139 부류).** 초판은 `${outcome.detail}` 로
+     * 라이브러리 원문을 **모델이 보는 message 에** 박았다. `open` 단계 fs 오류는
+     * 경로를 싣는다(실측: `EBUSY … open 'C:\\pagefile.sys'`). 운영자에게는
+     * `why` 로 간다 — `connectFailure` 와 **같은 모양**이다.
+     */
     return new SentinelError(
-      'HOST_KEY_UNKNOWN',
-      `신뢰 저장소를 읽을 수 없어 호스트 키를 검증하지 못했다 — 등록하지 말고 저장소를 먼저 고쳐라: ${outcome.detail}`,
+      'TRUST_STORE_UNREADABLE',
+      '신뢰 저장소를 읽지 못해 호스트 키를 검증할 수 없다 — 등록하지 말고 저장소를 고쳐라',
+      { why: outcome.detail },
     )
   }
   if (outcome?.kind === 'malformed') {
-    return new SentinelError('HOST_KEY_UNKNOWN', '호스트가 해석할 수 없는 키를 제시했다')
+    // 지문을 싣지 않는다 — `parseKeyType` 이 실패한 뒤라 해시할 대상이 없다.
+    return new SentinelError('HOST_KEY_MALFORMED', '호스트가 해석할 수 없는 키를 제시했다')
   }
   return new SentinelError('SSH_CONNECT_FAILED', fallback, fallbackDetail)
 }

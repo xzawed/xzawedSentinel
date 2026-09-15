@@ -183,7 +183,7 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
     // 신뢰 저장소 — Task 7
     [
       '형상이 맞지 않는 신뢰 저장소',
-      'HOST_KEY_UNKNOWN',
+      'TRUST_STORE_UNREADABLE',
       () => {
         const d = mkdtempSync(path.join(tmpdir(), 'sentinel-ec-'))
         writeFileSync(path.join(d, 'local.json'), '{}')
@@ -194,6 +194,31 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       '상태 파일명 규칙 밖 tenantId',
       'CONFIG_INVALID',
       () => createMemoryTrustStore().list('../evil'),
+    ],
+    /**
+     * **B-130 · 라운드79 — 저장소를 못 읽는 것은 미등록이 아니다.**
+     * 셋이 한 코드를 공유하던 것을 갈랐다. 자동화와 모델은 **코드를 본다.**
+     */
+    [
+      '읽을 수 없는 신뢰 저장소 (JSON 문법 오류)',
+      'TRUST_STORE_UNREADABLE',
+      () => {
+        const d = mkdtempSync(path.join(tmpdir(), 'sentinel-ec-'))
+        writeFileSync(path.join(d, 'local.json'), '{ 깨진')
+        createFileTrustStore(d).list('local')
+      },
+    ],
+    [
+      '호스트가 해석할 수 없는 키를 제시한다',
+      'HOST_KEY_MALFORMED',
+      () =>
+        openChannel(
+          silentClient('close'),
+          connectCfg(),
+          { verify: () => false, outcome: () => ({ kind: 'malformed' }) },
+          "'x'",
+          { signal: new AbortController().signal, timeoutMs: 10 },
+        ),
     ],
 
     // SSH 연결 — Task 8. 판정은 verifier 안에서 끝나고 여기서 코드로 옮겨진다.

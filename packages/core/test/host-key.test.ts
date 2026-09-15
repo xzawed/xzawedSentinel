@@ -280,7 +280,7 @@ describe('makeHostVerifier — 판정', () => {
 describe('makeHostVerifier — never-throw 보증', () => {
   const throwingStore = (): HostKeyStore => ({
     get: () => {
-      throw new SentinelError('HOST_KEY_UNKNOWN', '신뢰 저장소를 읽을 수 없다')
+      throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소를 읽을 수 없다')
     },
     put: () => undefined,
     list: () => [],
@@ -506,7 +506,8 @@ describe('createFileTrustStore', () => {
       expect(e).toBeInstanceOf(SentinelError)
       code = (e as SentinelError).code
     }
-    expect(code).toBe('HOST_KEY_UNKNOWN')
+    // **미등록과 다른 코드여야 한다** (B-130 F2) — 문안만 다르면 자동화가 못 가른다.
+    expect(code).toBe('TRUST_STORE_UNREADABLE')
     // 그리고 verifier 를 통해 보면 미등록이 아니라 저장소 문제로 보여야 한다.
     const v = makeHostVerifier(store, 'local', host())
     expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
@@ -600,7 +601,7 @@ describe('createFileTrustStore', () => {
       expect.unreachable('거부되지 않았다')
     } catch (e) {
       expect(e).toBeInstanceOf(SentinelError)
-      expect((e as SentinelError).code).toBe('HOST_KEY_UNKNOWN')
+      expect((e as SentinelError).code).toBe('TRUST_STORE_UNREADABLE')
     }
     const v = makeHostVerifier(store, 'local', host())
     expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)

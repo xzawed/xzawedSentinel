@@ -215,7 +215,7 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  * 2026-09-10 기준 — grep `new SentinelError\(` 로 detail 있는 구성만):
  *   - `chain` · `event`         ← `audit/chain.ts:134-137` (`AUDIT_WRITE_FAILED`)
  *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
- *                                  `ssh/trust-store.ts:160-162` (`HOST_KEY_UNKNOWN`)
+ *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
  *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
  *
  * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를

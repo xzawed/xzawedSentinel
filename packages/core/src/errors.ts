@@ -10,8 +10,38 @@ export type SentinelErrorCode =
   | 'APPROVAL_UNAVAILABLE'
   | 'AUDIT_WRITE_FAILED'
   | 'NOT_VETTED'
+  /**
+   * 저장소를 **읽었고** 이 호스트가 **정말 없다** (B-130 · 라운드79).
+   *
+   * ⚠ 예전에는 셋이 이 코드를 공유했다 — 미등록 · 저장소 못 읽음 · 기형 키.
+   * 문안은 달랐지만 **자동화와 모델은 코드를 본다.** 이제 이것은 **`trust add`
+   * 하면 풀리는 것 하나**만 뜻한다.
+   */
   | 'HOST_KEY_UNKNOWN'
   | 'HOST_KEY_MISMATCH'
+  /**
+   * 신뢰 저장소를 **읽지 못했다** — 등록 여부를 **모른다** (B-130 F2 · 라운드79).
+   *
+   * ⚠ **미등록이 아니다.** 섞으면 운영자가 `trust add` 를 하게 되는데, 그것은
+   * 손상된 상태 위에 새 키를 얹는 조치다. 고칠 것은 **파일이지 신뢰가 아니다.**
+   *
+   * ⚠ **재시도 가능이 아니다.** `APPROVAL_UNAVAILABLE`(사람이 없었다 → 나중에
+   * 되기도 한다)과 **이름이 닮지 않게** `UNREADABLE` 로 짓는다 — 저장소를 못
+   * 읽는 동안 이 호스트는 **하드 실패**이고 그게 불변조건 2 다. 자동 TOFU 로
+   * 강등하는 경로를 만들지 마라.
+   */
+  | 'TRUST_STORE_UNREADABLE'
+  /**
+   * 호스트가 **해석할 수 없는 키 blob** 을 제시했다 (B-130 · 라운드79).
+   *
+   * ⚠ `SSH_CONNECT_FAILED` 로 접지 않는다 — 그 코드의 조치는 "에이전트·주소·
+   * 방화벽을 고쳐라" 인데 **KEX 가 이미 바이트를 내놓은 뒤**다. 중간자가 쓰레기를
+   * 보내는 것이 정확히 이 모양이고, 연결 문제로 읽으면 **재시도**가 된다.
+   * ⚠ `HOST_KEY_UNKNOWN` 으로도 접지 않는다 — `trust add` 를 시키면 harvest 가
+   * 그 blob 을 **다시 거부**해서 운영자가 두 번 헛돈다.
+   * 지문은 **없다** — `parseKeyType` 이 실패한 뒤라 해시할 대상이 없다. 만들지 마라.
+   */
+  | 'HOST_KEY_MALFORMED'
   | 'SSH_CONNECT_FAILED'
   | 'TIMEOUT'
   /** 요청의 `timeoutMs` 가 정의역 밖이다 (B-24). 설정의 `defaultTimeoutMs` 와 같은 범위다. */
