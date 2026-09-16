@@ -1,5 +1,6 @@
 import {
   forMessage,
+  sameHostId,
   sha256Fingerprint,
   type HarvestedKey,
   type HostKeyStore,
@@ -78,7 +79,14 @@ export async function trustCommand(
    * 해석기**가 생긴다 — 운영자가 등록한 대상과 파이프라인이 접속하는 대상이 갈릴 수 있고,
    * 그것이 레퍼런스 C1 이 무너진 방식이다. id 로만 고른다.
    */
-  const host = deps.config.hosts.find((h) => h.id === hostId)
+  /**
+   * **`===` 가 아니라 `sameHostId` 다 (B-130 F3 · 라운드81).**
+   *
+   * 저장소 키잉이 NFC 정준 동치로 바뀌었으므로 여기만 원시 비교로 남으면 **등록이
+   * 불가능한 호스트**가 생긴다 — 설정이 NFD 인데 운영자가 NFC 로 타이핑하면 "설정에
+   * 없는 호스트다" 로 막히고, 저장소는 둘을 같다고 본다. 판정이 갈리는 자리를 하나로 둔다.
+   */
+  const host = deps.config.hosts.find((h) => sameHostId(h.id, hostId))
   if (host === undefined) {
     io.stderr(`설정에 없는 호스트다: ${forMessage(hostId)}\n`)
     io.stderr(`설정의 hosts[].id 중 하나를 쓰라: ${deps.config.hosts.map((h) => h.id).join(', ')}\n`)

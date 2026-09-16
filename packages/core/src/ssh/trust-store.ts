@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import { isValidTenantId } from '../config/schema.js'
+import { canonicalHostId, isValidTenantId } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 
 export type TrustEntry = {
@@ -39,7 +39,7 @@ export interface HostKeyStore {
  * 그것과 **별개**로 존재한다(위험한 설정은 부팅을 통과하지 않는다 — 불변조건 9).
  */
 function keyOf(e: Pick<TrustEntry, 'hostId' | 'hostname' | 'port'>): string {
-  return JSON.stringify([e.hostId, e.hostname, e.port])
+  return JSON.stringify([canonicalHostId(e.hostId), e.hostname, e.port])
 }
 
 /**
@@ -221,8 +221,29 @@ export function createFileTrustStore(dir: string): HostKeyStore {
   }
 
   const store: HostKeyStore = {
-    get: (t, hostId, hostname, port) =>
-      read(t).find((e) => keyOf(e) === keyOf({ hostId, hostname, port })),
+    get: (t, hostId, hostname, port) => {
+      /**
+       * **조용히 고르지 않는다 (B-130 F3 · 라운드81).**
+       *
+       * 운영자 가이드가 상태 파일 손편집을 문서화하므로 NFC 와 NFD 가 한 파일에 공존할
+       * 수 있다. 정규화하면 둘이 **같은 슬롯**이 되는데, `find` 는 **배열 앞쪽이
+       * 이긴다** — 어느 키가 진짜인지 모르는 채 하나를 고르는 것은 불변조건 2 의
+       * 정반대다. 던지면 verifier 가 `store-unavailable` 로 fail-closed 한다.
+       *
+       * ⚠ **blob 이 같으면 문제가 아니다** — 표기만 둘일 뿐 신뢰는 하나다. 거기서
+       * 거부하면 멀쩡한 저장소가 죽는다.
+       */
+      const want = keyOf({ hostId, hostname, port })
+      const hits = read(t).filter((e) => keyOf(e) === want)
+      if (new Set(hits.map((e) => e.keyBlobBase64)).size > 1) {
+        throw new SentinelError(
+          'TRUST_STORE_UNREADABLE',
+          '같은 호스트에 서로 다른 키가 등록돼 있다 — 어느 것이 진짜인지 알 수 없다',
+          { why: `정준 동치인 hostId 표기가 ${String(hits.length)}건이고 키가 갈린다` },
+        )
+      }
+      return hits[0]
+    },
     put: (t, e) => {
       const entries = read(t).filter((x) => keyOf(x) !== keyOf(e))
       entries.push(frozenCopy(e))
