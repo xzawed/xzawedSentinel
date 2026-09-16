@@ -2,6 +2,7 @@ import { epochOf } from '../config/load.js'
 import type { SentinelConfig } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 import type { Principal } from '../principal.js'
+import { deceptiveMatcher } from '../text/deceptive.js'
 import type { HostInventory, ResolvedHost } from './types.js'
 
 /**
@@ -86,7 +87,7 @@ export function forMessage(name: string): string {
  * 소비처의 계약이 HTML 엔티티 · 백슬래시-u · JSON 으로 감싼 백슬래시-u 로 서로 다르다.
  * 추출과 `HostSchema` 배선은 [B-129] 가 진다(그 항목이 깨지는 네 가지를 적는다).
  */
-const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+const DECEPTIVE = deceptiveMatcher()
 
 /**
  * **감사 레코드용 정제 (B-138).**

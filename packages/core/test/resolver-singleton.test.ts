@@ -68,6 +68,16 @@ function collect(sub: 'src' | 'test'): { rel: string; full: string }[] {
 /** 호스트 이름 → 설정 매핑을 하는 **유일한** 파일. 경로는 패키지 이름부터 적는다. */
 const THE_RESOLVER = ['core', 'src', 'inventory', 'file-inventory.ts'].join('/')
 
+/** 기만 코드포인트 집합을 정의하는 **유일한** 파일 (B-129 · 라운드82). */
+const THE_PREDICATE = ['core', 'src', 'text', 'deceptive.ts'].join('/')
+
+/**
+ * 정규식 **리터럴 안의** 제어문자 클래스만 잡는다 — 주석이 집합을 *인용*하는 것은
+ * 정상이고(`display.ts` 가 라운드28 의 근거를 적는다), 인용까지 막으면 그 주석을
+ * 쓸 수 없다. `doc-integrity` 의 행번호 앵커 검사가 백틱을 벗기는 것과 같은 자리다.
+ */
+const RE_CLASS = /\/\[[^\n/]*\\p\{C[cf]\}/
+
 /** 설정 로드 시 id 중복을 보는 곳. 해석기가 아니라 게이트다. */
 const CONFIG_GATE = ['core', 'src', 'config', 'schema.ts'].join('/')
 
@@ -140,6 +150,23 @@ describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
       .map((f) => f.rel)
       .filter((rel) => rel !== THE_RESOLVER && rel !== CONFIG_GATE)
     expect(offenders).toEqual([])
+  })
+
+  it('기만 코드포인트 집합을 정의하는 곳은 술어 모듈뿐이다 (B-129)', () => {
+    // 라운드80 이 세 복제를 찾았다 — `file-inventory` · `envelope` · `display`.
+    // 셋의 **이스케이프 표기는 다르지만 집합은 같아야** 한다. 갈리면 한쪽만 고쳐진다.
+    const offenders = srcFiles
+      .filter((f) => RE_CLASS.test(f.text))
+      .map((f) => f.rel)
+      .filter((rel) => rel !== THE_PREDICATE)
+    expect(offenders).toEqual([])
+  })
+
+  it('그 탐지기가 정의와 인용을 가른다 (자기 검사)', () => {
+    // 정의는 문다.
+    expect(RE_CLASS.test(String.raw`const D = /[\p{Cc}\p{Cf}]/gu`)).toBe(true)
+    // 주석의 인용은 안 문다 — 정규식 리터럴이 아니다.
+    expect(RE_CLASS.test(String.raw` * 라운드28 이 세운 \p{Cc}\p{Cf} 집합`)).toBe(false)
   })
 
   it('호스트 이름에 부분 일치를 쓰는 곳이 없다 (src + test)', () => {

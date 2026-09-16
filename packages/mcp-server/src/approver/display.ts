@@ -28,6 +28,8 @@
  * `HOST_NOT_FOUND` 메시지 등)는 64자 상한에 기대고 있다.
  */
 
+import { deceptiveMatcher } from '@sentinel-ssh/core'
+
 const DISPLAY_MAX = 4000
 
 /** `forMessage`(라운드28 R28-02)와 같은 집합. **세 번째 복제다**
@@ -37,7 +39,7 @@ const DISPLAY_MAX = 4000
  * 소비처의 계약이 다르기 때문이다 — 여기와 `forMessage` 는 JSON 으로 감싼 백슬래시-u,
  * `forAuditDetail` 은 감싸지 않은 백슬래시-u, 봉투는 HTML 엔티티다. **통째로 합치면
  * 봉투의 표기 계약이 깨진다**(그 테스트가 잠그고 있다). 추출은 [B-129] 가 진다. */
-const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+const DECEPTIVE = deceptiveMatcher()
 
 function escapeCodePoint(c: string): string {
   const n = c.codePointAt(0) ?? 0
