@@ -291,6 +291,116 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(split, `계획과 백로그가 다른 말을 한다: ${split.join(' | ')}`).toEqual([])
   })
 
+  // ── 5-c. 살아 있는 상태 문서 ↔ 백로그 헤더 (라운드80) ────────────────
+  //
+  // **[B-93] 은 계획의 *도장* 만 본다** — `**DONE**` 같은 표기다. 그래서 같은 주장을
+  // **산문**으로 적으면 어떤 게이트도 안 본다. 실측(2026-09-16): `GOVERNANCE` 로드맵이
+  // 1-T 행에 `잔여 [B-123]` 을 싣는 동안 그 헤더는 `DONE` 이었고, `CLAUDE.md` 는 닫힌
+  // [B-138] 을 미착수 경고로, 닫힌 [B-39] 를 "결정을 기다리는 곳" 으로 적고 있었다.
+  // **셋 다 `npm run check` 초록 아래 살아 있었다.**
+  //
+  // ⚠ **대상은 두 문서뿐이다.** 이 둘은 "지금 무엇을 알아야 하는가" 만 담고 이력을
+  // 담지 않는다. 계획·리뷰·`phase-notes` 는 **시점 기록**이라 과거형 서술이 정상이고,
+  // 넣으면 오탐 4건이 난다(실측). 백로그 자신도 제외한다 — 서사가 본문의 절반이다.
+  //
+  // ⚠ **`DONE` 만 빨강이다.** `DONE-PARTIAL`·`DEFERRED` 는 잔여가 실재한다.
+
+  const STATUS_DOCS = ['CLAUDE.md', 'docs/superpowers/GOVERNANCE.md']
+
+  /** 열림을 주장하는 어휘. **좁게 잡는다** — 넓히면 서사가 걸리고 빨간 게이트는 꺼진다. */
+  const OPEN_CLAIM = /잔여|열림|열려 있|결정 대기|미착수|착수/
+
+  /**
+   * 대조 단위. **표 행은 그 자체가 한 단위**이고 나머지는 빈 줄로 끊는 문단이다.
+   * 줄 단위로 보면 문단이 끊겨 `[B-138]` 과 같은 문장의 `착수` 가 갈린다(실측).
+   * 반대로 표를 문단으로 보면 행 하나의 어휘가 표 전체의 ID 로 번진다.
+   */
+  const claimUnits = (text: string): { line: number; body: string }[] => {
+    const out: { line: number; body: string }[] = []
+    const lines = text.split('\n')
+    let buf: string[] = []
+    let start = 0
+    const flush = (): void => {
+      if (buf.join('').trim() !== '') out.push({ line: start, body: buf.join('\n') })
+      buf = []
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const line = (lines[i] ?? '').replace(/\r+$/, '')
+      if (/^\s*\|/.test(line)) {
+        flush()
+        out.push({ line: i + 1, body: line })
+        continue
+      }
+      if (line.trim() === '') {
+        flush()
+        continue
+      }
+      if (buf.length === 0) start = i + 1
+      buf.push(line)
+    }
+    flush()
+    return out
+  }
+
+  /** 단위 하나에서 **닫혔는데 열린 것으로 적힌** ID 를 뽑는다. */
+  const staleIn = (unit: string, heads: Map<number, string>): number[] => {
+    if (!OPEN_CLAIM.test(unit)) return []
+    const ids = new Set([...unit.matchAll(/B-(\d+)/g)].map((m) => Number(m[1])))
+    return [...ids].filter((id) => heads.get(id) === 'DONE')
+  }
+
+  it('유도가 공허하지 않다 — 상태 문서에서 B-ID 를 실제로 읽는다', () => {
+    const cited = STATUS_DOCS.flatMap((f) =>
+      claimUnits(read(f)).flatMap((u) => [...u.body.matchAll(/B-(\d+)/g)]),
+    )
+    expect(cited.length, '상태 문서에서 B-ID 를 하나도 못 읽었다').toBeGreaterThan(8)
+    expect(headerState().size, '백로그 헤더를 못 읽었다').toBeGreaterThan(50)
+  })
+
+  it('상태 문서가 닫힌 항목을 열린 것으로 적지 않는다', () => {
+    const heads = headerState()
+    const stale: string[] = []
+    for (const f of STATUS_DOCS) {
+      for (const u of claimUnits(read(f))) {
+        for (const id of staleIn(u.body, heads)) {
+          stale.push(`${f}:${String(u.line)} — B-${String(id)} 는 백로그에서 DONE 이다`)
+        }
+      }
+    }
+    expect(stale, `닫힌 항목을 열린 것으로 적는다: ${stale.join(' | ')}`).toEqual([])
+  })
+
+  it('탐지기가 실제로 문다 — 그리고 살아 있는 것에는 안 문다 (자기 검사)', () => {
+    const heads = headerState()
+    // **실재하는 상태로 시험한다** — 손으로 만든 Map 은 파서가 죽어도 통과한다.
+    const closed = [...heads].find(([, s]) => s === 'DONE')?.[0]
+    const open = [...heads].find(([, s]) => s === 'OPEN')?.[0]
+    const partial = [...heads].find(([, s]) => s === 'PARTIAL')?.[0]
+    expect(closed, '전제: 백로그에 DONE 항목이 있다').toBeDefined()
+    expect(open, '전제: 백로그에 열린 항목이 있다').toBeDefined()
+    expect(partial, '전제: 백로그에 DONE-PARTIAL 항목이 있다').toBeDefined()
+
+    expect(staleIn(`⚠ **[B-${String(closed)}]** 의 잔여가 남았다`, heads)).toEqual([closed])
+    expect(staleIn(`⚠ **[B-${String(open)}]** 의 잔여가 남았다`, heads), '열린 항목에 문다').toEqual(
+      [],
+    )
+    expect(
+      staleIn(`⚠ **[B-${String(partial)}]** 의 잔여가 남았다`, heads),
+      'DONE-PARTIAL 에 문다',
+    ).toEqual([])
+    expect(staleIn(`[B-${String(closed)}] 는 라운드49 가 닫았다`, heads), '어휘 없이 문다').toEqual(
+      [],
+    )
+  })
+
+  it('대조 단위가 표 행과 문단을 실제로 가른다 (자기 검사)', () => {
+    const rows = claimUnits('| a | 잔여 [B-1] |\n| b | [B-2] |\n')
+    expect(rows.length, '표 두 행을 한 단위로 뭉갰다').toBe(2)
+    const paras = claimUnits('첫 줄은 [B-9] 다\n둘째 줄에 착수 가 있다\n\n다른 문단\n')
+    expect(paras.length, '빈 줄로 문단을 끊지 못했다').toBe(2)
+    expect(paras[0]?.body, '문단이 줄을 못 잇는다 — 이러면 B-138 을 놓친다').toContain('착수')
+  })
+
   // ── 5. 포인터 양방향 ───────────────────────────────────────────────
   // B-55 가 경고한 형태. 백로그 소유 태스크와 계획 포인터 줄의 태스크가 갈리면,
   // **그 태스크가 닫힐 때 항목도 닫힌 것처럼 보인다.**

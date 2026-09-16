@@ -31,10 +31,14 @@ const NAME_IN_MESSAGE_MAX = 64
  *
  * `JSON.stringify` 가 따옴표 + 제어문자 이스케이프를 한 번에 한다.
  *
- * **B-39 로 export 됐다.** 승인 화면(`packages/mcp-server/src/approver/elicit.ts`)이
- * 표시하는 `argvCanonical`·`script`·`reason` 은 원격 출력에서 온 값을 그대로 담을 수
- * 있다 — 이 함수가 없으면 개행 하나로 화면을 위조해 가짜 "승인됨" 줄을 심을 수 있다.
- * 정의를 두 곳에 복사하지 않는다.
+ * **B-39 로 export 됐다.** 원격 출력에서 온 값이 개행 하나로 화면·로그를 위조하는 것을
+ * 막는다 — 가짜 "승인됨" 줄을 심을 수 있다.
+ *
+ * ⚠ **승인 화면은 이 함수를 쓰지 않는다**(라운드80 실측). `approver/elicit.ts` 는
+ * `approver/display.ts` 의 `forApprovalDisplay` 를 부른다 — **자르지 않고 안내문을
+ * 남기는 다른 계약**이라 그쪽이 별도 함수인 이유도 그 파일이 적는다. 이 함수가 덮는 것은
+ * 오류 메시지 · 감사 · stderr 다. 초판 주석은 소비자를 elicit 으로 적었고 **그것은 거짓이
+ * 됐다** — 주석이 서술하는 방어는 그 자리에서 참인지 확인한다.
  */
 export function forMessage(name: string): string {
   // **코드포인트 단위로 자른다.** `String.prototype.slice` 는 UTF-16 코드유닛 단위라
@@ -74,8 +78,13 @@ export function forMessage(name: string): string {
  * 집합은 다음에 생기는 코드포인트를 놓치고, 이 저장소는 그 형태로 이미 무너졌다
  * (`RISKY_ARGV0` 누락 — Grok T5-02).
  *
- * ⚠ 정의가 여기 하나뿐인 것은 **아직** 맞다. Task 11 이 승인 화면을 만들 때 공용 모듈로
- * 뺄지 export 로 올릴지는 B-39 가 가진 살아 있는 결정이다 — "정의를 세 군데로 갈라놓지 말 것".
+ * ⚠ **정의는 이미 셋이다** — 여기 · `output/envelope.ts` · `approver/display.ts`.
+ * 초판은 "여기 하나뿐" 이라 적고 그 결정을 **B-39 가 가졌다**고 했는데, B-39 는 닫혔고
+ * 그 본문에 이 결정이 없었다(라운드80). **닫힌 항목을 결정처로 가리키지 마라.**
+ *
+ * **라운드80 판정**: 술어 하나만 공용 leaf 모듈로 빼고 **이스케이퍼 셋은 각자 남긴다** —
+ * 소비처의 계약이 HTML 엔티티 · 백슬래시-u · JSON 으로 감싼 백슬래시-u 로 서로 다르다.
+ * 추출과 `HostSchema` 배선은 [B-129] 가 진다(그 항목이 깨지는 네 가지를 적는다).
  */
 const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
 
