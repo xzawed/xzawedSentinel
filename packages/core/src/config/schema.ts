@@ -361,7 +361,26 @@ export const TransferSchema = z
  * `deadRuleIssue` 가 `policy/rules.js` 에서 판정 근거를 가져오는 것과 같은 이유다.
  */
 export function sameHostId(a: string, b: string): boolean {
-  return a.normalize('NFC') === b.normalize('NFC')
+  return canonicalHostId(a) === canonicalHostId(b)
+}
+
+/**
+ * **키잉용 정준형 (B-130 F3 · 라운드81).**
+ *
+ * `sameHostId` 는 **비교**를 하고 이 함수는 **키**를 만든다 — 신뢰 저장소는 Map·배열의
+ * 키가 필요하지 불리언이 아니다. 둘이 갈리면 "같다고 본 둘" 이 "다른 슬롯" 에 살 수
+ * 있으므로 **같은 술어 위에** 세운다.
+ *
+ * ⚠ **이 함수가 `normalize` 를 갖는 이유가 곧 이 파일에 있는 이유다.**
+ * `resolver-singleton.test.ts` 의 C1 가드는 `normalize('NF…')` 를 **해석기와 이
+ * 파일에만** 허용한다. 소비처(신뢰 저장소)가 복사하면 그 가드가 빨개진다 — 정규화
+ * 규칙이 둘로 갈리는 것을 막는 장치이고, 그래서 소비처는 **가져다 쓴다.**
+ *
+ * ⚠ **NFC 만이다.** NFKC 는 전각·합자·원문자를 접어 서로 다른 두 호스트를 한 슬롯에
+ * 넣는다 — 레퍼런스 C1 이 무너진 방식이고 같은 가드가 프로덕션에서 금지한다.
+ */
+export function canonicalHostId(id: string): string {
+  return id.normalize('NFC')
 }
 
 export const TunnelAllowSchema = z

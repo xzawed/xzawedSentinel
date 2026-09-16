@@ -182,3 +182,56 @@ describe('sentinel-ssh trust add (B-89)', () => {
     expect(await t.run(['trust'])).toBe(2)
   })
 })
+
+/**
+ * **B-130 F3 — 등록 경로의 호스트 조회도 같은 술어를 쓴다 (라운드81 A3).**
+ *
+ * 저장소 키잉만 고치면 **여기가 남는다**: 설정이 NFD 이고 운영자가 NFC 로 타이핑하면
+ * `h.id === hostId` 가 거짓이라 "설정에 없는 호스트다" 로 막힌다. 저장소는 이제 둘을
+ * 같게 보는데 등록 경로만 다르게 보면 **등록이 불가능한 호스트**가 생긴다.
+ *
+ * ⚠ 여기서도 정규화를 복사하지 않는다 — `sameHostId` 를 **호출**한다(C1 가드).
+ */
+describe('B-130 F3 — trust add 의 호스트 조회 (라운드81)', () => {
+  const NFC_ID = 'caf\u00e9'
+  const NFD_ID = 'cafe\u0301'
+
+  const setupNfd = () => {
+    const errs: string[] = []
+    const store = createMemoryTrustStore()
+    const io: TrustIo = {
+      isTty: () => true,
+      readLine: () => Promise.resolve('y'),
+      stderr: (s) => errs.push(s),
+      stdout: () => undefined,
+    }
+    const run = (args: readonly string[]) =>
+      trustCommand(args, io, {
+        config: parseConfig({
+          ...RAW_CFG,
+          hosts: [{ id: NFD_ID, hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+        }),
+        store,
+        harvest: () => Promise.resolve(KEY),
+        now: () => new Date(0),
+        addedBy: 'op',
+      })
+    return { run, store, err: () => errs.join('') }
+  }
+
+  it('전제: 두 표기는 바이트가 다르다', () => {
+    expect(NFC_ID).not.toBe(NFD_ID)
+  })
+
+  it('설정이 NFD 인데 argv 가 NFC 여도 등록된다', async () => {
+    const t = setupNfd()
+    expect(await t.run(['trust', 'add', NFC_ID]), t.err()).toBe(0)
+    expect(t.store.get('local', NFD_ID, '10.0.0.11', 22)).toBeDefined()
+  })
+
+  it('오탐 가드: 정준 동치가 아닌 id 는 여전히 거부된다', async () => {
+    const t = setupNfd()
+    expect(await t.run(['trust', 'add', 'cafe'])).toBe(2)
+    expect(t.store.list('local')).toEqual([])
+  })
+})

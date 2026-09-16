@@ -12,7 +12,7 @@ import {
   type HostKeyStore,
   type TrustEntry,
 } from '../src/ssh/trust-store.js'
-import type { HostConfig } from '../src/config/schema.js'
+import { sameHostId, type HostConfig } from '../src/config/schema.js'
 
 /**
  * **불변조건 2 — 호스트키 미등록/불일치 = 하드 실패. 자동 TOFU 없음.**
@@ -743,5 +743,105 @@ describe('라운드63 F1 — 신뢰 저장소 키는 모호하지 않다', () =>
     ).toBeUndefined()
     // 오탐 가드: 등록한 그 엔드포인트는 여전히 찾힌다.
     expect(s.get('local', 'a', 'b\u0000c', 22)).toBeDefined()
+  })
+})
+
+/**
+ * **B-130 F3 — 저장소 키잉이 설정·터널과 다른 술어를 쓴다 (라운드81).**
+ *
+ * `sameHostId`(설정·터널)는 NFC 정준 동치로 보는데 `keyOf` 는 **원시 바이트**였다.
+ * 실측: NFD 로 등록한 `café` 를 NFC 로 조회하면 **미등록**이고, 그러면 운영자는 지문
+ * 대조가 아니라 `trust add` 를 한다 — **재-TOFU 유도**이고 불변조건 2 에 닿는다.
+ * `trust list` 에는 **보이는데** 조회만 안 되므로 운영자가 원인을 알기도 어렵다.
+ *
+ * ⚠ **정규화를 여기 복사하면 안 된다.** `resolver-singleton.test.ts` 의 C1 가드가
+ * `normalize('NF…')` 를 **해석기와 설정 게이트에만** 허용한다 — 복사하면 그 가드가
+ * 픽스를 거절한다. 그래서 `schema.ts` 의 술어를 **호출**한다(라운드81 A4).
+ *
+ * ⚠ **NFC 만이다. NFKC 는 금지**(같은 가드) — 전각·합자가 접히면 C1 이 부활한다.
+ */
+describe('B-130 F3 — hostId 키잉은 설정과 같은 술어를 쓴다', () => {
+  const NFC_ID = 'caf\u00e9'
+  const NFD_ID = 'cafe\u0301'
+  const KEY_X = Buffer.from([9, 9, 9, 1])
+  const KEY_Y = Buffer.from([9, 9, 9, 2])
+
+  const entry = (hostId: string, blob: Buffer): TrustEntry => ({
+    hostId,
+    hostname: 'h.example',
+    port: 22,
+    keyType: 'ssh-ed25519',
+    keyBlobBase64: blob.toString('base64'),
+    addedAt: '2026-09-16T00:00:00.000Z',
+    addedBy: 'test',
+  })
+
+  it('전제: 두 표기는 바이트가 다르고 설정은 같다고 본다', () => {
+    expect(NFC_ID).not.toBe(NFD_ID)
+    expect(sameHostId(NFC_ID, NFD_ID), '전제가 깨졌다 — 설정 술어가 바뀌었다').toBe(true)
+  })
+
+  /** **메모리·파일 둘 다 건다** — 한쪽만 고치는 mutant 가 살아남는다(라운드81 A4). */
+  const both = (): [string, () => HostKeyStore][] => [
+    ['memory', () => createMemoryTrustStore()],
+    ['file', () => createFileTrustStore(fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-nfc-')))],
+  ]
+
+  for (const [kind, make] of both()) {
+    it(`${kind}: NFD 로 등록한 것을 NFC 로 찾는다`, () => {
+      const s = make()
+      s.put('local', entry(NFD_ID, KEY_X))
+      expect(
+        s.get('local', NFC_ID, 'h.example', 22),
+        '미등록으로 보인다 — 운영자가 trust add 를 하게 된다 (재-TOFU)',
+      ).toBeDefined()
+    })
+
+    it(`${kind}: 반대 방향도 같다 (NFC 등록 → NFD 조회)`, () => {
+      const s = make()
+      s.put('local', entry(NFC_ID, KEY_X))
+      expect(s.get('local', NFD_ID, 'h.example', 22)).toBeDefined()
+    })
+
+    /**
+     * **오탐 가드 — NFKC 가 아니다.** 전각은 접히면 안 된다. 접히면 서로 다른 두
+     * 호스트가 한 신뢰를 타고, 그것이 레퍼런스 C1 이 무너진 방식이다.
+     */
+    it(`${kind}: 전각은 접히지 않는다 (NFKC 금지)`, () => {
+      const s = make()
+      s.put('local', entry('\uff57\uff45\uff42\uff11', KEY_X))
+      expect(s.get('local', 'web1', 'h.example', 22)).toBeUndefined()
+    })
+  }
+
+  /**
+   * **같은 키에 다른 blob 둘이면 조용히 고르지 않는다.**
+   *
+   * 파일을 손으로 고칠 수 있으므로(운영자 가이드가 그것을 문서화한다) NFC 와 NFD 가
+   * 한 파일에 공존할 수 있다. 정규화하면 둘이 **같은 슬롯**이 되는데, `get` 은
+   * `find` 라 **배열 앞쪽이 이긴다** — 어느 키가 진짜인지 모르는 채 하나를 고르는 것이
+   * 불변조건 2 의 정반대다. 던지면 verifier 가 `store-unavailable` 로 fail-closed 한다.
+   */
+  it('같은 정규화 키에 blob 이 다른 둘이면 조용히 고르지 않는다', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-nfc-dup-'))
+    const s = createFileTrustStore(dir)
+    // 손편집을 흉내낸다 — put 두 번은 정규화 뒤 덮어쓰기라 공존을 못 만든다.
+    fs.writeFileSync(
+      path.join(dir, 'local.json'),
+      JSON.stringify([entry(NFD_ID, KEY_X), entry(NFC_ID, KEY_Y)]),
+      'utf8',
+    )
+    expect(() => s.get('local', NFC_ID, 'h.example', 22)).toThrow(SentinelError)
+  })
+
+  it('같은 정규화 키라도 blob 이 같으면 문제가 아니다 (오탐 가드)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-nfc-same-'))
+    const s = createFileTrustStore(dir)
+    fs.writeFileSync(
+      path.join(dir, 'local.json'),
+      JSON.stringify([entry(NFD_ID, KEY_X), entry(NFC_ID, KEY_X)]),
+      'utf8',
+    )
+    expect(s.get('local', NFC_ID, 'h.example', 22)).toBeDefined()
   })
 })

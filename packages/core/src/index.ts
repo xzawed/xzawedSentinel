@@ -32,7 +32,14 @@ export type { SentinelErrorCode } from './errors.js'
 
 // ── 설정 · 부팅 배선 ────────────────────────────────────────────────
 export { canonicalJson, configPath, deepFreeze, epochOf, parseConfig, argPatternRuleCount } from './config/load.js'
-export { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, isValidTenantId, isValidTimeoutMs, pathUnderIssue } from './config/schema.js'
+export {
+  MAX_TIMEOUT_MS,
+  MIN_TIMEOUT_MS,
+  isValidTenantId,
+  isValidTimeoutMs,
+  pathUnderIssue,
+  sameHostId,
+} from './config/schema.js'
 export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
 export { checkStatePermissions } from './config/permissions.js'
 
