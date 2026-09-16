@@ -1,3 +1,4 @@
+import { domainToASCII } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   argPatternRuleCount,
@@ -853,5 +854,132 @@ describe('와이어 정의역 술어는 한 자리다 (라운드68 A1)', () => {
     for (const s of CORPUS.filter((x) => wireEncodableIssue(x) !== undefined)) {
       expect(pathUnderIssue('/x' + s), `게이트가 통과시킨다: ${JSON.stringify(s)}`).toBeDefined()
     }
+  })
+})
+
+/**
+ * **B-129 — 기만 코드포인트가 부팅을 통과한다 (라운드82).**
+ *
+ * 불변조건 9 는 "위험한 설정은 부팅을 통과하지 않는다" 이다. 그런데 `HostSchema` 의
+ * 문자열이 전부 `z.string().min(1)` 이라 **NUL·BiDi·zero-width 가 통과했다.**
+ * 실측(라운드82, `parseConfig` 직접 호출):
+ *
+ *     id · hostname · user · identityFile · argPattern   NUL 조차 통과
+ *     argv0 · arg · pathUnder · remoteHost                NUL 만 거부(와이어 정의역)
+ *     tenantId · tunnels.hostId                           전부 거부(정규식 · 죽은 규칙)
+ *
+ * ⚠ **`hostname` 이 가장 위험하다 — 이론이 아니라 매핑이다.** `hostname` 은 ssh2 에
+ * 리터럴로 가고 Node 가 DNS 로 푼다. 그 경로의 IDNA 매핑이 **zero-width 를 지운다**:
+ *
+ *     domainToASCII('exam\u200bple.com') === 'example.com'
+ *     domainToASCII('10.0.0.11\u200b')   === '10.0.0.11'
+ *
+ * 즉 설정의 두 값이 **같은 곳에 접속**하는데 신뢰 저장소는 원시 문자열로 키잉한다
+ * (라운드81 이 `hostId` 만 정준화했고 `hostname` 은 의도적으로 두었다). 한 호스트에
+ * **두 개의 신뢰 슬롯**이 생기고, 승인 화면과 감사는 눈에 같은 이름을 보여준다.
+ *
+ * ⚠ **거부지 스트립이 아니다.** 지우면 `exam<ZWSP>ple.com` 이 `example.com` 으로
+ * **합쳐진다** — 파일과 로드된 설정이 갈리는 C1 클래스다. 불변조건 9 는 거부를 말한다.
+ *
+ * ⚠ **오라클 공모를 피한다** — 이 테스트는 술어를 import 하지 않고 **리터럴**로 쓴다.
+ * 그리고 NUL 만 걸면 안 된다: 와이어 술어를 한 필드에 부르는 mutant 가 살아남고
+ * ZWSP 는 그대로 통과한다(라운드82 A4 가 지목한 mutant 1).
+ */
+describe('B-129 — 설정은 기만 코드포인트를 거부한다 (불변조건 9)', () => {
+  const codeOf = (fn: () => unknown): string => {
+    try {
+      fn()
+    } catch (e) {
+      if (e instanceof SentinelError) return e.code
+      throw e
+    }
+    return 'ACCEPT'
+  }
+
+  /** 술어를 재구현하지 않는다 — **눈으로 고른 리터럴**이다. */
+  const DECEPTIVE_SAMPLES: readonly [string, string][] = [
+    ['NUL U+0000', '\u0000'],
+    ['BiDi RLO U+202E', '\u202e'],
+    ['zero-width space U+200B', '\u200b'],
+    ['zero-width non-joiner U+200C', '\u200c'],
+    ['soft hyphen U+00AD', '\u00ad'],
+    ['C1 CSI U+009B', '\u009b'],
+    ['line separator U+2028', '\u2028'],
+    ['ESC U+001B', '\u001b'],
+  ]
+
+  const HOST = { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }
+  const cfg = (over: Record<string, unknown> = {}) => ({
+    tenantId: 'local',
+    hosts: [{ ...HOST }],
+    policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
+    ...over,
+  })
+
+  /** 각 필드에 표본을 심는 방법. **전수**다 — 손목록이 아니라 여기서 필드를 센다. */
+  const PLANTERS: readonly [string, (s: string) => unknown][] = [
+    ['hosts[].id', (s) => cfg({ hosts: [{ ...HOST, id: `web${s}1` }] })],
+    ['hosts[].hostname', (s) => cfg({ hosts: [{ ...HOST, hostname: `ex${s}ample.com` }] })],
+    ['hosts[].user', (s) => cfg({ hosts: [{ ...HOST, user: `dep${s}loy` }] })],
+    [
+      'auth.identityFile',
+      (s) => cfg({ hosts: [{ ...HOST, auth: { kind: 'key', identityFile: `/k${s}ey` } }] }),
+    ],
+    ['argv0', (s) => cfg({ policy: { autoAllow: [{ argv0: `d${s}f`, args: [] }] } })],
+    ['arg', (s) => cfg({ policy: { autoAllow: [{ argv0: 'df', args: [{ arg: `-${s}h` }] }] } })],
+    [
+      'pathUnder',
+      (s) => cfg({ policy: { autoAllow: [{ argv0: 'cat', args: [{ pathUnder: `/sr${s}v` }] }] } }),
+    ],
+    [
+      'tunnels.allowOpen[].remoteHost',
+      (s) =>
+        cfg({
+          tunnels: { allowOpen: [{ hostId: 'web1', remoteHost: `db${s}1`, remotePort: 5432 }] },
+        }),
+    ],
+  ]
+
+  for (const [field, plant] of PLANTERS) {
+    for (const [name, sample] of DECEPTIVE_SAMPLES) {
+      it(`${field} 의 ${name} 은 부팅을 통과하지 못한다`, () => {
+        expect(codeOf(() => parseConfig(plant(sample)))).toBe('CONFIG_INVALID')
+      })
+    }
+  }
+
+  /**
+   * **오탐 가드 — 보이는 유니코드는 통과한다.** 이 게이트가 "비ASCII 거부" 로 넓어지면
+   * 국제화된 설정이 죽는다. 그리고 **punycode 는 통과해야 한다** — CONTEXTJ 를 쓰는
+   * IDN(페르시아·인도계)은 그 표기로 적으면 되고, 그것이 zero-width 를 허용하는 것보다
+   * 안전하다(라운드82 A2).
+   */
+  it.each([
+    ['한글 호스트명', '한글-서버'],
+    ['그리스·이모지', 'π-😀'],
+    ['Cf 없는 IDN', '\u0645\u062b\u0627\u0644.example'],
+    ['punycode', 'xn--mgbh0fb.example'],
+    ['평범한 IP', '10.0.0.11'],
+  ])('오탐 가드: %s 은 통과한다', (_n, value) => {
+    expect(codeOf(() => parseConfig(cfg({ hosts: [{ ...HOST, hostname: value }] })))).toBe('ACCEPT')
+    expect(codeOf(() => parseConfig(cfg({ hosts: [{ ...HOST, id: value }] })))).toBe('ACCEPT')
+  })
+
+  /** **스트립이 아니다** — 통과한 값은 입력 바이트 그대로여야 한다. */
+  it('통과한 값을 고치지 않는다 — 파일과 로드된 설정이 갈리면 안 된다', () => {
+    const name = '\u0645\u062b\u0627\u0644.example'
+    const parsed = parseConfig(cfg({ hosts: [{ ...HOST, hostname: name }] }))
+    expect(parsed.hosts[0]?.hostname).toBe(name)
+  })
+
+  /**
+   * **왜 zero-width 가 위험한지를 코드에 남긴다 (특성화).** 이 단언이 깨지면 Node 의
+   * IDNA 매핑이 바뀐 것이고, 그때는 위 거부의 **근거**를 다시 봐야 한다.
+   */
+  it('근거: IDNA 매핑이 zero-width 를 지워 두 설정값을 한 곳으로 보낸다', () => {
+    expect(domainToASCII('exam\u200bple.com')).toBe('example.com')
+    expect(domainToASCII('10.0.0.11\u200b')).toBe('10.0.0.11')
+    // 그리고 원시 문자열은 다르다 — 신뢰 저장소는 이것으로 키잉한다.
+    expect('exam\u200bple.com').not.toBe('example.com')
   })
 })

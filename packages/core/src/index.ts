@@ -40,6 +40,7 @@ export {
   pathUnderIssue,
   sameHostId,
 } from './config/schema.js'
+export { deceptiveMatcher, hasDeceptive } from './text/deceptive.js'
 export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
 export { checkStatePermissions } from './config/permissions.js'
 

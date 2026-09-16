@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { z } from 'zod'
 import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
+import { hasDeceptive } from '../text/deceptive.js'
 import { wireEncodableIssue } from '../wire/quote.js'
 
 /**
@@ -293,17 +294,46 @@ export function isValidTimeoutMs(ms: number): boolean {
   return Number.isInteger(ms) && ms >= MIN_TIMEOUT_MS && ms <= MAX_TIMEOUT_MS
 }
 
+/**
+ * **기만 코드포인트는 부팅을 통과하지 못한다 (B-129 · 라운드82).**
+ *
+ * 불변조건 9 의 자리다. 이 술어가 없으면 NUL·BiDi·zero-width 가 설정에 눌러앉고,
+ * 그것들이 가는 곳은 **사람이 읽는 표면**(승인 화면 · 운영자 stderr · 감사)과
+ * **연결 문자열**(ssh2 `host`·`username`)이다.
+ *
+ * ⚠ **`hostname` 이 이론이 아닌 이유**: Node 의 IDNA 매핑이 zero-width 를 **지운다.**
+ * 실측 `domainToASCII('exam<ZWSP>ple.com') === 'example.com'` — 설정의 두 값이 같은
+ * 곳에 접속하는데 신뢰 저장소는 원시 문자열로 키잉한다(라운드81 이 `hostId` 만
+ * 정준화했고 `hostname` 은 퓨니코드 접힘 위험 때문에 의도적으로 두었다).
+ * 한 호스트에 **두 개의 신뢰 슬롯**이 생긴다.
+ *
+ * ⚠ **거부지 스트립이 아니다.** 지우면 두 이름이 **합쳐지고** 파일과 로드된 설정이
+ * 갈린다 — 불변조건 9 는 부분 로드를 금지한다.
+ *
+ * ⚠ **`argPattern` 에는 걸지 않는다.** 정규식 소스는 연결 문자열도 사람이 읽는
+ * 표면도 아니고, 인자에 기만 코드포인트가 오면 **와이어가 먼저 거부한다.**
+ * `tenantId` 도 걸지 않는다 — 이미 정규식이 닫는다(실측: 표본 전부 거부).
+ */
+const notDeceptive = (v: string): boolean => !hasDeceptive(v)
+const DECEPTIVE_MSG =
+  '제어문자·BiDi·zero-width 는 설정에 쓸 수 없다 — 사람이 읽는 이름과 실제 접속 대상이 갈린다. IDN 은 punycode(xn--…)로 적으라'
+
 export const AuthSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent') }).strict(),
-  z.object({ kind: z.literal('key'), identityFile: z.string().min(1) }).strict(),
+  z
+    .object({
+      kind: z.literal('key'),
+      identityFile: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
+    })
+    .strict(),
 ])
 
 export const HostSchema = z
   .object({
-    id: z.string().min(1),
-    hostname: z.string().min(1),
+    id: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
+    hostname: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
     port: z.number().int().min(1).max(65535).default(22),
-    user: z.string().min(1),
+    user: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
     auth: AuthSchema,
     shellFamily: z.literal('posix-sh').default('posix-sh'),
     defaultTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).default(120_000),
@@ -312,7 +342,7 @@ export const HostSchema = z
   .strict()
 
 export const ArgRuleSchema = z.union([
-  z.object({ arg: z.string() }).strict(),
+  z.object({ arg: z.string().refine(notDeceptive, DECEPTIVE_MSG) }).strict(),
   /**
    * ⚠ **이 패턴은 모델이 보낸 인자에 대해 실행된다** — 운영자 정직 가정 밖이다(B-6).
    *
@@ -323,12 +353,15 @@ export const ArgRuleSchema = z.union([
    * 200자 상한은 ReDoS 완화가 아니라 오류 메시지 크기 통제다 — 폭발은 6자 패턴으로 난다.
    */
   z.object({ argPattern: z.string().min(1).max(200) }).strict(),
-  z.object({ pathUnder: z.string().startsWith('/') }).strict(),
+  z.object({ pathUnder: z.string().startsWith('/').refine(notDeceptive, DECEPTIVE_MSG) }).strict(),
   z.object({ anyOne: z.literal(true) }).strict(),
 ])
 
 export const AllowRuleSchema = z
-  .object({ argv0: z.string().min(1), args: z.array(ArgRuleSchema) })
+  .object({
+    argv0: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
+    args: z.array(ArgRuleSchema),
+  })
   .strict()
 
 export const TransferSchema = z
@@ -386,7 +419,7 @@ export function canonicalHostId(id: string): string {
 export const TunnelAllowSchema = z
   .object({
     hostId: z.string().min(1),
-    remoteHost: z.string().min(1),
+    remoteHost: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
     remotePort: z.number().int().min(1).max(65_535),
   })
   .strict()

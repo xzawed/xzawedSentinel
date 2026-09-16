@@ -97,7 +97,7 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
  * 가 이미 상한을 걸지만 … 한 번 더 건다"* 라고 적고 **길이만** 다시 걸었다. 그런데
  * 이 자리에 오는 메시지가 전부 `forMessage` 를 거친 것이 아니다 — **`ZodError` 는
  * 거치지 않는다.** 그 메시지는 거부된 **키 이름**을 담고, 키 이름은 호출자가 고른다.
- * 실측: 여분 키 `"‮allow"` 를 보내면 U+202E 가 `content[].text` 로 그대로 나갔다.
+ * 실측: 여분 키 `"\u202eallow"` 를 보내면 U+202E 가 `content[].text` 로 그대로 나갔다.
  *
  * 이 텍스트는 **모델 컨텍스트로 나가는 마지막 표면**이다. `forMessage` 를 그대로
  * 쓴다 — 정의를 여기서 다시 만들면 이 저장소가 반복해 싸운 두 번째 해석기가 된다.

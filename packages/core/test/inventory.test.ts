@@ -83,8 +83,8 @@ describe('resolve — 정규화 형태의 선택이 하중을 받는다', () => 
   })
 
   it('영폭 문자를 끼워 넣어도 다른 이름이다', () => {
-    expect(() => inv.resolve(p, 'web​1')).toThrow(SentinelError) // ZWSP
-    expect(() => inv.resolve(p, 'web1﻿')).toThrow(SentinelError) // BOM
+    expect(() => inv.resolve(p, 'web\u200b1')).toThrow(SentinelError) // ZWSP
+    expect(() => inv.resolve(p, 'web1\ufeff')).toThrow(SentinelError) // BOM
   })
 
   it('앞뒤 공백을 흡수하지 않는다', () => {

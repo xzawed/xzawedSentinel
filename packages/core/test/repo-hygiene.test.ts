@@ -71,6 +71,34 @@ const FORBIDDEN_CONTROL_BYTES: ReadonlySet<number> = new Set([
   0x7f, // DEL
 ])
 
+/**
+ * **보이지 않는 포맷 문자 (B-129 · 라운드82).**
+ *
+ * 위 바이트 검사는 `Cc` 만 본다 — UTF-8 에서 `Cf`(BiDi 제어 · zero-width · BOM ·
+ * soft hyphen)와 줄 구분자는 **멀티바이트**라 바이트 집합에 잡히지 않는다. 실측
+ * (2026-09-16): 그 공백 아래에 **세 파일**이 살아 있었다 — `register.ts` 의 주석에
+ * U+202E, `inventory.test.ts` 픽스처에 U+200B·U+FEFF, 그리고 라운드82 가 그날 만든
+ * `deceptive.ts` 주석에 U+2028·U+2029.
+ *
+ * ⚠ **소스의 BiDi 는 트로이 소스 표면이다** — 리뷰어가 보는 순서와 컴파일러가 읽는
+ * 순서가 갈린다. 이 저장소는 그 위협을 **설정**(B-129)과 **승인 화면**(B-39)에서는
+ * 막으면서 **자기 소스**에서는 못 보고 있었다.
+ *
+ * ⚠ **이스케이프 표기는 통과한다** — `'a\\u200bb'` 는 텍스트이고 읽는 사람이 볼 수
+ * 있다. 막는 것은 **보이지 않는 실물**이다. 그래서 고치는 법은 "지운다" 가 아니라
+ * "이스케이프로 적는다" 이고, 픽스처의 의도는 그대로 산다.
+ *
+ * ⚠ **`src/text/deceptive.ts` 의 술어를 부르지 않는다.** 저장소 위생은 그 술어가
+ * 옳다는 것을 **전제하지 않아야** 한다 — 술어가 좁아지면 이 게이트도 같이 눈이 먼다.
+ * 대신 아래 자기 검사가 탐지기를 직접 흔든다(기존 `FORBIDDEN_CONTROL_BYTES` 와 같은 규율).
+ */
+const INVISIBLE_FORMAT = /[\p{Cf}\u2028\u2029]/u
+
+/** 보이지 않는 포맷 문자를 가진 파일만 남긴다. */
+function filesWithInvisibleFormat(files: readonly string[]): string[] {
+  return files.filter((f) => INVISIBLE_FORMAT.test(readFileSync(f, 'utf8')))
+}
+
 /** C0 제어문자를 가진 파일만 남긴다. */
 function filesWithRawControlChars(files: readonly string[]): string[] {
   return files.filter((f) => readFileSync(f).some((b) => FORBIDDEN_CONTROL_BYTES.has(b)))
@@ -141,6 +169,31 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('탐지기가 보이지 않는 포맷 문자를 문다 (자기 검사)', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-cf-'))
+    const probe = path.join(dir, 'probe.ts')
+    try {
+      for (const cp of [0x202e, 0x200b, 0xfeff, 0x00ad, 0x2028]) {
+        writeFileSync(probe, `export const x = 'a${String.fromCharCode(cp)}b'\n`)
+        expect(filesWithInvisibleFormat([probe]), `U+${cp.toString(16)} 를 놓친다`).toEqual([
+          probe,
+        ])
+      }
+      // 이스케이프 표기는 통과한다 — 읽는 사람이 볼 수 있다.
+      writeFileSync(probe, "export const x = 'a\\u202eb'\n")
+      expect(filesWithInvisibleFormat([probe])).toEqual([])
+      // 평범한 비ASCII 도 통과한다 — 이 게이트가 국제화를 막으면 안 된다.
+      writeFileSync(probe, "export const x = '한글-π-😀'\n")
+      expect(filesWithInvisibleFormat([probe])).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('텍스트 소스에 보이지 않는 포맷 문자가 없다 — 저장소 전체', () => {
+    expect(filesWithInvisibleFormat(files).map((f) => path.relative(REPO_ROOT, f))).toEqual([])
   })
 
   it('텍스트 소스에 C0 제어문자가 없다 — 저장소 전체', () => {

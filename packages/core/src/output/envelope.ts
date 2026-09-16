@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { SentinelError } from '../errors.js'
+import { deceptiveMatcher } from '../text/deceptive.js'
 
 export type EnvelopeOptions = {
   readonly hostId: string
@@ -32,7 +33,8 @@ const MAX_NONCE_TRIES = 8
  * 라운드28이 `forMessage` 에서 세운 것과 같은 집합을 쓴다 — `Cc`(C0·DEL·C1) ·
  * `Cf`(BiDi·zero-width·BOM) · 줄 구분자. 손목록이 아니라 유니코드 속성으로 센다.
  */
-const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+/** 집합은 공유하고 **표기는 여기 것**이다(HTML 엔티티) — 라운드80·82. */
+const DECEPTIVE = deceptiveMatcher()
 function attr(value: string): string {
   return value
     .replace(/&/g, '&amp;')
