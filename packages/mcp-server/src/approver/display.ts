@@ -30,10 +30,13 @@
 
 const DISPLAY_MAX = 4000
 
-/** `forMessage`(라운드28 R28-02)와 같은 집합. 정의를 세 번째로 복제하는 것은 이
- * 저장소의 기존 패턴이다(`output/envelope.ts` 의 `DECEPTIVE` 가 두 번째 복제) —
- * 각 소비처가 서로 다른 이스케이프 전략(HTML 속성 vs 백슬래시-u)을 쓰므로 공유
- * 유틸로 뽑는 것이 아직 이 결정을 강제하지 않는다. */
+/** `forMessage`(라운드28 R28-02)와 같은 집합. **세 번째 복제다**
+ * (`output/envelope.ts` 의 `DECEPTIVE` 가 두 번째).
+ *
+ * **라운드80 이 이 배치를 정했다**: 이스케이퍼는 각자 남기고 **술어만** 공용으로 뺀다.
+ * 소비처의 계약이 다르기 때문이다 — 여기와 `forMessage` 는 JSON 으로 감싼 백슬래시-u,
+ * `forAuditDetail` 은 감싸지 않은 백슬래시-u, 봉투는 HTML 엔티티다. **통째로 합치면
+ * 봉투의 표기 계약이 깨진다**(그 테스트가 잠그고 있다). 추출은 [B-129] 가 진다. */
 const DECEPTIVE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
 
 function escapeCodePoint(c: string): string {

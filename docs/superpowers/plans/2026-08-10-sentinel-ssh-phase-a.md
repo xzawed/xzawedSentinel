@@ -300,7 +300,7 @@ test/
 ---
 ## Task 9: 감사 해시 체인
 
-> **백로그**: [B-3](../backlog.md) **DONE** — tail 캐시(크기 + 꼬리 해시 재계산) · [B-33](../backlog.md) **DONE** — `begin` 이 `wireText` 를 싣지 않는다 · [B-47](../backlog.md) **DONE** — ENOENT 만 빈 체인 · [B-46](../backlog.md) **DONE-PARTIAL** — 앵커 착지, 부팅 배선은 [B-83](../backlog.md) · [B-27](../backlog.md) · [B-66](../backlog.md) **DONE** — Task 7 의 `isValidTenantId` 단일 술어 재사용
+> **백로그**: [B-3](../backlog.md) **DONE** — tail 캐시(크기 + 꼬리 해시 재계산) · [B-33](../backlog.md) **DONE** — `begin` 이 `wireText` 를 싣지 않는다 · [B-47](../backlog.md) **DONE** — ENOENT 만 빈 체인 · [B-46](../backlog.md) **DONE** — 앵커 착지, 부팅 배선은 [B-83](../backlog.md) 이 닫았다(라운드49 · 도장은 라운드80 이 내렸다) · [B-27](../backlog.md) · [B-66](../backlog.md) **DONE** — Task 7 의 `isValidTenantId` 단일 술어 재사용
 
 > ## ⚠ 착지했다 — 실물 코드가 진실원이다
 >
