@@ -84,8 +84,20 @@
 ⚠ **글롭을 넓히지 마라.** 패키지 안의 테스트까지 물면 `packages/mcp-server/test` 의
 **정당한 import 4건**이 빨개진다 — 거기는 공개 표면을 시험하는 것이 일이라 패키지로
 들어가는 것이 옳다. `repo-hygiene.test.ts` 가 `ESLint.calculateConfigForFile` 로
-**경로별 적용 규칙**을 묻는다(설정 텍스트가 아니라). mutant 2종 사멸: 규칙 제거 →
-3 failed · 글롭 확대 → 오탐 가드 1 failed.
+**경로별 적용 규칙**을 묻는다(설정 텍스트가 아니라).
+
+⚠ **초판의 「탐지기가 실제로 문다」가 CI 에서 빨갰다 — 그리고 호스트에서는 영원히
+초록이었다.** `@typescript-eslint` 의 `inferSingleRun` 이 **`CI=true` 하나로**
+single-run 모드를 고르고, 그 모드는 디스크 파일로 TS 프로그램을 만들기 때문에
+`ESLint.lintText` 에 넘긴 **가상 코드가 린트되지 않는다**(messages 0개). 리눅스
+컨테이너 실측: `CI=true` 3/3 실패 · 미설정 3/3 통과 · **풀은 무관**.
+
+처방: 판정을 둘로 갈랐다 — **경로 → 규칙 매핑**은 `calculateConfigForFile`,
+**옵션 → 거부**는 `Linter.verify`(설정에서 뽑은 옵션 그대로, 파일시스템·타입 프로그램
+없음). 하위 경로 우회(`@sentinel-ssh/core/dist/...`) 단언도 그때 같이 넣었다.
+
+`CI=true` 컨테이너 실측: 전체 1634 passed · mutant 규칙 제거 → **4 failed** ·
+글롭 확대 → **1 failed**.
 
 ### B-92 · `DONE` · Task 13 · `exit` 이벤트를 늦게 들어 정상 종료가 `exitCode: null` 이 됐다 (라운드43)
 통합 스위트가 **3회 중 1~2회 산발적으로** 빨갰다. 매번 자리가 달랐고(코퍼스 왕복 · 호스트키 회전 ·

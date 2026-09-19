@@ -104,6 +104,33 @@ npm ci --ignore-scripts                                           # 설치는 �
   **서로 다른 모듈 인스턴스**가 되어 `NOT_VETTED` 가 나고 `instanceof` 가 거짓이 된다.
   경계가 설계대로 작동한 것이다 — `test/integration/` 은 전부 `src` 경로를 쓴다.
 
+### `CI=true` — 타입 인지 린트가 말을 바꾼다
+
+`@typescript-eslint/typescript-estree` 의 `parseSettings/inferSingleRun.js` 는
+**`process.env.CI === 'true'` 면 single-run 모드**를 고른다(주석에 그렇게 적혀 있다:
+"Default to single runs for CI processes"). single-run 의 타입 인지 경로는 **디스크의
+파일**로 TS 프로그램을 만들기 때문에, `ESLint.lintText(code, { filePath })` 로 넘긴
+**가상 코드가 린트되지 않고 메시지 0개**가 돌아온다.
+
+    리눅스 컨테이너 node:22, 같은 트리·같은 명령
+
+    CI=true   npm run check   → lintText 단언 실패 3/3   (messages: [])
+    CI 미설정  npm run check   → 통과 3/3
+    풀(forks·threads)          → 무관. 갈리는 것은 환경변수 하나다
+
+**호스트에서는 영원히 초록이고 CI 에서만 빨갛다.** 「로컬이 초록인 채로 CI 세 버전이
+전부 죽는다」의 두 번째 얼굴이다(첫 번째는 가짜 절대경로).
+
+처방: **가상 코드를 실재 경로에 린트하지 마라.** 판정을 둘로 가른다 —
+경로 → 규칙 매핑은 `ESLint.calculateConfigForFile`(환경 무관), 옵션 → 거부는
+`Linter.verify`(파일시스템·타입 프로그램 없음). 그 쌍은 두 조건에서 같은 답을 낸다.
+
+⚠ **이 축을 건드린 테스트는 컨테이너에서 `CI=true` 로 한 번 돌린다:**
+
+    MSYS_NO_PATHCONV=1 docker run --rm -e CI=true -v "//d/Source/xzawedSentinel:/src:ro" \
+      -w / node:22 bash -c 'mkdir -p /w && cd /src && tar cf - --exclude=node_modules . \
+      | (cd /w && tar xf -); cd /w && npm ci --ignore-scripts && npm run check'
+
 ### 편집 경로의 함정 — 이 저장소가 파일 하나를 날린 자리
 
 도구가 소스를 고치는 경로에는 두 개의 칼날이 있고, **겹치면 파일이 사라진다.**
