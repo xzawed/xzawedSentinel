@@ -557,3 +557,56 @@ describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', () => {
     expect(ids, '정상 경로를 막고 있다').not.toContain('no-restricted-imports')
   })
 })
+
+/**
+ * **취약점 신고 경로가 실재한다** ([B-76] · 소유자 결정 2026-09-19).
+ *
+ * 불변조건을 열 개 세운 보안 도구가 "이걸 뚫었을 때 어디로 알리나" 에 답을 갖고 있지
+ * 않았다. 채널은 **GitHub 비공개 취약점 신고**로 정해졌다.
+ *
+ * ⚠ **셀 수 있는 것만 센다.** 그 기능을 켜는 것은 **저장소 설정이고 이 저장소 밖**이다
+ * (게다가 GitHub 은 공개 저장소에만 제공하는데 지금 이 저장소는 private 이다 — 실측:
+ * `GET /repos/…/private-vulnerability-reporting` → 404). [B-134] 가 자동 병합에서
+ * 내린 것과 같은 결정이다: 밖에 있는 스위치는 단언하지 않고, **파일이 그 문을 정확히
+ * 가리키는지**만 전수로 센다.
+ */
+describe('취약점 신고 경로 (B-76)', () => {
+  const SECURITY = 'SECURITY.md'
+
+  const securityText = (): string =>
+    readFileSync(path.join(REPO_ROOT, SECURITY), 'utf8')
+
+  it('SECURITY.md 가 추적되고 있다 — 로컬에만 있으면 신고자는 그것을 못 본다', () => {
+    const tracked = execFileSync('git', ['ls-files', SECURITY], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    }).trim()
+    expect(tracked, 'SECURITY.md 가 git 에 없다').toBe(SECURITY)
+  })
+
+  it('채널을 명명한다 — "신고하세요" 만 적힌 파일은 목적지가 없다', () => {
+    expect(securityText()).toMatch(/private vulnerability reporting/i)
+  })
+
+  it('공개 이슈를 막는다 — 신고 경로 문서의 첫 일이다', () => {
+    expect(securityText()).toMatch(/Do not open a public issue/i)
+  })
+
+  it('영문과 한국어를 한 파일에 담는다 — 쌍으로 가르면 한쪽만 낡는다', () => {
+    const t = securityText()
+    expect(t, '영문 절이 없다').toMatch(/## Reporting a vulnerability/)
+    expect(t, '한국어 절이 없다').toMatch(/보안 정책/)
+  })
+
+  /** 신고자가 도달하는 입구는 README 다. 둘 중 하나만 가리키면 한쪽 독자가 못 찾는다. */
+  it.each(['README.md', 'README.ko.md'])('%s 가 신고 경로를 가리킨다', (f) => {
+    expect(readFileSync(path.join(REPO_ROOT, f), 'utf8')).toContain('(SECURITY.md)')
+  })
+
+  /** 자기 검사 — 탐지기가 빈 파일을 통과시키지 않는다. */
+  it('탐지기가 실제로 문다 — 목적지 없는 문안은 걸린다', () => {
+    const theatre = '# Security Policy\n\n보안 문제를 발견하면 알려 주세요.\n'
+    expect(/private vulnerability reporting/i.test(theatre)).toBe(false)
+    expect(/Do not open a public issue/i.test(theatre)).toBe(false)
+  })
+})

@@ -37,6 +37,7 @@ export {
   MIN_TIMEOUT_MS,
   isValidTenantId,
   isValidTimeoutMs,
+  canonicalAbsPathIssue,
   pathUnderIssue,
   sameHostId,
 } from './config/schema.js'

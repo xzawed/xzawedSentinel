@@ -103,6 +103,7 @@ npm run check                  # typecheck + lint + test
 | [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | 불변조건과 그것을 바꾸는 법 |
 | [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | 소유 태스크별로 걸린 미해결 |
 | [docs/superpowers/reviews/](docs/superpowers/reviews/) | 적대 검증 라운드 |
+| [SECURITY.md](SECURITY.md) | 취약점 신고 — 무엇이 범위이고 어디로 가는가 |
 | [LICENSE](LICENSE) | Apache License 2.0 — Copyright 2026 xzawed |
 
 **문서·커밋·작업 대화는 한국어다.** 영문 README 와 배지가 유일한 영어 표면이고,
