@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { ESLint } from 'eslint'
+import { ESLint, Linter } from 'eslint'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -538,23 +538,65 @@ describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', () => {
     expect(await restrictedAt('packages/mcp-server/src/server.ts')).not.toContain(PKG)
   })
 
-  /** 자기 검사 — 규칙이 실제로 무는가. 설정에 있어도 안 물면 게이트가 아니다. */
-  it('탐지기가 실제로 문다 — 루트 test 에서 그 import 는 오류다', async () => {
-    const [res] = await new ESLint({ cwd: REPO_ROOT }).lintText(
-      `import { vet } from '${PKG}'\nexport const x = vet\n`,
-      { filePath: path.join(REPO_ROOT, 'test/integration/client.ts') },
-    )
-    const ids = (res?.messages ?? []).map((m) => m.ruleId)
-    expect(ids, '금지된 import 인데 오류가 안 났다').toContain('no-restricted-imports')
+  /**
+   * 자기 검사 — **설정된 옵션이 실제로 무는가.** 설정에 있어도 안 물면 게이트가 아니다.
+   *
+   * ⚠ **`ESLint.lintText` 를 쓰지 않는다 — `CI=true` 에서 조용히 거짓 초록이 된다.**
+   * `@typescript-eslint` 의 `inferSingleRun` 은 `process.env.CI === 'true'` 면
+   * **single-run 모드**로 바꾸고(`parseSettings/inferSingleRun.js`), 그 모드의 타입
+   * 인지 경로는 **디스크의 파일**로 프로그램을 만든다. 그래서 `lintText` 에 넘긴
+   * 가상 코드가 린트되지 않고 **메시지 0개**가 돌아온다.
+   *
+   * 실측(리눅스 컨테이너, `node:22`):
+   *
+   *     CI=true  npm run check   → 이 단언 실패 3/3   (messages: [])
+   *     CI 미설정 npm run check   → 통과 3/3
+   *     풀(forks·threads)은 무관 — 갈리는 것은 **환경변수 하나**다
+   *
+   * **호스트에서는 영원히 초록이고 CI 에서만 빨갛다** — 실제로 그렇게 됐다.
+   * 그래서 판정을 둘로 가른다:
+   *
+   *     경로 → 규칙 매핑   `calculateConfigForFile` (위) — 환경 무관
+   *     옵션 → 거부        `Linter.verify` (여기)      — 파일시스템·타입 프로그램 없음
+   *
+   * `Linter` 는 설정에서 **뽑아 온 옵션 그대로**를 쓴다. 옵션을 망가뜨린 mutant 는
+   * 여전히 여기서 죽고, 환경에 따라 답이 갈리지 않는다.
+   */
+  const verifyWith = async (code: string): Promise<(string | null)[]> => {
+    const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(
+      path.join(REPO_ROOT, 'test/integration/client.ts'),
+    )) as { rules?: Record<string, unknown> }
+    const entry = cfg.rules?.['no-restricted-imports']
+    expect(entry, '설정에서 규칙을 못 읽었다 — 아래 판정이 공허해진다').toBeDefined()
+    return new Linter()
+      .verify(code, {
+        languageOptions: { ecmaVersion: 2022, sourceType: 'module' },
+        rules: { 'no-restricted-imports': entry as Linter.RuleEntry },
+      })
+      .map((m) => m.ruleId)
+  }
+
+  it('탐지기가 실제로 문다 — 설정된 옵션이 그 import 를 거부한다', async () => {
+    expect(
+      await verifyWith(`import { vet } from '${PKG}'\nexport const x = vet\n`),
+      '금지된 import 인데 오류가 안 났다',
+    ).toContain('no-restricted-imports')
+  })
+
+  it('하위 경로도 문다 — 패키지 안쪽으로 들어가는 우회로', async () => {
+    expect(
+      await verifyWith(`import { vet } from '${PKG}/dist/index.js'\nexport const x = vet\n`),
+      '패키지 하위 경로가 우회로로 남아 있다',
+    ).toContain('no-restricted-imports')
   })
 
   it('오탐 가드 — 상대 src 경로는 통과한다', async () => {
-    const [res] = await new ESLint({ cwd: REPO_ROOT }).lintText(
-      `import { vet } from '../../packages/core/src/policy/vet.js'\nexport const x = vet\n`,
-      { filePath: path.join(REPO_ROOT, 'test/integration/client.ts') },
-    )
-    const ids = (res?.messages ?? []).map((m) => m.ruleId)
-    expect(ids, '정상 경로를 막고 있다').not.toContain('no-restricted-imports')
+    expect(
+      await verifyWith(
+        `import { vet } from '../../packages/core/src/policy/vet.js'\nexport const x = vet\n`,
+      ),
+      '정상 경로를 막고 있다',
+    ).not.toContain('no-restricted-imports')
   })
 })
 
