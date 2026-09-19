@@ -654,6 +654,40 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(r.text).toContain('host="web1"')
   })
 
+  /**
+   * **`bytesReturned` 의 정의를 잠근다** ([B-95] · 소유자 결정 2026-09-19).
+   *
+   * 위 두 테스트는 `11` 을 단언하지만 **왜 11 인지**는 말하지 않는다. 본문은
+   * `stdout + 개행 + stderr` 라 12바이트이므로, 숫자만 보면 "봉투가 자기 본문보다 1
+   * 작은 값을 선언한다" 로 읽힌다 — 그것이 [B-95] 가 제기한 것이고, 실제로 고치려던
+   * 사람이 있었다.
+   *
+   * 결정은 **"원격이 낸 바이트"** 다. 그러므로 join 개행은 세지 않는다. 여기서 두
+   * 숫자를 **나란히** 단언해 그 선택을 관측 가능하게 만든다 — 한쪽만 보면
+   * `Buffer.byteLength(body)` 로 바꾼 mutant 가 "더 정직해졌다" 는 얼굴로 들어온다.
+   */
+  it('bytesReturned 는 원격이 낸 바이트다 — 본문 길이가 아니다 (B-95)', async () => {
+    const d = deps({ adapter: okAdapter(VARIED) })
+    const r = await run(d)
+
+    const remote = Buffer.byteLength('abc') + Buffer.byteLength('err-tail')
+    const body = `abc${String.fromCharCode(10)}err-tail`
+
+    expect(r.text).toContain(body)
+    // 둘이 **다르다**는 것이 이 테스트의 내용이다. 같아지면 정의가 바뀐 것이다.
+    expect(Buffer.byteLength(body)).toBe(remote + 1)
+    expect(r.structured.bytesReturned).toBe(remote)
+    expect(endOf(d).bytesReturned).toBe(remote)
+    expect(r.text).toContain(`bytes="${String(remote)}/1007"`)
+  })
+
+  it('stderr 가 비면 본문 길이와 같아진다 — 개행이 없기 때문이다 (B-95)', async () => {
+    const d = deps({ adapter: okAdapter({ ...VARIED, stderr: Buffer.alloc(0) }) })
+    const r = await run(d)
+    expect(r.structured.bytesReturned).toBe(Buffer.byteLength('abc'))
+    expect(r.text).toContain('bytes="3/1007"')
+  })
+
   it('같은 명령을 두 번 돌려도 봉투 nonce 가 다르다', async () => {
     // nonce 가 와이어에서 유도되면 **본문을 만드는 쪽이 태그명을 계산할 수 있다** —
     // 봉투가 막겠다던 조기 종료가 그대로 열린다(R35-01). 모양만 보는 정규식은 못 잡는다.

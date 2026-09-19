@@ -7,7 +7,7 @@ import {
   epochOf,
   parseConfig,
 } from '../src/config/load.js'
-import { pathUnderIssue } from '../src/config/schema.js'
+import { canonicalAbsPathIssue, pathUnderIssue } from '../src/config/schema.js'
 import { matchAllowRule } from '../src/policy/allowlist.js'
 import { MAX_AUTO_ALLOW_ARG_BYTES } from '../src/policy/rules.js'
 import { assertWireEncodable, wireEncodableIssue } from '../src/wire/quote.js'
@@ -17,6 +17,24 @@ const minimal = {
   tenantId: 'local',
   hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
   policy: { autoAllow: [{ argv0: 'uptime', args: [] }] },
+}
+
+/**
+ * 거부 **사유**까지 본다.
+ *
+ * 위 거부 테스트들은 전부 `toThrow(SentinelError)` 라 통과 조건이 "어떤 SentinelError 든
+ * 던진다" 이다. 그러면 **거부 이유가 뒤바뀌어도 초록**이다 — 예컨대 스키마가 실수로
+ * `pathUnder` 를 전부 거부하게 되어도 "절대 경로여야 한다" 테스트는 여전히 통과한다
+ * (Grok 라운드10 m2). `issues` 경로를 단언해 그 스왑을 잡는다.
+ */
+const issuesOf = (raw: unknown): string[] => {
+  try {
+    parseConfig(raw)
+    return []
+  } catch (e) {
+    const d = (e as SentinelError).detail as { issues?: string[] } | undefined
+    return d?.issues ?? []
+  }
 }
 
 describe('configPath — 단일 소스', () => {
@@ -406,24 +424,6 @@ describe('parseConfig', () => {
       expect((e as SentinelError).code).toBe('CONFIG_INVALID')
     }
   })
-
-  /**
-   * 거부 **사유**까지 본다.
-   *
-   * 위 거부 테스트들은 전부 `toThrow(SentinelError)` 라 통과 조건이 "어떤 SentinelError 든
-   * 던진다" 이다. 그러면 **거부 이유가 뒤바뀌어도 초록**이다 — 예컨대 스키마가 실수로
-   * `pathUnder` 를 전부 거부하게 되어도 "절대 경로여야 한다" 테스트는 여전히 통과한다
-   * (Grok 라운드10 m2). `issues` 경로를 단언해 그 스왑을 잡는다.
-   */
-  const issuesOf = (raw: unknown): string[] => {
-    try {
-      parseConfig(raw)
-      return []
-    } catch (e) {
-      const d = (e as SentinelError).detail as { issues?: string[] } | undefined
-      return d?.issues ?? []
-    }
-  }
 
   it('거부 사유가 실제로 그 필드를 가리킨다', () => {
     expect(issuesOf({ ...minimal, polciy: {} }).join('\n')).toMatch(/polciy/)
@@ -981,5 +981,105 @@ describe('B-129 — 설정은 기만 코드포인트를 거부한다 (불변조�
     expect(domainToASCII('10.0.0.11\u200b')).toBe('10.0.0.11')
     // 그리고 원시 문자열은 다르다 — 신뢰 저장소는 이것으로 키잉한다.
     expect('exam\u200bple.com').not.toBe('example.com')
+  })
+})
+
+/**
+ * **전송 루트가 `pathUnder` 와 같은 정규형 계약을 탄다** ([B-40] · 라운드83 실측).
+ *
+ * 같은 문자열 `/srv/app/../..` 가 `pathUnder` 로는 `CONFIG_INVALID`, `remoteRoots` 로는
+ * **통과**했다. [B-31] 이 세운 "규칙과 인자가 같은 계약" 이 두 번째 표면에 적용되지
+ * 않았다 — 전송 툴이 C단계라 잊혔지만 `transfer` 는 **살아 있는 스키마 위에 있다.**
+ *
+ * ⚠ **`pathUnderIssue` 를 통째로 걸지 않는다 (소유자 결정 2026-09-19).** 그 함수에는
+ * **allowlist 전용 의미론**이 섞여 있다:
+ *
+ *     p === '/'                 "모든 절대 경로가 auto-allow 가 된다" — 전송 루트는 그런 뜻이 아니다
+ *     byteLength + 2 > 4096     매처가 자식을 요구해서 생기는 상한 — 전송에 매처가 없다
+ *
+ * 공유하는 것은 **경로 모양**뿐이다(절대 · 끝 슬래시 없음 · 정규형). 그래서 술어를
+ * 복사하지 않고 `canonicalAbsPathIssue` 하나를 **양쪽이 부른다** — 복사했다면 아래
+ * 「같은 사유」 단언이 드리프트에서 죽는다.
+ */
+describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
+  const withRoots = (roots: string[]): unknown =>
+    parseConfig({ ...minimal, transfer: { localRoot: './out', remoteRoots: roots } })
+
+  const SHAPE_BAD = ['/srv/app/../..', '/srv/app/..', '/srv//app', '/srv/app/.', '/srv/app/']
+
+  it('오탐 가드 — 정상 루트는 통과한다. 이게 빨가면 아래는 전부 무의미하다', () => {
+    const c = withRoots(['/srv/app', '/var/data']) as { transfer?: { remoteRoots: string[] } }
+    expect(c.transfer?.remoteRoots).toEqual(['/srv/app', '/var/data'])
+  })
+
+  it.each(SHAPE_BAD)('비정규형 %s 를 거부한다', (bad) => {
+    expect(() => withRoots([bad])).toThrow(SentinelError)
+  })
+
+  it('상대 경로를 거부한다', () => {
+    expect(() => withRoots(['srv/app'])).toThrow(SentinelError)
+  })
+
+  it('NUL 을 담은 루트를 거부한다 — 와이어 정의역 밖이다', () => {
+    expect(() => withRoots([`/srv/app${String.fromCharCode(0)}x`])).toThrow(SentinelError)
+  })
+
+  /**
+   * **와이어 정의역은 두 팔이다 — 한쪽만 잠그면 나머지가 풀린다** (라운드84 Grok 발견).
+   *
+   * NUL 만 단언했더니 **서로게이트 팔을 지운 mutant 가 222건 초록인 채로 살았다**(실측).
+   * `wireEncodableIssue` 호출을 `root.includes(NUL) ? … : undefined` 로 좁히면 고립
+   * 서로게이트를 담은 루트가 **부팅을 통과한다.** `pathUnder` 쪽에는 이 단언이 있었고
+   * 새 표면에만 없었다 — **계약을 옮길 때 테스트도 같이 옮겨야 한다.**
+   *
+   * ⚠ 서로게이트를 **이스케이프 표기로 쓰지 않는다** — 편집 경로에서 백슬래시가 한 겹
+   * 삼켜지면 소스에 **실제 고립 서로게이트**가 박힌다(이 테스트를 쓰는 첫 시도가 바로
+   * 그렇게 죽었다). `String.fromCharCode` 는 런타임 값이 같고 소스는 ASCII 로 남는다.
+   */
+  it('고립 서로게이트를 담은 루트를 거부한다 — 와이어 정의역의 나머지 절반이다', () => {
+    expect(() => withRoots([`/srv/app/${String.fromCharCode(0xd800)}`])).toThrow(SentinelError)
+  })
+
+  it('배열의 뒤쪽 원소도 본다 — 첫 원소만 보면 전수가 아니다', () => {
+    expect(() => withRoots(['/srv/app', '/srv/app/../..'])).toThrow(SentinelError)
+  })
+
+  it('거부 사유가 그 원소를 가리킨다', () => {
+    expect(
+      issuesOf({
+        ...minimal,
+        transfer: { localRoot: './out', remoteRoots: ['/srv/app', '/srv/../..'] },
+      }).join('\n'),
+    ).toMatch(/transfer\.remoteRoots\.1/)
+  })
+
+  /** 소유자 결정 (2026-09-19) — allowlist 전용 검사는 전송 루트에 걸지 않는다. */
+  it('"/" 는 통과한다 — allowlist 의미론은 전송 루트의 계약이 아니다', () => {
+    const c = withRoots(['/']) as { transfer?: { remoteRoots: string[] } }
+    expect(c.transfer?.remoteRoots).toEqual(['/'])
+  })
+
+  it('자식 길이 상한은 걸지 않는다 — 그 상한은 매처의 사정이고 전송에는 매처가 없다', () => {
+    const long = `/${'a'.repeat(5000)}`
+    const c = withRoots([long]) as { transfer?: { remoteRoots: string[] } }
+    expect(c.transfer?.remoteRoots).toEqual([long])
+  })
+
+  /**
+   * **술어는 복사하지 않고 호출한다.** 같은 모양 결함에 두 표면이 **같은 문장**을 내야
+   * 한다 — 한쪽을 복사해 고치면 여기서 죽는다.
+   */
+  it.each(SHAPE_BAD)('%s 에 두 표면이 같은 사유를 낸다', (bad) => {
+    expect(canonicalAbsPathIssue(bad)).toBe(pathUnderIssue(bad))
+    expect(canonicalAbsPathIssue(bad)).toBeDefined()
+  })
+
+  it('공유 술어는 allowlist 전용 사유를 말하지 않는다', () => {
+    expect(canonicalAbsPathIssue('/')).toBeUndefined()
+    expect(canonicalAbsPathIssue(`/${'a'.repeat(5000)}`)).toBeUndefined()
+  })
+
+  it('pathUnder 계약은 그대로다 — "/" 는 여전히 anyOne 을 가리킨다', () => {
+    expect(pathUnderIssue('/')).toMatch(/anyOne/)
   })
 })

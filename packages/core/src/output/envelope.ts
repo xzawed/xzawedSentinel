@@ -8,6 +8,20 @@ export type EnvelopeOptions = {
   readonly taintId: string
   readonly truncated: boolean
   readonly bytesRaw: number
+  /**
+   * **원격이 낸 바이트다 — 이 봉투 본문의 길이가 아니다** ([B-95] · 소유자 결정 2026-09-19).
+   *
+   * `stderr` 가 비어 있지 않으면 본문은 `stdout + 개행 + stderr` 이므로 **`bytesReturned`
+   * 보다 1 크다.** 그 개행은 두 스트림을 사람이 읽게 붙이는 **표현**이고 원격이 낸
+   * 바이트가 아니다.
+   *
+   * 이 정의를 택한 이유는 **단위가 하나여야 하기 때문**이다 — `bytesRaw` 도, 예산
+   * (`maxOutputBytes`)도, 감사 `end` 의 같은 이름 필드도 전부 "원격이 낸 양" 이다.
+   * 본문 길이로 바꾸면 `bytes="returned/raw"` 의 두 숫자가 서로 다른 것을 세게 된다.
+   *
+   * ⚠ **"봉투가 자기 본문보다 1 작은 값을 선언한다" 는 결함이 아니다.** 그렇게 읽고
+   * 고치려 했던 것이 [B-95] 이고, `pipeline.test.ts` 가 두 숫자를 나란히 잠갔다.
+   */
   readonly bytesReturned: number
   readonly body: string
   /** 테스트 주입용. 기본은 48비트 랜덤 hex. */

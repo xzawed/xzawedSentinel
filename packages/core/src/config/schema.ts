@@ -45,6 +45,36 @@ function deadRuleIssue(s: string): string | undefined {
 }
 
 /**
+ * **정규형 절대경로인가 — 경로 모양 하나만 판정한다** ([B-40] · 소유자 결정 2026-09-19).
+ *
+ * `pathUnder` 와 `transfer.remoteRoots` 가 **같은 술어를 부른다.** 같은 문자열
+ * `/srv/app/../..` 가 한쪽은 `CONFIG_INVALID`, 다른 쪽은 통과하던 비대칭이 [B-40] 이고,
+ * 라운드83 이 비정규형 5종 전부에서 그것을 실측했다.
+ *
+ * ⚠ **`pathUnderIssue` 를 통째로 공유하지 않는 이유.** 그 함수에는 **allowlist 전용
+ * 의미론**이 두 줄 섞여 있다 — `"/"` 금지("모든 절대 경로가 auto-allow 가 된다")와
+ * 자식 길이 상한(매처가 `pathUnder + "/x"` 를 요구해서 생긴다). 전송 루트에는 매처도
+ * auto-allow 도 없으므로 그 둘은 **거기서는 근거 없는 제약**이다. 공유하는 것은
+ * 경로 모양뿐이다.
+ *
+ * ⚠ **`"/"` 는 여기서 통과한다.** 루트는 끝 슬래시를 가진 유일한 정규형이다.
+ * `pathUnder` 쪽의 `"/"` 거부는 **호출자가 자기 의미론으로** 한다.
+ *
+ * ⚠ **와이어 정의역은 여기 두지 않는다** — 주인은 `wire/quote.js` 하나이고, 두 호출자가
+ * 각자 자기 문장으로 덧붙인다(라운드68 A1: 사본을 두면 둘이 갈린다).
+ */
+export function canonicalAbsPathIssue(p: string): string | undefined {
+  if (!p.startsWith('/')) return '절대 경로여야 한다'
+  if (p !== '/' && p.endsWith('/')) {
+    return '끝에 "/" 를 붙이지 않는다 — 정규형은 하나여야 한다'
+  }
+  if (path.posix.normalize(p) !== p) {
+    return `정규형이 아니다: ${JSON.stringify(path.posix.normalize(p))} 로 정규화된다 — 규칙은 매칭 시점에 정규화되지 않으므로 쓴 그대로 검사된다`
+  }
+  return undefined
+}
+
+/**
  * `pathUnder` 규칙은 **정규형 절대경로만** 받는다 (스펙 §6-2 전역 가드 1).
  *
  * 초안은 매칭 시점에 `path.posix.normalize(rule.pathUnder)` 를 불렀다. 그러면 인자에는
@@ -73,28 +103,20 @@ function deadRuleIssue(s: string): string | undefined {
  * 확인하는 자리가 없었다 — `ArgRuleSchema` 를 통해서만 관측되므로 `startsWith('/')` 를
  * 지워도 625 테스트가 전부 초록이었다(실측). **검사받지 않는 방어는 다음 사람이 지운다.**
  *
- * 그래서 계약을 직접 테스트할 수 있게 연다. B-40 이 `transfer.remoteRoots` 에 같은
- * 계약을 걸기로 한 함수도 이것이다 — 같은 문자열이 `pathUnder` 로는 `CONFIG_INVALID`,
- * `remoteRoots` 로는 통과하는 비대칭이 그 항목의 실체다.
+ * 그래서 계약을 직접 테스트할 수 있게 연다.
  */
 export function pathUnderIssue(p: string): string | undefined {
-  // 아래 두 검사는 mutation 으로 확인했을 때 **생존**한다 — 다른 규칙이 이미 잡기 때문이다.
-  // 구멍이 아니라 중복이며, 각각 남기는 이유가 다르다.
-  // (라운드28 이 이 둘을 직접 테스트로 잠갔다 — 아래 이유가 진짜 이유로 남게 하려고.)
+  // `p === '/'` 는 아래 `canonicalAbsPathIssue` 의 끝 슬래시 검사가 **잡지 않는다** —
+  // 루트는 그 자체가 정규형이고, 그래서 공유 술어는 그것을 통과시킨다([B-40] 소유자
+  // 결정). 여기서 먼저 거부하는 이유는 **allowlist 의미론**이다: `"/"` 를 받으면
+  // 모든 절대 경로가 auto-allow 가 되어 allowlist 자체가 무의미해진다.
   //
-  //  - `startsWith('/')`: `ArgRuleSchema` 의 `z.string().startsWith('/')` 가 먼저 잡는다.
-  //    그래도 남기는 이유는 이 함수가 **pathUnder 계약의 단일 서술**이기 때문이다 —
-  //    다른 곳에서 재사용될 때 스키마 없이도 완전해야 한다.
-  //  - `p === '/'`: 아래 `endsWith('/')` 가 이미 잡는다. 순서상 앞에 두는 이유는
-  //    **메시지가 훨씬 유용**하기 때문이다("anyOne 을 쓰라" vs "정규형은 하나여야 한다").
-  if (!p.startsWith('/')) return '절대 경로여야 한다'
+  // ⚠ 이 줄을 공유 술어로 밀지 마라. 전송 루트에는 그 뜻이 없다.
   if (p === '/') {
     return '"/" 는 모든 절대 경로를 auto-allow 로 만들어 allowlist 를 무의미하게 한다 — 그것이 의도면 anyOne 을 쓰라'
   }
-  if (p.endsWith('/')) return '끝에 "/" 를 붙이지 않는다 — 정규형은 하나여야 한다'
-  if (path.posix.normalize(p) !== p) {
-    return `정규형이 아니다: ${JSON.stringify(path.posix.normalize(p))} 로 정규화된다 — 규칙은 매칭 시점에 정규화되지 않으므로 쓴 그대로 검사된다`
-  }
+  const shape = canonicalAbsPathIssue(p)
+  if (shape !== undefined) return shape
   const wire = wireEncodableIssue(p)
   if (wire !== undefined) {
     return `${wire} — 그런 인자는 §4-1 이 이미 거부하므로 이 규칙은 영원히 매칭되지 않는다`
@@ -364,6 +386,13 @@ export const AllowRuleSchema = z
   })
   .strict()
 
+/**
+ * 전송 루트. **`remoteRoots` 는 `canonicalAbsPathIssue` 를 탄다** ([B-40]).
+ *
+ * 여기 `startsWith('/')` 만 두면 `/srv/app/../..` 가 통과한다 — 정규화하면 `/` 가 되므로
+ * **가두려던 루트가 파일시스템 전체**가 된다. 실제 판정은 아래 `superRefine` 이 하고,
+ * 이 `startsWith` 는 타입 층의 1차 가드로 남는다.
+ */
 export const TransferSchema = z
   .object({ localRoot: z.string().min(1), remoteRoots: z.array(z.string().startsWith('/')).min(1) })
   .strict()
@@ -593,6 +622,32 @@ export const ConfigSchema = z
         }
       }
     }
+
+    /**
+     * **전송 루트도 정규형이어야 한다** ([B-40] · 라운드83 실측).
+     *
+     * `remoteRoots` 는 전송이 갇히는 범위다. `/srv/app/../..` 를 받으면 정규화 결과가
+     * `/` 이므로 **가두려던 것이 파일시스템 전체**가 된다 — `pathUnder` 가 같은 이유로
+     * 부팅에서 거부하는 값인데 이 표면만 통과하고 있었다.
+     *
+     * ⚠ **여기서 거는 것은 경로 모양뿐이다** (소유자 결정 2026-09-19). `"/"` 금지와
+     * 자식 길이 상한은 allowlist 의미론이라 전송에 근거가 없다 — `canonicalAbsPathIssue`
+     * 가 그 경계다. 와이어 정의역은 `pathUnder` 와 같은 이유로 여기서도 막는다:
+     * 실어 나를 수 없는 경로는 **영원히 쓰이지 않는 설정**이고, 조용히 죽은 설정보다
+     * 부팅 오류가 낫다.
+     *
+     * ⚠ **배열 전체를 돈다.** 첫 원소만 보면 뒤에 숨긴 한 줄이 통과한다.
+     */
+    cfg.transfer?.remoteRoots.forEach((root, i) => {
+      const issue = canonicalAbsPathIssue(root) ?? wireEncodableIssue(root)
+      if (issue !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `remoteRoots: ${issue}`,
+          path: ['transfer', 'remoteRoots', i],
+        })
+      }
+    })
   })
 
 export type AuthConfig = z.infer<typeof AuthSchema>

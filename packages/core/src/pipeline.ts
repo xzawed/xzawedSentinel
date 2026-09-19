@@ -726,6 +726,8 @@ export async function runPipeline(
       rawResult.stderr.length === 0
         ? rawResult.stdout.toString('utf8')
         : `${rawResult.stdout.toString('utf8')}\n${rawResult.stderr.toString('utf8')}`
+    // **원격이 낸 바이트다** — 위 `body` 의 join 개행은 표현이므로 세지 않는다
+    // ([B-95] 소유자 결정 2026-09-19: 예산·`bytesRaw`·감사 `end` 와 단위를 맞춘다).
     const bytesReturned = rawResult.stdout.length + rawResult.stderr.length
 
     // ── 8. taint + 봉투 ───────────────────────────────────────────

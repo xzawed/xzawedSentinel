@@ -115,6 +115,7 @@ up on another machine are in [HANDOFF.md](HANDOFF.md).
 | [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | The invariants and how to change them |
 | [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | Open items, filed under the task that owns them |
 | [docs/superpowers/reviews/](docs/superpowers/reviews/) | Adversarial review rounds |
+| [SECURITY.md](SECURITY.md) | Reporting a vulnerability — what is in scope, and where it goes |
 | [LICENSE](LICENSE) | Apache License 2.0 — Copyright 2026 xzawed |
 
 **Documentation, commits, and day-to-day discussion are in Korean.** This README
