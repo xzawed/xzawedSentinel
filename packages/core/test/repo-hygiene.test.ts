@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { ESLint } from 'eslint'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -471,5 +472,88 @@ describe('의존 자동 상향 PR 설정 (B-134)', () => {
       if (/gh pr merge|pull-request-merge|automerge|auto-merge/i.test(body)) offenders.push(f)
     }
     expect(offenders, `자동 병합을 하는 워크플로: ${offenders.join(', ')}`).toEqual([])
+  })
+})
+
+/**
+ * **통합 테스트는 `dist` 와 `src` 를 섞으면 안 된다** ([B-90] · 라운드41 실측).
+ *
+ * `@sentinel-ssh/core`(dist)에서 `createSsh2Adapter` 를, `packages/core/src` 에서 `vet` 을
+ * 가져오면 **서로 다른 모듈 인스턴스**가 된다 — `Vetted` 를 지키는 WeakMap 이 갈리고
+ * `SentinelError` 의 클래스도 갈려 `vetRecordOf` 가 `NOT_VETTED` 를 던지고 `instanceof` 가
+ * 거짓이 된다. 실측: 그 상태로 통합 테스트 40개가 **통째로 죽었다.**
+ *
+ * **경계가 설계대로 작동한 것이지 결함이 아니다.** 그래서 이 게이트가 막는 것은 취약점이
+ * 아니라 **다음 사람이 잃을 반나절**이다. 그때까지 유일한 방어는 `client.ts` 의 주석이었고,
+ * 주석은 새 파일을 쓰는 사람에게 도달하지 않는다.
+ *
+ * **주장은 "설정 파일에 그 줄이 있다" 가 아니다** — ESLint 에게 *이 경로에 무슨 규칙이
+ * 걸리는가* 를 묻는다. 그래야 glob 이 틀린 mutant 가 죽는다: `**\/test\/**` 로 쓰면
+ * `packages/mcp-server/test` 까지 물어 **정당한 사용자 4개 파일**이 빨개진다. 그쪽은
+ * 공개 표면을 시험하는 것이 일이므로 패키지로 들어가는 것이 옳다.
+ */
+describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', () => {
+  const PKG = '@sentinel-ssh/core'
+
+  /** 그 경로에서 import 가 금지된 모듈 이름들. 규칙이 없으면 빈 배열. */
+  const restrictedAt = async (rel: string): Promise<string[]> => {
+    const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(
+      path.join(REPO_ROOT, rel),
+    )) as { rules?: Record<string, unknown> }
+    const entry = cfg.rules?.['no-restricted-imports']
+    if (!Array.isArray(entry)) return []
+    const opts = entry[1] as { paths?: { name?: string }[] } | undefined
+    return (opts?.paths ?? []).map((p) => p.name ?? '')
+  }
+
+  const rootIntegrationFiles = (): string[] =>
+    execFileSync('git', ['ls-files', 'test'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split(String.fromCharCode(10))
+      .filter((f) => f.endsWith('.ts'))
+
+  it('열거가 공허하지 않다 — 루트 test/ 에 파일이 없으면 아래가 전부 무의미하다', () => {
+    expect(rootIntegrationFiles().length, '루트 test/ 에서 .ts 를 못 찾았다').toBeGreaterThan(0)
+  })
+
+  it('루트 test/** 에서 패키지 import 가 금지된다', async () => {
+    expect(
+      await restrictedAt('test/integration/client.ts'),
+      '루트 통합 테스트에 no-restricted-imports 가 안 걸렸다',
+    ).toContain(PKG)
+  })
+
+  /**
+   * **오탐 가드.** 이것이 없으면 `**\/test\/**` 라고 쓴 게이트가 초록인 채로 통과하고,
+   * 정당한 사용자를 막는 규칙이 남는다. 이 저장소는 그 형태로 한 번 데었다
+   * (정규식 집합을 문자열로 적어 정상 설정 261건을 거부했다).
+   */
+  it('패키지 테스트는 막지 않는다 — 거기는 공개 표면을 시험하는 것이 일이다', async () => {
+    expect(
+      await restrictedAt('packages/mcp-server/test/boot.test.ts'),
+      '정당한 사용자까지 막고 있다 — glob 이 너무 넓다',
+    ).not.toContain(PKG)
+  })
+
+  it('제품 코드도 막지 않는다 — 패키지 경계를 넘는 정상 경로다', async () => {
+    expect(await restrictedAt('packages/mcp-server/src/server.ts')).not.toContain(PKG)
+  })
+
+  /** 자기 검사 — 규칙이 실제로 무는가. 설정에 있어도 안 물면 게이트가 아니다. */
+  it('탐지기가 실제로 문다 — 루트 test 에서 그 import 는 오류다', async () => {
+    const [res] = await new ESLint({ cwd: REPO_ROOT }).lintText(
+      `import { vet } from '${PKG}'\nexport const x = vet\n`,
+      { filePath: path.join(REPO_ROOT, 'test/integration/client.ts') },
+    )
+    const ids = (res?.messages ?? []).map((m) => m.ruleId)
+    expect(ids, '금지된 import 인데 오류가 안 났다').toContain('no-restricted-imports')
+  })
+
+  it('오탐 가드 — 상대 src 경로는 통과한다', async () => {
+    const [res] = await new ESLint({ cwd: REPO_ROOT }).lintText(
+      `import { vet } from '../../packages/core/src/policy/vet.js'\nexport const x = vet\n`,
+      { filePath: path.join(REPO_ROOT, 'test/integration/client.ts') },
+    )
+    const ids = (res?.messages ?? []).map((m) => m.ruleId)
+    expect(ids, '정상 경로를 막고 있다').not.toContain('no-restricted-imports')
   })
 })

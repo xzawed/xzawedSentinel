@@ -74,4 +74,32 @@ export default tseslint.config(
       }],
     },
   },
+  {
+    // **루트 통합 테스트는 소스 경로로만 들어간다** ([B-90] · 라운드41 실측).
+    //
+    // 빌드 산출물과 소스를 함께 가져오면 서로 다른 모듈 인스턴스가 된다 — `Vetted` 를
+    // 지키는 WeakMap 이 갈리고 `SentinelError` 의 클래스도 갈려 `vetRecordOf` 가
+    // `NOT_VETTED` 를 던지고 `instanceof` 가 거짓이 된다. 실측으로 통합 테스트 40개가
+    // 통째로 죽었다. **경계가 설계대로 작동한 것이지 결함이 아니다** — 그래서 이 규칙이
+    // 막는 것은 취약점이 아니라 다음 사람이 잃을 반나절이다.
+    //
+    // ⚠ 글롭을 넓히지 마라. 패키지 안의 테스트 디렉터리까지 물면 **정당한 사용자**가
+    // 빨개진다 — 거기는 공개 표면을 시험하는 것이 일이라 패키지로 들어가는 것이 옳다.
+    // `repo-hygiene.test.ts` 가 그 오탐을 전수로 가드한다.
+    files: ['test/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        paths: [{
+          name: '@sentinel-ssh/core',
+          message:
+            '루트 통합 테스트는 상대 src 경로로 들어간다 — 빌드 산출물과 섞으면 Vetted 의 WeakMap 과 SentinelError 클래스가 갈린다 (B-90).',
+        }],
+        patterns: [{
+          group: ['@sentinel-ssh/*'],
+          message:
+            '루트 통합 테스트는 상대 src 경로로 들어간다 — 빌드 산출물과 섞으면 Vetted 의 WeakMap 과 SentinelError 클래스가 갈린다 (B-90).',
+        }],
+      }],
+    },
+  },
 )
