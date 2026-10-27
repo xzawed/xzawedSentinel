@@ -589,11 +589,13 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
    * 아니라 동치다**: 포함만 보면 README 에만 있는 이름(아직 없는 툴)이 산다.
    * 문장으로 된 상태 주장은 여전히 판단이다(WORKFLOW §2 · B-75).
    */
-  const TOOL_DECL = /\bname:\s*'(ssh_[a-z]+(?:_[a-z]+)*)'/g
-  const TOOL_TOKEN = /\bssh_[a-z]+(?:_[a-z]+)*/g
+  // 마디는 `[a-z][a-z0-9]*` — 숫자 마디(`v2`)를 자르면 `ssh_exec_v2` 가 `ssh_exec_v` 로
+  // 읽힌다. 선언은 홑·겹따옴표 둘 다 받는다(라운드86 T1 실측).
+  const TOOL_DECL = /\bname:\s*(['"])(ssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*)\1/g
+  const TOOL_TOKEN = /\bssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*/g
 
   const declaredTools = (sources: readonly string[]): string[] =>
-    [...new Set(sources.flatMap((s) => [...s.matchAll(TOOL_DECL)].map((m) => m[1] ?? '')))].sort()
+    [...new Set(sources.flatMap((s) => [...s.matchAll(TOOL_DECL)].map((m) => m[2] ?? '')))].sort()
 
   const mentionedTools = (text: string): string[] =>
     [...new Set([...text.matchAll(TOOL_TOKEN)].map((m) => m[0]))].sort()
@@ -635,6 +637,12 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(toolDrift([], mentionedTools('`ssh_upload` 가 있다')).extra).toEqual(['ssh_upload'])
     // 오탐 가드 — 대문자 환경변수 · 경로 · 라이브러리 이름은 툴 이름이 아니다.
     expect(mentionedTools('`SSH_AUTH_SOCK` · `~/.ssh/known_hosts` · `ssh2`')).toEqual([])
+    // 라운드86 T1 — 큰따옴표 선언과 숫자가 든 마디도 선언 그대로의 철자로 읽는다.
+    expect(declaredTools([`  name: "ssh_dq",`])).toEqual(['ssh_dq'])
+    expect(mentionedTools('`ssh_exec_v2` · `ssh_list_hosts2`')).toEqual([
+      'ssh_exec_v2',
+      'ssh_list_hosts2',
+    ])
   })
 
   // ── 7. 리뷰 파일명 — 라운드 번호의 전수 집합 (B-58 · B-28 · 라운드85) ───────
@@ -651,7 +659,9 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   const REVIEWS = 'docs/superpowers/reviews/'
   const ROUND_FLOOR = 75
   const DATED = /^(\d{4}-\d{2}-\d{2})-/
-  const CONVENTION = /^(\d{4}-\d{2}-\d{2})-(?:[a-z0-9]+-)*round(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/
+  // 접두는 **게으르게** — 대상 이름에 다른 `roundN` 이 들어가면 욕심쟁이는 뒤의 번호를
+  // 집는다(`…-round88-vs-round12-…` → 12 · 라운드86 G2 실측).
+  const CONVENTION = /^(\d{4}-\d{2}-\d{2})-(?:[a-z0-9]+-)*?round(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/
   const HEADING = /^# 라운드(\d+)(?:\s|$)/
 
   type Review = { name: string; heading: string }
@@ -727,6 +737,8 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(reviewProblems([ok[0]!, R('2026-09-16-grok-round76-b.md', 75)]).join()).toMatch(/제목 번호/)
     expect(reviewProblems([...ok, R('2026-09-20-root-cause-x.md')]).join()).toMatch(/규약 밖/)
     expect(reviewProblems([...ok, R('2026-09-20-grok-round12-x.md', 12)]).join()).toMatch(/규약 밖/)
+    // 라운드86 G2 — 대상 이름에 다른 라운드 번호가 들어가도 **첫** `roundN` 이 번호다.
+    expect(reviewProblems([...ok, R('2026-09-17-grok-round77-vs-round12-recheck.md', 77)])).toEqual([])
     // 오탐 가드 — 하한 이전의 번호 없는 파일과 중복 번호는 정상이다(별칭표 없이 둔다).
     expect(
       reviewProblems([

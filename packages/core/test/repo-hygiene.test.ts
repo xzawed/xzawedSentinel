@@ -703,11 +703,19 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
     writeFileSync(path.join(dir, '!gen', 'y.ts'), '') // 무시됨 · 맨 앞 `!` 는 글롭 부정이다
     mkdirSync(path.join(dir, 'gen'))
     writeFileSync(path.join(dir, 'gen', 'x.ts'), '') // 미추적 · git 은 무시하지 않는다
-    // POSIX 에서만 만들 수 있다 — 거기서 `a\b` 는 글롭 이스케이프로 읽혀 `ab` 를 문다.
-    if (process.platform !== 'win32') writeFileSync(path.join(dir, `a${BACKSLASH}b.gen.ts`), '')
+    mkdirSync(path.join(dir, 'agen'))
+    writeFileSync(path.join(dir, 'agen', 'z.ts'), '') // 추적됨 · `!gen/` 과 한 글자 다르다
+    writeFileSync(path.join(dir, ' ab.gen.ts'), '') // 무시됨 · 맨 앞 공백은 글롭에서 잘린다
+    // POSIX 에서만 만들 수 있다 — 거기서 `a\b` 는 글롭 이스케이프로 읽혀 `ab` 를 물고,
+    // 꼬리 공백은 잘려 `ac` 를 문다(Windows 는 꼬리 공백 이름을 만들지 않는다).
+    if (process.platform !== 'win32') {
+      writeFileSync(path.join(dir, `a${BACKSLASH}b.gen.ts`), '')
+      writeFileSync(path.join(dir, 'ac.gen.ts '), '')
+    }
     writeFileSync(path.join(dir, 'ab.gen.ts'), '') // 무시 패턴이지만 강제 추가로 추적됨
+    writeFileSync(path.join(dir, 'ac.gen.ts'), '') // 같은 이유로 추적됨
     writeFileSync(path.join(dir, 'keep.ts'), '')
-    g('add', '-f', '.gitignore', 'ab.gen.ts', 'keep.ts')
+    g('add', '-f', '.gitignore', 'ab.gen.ts', 'ac.gen.ts', 'agen/z.ts', 'keep.ts')
     return dir
   }
 
@@ -732,6 +740,12 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       expect(await ignoredIn(dir, globs, 'a[b].gen.ts'), '특수문자 무시 파일이 린트된다').toBe(true)
       expect(await ignoredIn(dir, globs, '#c.gen.ts'), '`#` 가 주석으로 읽혔다').toBe(true)
       expect(await ignoredIn(dir, globs, '!gen/y.ts'), '`!` 무시 경로가 린트된다').toBe(true)
+      expect(await ignoredIn(dir, globs, ' ab.gen.ts'), '맨 앞 공백 경로가 린트된다').toBe(true)
+      // 라운드86 G1 — `[!]` 는 글자가 아니라 **부정 클래스**라 아무 한 글자와 맞는다.
+      expect(await ignoredIn(dir, globs, 'agen/z.ts'), '`!gen/` 이 닮은꼴을 가렸다').toBe(false)
+      expect(await ignoredIn(dir, globs, 'ac.gen.ts'), '꼬리 공백 경로가 추적 파일을 가렸다').toBe(
+        false,
+      )
       // 맨 앞 `!` 가 부정으로 읽히면 **앞선 무시를 되살린다** — 실제 설정의 `**/dist/**` 자리.
       expect(
         await ignoredIn(dir, ['gen/**', ...globs], 'gen/x.ts'),

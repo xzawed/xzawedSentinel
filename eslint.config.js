@@ -44,16 +44,21 @@ function untrackedTopLevelIgnores() {
  *
  * - `--others` 라서 **추적되는 파일은 절대 빠지지 않는다**(강제 추가된 파일도 린트된다).
  * - `-z` 라서 비 ASCII 경로가 인용되지 않는다.
- * - 글롭 특수문자(`* ? [ { ( ! #`)는 `[x]` 로 감싸 글자 그대로 맞춘다. 안 감싸면 무시된
+ * - 글롭 특수문자(`* ? [ { ( #`)는 `[x]` 로 감싸 글자 그대로 맞춘다. 안 감싸면 무시된
  *   `a[b].ts` 가 문자 클래스가 되어 추적되는 `ab.ts` 를 가린다. 실측(이 설치의 ESLint):
- *   맨 앞 `#` 는 **주석**이라 아무것도 안 물고, 맨 앞 `!` 는 **앞선 무시를 되살린다**
- *   (`!dist/` 라는 무시 경로가 위의 `**` + `/dist/` 무시를 푼다). 감싸면 둘 다 글자다.
+ *   맨 앞 `#` 는 **주석**이라 아무것도 안 문다.
+ * - `!` 는 **역슬래시로** 적는다. 맨 앞 `!` 는 앞선 무시를 되살리고(`!dist/` 라는 무시
+ *   경로가 위의 `**` + `/dist/` 무시를 푼다), `[!]` 는 글자가 아니라 **부정 클래스**라
+ *   아무 한 글자와 맞는다 — `[!]gen/**` 이 추적되는 `agen/` 을 가렸다(라운드86 G1 실측).
+ * - 패턴 앞뒤의 공백은 `[ ]` 로 적는다 — 글롭이 패턴을 **잘라서** ` keep.ts` 가 추적되는
+ *   `keep.ts` 를 가린다(라운드86 G3 실측).
  * - 역슬래시를 가진 경로는 **넣지 않는다** — POSIX 글롭에서 이스케이프로 읽힌다.
  *   그래서 틀려도 린트가 **더 보는** 쪽이다(거짓 초록이 아니라 빨강).
  *
  * 테스트가 임시 저장소에 대고 부를 수 있게 export 한다. ESLint 는 default 만 읽는다.
  */
 export function gitIgnoredGlobs(cwd) {
+  const backslash = String.fromCharCode(92)
   try {
     return execFileSync(
       'git',
@@ -61,10 +66,11 @@ export function gitIgnoredGlobs(cwd) {
       { cwd, encoding: 'utf8' },
     )
       .split(String.fromCharCode(0))
-      .filter((rel) => rel !== '' && !rel.includes(String.fromCharCode(92)))
+      .filter((rel) => rel !== '' && !rel.includes(backslash))
       .map((rel) => {
-        const glob = rel.replace(/[*?[{(!#]/g, '[$&]')
-        return rel.endsWith('/') ? `${glob}**` : glob
+        const glob = rel.replace(/[*?[{(#]/g, '[$&]').replace(/!/g, `${backslash}!`)
+        const pattern = rel.endsWith('/') ? `${glob}**` : glob
+        return pattern.replace(/^ +| +$/g, (s) => '[ ]'.repeat(s.length))
       })
   } catch {
     return []
