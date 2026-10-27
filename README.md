@@ -15,14 +15,14 @@ bytes that actually run**. A command string is assembled in exactly one place an
 frozen there, so what policy, audit, and approval inspected is exactly what reaches
 the wire.
 
-## Status — it runs, and anything off the allowlist waits for a human
+## Status — it runs, and anything off the allowlist needs a human's approval
 
 The MCP server starts over stdio and registers six tools:
 
 | Tool | What it does |
 |---|---|
 | `ssh_list_hosts` | Lists the configured hosts. Local only — it opens no connection |
-| `ssh_exec` | Runs an argv array. Allowlisted commands run without approval; anything else asks a human |
+| `ssh_exec` | Runs an argv array. Allowlisted commands run without approval; anything else asks a human, unless a live session window already covers it |
 | `ssh_exec_shell` | Runs a raw shell script. **Always** asks a human — a session approval does not cover it |
 | `ssh_tunnel_open` | Opens a local tunnel to a remote resource for a human's own tools (`psql`, a browser, JDBC). Needs approval and an `allowOpen` entry |
 | `ssh_tunnel_list` | Lists open tunnels by id |
@@ -43,8 +43,8 @@ ask again; scripts, `cwd`, and `env` always ask, and `denied` stays denied.
 
 **A tunnel is approved as a resource, not a command** — host, remote host, remote
 port, and duration. A port missing from `allowOpen` is refused outright rather than
-escalated. The model only opens and closes tunnels: no tool hands it the traffic,
-and the audit chain keeps the lifecycle and byte counts.
+escalated. The model opens, lists, and closes tunnels; no tool hands it the traffic
+or the local port, and the audit chain keeps the lifecycle and byte counts.
 
 The whole audit chain is verified once at boot. It detects tampering by linking, but
 it is not yet a finished evidentiary log: there is no file lock, so it assumes a
@@ -91,8 +91,9 @@ are the load-bearing ones.
   directory, an `argPattern` that will not compile, duplicate host ids, a dead
   `allowOpen`, control or invisible characters in host fields and allowlist
   literals. Invariant 9 requires that refusal to terminate the process, and it does:
-  a bad config exits(1) with **nothing** on stdout, and stderr lists each failing
-  rule with its path.
+  a bad config exits(1) with **nothing** on stdout, and stderr lists the failing
+  checks as `path: message` — the first ten, each clipped for length, then a count
+  of the rest.
 - **A failed allowlist match escalates to approval — it is not a denial.** The
   policy engine returns `allow` / `needs-approval` / `denied`, and demoting the
   middle one to a silent allow is forbidden.
