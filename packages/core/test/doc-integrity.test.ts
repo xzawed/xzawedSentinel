@@ -575,6 +575,67 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect([...benign.matchAll(DENIAL)].map((m) => m[1] ?? '').filter((p) => REPO_PATH.test(p)))
       .toEqual([])
   })
+
+  /**
+   * **README 가 등록된 툴 집합을 그대로 말한다** (B-146 · 라운드85).
+   *
+   * 같은 형태의 세 번째 재발이다. 1-B·1-T 가 착지한 뒤에도 두 벌 모두 "`ssh_exec` 와
+   * `ssh_list_hosts` 를 등록한다 · 승인자가 없다" 고 적었다 — 실물은 툴 여섯과
+   * elicitation 승인자였다. 두 벌이 **서로는 일치**했으므로 위 쌍 검사는 볼 수 없었고,
+   * 존재 부정 탐지기는 경로가 아닌 토큰을 **일부러** 통과시킨다(위 오탐 가드).
+   *
+   * 그래서 기계가 유도할 수 있는 축 하나를 **집합 동치**로 잠근다 — 제품 소스가 선언한
+   * `name: 'ssh_…'` 리터럴 집합과 각 README 에 나오는 `ssh_…` 토큰 집합. **포함이
+   * 아니라 동치다**: 포함만 보면 README 에만 있는 이름(아직 없는 툴)이 산다.
+   * 문장으로 된 상태 주장은 여전히 판단이다(WORKFLOW §2 · B-75).
+   */
+  const TOOL_DECL = /\bname:\s*'(ssh_[a-z]+(?:_[a-z]+)*)'/g
+  const TOOL_TOKEN = /\bssh_[a-z]+(?:_[a-z]+)*/g
+
+  const declaredTools = (sources: readonly string[]): string[] =>
+    [...new Set(sources.flatMap((s) => [...s.matchAll(TOOL_DECL)].map((m) => m[1] ?? '')))].sort()
+
+  const mentionedTools = (text: string): string[] =>
+    [...new Set([...text.matchAll(TOOL_TOKEN)].map((m) => m[0]))].sort()
+
+  /** 어긋남 — 소스에만 있는 것(`missing`)과 README 에만 있는 것(`extra`). */
+  const toolDrift = (declared: readonly string[], mentioned: readonly string[]) => ({
+    missing: declared.filter((t) => !mentioned.includes(t)),
+    extra: mentioned.filter((t) => !declared.includes(t)),
+  })
+
+  /** 제품 소스 전수 — 툴이 `tools/` 밖에서 선언돼도 놓치지 않는다. */
+  const productSources = (): string[] =>
+    git('ls-files', 'packages/mcp-server/src')
+      .split('\n')
+      .filter((f) => f.endsWith('.ts'))
+      .map(read)
+
+  it('툴 선언 열거가 공허하지 않다', () => {
+    expect(declaredTools(productSources())).toContain('ssh_exec')
+  })
+
+  it.each([EN, KO])('%s 가 등록된 툴 집합을 그대로 말한다', (f) => {
+    const drift = toolDrift(declaredTools(productSources()), mentionedTools(read(f)))
+    expect(drift, `README ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drift)}`).toEqual({
+      missing: [],
+      extra: [],
+    })
+  })
+
+  it('툴 집합 탐지기가 실제로 문다 (자기 검사)', () => {
+    // 추출기가 상수를 돌려주면 위 검사는 공허하게 초록이다 — 소스에서 실제로 읽는가.
+    expect(declaredTools([`  name: 'ssh_probe',`])).toEqual(['ssh_probe'])
+    // 접두가 겹치는 이름을 뭉개지 않는다 — `ssh_exec_shell` 은 `ssh_exec` 의 언급이 아니다.
+    expect(toolDrift(['ssh_exec'], mentionedTools('`ssh_exec_shell` 만 적었다'))).toEqual({
+      missing: ['ssh_exec'],
+      extra: ['ssh_exec_shell'],
+    })
+    // 포함이 아니라 동치 — README 에만 있는 이름도 문다.
+    expect(toolDrift([], mentionedTools('`ssh_upload` 가 있다')).extra).toEqual(['ssh_upload'])
+    // 오탐 가드 — 대문자 환경변수 · 경로 · 라이브러리 이름은 툴 이름이 아니다.
+    expect(mentionedTools('`SSH_AUTH_SOCK` · `~/.ssh/known_hosts` · `ssh2`')).toEqual([])
+  })
 })
 
 /**

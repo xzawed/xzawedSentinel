@@ -15,31 +15,48 @@ bytes that actually run**. A command string is assembled in exactly one place an
 frozen there, so what policy, audit, and approval inspected is exactly what reaches
 the wire.
 
-## Status — it runs; approval does not exist yet
+## Status — it runs, and anything off the allowlist waits for a human
 
-The MCP server is built and starts over stdio, registering `ssh_exec` and
-`ssh_list_hosts`. A command is assembled, matched against the allowlist, vetted,
-and written to a hash-linked audit chain **before anything runs**. Only then does
-it execute over `ssh2` — the host key is verified against a local trust store as
-the connection opens, and an unknown or changed key is a hard failure. The output
-is capped, marked in the taint session, and returned sealed in an untrusted-output
-envelope, after which the chain records how it ended.
+The MCP server starts over stdio and registers six tools:
 
-The audit chain detects tampering by linking, but it is not yet a finished
-evidentiary log: nothing verifies the whole chain at boot, there is no file lock so
-it assumes a single writer, and there is no signature or external timestamp.
+| Tool | What it does |
+|---|---|
+| `ssh_list_hosts` | Lists the configured hosts. Local only — it opens no connection |
+| `ssh_exec` | Runs an argv array. Allowlisted commands run without approval; anything else asks a human |
+| `ssh_exec_shell` | Runs a raw shell script. **Always** asks a human — a session approval does not cover it |
+| `ssh_tunnel_open` | Opens a local tunnel to a remote resource for a human's own tools (`psql`, a browser, JDBC). Needs approval and an `allowOpen` entry |
+| `ssh_tunnel_list` | Lists open tunnels by id |
+| `ssh_tunnel_close` | Closes a tunnel; its byte totals go to the audit chain |
 
-**There is no approver.** A command that misses the allowlist escalates rather than
-being denied outright — but with nothing wired to answer that escalation, the
-escalation *is* a denial. So the honest description today is: it runs allowlisted
-commands and refuses everything else.
+Every command is assembled, matched against the allowlist, vetted, and written to a
+hash-linked audit chain **before anything runs**. Only then does it execute over
+`ssh2` — the host key is verified against a local trust store as the connection
+opens, and an unknown or changed key is a hard failure. The output is capped, marked
+in the taint session, and returned sealed in an untrusted-output envelope, after
+which the chain records how it ended.
+
+**Approval goes to a human over MCP elicitation.** A command that misses the
+allowlist escalates instead of being denied. No answer, a refusal, a timeout, or a
+client that cannot ask all end in **deny**. The human can also grant a session
+window — one host, a fixed duration, `exec` only — and later calls inside it do not
+ask again; scripts, `cwd`, and `env` always ask, and `denied` stays denied.
+
+**A tunnel is approved as a resource, not a command** — host, remote host, remote
+port, and duration. A port missing from `allowOpen` is refused outright rather than
+escalated. The model only opens and closes tunnels: no tool hands it the traffic,
+and the audit chain keeps the lifecycle and byte counts.
+
+The whole audit chain is verified once at boot. It detects tampering by linking, but
+it is not yet a finished evidentiary log: there is no file lock, so it assumes a
+single writer, and there is no signature or external timestamp.
 
 It is not published to npm and is not meant to be yet: this is a private personal
 project under active development.
 
 The single source of truth for progress is the **「지금」 ("Now")** section of
 [CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one
-of them goes stale, and this section is the one that went stale.
+of them goes stale, and this section went stale twice. The tool list above is now
+checked against the code by `doc-integrity.test.ts`; the prose is not.
 
 ## How it works
 
@@ -48,7 +65,7 @@ Intent
   -> resolve     host id -> host, from the frozen inventory
   -> assemble    the only quoter; the result is frozen
   -> policy      allowlist match -> allow / needs-approval / denied
-  -> approve     nothing answers needs-approval yet, so it becomes a refusal
+  -> approve     needs-approval asks a human (MCP elicitation); no answer = deny
   -> vet         module-private WeakMap boundary
   -> epoch       re-checked against live policy/inventory just before running
   -> audit.begin written before anything runs
@@ -59,23 +76,23 @@ Intent
   -> audit.end   how it ended, paired with the begin
 ```
 
-That is the pipeline end to end, and every stage is built. The missing piece is not
-a stage but an *answerer*: nothing responds to `needs-approval`. The four properties
-below are the load-bearing ones.
+That is the pipeline end to end, and every stage is built. The four properties below
+are the load-bearing ones.
 
 - **One quoter.** `assemble` is the only place a command string is built, and the
-  resulting `Operation` is frozen three levels deep — the `Operation`, its `wire`,
-  and the `argvCanonical` array. Swapping bytes after validation is not possible.
+  resulting `Operation` is frozen two levels deep — the `Operation` and its `wire`.
+  Swapping bytes after validation is not possible.
 - **One way to become `Vetted`.** `vet` is the sole constructor, and the real
   boundary is a module-private `WeakMap` — the type brand is only friction.
   Adapters accept `Vetted` and must never re-assemble it; the `ssh2` adapter obeys
   this — it hands `vetted.wire.text` to `exec` unchanged.
 - **Dangerous config is rejected at validation time.** Non-canonical `pathUnder`,
   nested quantifiers, dead rules, a `tenantId` that would escape the state
-  directory, an `argPattern` that will not compile, duplicate host ids. Invariant 9
-  requires that refusal to terminate the process, and it does: a bad config exits(1)
-  with **nothing** on stdout. (It does not yet say *which* rule was bad — the
-  validation issues are carried but not printed. That is a known gap.)
+  directory, an `argPattern` that will not compile, duplicate host ids, a dead
+  `allowOpen`, control or invisible characters in host fields and allowlist
+  literals. Invariant 9 requires that refusal to terminate the process, and it does:
+  a bad config exits(1) with **nothing** on stdout, and stderr lists each failing
+  rule with its path.
 - **A failed allowlist match escalates to approval — it is not a denial.** The
   policy engine returns `allow` / `needs-approval` / `denied`, and demoting the
   middle one to a silent allow is forbidden.
@@ -118,8 +135,9 @@ up on another machine are in [HANDOFF.md](HANDOFF.md).
 | [SECURITY.md](SECURITY.md) | Reporting a vulnerability — what is in scope, and where it goes |
 | [LICENSE](LICENSE) | Apache License 2.0 — Copyright 2026 xzawed |
 
-**Documentation, commits, and day-to-day discussion are in Korean.** This README
-and its badges are the only English surface — everything behind them assumes Korean.
+**Documentation, commits, and day-to-day discussion are in Korean.** This README, its
+badges, and [SECURITY.md](SECURITY.md) (English and Korean in one file) are the only
+English surfaces — everything behind them assumes Korean.
 
 ---
 
