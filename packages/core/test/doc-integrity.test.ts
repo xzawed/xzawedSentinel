@@ -636,6 +636,107 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     // 오탐 가드 — 대문자 환경변수 · 경로 · 라이브러리 이름은 툴 이름이 아니다.
     expect(mentionedTools('`SSH_AUTH_SOCK` · `~/.ssh/known_hosts` · `ssh2`')).toEqual([])
   })
+
+  // ── 7. 리뷰 파일명 — 라운드 번호의 전수 집합 (B-58 · B-28 · 라운드85) ───────
+  // 파일명이 라운드 번호의 원본이다(WORKFLOW §3 · `/grok-round` §2). 그런데 과거분은
+  // 번호 없이 사는 파일이 많고(`rounds-8-13` · `multiagent-5axis` …) 라운드74 는 자기
+  // 파일이 없다 — 본문이 라운드73 파일 안에 있다. 그것을 메우는 별칭표는 **손목록**이라
+  // 만들지 않는다(B-58). 대신 **결번 없이 규약이 지켜지기 시작한 지점부터** 잠근다.
+  //
+  // ⚠ **하한이 75 인 이유는 그 아래에 74 가 없기 때문이다** — 48 로 두면 첫날부터
+  // 빨강이다(라운드85 실측). 하한은 움직이지 않는다: 규약이 언제부터 지켜졌는가는
+  // 과거 사실이다. **본문 완성은 보지 않는다** — `/grok-round` §2 가 위임 *전에* 껍데기를
+  // 요구하므로, 껍데기는 정상 상태다.
+
+  const REVIEWS = 'docs/superpowers/reviews/'
+  const ROUND_FLOOR = 75
+  const DATED = /^(\d{4}-\d{2}-\d{2})-/
+  const CONVENTION = /^(\d{4}-\d{2}-\d{2})-(?:[a-z0-9]+-)*round(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/
+  const HEADING = /^# 라운드(\d+)(?:\s|$)/
+
+  type Review = { name: string; heading: string }
+
+  /** 규약 위반을 사람이 읽는 문장으로 돌려준다. 빈 배열이면 정상이다. */
+  const reviewProblems = (files: readonly Review[]): string[] => {
+    const problems: string[] = []
+    const parsed = files.map((f) => {
+      const m = CONVENTION.exec(f.name)
+      return { ...f, date: (m ?? DATED.exec(f.name))?.[1], n: m === null ? undefined : Number(m[2]) }
+    })
+    const floorDate = parsed.find((f) => f.n === ROUND_FLOOR)?.date
+    if (floorDate === undefined) return [`하한 라운드${String(ROUND_FLOOR)} 의 파일이 없다`]
+    const numbered: number[] = []
+    for (const f of parsed) {
+      if (f.date === undefined) {
+        problems.push(`날짜로 시작하지 않는다: ${f.name}`)
+        continue
+      }
+      if (f.date >= floorDate && (f.n === undefined || f.n < ROUND_FLOOR)) {
+        problems.push(`규약 밖의 신규 리뷰 파일 — 번호가 없거나 하한 아래다: ${f.name}`)
+      }
+      if (f.n === undefined || f.n < ROUND_FLOOR) continue
+      numbered.push(f.n)
+      const h = HEADING.exec(f.heading)
+      if (h === null || Number(h[1]) !== f.n) {
+        problems.push(`제목 번호가 파일명과 다르다: ${f.name} — "${f.heading.slice(0, 40)}"`)
+      }
+    }
+    const seen = new Set<number>()
+    for (const n of numbered) {
+      if (seen.has(n)) problems.push(`라운드${String(n)} 중복`)
+      seen.add(n)
+    }
+    const max = Math.max(...numbered)
+    for (let n = ROUND_FLOOR; n <= max; n++) {
+      if (!seen.has(n)) problems.push(`라운드${String(n)} 결번`)
+    }
+    return problems
+  }
+
+  const liveReviews = (): Review[] =>
+    git('ls-files', REVIEWS)
+      .split('\n')
+      .filter((f) => f.endsWith('.md') && !f.slice(REVIEWS.length).includes('/'))
+      .map((f) => ({
+        name: f.slice(REVIEWS.length),
+        heading: (read(f).split('\n')[0] ?? '').replace(/\r$/, ''),
+      }))
+
+  it('리뷰 열거가 공허하지 않다 — 하한 이후 파일을 실제로 읽는다', () => {
+    const atOrAbove = liveReviews().filter((r) => {
+      const m = CONVENTION.exec(r.name)
+      return m !== null && Number(m[2]) >= ROUND_FLOOR
+    })
+    expect(atOrAbove.length, '하한 이후의 리뷰 파일을 못 읽었다').toBeGreaterThan(5)
+  })
+
+  it('하한 이후 리뷰 파일이 규약을 지킨다 — 결번 · 중복 · 제목 · 번호 없는 신규', () => {
+    const problems = reviewProblems(liveReviews())
+    expect(problems, problems.join(' | ')).toEqual([])
+  })
+
+  it('리뷰 규약 탐지기가 실제로 문다 (자기 검사)', () => {
+    const R = (name: string, n?: number): Review => ({
+      name,
+      heading: n === undefined ? '# 무엇' : `# 라운드${String(n)} — 무엇`,
+    })
+    const ok = [R('2026-09-15-grok-round75-a.md', 75), R('2026-09-16-grok-round76-b.md', 76)]
+    expect(reviewProblems(ok)).toEqual([])
+    expect(reviewProblems([...ok, R('2026-09-17-grok-round78-c.md', 78)]).join()).toMatch(/라운드77 결번/)
+    expect(reviewProblems([...ok, R('2026-09-17-grok-round76-c.md', 76)]).join()).toMatch(/라운드76 중복/)
+    expect(reviewProblems([ok[0]!, R('2026-09-16-grok-round76-b.md', 75)]).join()).toMatch(/제목 번호/)
+    expect(reviewProblems([...ok, R('2026-09-20-root-cause-x.md')]).join()).toMatch(/규약 밖/)
+    expect(reviewProblems([...ok, R('2026-09-20-grok-round12-x.md', 12)]).join()).toMatch(/규약 밖/)
+    // 오탐 가드 — 하한 이전의 번호 없는 파일과 중복 번호는 정상이다(별칭표 없이 둔다).
+    expect(
+      reviewProblems([
+        R('2026-08-11-grok-rounds-8-13.md'),
+        R('2026-08-12-round19-findings-appendix.md', 19),
+        R('2026-08-12-round19-multiagent-full-audit.md', 19),
+        ...ok,
+      ]),
+    ).toEqual([])
+  })
 })
 
 /**
