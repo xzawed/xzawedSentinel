@@ -1882,7 +1882,7 @@ GitHub 은 그 기능을 **공개 저장소에만** 제공하고, 공개 전환�
 ### B-13 · GOVERNANCE · 치명 반박 절차가 약하다
 Claude 가 자기 구현에 대한 치명 지적을 스스로 반박하고 스스로 닫는 것을 막지 못한다(4역 겸직).
 
-### B-57 · 1-C · `DONE-PARTIAL` · eslint 무시 목록과 `.gitignore` 가 손으로 따로 유지된다
+### B-57 · 1-C · `DONE` · eslint 무시 목록과 `.gitignore` 가 손으로 따로 유지된다
 `.gitignore` 는 `scratchpad/` 를 무시하는데 `eslint.config.js` 의 `ignores` 에는 없다.
 **실측**: 그 디렉터리에 스크립트 2개가 생기자 `git status` 는 깨끗한 채 `npm run check` 가
 102 errors 로 죽었다(라운드26). 방향은 fail-closed 라 위험하지는 않으나, 저장소의 **유일한
@@ -1903,6 +1903,23 @@ Claude 가 자기 구현에 대한 치명 지적을 스스로 반박하고 스�
 `*.log` · `*.tsbuildinfo` 도 같은 구조다. 지금 도달 경로는 없다(그 디렉터리에 `.ts` 가
 생기지 않는다) — 그러나 **두 목록이 여전히 손으로 갈린다**는 것이 이 항목의 실체다.
 소유: 1-C.
+
+**라운드85 — 닫았다.** `eslint.config.js` 의 `gitIgnoredGlobs()` 가
+`git ls-files --others --ignored --exclude-standard --directory -z` 로 **git 이 무시하는
+미추적 경로**를 받아 그대로 뺀다. 처리 줄의 `includeIgnoreFile` 은 이 설치에 없고
+(`eslint` 9.39.5 · `@eslint/compat` 미설치 — Grok 실측 · 저자 재현), 패턴을 글롭으로
+옮겨 적는 것은 gitignore 의 **두 번째 해석기**라 쓰지 않았다(라운드85 에서 Grok 과 합의).
+`--others` 라 추적 파일은 절대 안 빠진다.
+
+    test/docker/.keys/probe-b57.ts (린트 위반 2건)   npx eslint . --max-warnings 0   EXIT=0
+
+⚠ **`isPathIgnored` 는 설정이 안 걸린 파일도 참이다**(`calculateConfigForFile ===
+undefined`, `eslint/lib/eslint/eslint.js`). 첫 구현 뒤 임시 저장소 시험이 그 이유로
+빨갰다 — 구현이 아니라 **시험의 결함**이었고, `files` 를 같이 줘서 고쳤다. 안 줬으면
+"전부 무시" 로 공허하게 갈렸다.
+테스트: `repo-hygiene` B-57 블록 — 임시 저장소(무시 디렉터리 · 특수문자 무시 파일 ·
+강제 추가된 추적 파일 · 일반 추적 파일) · 저장소 전체의 추적 소스가 하나도 안 빠진다 ·
+실제 설정을 **새 프로세스로** 잰다(ESLint 가 설정 모듈을 `mtime` 으로 캐시한다).
 
 ### B-58 · 1-C · 리뷰 파일명이 라운드 번호의 전수 집합을 만들지 못한다
 파일명에서 번호가 뽑히는 것은 21개 중 9개(중복 포함, 고유 8개)다 — `rounds-8-13` ·

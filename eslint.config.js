@@ -35,6 +35,41 @@ function untrackedTopLevelIgnores() {
 }
 
 /**
+ * **git 이 무시하는 미추적 경로도 뺀다 (B-57 잔여 · 라운드85).**
+ *
+ * 위 함수는 최상위만 본다. 추적되는 최상위(`test/`) 아래의 무시 경로
+ * (`test/docker/.keys/`)에 `.ts` 가 생기면 `git status` 는 깨끗한데 게이트가 빨갰다
+ * (라운드80 실측). gitignore 패턴을 글롭으로 옮겨 적지 않는다 — 그것은 gitignore 의
+ * **두 번째 해석기**다. 중첩 `.gitignore`·부정·디렉터리 전용 패턴은 git 이 이미 안다.
+ *
+ * - `--others` 라서 **추적되는 파일은 절대 빠지지 않는다**(강제 추가된 파일도 린트된다).
+ * - `-z` 라서 비 ASCII 경로가 인용되지 않는다.
+ * - 글롭 특수문자는 `[x]` 로 감싸 글자 그대로 맞춘다 — 안 그러면 무시된 `a[b].ts` 가
+ *   문자 클래스가 되어 추적되는 `ab.ts` 를 가린다.
+ * - 맨 앞이 `!`·`#` 이거나 역슬래시를 가진 경로는 **넣지 않는다**(부정·주석·이스케이프로
+ *   읽힌다). 그래서 틀려도 린트가 **더 보는** 쪽이다 — 거짓 초록이 아니라 빨강이다.
+ *
+ * 테스트가 임시 저장소에 대고 부를 수 있게 export 한다. ESLint 는 default 만 읽는다.
+ */
+export function gitIgnoredGlobs(cwd) {
+  try {
+    return execFileSync(
+      'git',
+      ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
+      { cwd, encoding: 'utf8' },
+    )
+      .split(String.fromCharCode(0))
+      .filter((rel) => rel !== '' && !/^[!#]/.test(rel) && !rel.includes(String.fromCharCode(92)))
+      .map((rel) => {
+        const glob = rel.replace(/[*?[{(]/g, '[$&]')
+        return rel.endsWith('/') ? `${glob}**` : glob
+      })
+  } catch {
+    return []
+  }
+}
+
+/**
  * **타입 인지 룰을 켠다 (B-23, Task 8).**
  *
  * `recommended` 는 타입을 모르므로 **부동 프로미스를 못 잡는다.** Task 8 이 들여온 것이
@@ -50,7 +85,14 @@ function untrackedTopLevelIgnores() {
  * 닫는다.** 방금 그렇게 설정 파일이 통째로 깨졌다(SyntaxError: Unexpected identifier).
  */
 export default tseslint.config(
-  { ignores: ['**/dist/**', 'node_modules/**', ...untrackedTopLevelIgnores()] },
+  {
+    ignores: [
+      '**/dist/**',
+      'node_modules/**',
+      ...untrackedTopLevelIgnores(),
+      ...gitIgnoredGlobs(import.meta.dirname),
+    ],
+  },
   ...tseslint.configs.recommendedTypeChecked,
   {
     languageOptions: {
