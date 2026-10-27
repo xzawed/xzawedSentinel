@@ -685,16 +685,26 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       }
     ).gitIgnoredGlobs
 
+  const BACKSLASH = String.fromCharCode(92)
+
   /** 임시 git 저장소 — 무시 판정을 git 이 하는지 그 자리에서 본다. */
   const fixtureRepo = (): string => {
     const dir = mkdtempSync(path.join(tmpdir(), 'b57-'))
     const g = (...args: string[]): string =>
       execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
     g('init', '-q')
-    writeFileSync(path.join(dir, '.gitignore'), 'nest/\n*.gen.ts\n')
+    // gitignore 는 맨 앞 `!` 를 부정으로 읽으므로 글자 `!` 는 역슬래시로 적는다.
+    writeFileSync(path.join(dir, '.gitignore'), `nest/\n*.gen.ts\n${BACKSLASH}!gen/\n`)
     mkdirSync(path.join(dir, 'nest'))
     writeFileSync(path.join(dir, 'nest', 'x.ts'), '')
     writeFileSync(path.join(dir, 'a[b].gen.ts'), '') // 무시됨 · 글롭 특수문자
+    writeFileSync(path.join(dir, '#c.gen.ts'), '') // 무시됨 · 맨 앞 `#` 는 글롭 주석이다
+    mkdirSync(path.join(dir, '!gen'))
+    writeFileSync(path.join(dir, '!gen', 'y.ts'), '') // 무시됨 · 맨 앞 `!` 는 글롭 부정이다
+    mkdirSync(path.join(dir, 'gen'))
+    writeFileSync(path.join(dir, 'gen', 'x.ts'), '') // 미추적 · git 은 무시하지 않는다
+    // POSIX 에서만 만들 수 있다 — 거기서 `a\b` 는 글롭 이스케이프로 읽혀 `ab` 를 문다.
+    if (process.platform !== 'win32') writeFileSync(path.join(dir, `a${BACKSLASH}b.gen.ts`), '')
     writeFileSync(path.join(dir, 'ab.gen.ts'), '') // 무시 패턴이지만 강제 추가로 추적됨
     writeFileSync(path.join(dir, 'keep.ts'), '')
     g('add', '-f', '.gitignore', 'ab.gen.ts', 'keep.ts')
@@ -720,7 +730,15 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       const globs = gitIgnoredGlobs(dir)
       expect(await ignoredIn(dir, globs, 'nest/x.ts'), '무시된 디렉터리 아래가 린트된다').toBe(true)
       expect(await ignoredIn(dir, globs, 'a[b].gen.ts'), '특수문자 무시 파일이 린트된다').toBe(true)
-      // 오탐 가드 — 이스케이프가 없으면 `a[b].gen.ts` 가 문자 클래스가 되어 이것을 가린다.
+      expect(await ignoredIn(dir, globs, '#c.gen.ts'), '`#` 가 주석으로 읽혔다').toBe(true)
+      expect(await ignoredIn(dir, globs, '!gen/y.ts'), '`!` 무시 경로가 린트된다').toBe(true)
+      // 맨 앞 `!` 가 부정으로 읽히면 **앞선 무시를 되살린다** — 실제 설정의 `**/dist/**` 자리.
+      expect(
+        await ignoredIn(dir, ['gen/**', ...globs], 'gen/x.ts'),
+        '`!gen/` 이 앞선 무시를 풀었다',
+      ).toBe(true)
+      // 오탐 가드 — 이스케이프가 없으면 `a[b].gen.ts` 는 문자 클래스, `a\b.gen.ts` 는
+      // 이스케이프가 되어 둘 다 이것을 가린다.
       expect(await ignoredIn(dir, globs, 'ab.gen.ts'), '강제 추가된 추적 파일이 빠졌다').toBe(false)
       expect(await ignoredIn(dir, globs, 'keep.ts'), '추적 파일이 빠졌다').toBe(false)
     } finally {
