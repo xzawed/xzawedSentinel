@@ -485,7 +485,7 @@ packages/core/            ← @modelcontextprotocol/* 를 import 하지 않는�
 packages/mcp-server/      ← 로직 없음. 배선만.
   tools/      { register.ts, list-hosts.ts, exec.ts, exec-shell.ts,
                 upload.ts⁽ᶜ⁾, download.ts⁽ᶜ⁾ }
-  cli.ts                                          ← sentinel-ssh trust add|list|remove (§3-1)
+  cli.ts                                          ← sentinel-ssh trust add|list (§3-1 · remove 는 없다 — B-112)
   approver/elicitation.ts
   server.ts
 ```
@@ -818,7 +818,7 @@ fingerprint comparison*).
 |---|---|---|
 | `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능 |
-| `defaultTimeoutMs` 상한 | **1,740,000 (29분)** | 클라이언트 idle(30분) **미만**. 여유 60초는 서버가 먼저 타임아웃해 제대로 된 오류를 돌려주기 위한 것이다 — 클라이언트가 먼저 포기하면 감사에 결말이 남지 않는다 |
+| `defaultTimeoutMs` 상한 | **1,740,000 (29분)** | 클라이언트 idle(30분) **미만** — 그 30분은 원천 조사가 **공식 문서** 근거로 분류했고 이 저장소는 **재현하지 않았다**(B-105). 여유 60초는 서버가 먼저 타임아웃해 제대로 된 오류를 돌려주기 위한 것이다 — 클라이언트가 먼저 포기하면 감사에 결말이 남지 않는다 |
 | 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. **1-C 착지** — A·B는 호출당 연결이라 이 상수를 쓰지 않는다 |
 | Grant TTL | **잠정** 300,000 ms. ~~단일 사용~~ → **기간 내 재사용**(D14, §2-1) | 값은 B단계 실측 후 확정. 범위는 호스트 |
 | Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |

@@ -575,6 +575,180 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect([...benign.matchAll(DENIAL)].map((m) => m[1] ?? '').filter((p) => REPO_PATH.test(p)))
       .toEqual([])
   })
+
+  /**
+   * **README 가 등록된 툴 집합을 그대로 말한다** (B-146 · 라운드85).
+   *
+   * 같은 형태의 세 번째 재발이다. 1-B·1-T 가 착지한 뒤에도 두 벌 모두 "`ssh_exec` 와
+   * `ssh_list_hosts` 를 등록한다 · 승인자가 없다" 고 적었다 — 실물은 툴 여섯과
+   * elicitation 승인자였다. 두 벌이 **서로는 일치**했으므로 위 쌍 검사는 볼 수 없었고,
+   * 존재 부정 탐지기는 경로가 아닌 토큰을 **일부러** 통과시킨다(위 오탐 가드).
+   *
+   * 그래서 기계가 유도할 수 있는 축 하나를 **집합 동치**로 잠근다 — 제품 소스가 선언한
+   * `name: 'ssh_…'` 리터럴 집합과 각 README 에 나오는 `ssh_…` 토큰 집합. **포함이
+   * 아니라 동치다**: 포함만 보면 README 에만 있는 이름(아직 없는 툴)이 산다.
+   * 문장으로 된 상태 주장은 여전히 판단이다(WORKFLOW §2 · B-75).
+   */
+  // 마디는 `[a-z][a-z0-9]*` — 숫자 마디(`v2`)를 자르면 `ssh_exec_v2` 가 `ssh_exec_v` 로
+  // 읽힌다. 선언은 홑·겹따옴표 둘 다 받는다(라운드86 T1 실측).
+  const TOOL_DECL = /\bname:\s*(['"])(ssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*)\1/g
+  const TOOL_TOKEN = /\bssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*/g
+
+  const declaredTools = (sources: readonly string[]): string[] =>
+    [...new Set(sources.flatMap((s) => [...s.matchAll(TOOL_DECL)].map((m) => m[2] ?? '')))].sort()
+
+  const mentionedTools = (text: string): string[] =>
+    [...new Set([...text.matchAll(TOOL_TOKEN)].map((m) => m[0]))].sort()
+
+  /** 어긋남 — 소스에만 있는 것(`missing`)과 README 에만 있는 것(`extra`). */
+  const toolDrift = (declared: readonly string[], mentioned: readonly string[]) => ({
+    missing: declared.filter((t) => !mentioned.includes(t)),
+    extra: mentioned.filter((t) => !declared.includes(t)),
+  })
+
+  /** 제품 소스 전수 — 툴이 `tools/` 밖에서 선언돼도 놓치지 않는다. */
+  const productSources = (): string[] =>
+    git('ls-files', 'packages/mcp-server/src')
+      .split('\n')
+      .filter((f) => f.endsWith('.ts'))
+      .map(read)
+
+  it('툴 선언 열거가 공허하지 않다', () => {
+    expect(declaredTools(productSources())).toContain('ssh_exec')
+  })
+
+  it.each([EN, KO])('%s 가 등록된 툴 집합을 그대로 말한다', (f) => {
+    const drift = toolDrift(declaredTools(productSources()), mentionedTools(read(f)))
+    expect(drift, `README ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drift)}`).toEqual({
+      missing: [],
+      extra: [],
+    })
+  })
+
+  it('툴 집합 탐지기가 실제로 문다 (자기 검사)', () => {
+    // 추출기가 상수를 돌려주면 위 검사는 공허하게 초록이다 — 소스에서 실제로 읽는가.
+    expect(declaredTools([`  name: 'ssh_probe',`])).toEqual(['ssh_probe'])
+    // 접두가 겹치는 이름을 뭉개지 않는다 — `ssh_exec_shell` 은 `ssh_exec` 의 언급이 아니다.
+    expect(toolDrift(['ssh_exec'], mentionedTools('`ssh_exec_shell` 만 적었다'))).toEqual({
+      missing: ['ssh_exec'],
+      extra: ['ssh_exec_shell'],
+    })
+    // 포함이 아니라 동치 — README 에만 있는 이름도 문다.
+    expect(toolDrift([], mentionedTools('`ssh_upload` 가 있다')).extra).toEqual(['ssh_upload'])
+    // 오탐 가드 — 대문자 환경변수 · 경로 · 라이브러리 이름은 툴 이름이 아니다.
+    expect(mentionedTools('`SSH_AUTH_SOCK` · `~/.ssh/known_hosts` · `ssh2`')).toEqual([])
+    // 라운드86 T1 — 큰따옴표 선언과 숫자가 든 마디도 선언 그대로의 철자로 읽는다.
+    expect(declaredTools([`  name: "ssh_dq",`])).toEqual(['ssh_dq'])
+    expect(mentionedTools('`ssh_exec_v2` · `ssh_list_hosts2`')).toEqual([
+      'ssh_exec_v2',
+      'ssh_list_hosts2',
+    ])
+  })
+
+  // ── 7. 리뷰 파일명 — 라운드 번호의 전수 집합 (B-58 · B-28 · 라운드85) ───────
+  // 파일명이 라운드 번호의 원본이다(WORKFLOW §3 · `/grok-round` §2). 그런데 과거분은
+  // 번호 없이 사는 파일이 많고(`rounds-8-13` · `multiagent-5axis` …) 라운드74 는 자기
+  // 파일이 없다 — 본문이 라운드73 파일 안에 있다. 그것을 메우는 별칭표는 **손목록**이라
+  // 만들지 않는다(B-58). 대신 **결번 없이 규약이 지켜지기 시작한 지점부터** 잠근다.
+  //
+  // ⚠ **하한이 75 인 이유는 그 아래에 74 가 없기 때문이다** — 48 로 두면 첫날부터
+  // 빨강이다(라운드85 실측). 하한은 움직이지 않는다: 규약이 언제부터 지켜졌는가는
+  // 과거 사실이다. **본문 완성은 보지 않는다** — `/grok-round` §2 가 위임 *전에* 껍데기를
+  // 요구하므로, 껍데기는 정상 상태다.
+
+  const REVIEWS = 'docs/superpowers/reviews/'
+  const ROUND_FLOOR = 75
+  const DATED = /^(\d{4}-\d{2}-\d{2})-/
+  // 접두는 **게으르게** — 대상 이름에 다른 `roundN` 이 들어가면 욕심쟁이는 뒤의 번호를
+  // 집는다(`…-round88-vs-round12-…` → 12 · 라운드86 G2 실측).
+  const CONVENTION = /^(\d{4}-\d{2}-\d{2})-(?:[a-z0-9]+-)*?round(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/
+  const HEADING = /^# 라운드(\d+)(?:\s|$)/
+
+  type Review = { name: string; heading: string }
+
+  /** 규약 위반을 사람이 읽는 문장으로 돌려준다. 빈 배열이면 정상이다. */
+  const reviewProblems = (files: readonly Review[]): string[] => {
+    const problems: string[] = []
+    const parsed = files.map((f) => {
+      const m = CONVENTION.exec(f.name)
+      return { ...f, date: (m ?? DATED.exec(f.name))?.[1], n: m === null ? undefined : Number(m[2]) }
+    })
+    const floorDate = parsed.find((f) => f.n === ROUND_FLOOR)?.date
+    if (floorDate === undefined) return [`하한 라운드${String(ROUND_FLOOR)} 의 파일이 없다`]
+    const numbered: number[] = []
+    for (const f of parsed) {
+      if (f.date === undefined) {
+        problems.push(`날짜로 시작하지 않는다: ${f.name}`)
+        continue
+      }
+      if (f.date >= floorDate && (f.n === undefined || f.n < ROUND_FLOOR)) {
+        problems.push(`규약 밖의 신규 리뷰 파일 — 번호가 없거나 하한 아래다: ${f.name}`)
+      }
+      if (f.n === undefined || f.n < ROUND_FLOOR) continue
+      numbered.push(f.n)
+      const h = HEADING.exec(f.heading)
+      if (h === null || Number(h[1]) !== f.n) {
+        problems.push(`제목 번호가 파일명과 다르다: ${f.name} — "${f.heading.slice(0, 40)}"`)
+      }
+    }
+    const seen = new Set<number>()
+    for (const n of numbered) {
+      if (seen.has(n)) problems.push(`라운드${String(n)} 중복`)
+      seen.add(n)
+    }
+    const max = Math.max(...numbered)
+    for (let n = ROUND_FLOOR; n <= max; n++) {
+      if (!seen.has(n)) problems.push(`라운드${String(n)} 결번`)
+    }
+    return problems
+  }
+
+  const liveReviews = (): Review[] =>
+    git('ls-files', REVIEWS)
+      .split('\n')
+      .filter((f) => f.endsWith('.md') && !f.slice(REVIEWS.length).includes('/'))
+      .map((f) => ({
+        name: f.slice(REVIEWS.length),
+        heading: (read(f).split('\n')[0] ?? '').replace(/\r$/, ''),
+      }))
+
+  it('리뷰 열거가 공허하지 않다 — 하한 이후 파일을 실제로 읽는다', () => {
+    const atOrAbove = liveReviews().filter((r) => {
+      const m = CONVENTION.exec(r.name)
+      return m !== null && Number(m[2]) >= ROUND_FLOOR
+    })
+    expect(atOrAbove.length, '하한 이후의 리뷰 파일을 못 읽었다').toBeGreaterThan(5)
+  })
+
+  it('하한 이후 리뷰 파일이 규약을 지킨다 — 결번 · 중복 · 제목 · 번호 없는 신규', () => {
+    const problems = reviewProblems(liveReviews())
+    expect(problems, problems.join(' | ')).toEqual([])
+  })
+
+  it('리뷰 규약 탐지기가 실제로 문다 (자기 검사)', () => {
+    const R = (name: string, n?: number): Review => ({
+      name,
+      heading: n === undefined ? '# 무엇' : `# 라운드${String(n)} — 무엇`,
+    })
+    const ok = [R('2026-09-15-grok-round75-a.md', 75), R('2026-09-16-grok-round76-b.md', 76)]
+    expect(reviewProblems(ok)).toEqual([])
+    expect(reviewProblems([...ok, R('2026-09-17-grok-round78-c.md', 78)]).join()).toMatch(/라운드77 결번/)
+    expect(reviewProblems([...ok, R('2026-09-17-grok-round76-c.md', 76)]).join()).toMatch(/라운드76 중복/)
+    expect(reviewProblems([ok[0]!, R('2026-09-16-grok-round76-b.md', 75)]).join()).toMatch(/제목 번호/)
+    expect(reviewProblems([...ok, R('2026-09-20-root-cause-x.md')]).join()).toMatch(/규약 밖/)
+    expect(reviewProblems([...ok, R('2026-09-20-grok-round12-x.md', 12)]).join()).toMatch(/규약 밖/)
+    // 라운드86 G2 — 대상 이름에 다른 라운드 번호가 들어가도 **첫** `roundN` 이 번호다.
+    expect(reviewProblems([...ok, R('2026-09-17-grok-round77-vs-round12-recheck.md', 77)])).toEqual([])
+    // 오탐 가드 — 하한 이전의 번호 없는 파일과 중복 번호는 정상이다(별칭표 없이 둔다).
+    expect(
+      reviewProblems([
+        R('2026-08-11-grok-rounds-8-13.md'),
+        R('2026-08-12-round19-findings-appendix.md', 19),
+        R('2026-08-12-round19-multiagent-full-audit.md', 19),
+        ...ok,
+      ]),
+    ).toEqual([])
+  })
 })
 
 /**

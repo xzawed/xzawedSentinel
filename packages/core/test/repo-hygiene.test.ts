@@ -1,9 +1,17 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { ESLint, Linter } from 'eslint'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 /**
@@ -651,4 +659,142 @@ describe('취약점 신고 경로 (B-76)', () => {
     expect(/private vulnerability reporting/i.test(theatre)).toBe(false)
     expect(/Do not open a public issue/i.test(theatre)).toBe(false)
   })
+})
+
+/**
+ * **eslint 는 git 이 무시하는 미추적 경로를 린트하지 않는다** ([B-57] 잔여 · 라운드85).
+ *
+ * `untrackedTopLevelIgnores()` 는 **최상위**만 본다. 추적되는 최상위(`packages/` ·
+ * `test/`) 아래의 무시 경로에 `.ts` 가 생기면 `git status` 는 깨끗한데 `npm run check` 가
+ * 빨갰다(라운드80 실측: `test/docker/.keys/probe.ts` → EXIT=1). 처방은 gitignore 패턴을
+ * 글롭으로 옮겨 적는 것이 아니라 **git 에게 묻는 것**이다 — 옮겨 적으면 gitignore 의
+ * 두 번째 해석기가 생긴다(`compilePattern` 이 데인 자리 · 라운드85 에서 Grok 과 합의).
+ *
+ * ⚠ **실제 설정의 판정은 같은 프로세스에서 재면 안 된다.** ESLint 는 설정 모듈을
+ * `?mtime=` 쿼리로 import 하므로 설정 파일이 안 바뀌면 **처음 계산한 무시 목록을 계속
+ * 쓴다**(`eslint/lib/config/config-loader.js` · 실측). 위 B-90 블록이 이미 설정을
+ * 읽었으므로, 프로브를 만든 뒤의 판정은 **새 node 프로세스**에서 한다.
+ */
+describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않는다 (B-57)', () => {
+  type GlobFn = (cwd: string) => string[]
+
+  const loadHelper = async (): Promise<GlobFn> =>
+    (
+      (await import(pathToFileURL(path.join(REPO_ROOT, 'eslint.config.js')).href)) as {
+        gitIgnoredGlobs: GlobFn
+      }
+    ).gitIgnoredGlobs
+
+  const BACKSLASH = String.fromCharCode(92)
+
+  /** 임시 git 저장소 — 무시 판정을 git 이 하는지 그 자리에서 본다. */
+  const fixtureRepo = (): string => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'b57-'))
+    const g = (...args: string[]): string =>
+      execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+    g('init', '-q')
+    // gitignore 는 맨 앞 `!` 를 부정으로 읽으므로 글자 `!` 는 역슬래시로 적는다.
+    writeFileSync(path.join(dir, '.gitignore'), `nest/\n*.gen.ts\n${BACKSLASH}!gen/\n`)
+    mkdirSync(path.join(dir, 'nest'))
+    writeFileSync(path.join(dir, 'nest', 'x.ts'), '')
+    writeFileSync(path.join(dir, 'a[b].gen.ts'), '') // 무시됨 · 글롭 특수문자
+    writeFileSync(path.join(dir, '#c.gen.ts'), '') // 무시됨 · 맨 앞 `#` 는 글롭 주석이다
+    mkdirSync(path.join(dir, '!gen'))
+    writeFileSync(path.join(dir, '!gen', 'y.ts'), '') // 무시됨 · 맨 앞 `!` 는 글롭 부정이다
+    mkdirSync(path.join(dir, 'gen'))
+    writeFileSync(path.join(dir, 'gen', 'x.ts'), '') // 미추적 · git 은 무시하지 않는다
+    mkdirSync(path.join(dir, 'agen'))
+    writeFileSync(path.join(dir, 'agen', 'z.ts'), '') // 추적됨 · `!gen/` 과 한 글자 다르다
+    writeFileSync(path.join(dir, ' ab.gen.ts'), '') // 무시됨 · 맨 앞 공백은 글롭에서 잘린다
+    // POSIX 에서만 만들 수 있다 — 거기서 `a\b` 는 글롭 이스케이프로 읽혀 `ab` 를 물고,
+    // 꼬리 공백은 잘려 `ac` 를 문다(Windows 는 꼬리 공백 이름을 만들지 않는다).
+    if (process.platform !== 'win32') {
+      writeFileSync(path.join(dir, `a${BACKSLASH}b.gen.ts`), '')
+      writeFileSync(path.join(dir, 'ac.gen.ts '), '')
+    }
+    writeFileSync(path.join(dir, 'ab.gen.ts'), '') // 무시 패턴이지만 강제 추가로 추적됨
+    writeFileSync(path.join(dir, 'ac.gen.ts'), '') // 같은 이유로 추적됨
+    writeFileSync(path.join(dir, 'keep.ts'), '')
+    g('add', '-f', '.gitignore', 'ab.gen.ts', 'ac.gen.ts', 'agen/z.ts', 'keep.ts')
+    return dir
+  }
+
+  /**
+   * ⚠ **`files` 설정을 같이 준다.** `isPathIgnored` 는 `calculateConfigForFile(…) ===
+   * undefined` 다(`eslint/lib/eslint/eslint.js` · 실측) — **어느 설정에도 안 걸린 파일도
+   * 참**이다. `ignores` 만 주면 `keep.ts` 까지 전부 "무시" 로 나와 판정이 공허해진다.
+   */
+  const ignoredIn = (dir: string, globs: string[], rel: string): Promise<boolean> =>
+    new ESLint({
+      cwd: dir,
+      overrideConfigFile: true,
+      overrideConfig: [{ ignores: globs }, { files: ['**/*.ts'] }],
+    }).isPathIgnored(path.join(dir, rel))
+
+  it('git 이 무시하는 경로는 빠지고 추적 파일은 남는다 — 임시 저장소', async () => {
+    const gitIgnoredGlobs = await loadHelper()
+    const dir = fixtureRepo()
+    try {
+      const globs = gitIgnoredGlobs(dir)
+      expect(await ignoredIn(dir, globs, 'nest/x.ts'), '무시된 디렉터리 아래가 린트된다').toBe(true)
+      expect(await ignoredIn(dir, globs, 'a[b].gen.ts'), '특수문자 무시 파일이 린트된다').toBe(true)
+      expect(await ignoredIn(dir, globs, '#c.gen.ts'), '`#` 가 주석으로 읽혔다').toBe(true)
+      expect(await ignoredIn(dir, globs, '!gen/y.ts'), '`!` 무시 경로가 린트된다').toBe(true)
+      expect(await ignoredIn(dir, globs, ' ab.gen.ts'), '맨 앞 공백 경로가 린트된다').toBe(true)
+      // 라운드86 G1 — `[!]` 는 글자가 아니라 **부정 클래스**라 아무 한 글자와 맞는다.
+      expect(await ignoredIn(dir, globs, 'agen/z.ts'), '`!gen/` 이 닮은꼴을 가렸다').toBe(false)
+      expect(await ignoredIn(dir, globs, 'ac.gen.ts'), '꼬리 공백 경로가 추적 파일을 가렸다').toBe(
+        false,
+      )
+      // 맨 앞 `!` 가 부정으로 읽히면 **앞선 무시를 되살린다** — 실제 설정의 `**/dist/**` 자리.
+      expect(
+        await ignoredIn(dir, ['gen/**', ...globs], 'gen/x.ts'),
+        '`!gen/` 이 앞선 무시를 풀었다',
+      ).toBe(true)
+      // 오탐 가드 — 이스케이프가 없으면 `a[b].gen.ts` 는 문자 클래스, `a\b.gen.ts` 는
+      // 이스케이프가 되어 둘 다 이것을 가린다.
+      expect(await ignoredIn(dir, globs, 'ab.gen.ts'), '강제 추가된 추적 파일이 빠졌다').toBe(false)
+      expect(await ignoredIn(dir, globs, 'keep.ts'), '추적 파일이 빠졌다').toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('추적되는 소스는 하나도 빠지지 않는다 — 저장소 전체', async () => {
+    const eslint = new ESLint({ cwd: REPO_ROOT })
+    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split(String.fromCharCode(0))
+      .filter((f) => /\.(?:ts|tsx|js|mjs|cjs)$/.test(f))
+    expect(tracked.length, '열거가 공허하다').toBeGreaterThan(50)
+    const hidden: string[] = []
+    for (const f of tracked) {
+      if (await eslint.isPathIgnored(path.join(REPO_ROOT, f))) hidden.push(f)
+    }
+    expect(hidden, `린트에서 빠진 추적 파일: ${hidden.join(', ')}`).toEqual([])
+  }, 30_000)
+
+  it('추적되는 최상위 아래의 무시 경로가 실제 설정에서 빠진다 — 새 프로세스', () => {
+    // `scratchpad/` 는 깊이와 무관하게 무시된다(`.gitignore`). `packages/` 는 추적되므로
+    // 최상위 판정으로는 안 빠진다 — B-57 의 원래 증상과 같은 구조다.
+    const dir = path.join(REPO_ROOT, 'packages', 'core', 'test', 'scratchpad')
+    const made = !existsSync(dir)
+    const probe = path.join(dir, `b57-probe-${String(process.pid)}.ts`)
+    try {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(probe, 'export const x = 1\n')
+      const script = [
+        "import { ESLint } from 'eslint'",
+        `const eslint = new ESLint({ cwd: ${JSON.stringify(REPO_ROOT)} })`,
+        `process.exitCode = (await eslint.isPathIgnored(${JSON.stringify(probe)})) ? 0 : 3`,
+      ].join('\n')
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+      })
+      expect(r.status, `프로브가 린트 대상으로 남았다 (exit 3 = 안 빠짐): ${r.stderr}`).toBe(0)
+    } finally {
+      rmSync(probe, { force: true })
+      if (made) rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
