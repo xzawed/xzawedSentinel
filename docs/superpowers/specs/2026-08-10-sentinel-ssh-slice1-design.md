@@ -224,7 +224,7 @@ export type WireCommand = {
 //    예외는 *"정책 API 가 `Operation` 을 받게 될 때"* 를 전제로 했고 그날은 오지 않았다.
 export type SftpOperation = {
   readonly direction: 'upload' | 'download'
-  readonly remotePathAbsolute: string   // SFTP realpath 결과
+  readonly remotePathAbsolute: string   // SFTP realpath 결과 — ⚠ 언제 보내고 무엇을 보증하는지는 아래 (1-C 결정)
   readonly localPathAbsolute: string
 }
 
@@ -262,8 +262,13 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 `sourceKind`가 `'exec'|'shell'` 폐쇄 유니온이고 `wire.text`에는 NUL이 올 수 없기 때문이다
 (§4-1) — 접합 모호성이 원천적으로 없다.
 
-`upload`/`download`는 셸을 전혀 거치지 않으므로 별도 `SftpOperation`이며, 경로는
-**SFTP `realpath` 결과**를 담는다 (심링크 탈출 방지, §10-2 T8).
+`upload`/`download`는 셸을 전혀 거치지 않으므로 별도 `SftpOperation`이다. 경로는 SFTP `realpath`
+결과를 담지만 그것은 **검사 시점의 이름**이지 바이트를 받는 파일의 보증이 아니다 — 검사와 `open`
+사이의 창은 닫을 수 없고 `GOVERNANCE` §2-2 가 범위 밖으로 선언한다. `realpath` 는 원격 요청이므로
+**감사 append 뒤에만** 보낸다(불변조건 1). 업로드는 로컬 바이트를 한 번 읽어 그 크기·sha256 을
+승인·감사에 싣는다(불변조건 8). 셋이 위 타입의 모양을 어떻게 바꾸는지는 **1-C 전송 설계가 정한다** —
+초판이 적은 "심링크 탈출 방지" 는 **미리 깔린 심볼릭** 링크에만 맞았다 — 하드 링크는 `realpath` 가
+보지 못한다([1-C 결정 메모](2026-10-29-slice1c-owner-decisions.md) · 라운드98).
 
 **`Vetted`는 타입 브랜드와 런타임 토큰의 이중 경계다.** `vet()`만이 모듈 private
 `WeakMap<Operation, VetRecord>`에 등록하고, `SshAdapter`는 멤버십을 런타임 확인한다.
@@ -426,8 +431,11 @@ cd -- '/no/such/dir' && echo SAFE || echo RAN_WITHOUT_CWD
 resolve → assemble → vet → approve → audit.begin → execute → truncate → taint → audit.end
 ```
 
-- `assemble`: `Intent` → `Operation`. `exec`는 POSIX 인용 조립, `shell`은 스크립트 그대로,
-  `upload`/`download`는 SFTP `realpath` 해석. **여기서 나온 값이 이후 전 단계의 유일한 진실이다.**
+- `assemble`: `Intent` → `Operation`. `exec`는 POSIX 인용 조립, `shell`은 스크립트 그대로.
+  **여기서 나온 값이 이후 전 단계의 유일한 진실이다.** `upload`/`download` 의 SFTP `realpath` 는
+  **여기서 하지 않는다** — 원격 요청이므로 감사 append 뒤로 간다(불변조건 1 · 2026-10-29 소유자 결정).
+  초판은 여기에 두었고, 그러면 탐침이 `audit.begin` 보다 앞선다
+  ([라운드96](../reviews/2026-10-28-grok-round96-1c-owner-decisions.md) D1).
 - `truncate`가 `taint`보다 **앞**인 것이 중요하다. 반대 순서면 봉투가 수반하는 바이트와
   모델이 실제로 보는 바이트가 어긋난다.
   > **구현 위치 (계획 단계에서 확정)**: 바이트 상한은 파이프라인의 별도 단계가 아니라
@@ -588,7 +596,7 @@ SENTINEL_SSH_CONFIG 환경변수 → 없으면 ~/.sentinel-ssh/config.json
   },
   "transfer": {
     "localRoot":   "C:/work/sentinel-ssh-transfer",
-    "remoteRoots": ["/srv/app/releases", "/tmp/sentinel"]
+    "remoteRoots": ["/srv/app/releases", "/srv/app/incoming"]
   }
 }
 ```
@@ -737,6 +745,21 @@ SFTP `realpath` 결과가 `remoteRoots` 중 하나 아래여야 한다. 양쪽 �
 전송은 §6-2 kind별 정책대로 **경로가 맞아도 여전히 승인이 필요하다** — 경로 검사는 승인의
 대체가 아니라 승인 이전의 하한선이다.
 
+**1-C 결정(2026-10-29)이 이 문단에 더한 것** — 근거와 실측은
+[결정 메모](2026-10-29-slice1c-owner-decisions.md)가 갖는다:
+
+- **`localRoot` 도 부팅에서 판정한다** — 플랫폼별 정규 절대 경로만 받는다. 초판 스키마는
+  `z.string().min(1)` 이라 `..` · 상대 경로 · 설정 디렉터리까지 통과했다. 루트의 **넓이**는 판정하지
+  않는다([B-40] 이 원격 루트 `"/"` 를 통과시킨 것과 같은 원칙).
+- **양쪽 다 풀어서 본다** — 로컬은 `realpath`(Windows 정션은 권한 없이 선다), 원격은 SFTP `realpath`.
+  문자열 접두는 링크를 못 본다.
+- **천장** — 설정 디렉터리 전체(상태 디렉터리 포함)와 설정된 모든 `identityFile`(풀어 본 실제 경로)은
+  `localRoot` 와 무관하게, **승인이 accept 여도** 거부한다. 다운로드 한 번이 신뢰 저장소나 다음 부팅의
+  `autoAllow` 를 바꾸고, 업로드 한 번이 개인키를 내보내는 경로이기 때문이다.
+- **모든 업로드는 임시 이름(`wx`) + `posix-rename`** — 덮어쓰기든 새 파일이든. rename 은 대상 이름을
+  바꾸지 그 inode 에 쓰지 않으므로 대상에 미리 깔린 링크(심볼릭·**하드**)를 따라가지 않는다. 닫지 못하는
+  창 셋(중간 디렉터리 · rename 전 임시 이름 · 다운로드 쪽 하드 링크)은 `GOVERNANCE` §2-2 가 선언한다(§9-19).
+
 **kind별 정책 (슬라이스 1)**
 
 | Intent kind | 정책 |
@@ -824,7 +847,7 @@ fingerprint comparison*).
 | `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 상한 | **1,740,000 (29분)** | 클라이언트 idle(30분) **미만** — 그 30분은 원천 조사가 **공식 문서** 근거로 분류했고 이 저장소는 **재현하지 않았다**(B-105). 여유 60초는 서버가 먼저 타임아웃해 제대로 된 오류를 돌려주기 위한 것이다 — 클라이언트가 먼저 포기하면 감사에 결말이 남지 않는다 |
-| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. **1-C 착지** — A·B는 호출당 연결이라 이 상수를 쓰지 않는다 |
+| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. **1-C 착지** — A·B는 호출당 연결이라 이 상수를 쓰지 않는다. ⚠ idle 만으로는 수명이 무한하다 — 사용이 TTL 을 연장한다. 나이 상한은 [B-158] |
 | Grant TTL | **잠정** 300,000 ms. ~~단일 사용~~ → **기간 내 재사용**(D14, §2-1) | 값은 B단계 실측 후 확정. 범위는 호스트 |
 | Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |
 | `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회 |
@@ -942,6 +965,10 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 절대경로 해시. **동일 호스트라도 다른 자격증명으로 연결되면 다른 풀 엔트리**이며,
 이것이 나중에 테넌트 간 커넥션 재사용을 막는 지점이다. A·B단계는 호출당 연결이라 풀 키
 자체가 없다 — 이 정의는 1-C가 소비한다.
+
+> ⚠ **agent 쪽 정의는 글자 그대로는 조회 키가 될 수 없다.** 풀은 연결 **전에** 키로 찾아야 하는데,
+> agent 가 고른 키는 **인증 뒤에만** 안다 — ssh2 의 `USERAUTH_SUCCESS` 는 `ready` 만 내고 어떤 키가
+> 통했는지 싣지 않는다(`client.js:364-370`, 라운드96 S4). 처방은 [B-158] 이 갖는다.
 
 ---
 
@@ -1117,6 +1144,11 @@ timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는
     > 우리 저장소 쪽 노출(감사 로그·승인 화면에 평문 착지)은 **한계가 아니라 결함**이다.
     > 백로그 B-33 에서 **Task 9(감사) · Task 11(승인 화면·taint)** 이 닫는다. 이 항목과
     > 혼동하지 말 것. 싱크는 둘이 아니라 **셋**이며 taint 는 요청 경계를 넘어 지속한다.
+19. **원격 전송 경로의 재해석 창 (1-C)** — SFTP `realpath` 로 검사한 경로와 바이트를 받는 파일은
+    검사와 `open` 사이에 갈릴 수 있고, SFTP v3 에는 그것을 막을 수단(`O_NOFOLLOW`)이 없다. 하드 링크는
+    `realpath` 가 아예 보지 못하고, 속성에는 링크 수가 없다.
+    **선언은 `GOVERNANCE` §2-2 하나에 둔다** — 무엇을 막고 무엇을 못 막는지, 운영자가 무엇을 해야
+    하는지가 거기 있다. §9-2 와 같은 클래스다 — 원격이 이름의 뜻을 바꾸는 것은 이 서버가 못 본다.
 
 ---
 
@@ -1209,8 +1241,14 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
   end 실패 시 `auditIncomplete`.
 - **T7 커넥션 풀 (1-C)** — 동일 호스트 동시 호출 시 인스턴스 1개 (in-flight 맵) / abort 시 채널
   dispose / idle TTL 만료.
+  ⚠ "인스턴스 1개" 는 **연결당 채널 상한 아래에서만** 성립한다 — 연결 하나에 동시 채널 12 개면
+  9 개만 열렸다(`MaxSessions 10`, 라운드96 S3). 그대로 만들면 지금은 없는 실패가 생긴다 — [B-158].
 - **T8 경로 대칭** — `localPath`가 허용 루트 밖이면 거부 / `remotePath` 심링크 탈출 거부
   (SFTP realpath 후 prefix 검사).
+  **그것으로는 부족하다**(1-C 결정 · 라운드96·98): 미리 깔린 심볼릭 링크만 보는 시험은 초록인 채로
+  검사 뒤 바꿔치기 · 하드 링크 · 로컬 정션 · 루트 자체의 비정규형이 전부 뚫린다. 선행 시험 넷(감사 전 SFTP 0건 ·
+  마지막 조각 바꿔치기 · 정션과 천장 · 승인 대기 중 바뀐 파일)은
+  [결정 메모](2026-10-29-slice1c-owner-decisions.md) 「착수 게이트」가 갖는다.
 
 ### 10-3. 하네스와 CI
 
