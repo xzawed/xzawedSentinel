@@ -15,6 +15,19 @@ const fingerprintOf = (blobBase64: string): string =>
   sha256Fingerprint(Buffer.from(blobBase64, 'base64'))
 
 /**
+ * 등록된 키와 제시된 키를 **나란히** 보인다. 거절 화면과 교체 확인 화면이 **같은 것**을
+ * 보여야 하므로 한 자리에서 그린다 — 한쪽만 고쳐지면 두 화면이 갈린다.
+ */
+const showBoth = (
+  io: TrustIo,
+  known: { readonly keyType: string; readonly keyBlobBase64: string },
+  key: HarvestedKey,
+): void => {
+  io.stderr(`  등록된 키  ${known.keyType}  ${fingerprintOf(known.keyBlobBase64)}\n`)
+  io.stderr(`  제시된 키  ${key.keyType}  ${key.fingerprint}\n`)
+}
+
+/**
  * CLI 가 만지는 바깥 세계. **전부 주입**이라 테스트가 TTY·입력·출력을 다 흔들 수 있다
  * (`cli.ts` 의 `BootIo` 와 같은 규율).
  */
@@ -129,17 +142,29 @@ export async function trustCommand(
      * 대상이 화면에 둘 다 없으면 확인이 성립하지 않는다.
      */
     io.stderr(`⚠ ${host.id} (${host.hostname}:${String(host.port)}) 의 키가 등록된 것과 다르다.\n`)
-    io.stderr(`  등록된 키  ${known.keyType}  ${fingerprintOf(known.keyBlobBase64)}\n`)
-    io.stderr(`  제시된 키  ${key.keyType}  ${key.fingerprint}\n`)
+    showBoth(io, known, key)
     io.stderr('중간자 공격과 정상 재설치는 여기서 구별되지 않는다 — 다른 경로로 확인하라.\n')
     io.stderr('확인했다면 --replace 를 붙여 다시 실행하라.\n')
     return 2
   }
 
-  io.stderr(`${host.id} (${host.hostname}:${String(host.port)}) 가 제시한 호스트 키:\n`)
-  io.stderr(`  ${key.keyType}  ${key.fingerprint}\n`)
-  if (known !== undefined) io.stderr('  ↑ 기존 등록을 이 키로 교체한다 (--replace).\n')
-  io.stderr('이 지문이 맞는지 다른 경로로 확인했는가? 등록하려면 y 를 입력하라: ')
+  if (known === undefined) {
+    io.stderr(`${host.id} (${host.hostname}:${String(host.port)}) 가 제시한 호스트 키:\n`)
+    io.stderr(`  ${key.keyType}  ${key.fingerprint}\n`)
+    io.stderr('이 지문이 맞는지 다른 경로로 확인했는가? 등록하려면 y 를 입력하라: ')
+  } else {
+    /**
+     * **교체를 확인하는 화면에도 두 지문을 나란히 둔다 (B-148 · 스펙 §6-4).**
+     *
+     * 사람이 `y` 를 누르는 곳이 여기다. 위 거절 화면을 이미 봤다는 가정은 성립하지
+     * 않는다 — `--replace` 를 처음부터 붙여 오면 그 화면은 없다. 초판은 여기서 제시된
+     * 키 하나만 보였고, 그래서 위 주석의 "둘 다 없으면 확인이 성립하지 않는다" 가 정작
+     * 확인하는 자리에서 거짓이었다. 키 **타입**이 바뀐 것도 등록된 쪽이 보여야 보인다.
+     */
+    io.stderr(`⚠ ${host.id} (${host.hostname}:${String(host.port)}) 의 등록을 교체한다 (--replace).\n`)
+    showBoth(io, known, key)
+    io.stderr('제시된 키가 맞는지 다른 경로로 확인했는가? 교체하려면 y 를 입력하라: ')
+  }
 
   const answer = await io.readLine()
   if (!isYes(answer)) {
