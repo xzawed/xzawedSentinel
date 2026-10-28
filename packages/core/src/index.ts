@@ -54,6 +54,8 @@ export type { Principal } from './principal.js'
 export { createPolicyEngine } from './policy/engine.js'
 export type { Decision, PolicyEngine } from './policy/engine.js'
 export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
+// 부팅 경고의 **문안 단일 정의**(B-152) — 서버가 자기 문안을 따로 찍던 자리다.
+export { riskyArgv0Warnings } from './policy/allowlist.js'
 
 // ── 승인 · 세션 grant ───────────────────────────────────────────────
 export { createGrantStore } from './approve/grant.js'

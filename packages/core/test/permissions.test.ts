@@ -127,6 +127,18 @@ describe('checkStatePermissions — Windows', () => {
     expect(win('C:\\Users\\me\\..\\other\\config.json')?.code).toBe('OUTSIDE_HOME')
   })
 
+  /**
+   * **`..` 로 시작하는 이름은 부모가 아니다 (라운드95 B152-2).** 상대 경로의 **첫 세그먼트**가
+   * `..` 일 때만 홈 밖이다 — `rel.startsWith('..')` 는 홈 아래의 `..tools` 디렉터리를 밖으로
+   * 오진했다(부팅에 배선된 뒤 실제로 닿게 된 자리다).
+   */
+  it('.. 로 시작하는 이름(..tools · ...x)은 홈 아래다 — 부모 세그먼트만 밖이다', () => {
+    expect(win('C:\\Users\\me\\..tools\\state\\local.json')).toBeUndefined()
+    expect(win('C:\\Users\\me\\...x\\local.json')).toBeUndefined()
+    // 오탐 가드의 반대편 — 진짜 부모는 여전히 밖이다.
+    expect(win('C:\\Users\\me\\..\\me2\\local.json')?.code).toBe('OUTSIDE_HOME')
+  })
+
   it('mode 가 있어도 Windows 에서는 무시한다 — chmod 가 무의미하다', () => {
     expect(
       checkStatePermissions('C:\\Users\\me\\.sentinel-ssh\\config.json', {

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { Client } from 'ssh2'
-import { configPath, createFileTrustStore, harvestHostKey } from '@sentinel-ssh/core'
+import { createFileTrustStore, harvestHostKey } from '@sentinel-ssh/core'
 import { bootConfig, main, runCli, type BootIo } from './server.js'
+import { stateDirOf, stateFileWarnings } from './state-permissions.js'
 import { trustCommand } from './trust-cli.js'
 
 /**
@@ -34,8 +34,10 @@ import { trustCommand } from './trust-cli.js'
  */
 async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
   const cfg = bootConfig(bio)
-  const stateDir = path.join(path.dirname(configPath(bio.env, bio.homedir())), 'state')
-  const store = createFileTrustStore(stateDir)
+  // **서버 부팅과 같은 점검이다 (B-152).** `trust` 는 `main` 을 거치지 않으므로 여기서 따로
+  // 부른다 — 등록이 쓰는 그 신뢰 저장소가 남에게 열려 있으면 등록 직전에 알아야 한다.
+  for (const w of stateFileWarnings(bio.env, bio.homedir(), cfg.tenantId)) bio.stderr(`[경고] ${w}\n`)
+  const store = createFileTrustStore(stateDirOf(bio.env, bio.homedir()))
   return trustCommand(
     argv,
     {

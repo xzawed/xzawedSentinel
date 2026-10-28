@@ -4,8 +4,16 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
-import { SentinelError, parseConfig, type PipelineDeps, type PipelineResult } from '@sentinel-ssh/core'
+import {
+  SentinelError,
+  checkStatePermissions,
+  parseConfig,
+  riskyArgv0Warnings,
+  type PipelineDeps,
+  type PipelineResult,
+} from '@sentinel-ssh/core'
 import { ALL_TOOLS, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
+import { stateDirOf } from '../src/state-permissions.js'
 import { execTool } from '../src/tools/exec.js'
 import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
 import {
@@ -481,6 +489,42 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     await main(i, { connect: () => Promise.resolve() })
     expect(i.exits).toEqual([])
     expect(i.errs.join('\n')).toMatch(/sudo/)
+    // B-152 — 문안은 **시험된 함수의 것**이다. 전에는 부팅이 `isRiskyArgv0` 로 자기 짧은 문안을
+    // 따로 찍었고, 인자 슬롯까지 설명하는 `riskyArgv0Warnings` 는 `src` 호출자가 0 이었다.
+    const [w] = riskyArgv0Warnings([{ argv0: 'sudo', args: [] }])
+    expect(w, '전제: 판정 함수가 sudo 를 경고한다').toBeDefined()
+    expect(i.errs.join('')).toContain(`[경고] ${w ?? ''}`)
+    expect(i.errs.join(''), '옛 짧은 문안이 남았다 — 경고가 두 번 찍힌다').not.toContain(
+      'auto-allow 에 위험한 argv0 가 있다',
+    )
+  })
+
+  /**
+   * **B-152 — 부팅이 상태 파일을 점검한다 (스펙 §6-3 · §9-8).** 판정 함수는 시험되고 있었지만
+   * `src` 호출자가 0 이라 스펙이 약속한 경고가 한 번도 나오지 않았다([B-101] 과 같은 부류).
+   * **경고는 종료가 아니다** — `exits` 가 비어야 하고, 부팅은 끝까지 간다(`connect` 가 불린다).
+   */
+  it('상태 파일 경고 — 느슨한 모드를 stderr 로 내고 종료하지 않는다 (B-152)', async () => {
+    const i = io()
+    const home = i.homedir()
+    const trust = path.join(stateDirOf(i.env, home), 'local.json')
+    let connected = false
+    await main(i, {
+      connect: () => {
+        connected = true
+        return Promise.resolve()
+      },
+      stateFs: {
+        platform: 'linux',
+        statMode: (p) => (p === trust ? 0o100644 : undefined),
+        resolve: (p) => p,
+      },
+    })
+    expect(i.exits).toEqual([])
+    expect(connected, '경고가 부팅을 멈췄다').toBe(true)
+    const expected = checkStatePermissions(trust, { platform: 'linux', home, mode: 0o100644 })
+    expect(expected, '전제: 판정 함수가 0644 를 경고한다').toBeDefined()
+    expect(i.errs.join('')).toContain(`[경고] ${expected?.message ?? ''}`)
   })
 })
 

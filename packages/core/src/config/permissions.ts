@@ -74,5 +74,8 @@ function isUnderWin32(parent: string, child: string): boolean {
   const rel = w.relative(w.resolve(parent), w.resolve(child))
   // 빈 문자열은 "같은 경로" — 파일이 홈 자신일 수는 없으므로 아래가 아니라고 본다.
   if (rel === '') return false
-  return !rel.startsWith('..') && !w.isAbsolute(rel)
+  // **첫 세그먼트가 `..` 일 때만 밖이다 (라운드95 B152-2).** `rel.startsWith('..')` 는 홈 아래의
+  // `..tools` 같은 **이름**을 부모로 읽어 밖이라고 오진했다.
+  const first = rel.split(/[\\/]/)[0]
+  return first !== '..' && !w.isAbsolute(rel)
 }
