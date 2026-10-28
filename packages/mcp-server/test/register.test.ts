@@ -115,6 +115,42 @@ describe('툴 등록 계약', () => {
       expect(t.inputSchema).toBeInstanceOf(z.ZodObject)
     }
   })
+
+  /**
+   * **모델이 보내는 인자의 자기 소유 `__proto__` 도 모르는 키다 (라운드88 Z1).**
+   *
+   * 인자는 SDK 가 JSON-RPC 본문을 `JSON.parse` 해서 만든다 — own `__proto__` 가 실재할 수 있다.
+   * zod 4.4.3 의 strict 는 그 키를 건너뛰었고 4.6.7 이 거부한다. 툴마다 **유효한 인자를 먼저
+   * 통과시키고**(통제군) 거기에 `__proto__` 만 더한다 — 필수 필드가 빠져서 거부되는 공허한
+   * 오라클을 피한다. 거부 사유도 `unrecognized_keys` 하나여야 한다.
+   */
+  const VALID_ARGS: Record<string, string> = {
+    ssh_list_hosts: '{}',
+    ssh_exec: '{"host":"web1","argv":["ls"]}',
+    ssh_exec_shell: '{"host":"web1","script":"ls"}',
+    ssh_tunnel_open: '{"host":"db1","remoteHost":"127.0.0.1","remotePort":5432}',
+    ssh_tunnel_list: '{}',
+    ssh_tunnel_close: '{"tunnelId":"t1"}',
+  }
+
+  it('__proto__ 표가 등록된 툴 전부를 덮는다', () => {
+    expect(Object.keys(VALID_ARGS).sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
+  })
+
+  it.each(ALL_TOOLS.map((t) => [t.name, t] as const))(
+    '%s — 인자의 자기 소유 __proto__ 를 모르는 키로 거부한다',
+    (name, tool) => {
+      const valid = VALID_ARGS[name] ?? ''
+      expect(tool.inputSchema.safeParse(JSON.parse(valid)).success, '통제군: 유효한 인자').toBe(true)
+      const withProto = JSON.parse(
+        valid === '{}' ? '{"__proto__":{"x":1}}' : valid.replace(/^\{/, '{"__proto__":{"x":1},'),
+      ) as object
+      expect(Object.prototype.hasOwnProperty.call(withProto, '__proto__'), '전제: own 키').toBe(true)
+      const r = tool.inputSchema.safeParse(withProto)
+      expect(r.success).toBe(false)
+      expect(r.error?.issues.map((i) => i.code)).toEqual(['unrecognized_keys'])
+    },
+  )
 })
 
 describe('exec 툴의 계약', () => {

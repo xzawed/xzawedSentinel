@@ -457,6 +457,23 @@ describe('createFileTrustStore', () => {
   })
   const target = (): string => path.join(dir, 'local.json')
 
+  /**
+   * 유효한 엔트리에 **`JSON.parse` 의 own `__proto__` 만** 더한 것(라운드88 Z1). zod 4.4.3 의
+   * strict 는 이 키를 건너뛰어 저장소가 그대로 읽혔다 — "모르는 키 = 손상" 이 의존 버전에 따라
+   * 갈렸다. 아래 손상 표가 이것을 거부하는지 보고, 여기서는 그 거부가 **그 키 하나 때문**인지 본다.
+   */
+  const VALID_ENTRY =
+    '{"hostId":"web1","hostname":"10.0.0.11","port":22,"keyType":"x","keyBlobBase64":"AA","addedAt":"a","addedBy":"b"}'
+  const PROTO_ENTRY = VALID_ENTRY.replace(/^\{/, '{"__proto__":{"x":1},')
+
+  it('통제군: __proto__ 를 뺀 같은 엔트리는 그대로 읽힌다 (라운드88 Z1)', () => {
+    expect(Object.prototype.hasOwnProperty.call(JSON.parse(PROTO_ENTRY), '__proto__'), '전제: own 키').toBe(
+      true,
+    )
+    fs.writeFileSync(target(), `[${VALID_ENTRY}]`)
+    expect(createFileTrustStore(dir).get('local', 'web1', '10.0.0.11', 22)?.keyBlobBase64).toBe('AA')
+  })
+
   it('put 한 것을 get 으로 되찾는다', () => {
     const store = createFileTrustStore(dir)
     store.put('local', entry())
@@ -522,6 +539,8 @@ describe('createFileTrustStore', () => {
     ['엔트리에 keyBlobBase64 없음', '[{"hostId":"web1","hostname":"10.0.0.11","port":22}]'],
     ['keyBlobBase64 가 숫자', '[{"hostId":"web1","hostname":"10.0.0.11","port":22,"keyType":"x","keyBlobBase64":1,"addedAt":"a","addedBy":"b"}]'],
     ['port 가 문자열', '[{"hostId":"web1","hostname":"10.0.0.11","port":"22","keyType":"x","keyBlobBase64":"AA","addedAt":"a","addedBy":"b"}]'],
+    // 라운드88 Z1 — `JSON.parse` 의 own `__proto__`. 나머지는 유효한 엔트리다(아래 통제군 시험).
+    ['엔트리에 자기 소유 __proto__', `[${PROTO_ENTRY}]`],
     ['빈 파일', ''],
     ['JSON 문법 오류', '{'],
   ])('손상된 저장소(%s)는 SentinelError 로 거부한다 — 미등록으로 오진하지 않는다', (_label, body) => {

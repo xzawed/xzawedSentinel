@@ -128,6 +128,35 @@ describe('parseConfig', () => {
     expect(() => parseConfig(bad)).toThrow(SentinelError)
   })
 
+  /**
+   * **`JSON.parse` 가 만든 자기 소유 `__proto__` 도 모르는 키다 (라운드88 Z1).**
+   *
+   * 설정은 파일에서 `JSON.parse` 로 온다 — 그때 `__proto__` 는 **own 키로 실재**한다(객체
+   * 리터럴의 `__proto__:` 는 프로토타입 세터라 이 꼴을 못 만든다). zod 4.4.3 의 strict 는 그
+   * 키를 건너뛰어 부팅이 통과했고 4.6.7 이 `unrecognized_keys` 로 조였다. 위 `extra` 시험은
+   * 그 차이를 못 가른다 — 의존을 되돌려도 초록이다. 조여짐이 우리 코드가 아니라 **의존의
+   * 동작**이라 시험으로 잠근다: "모르는 키는 부팅 거부" 는 예외가 없어야 하는 약속이다(불변조건 9).
+   */
+  it.each([
+    [
+      '최상위',
+      `{"__proto__":{"polluted":true},${JSON.stringify(minimal).slice(1)}`,
+      ': Unrecognized key: "__proto__"',
+    ],
+    [
+      '호스트 항목',
+      JSON.stringify(minimal).replace('{"id":"web1"', '{"__proto__":{"x":1},"id":"web1"'),
+      'hosts.0: Unrecognized key: "__proto__"',
+    ],
+  ])('JSON.parse 가 만든 자기 소유 __proto__ 를 거부한다 — %s', (_where, text, issue) => {
+    expect(issuesOf(JSON.parse(JSON.stringify(minimal))), '통제군: __proto__ 없이는 받는다').toEqual([])
+    const raw = JSON.parse(text) as { hosts: object[] }
+    const holder = issue.startsWith('hosts.0') ? raw.hosts[0] : raw
+    // 전제: 정말 own 키다 — 아니면 이 시험은 아무것도 안 본다.
+    expect(Object.prototype.hasOwnProperty.call(holder, '__proto__'), '전제: own 키').toBe(true)
+    expect(issuesOf(raw)).toEqual([issue])
+  })
+
   it('pathUnder 는 절대 경로여야 한다', () => {
     const bad = {
       ...minimal,
