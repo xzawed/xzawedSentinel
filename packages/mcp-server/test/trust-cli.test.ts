@@ -165,6 +165,15 @@ describe('sentinel-ssh trust add (B-89)', () => {
       expect(t.err()).toContain(sha256Fingerprint(Buffer.from(KEY.keyBlobBase64, 'base64')))
       expect(t.err()).toContain(OTHER.fingerprint)
       expect(t.err()).toContain('--replace')
+      // 값만이 아니라 **어느 쪽이 어느 키인지** — 이 화면이 대조하라고 말하는 화면이다(B-148).
+      const lines = t.err().split('\n')
+      const registered = sha256Fingerprint(Buffer.from(KEY.keyBlobBase64, 'base64'))
+      expect(lines.filter((l) => l.includes(registered))).toEqual([
+        expect.stringContaining('등록된 키'),
+      ])
+      expect(lines.filter((l) => l.includes(OTHER.fingerprint))).toEqual([
+        expect.stringContaining('제시된 키'),
+      ])
       // 저장소는 그대로다.
       expect(t.store.get('local', 'web1', '10.0.0.11', 22)?.keyBlobBase64).toBe(KEY.keyBlobBase64)
     })
