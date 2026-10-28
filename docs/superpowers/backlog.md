@@ -2408,8 +2408,16 @@ import 를 걷는다(라운드96 Part B). 스펙 §10-1 T4 의 도구 표기를 
 mcp-server · `package.json` 의존 · 셋째 `resolve` · 둘째 `adapter.exec` · 둘째 `createSsh2Adapter` · `vet.ts` 밖의
 `as unknown as Vetted` · 꺾쇠 `<Vetted>` · `eslint-disable` 뒤의 `as any` · 헬퍼로 옮긴 `resolver-singleton` 이
 mcp-server 의 `NFKC` 를 여전히 문다(B-41 회귀).
-**마찰이지 봉인이 아니다** — 조립한 지정자 · 이름만 다른 변수 · 제네릭 우회(`x as T`)는 지난다. 진짜 경계는
+**마찰이지 봉인이 아니다** — 조립한 지정자 · 제네릭 우회(`x as T`) · `as never` 세탁은 지난다. 진짜 경계는
 런타임(WeakMap · 파이프라인 단일 진입점)이고, 이 파일은 그것을 우회하는 **가장 싼 길**을 빨갛게 만든다.
+
+**라운드99 사후** — 판정 NO, 다섯 + 오탐 하나가 붙었다(전부 재현 · 반영 `83da114`). 초판 탐지기는 **글자 그대로의
+직접 호출과 최상위 타입 노드만** 봤다: G1·G2 `!` · 괄호 · `(0, a.f)()` · `.call` · 구조 분해 · 네임스페이스 호출이
+지났다 → 호출이 아니라 **꺼냄**을 세고, `.adapter` 꺼냄을 따로 세어 별칭까지 닫았다 · G3 `Readonly<Vetted>` ·
+`Vetted & X` · 별칭 import · `{ v: any }` → 타입 부분트리 · G4 열거가 `.ts` 만 봤다 → `.mts`·`.cts`·`.tsx`
+(`resolver-singleton` 도 같은 헬퍼라 같이 눈멀어 있었다) · G5 형제 패키지 문자열 · FP1 내부 헬퍼 오탐.
+**저자 mutant 11 사멸은 증거가 아니었다** — 심은 형태가 탐지기가 이미 아는 형태였다(오라클 공모의 변이판).
+반영 뒤: 실제 트리에 심은 우회 23 · `.mts` 새 파일 · 강화를 되돌린 mutant 9 가 전부 `KILLED`.
 
 ### B-158 · 1-C · 풀 스펙 문장 셋이 글자 그대로는 틀린다 (라운드96 S3·S4 · 라운드97 A5)
 (1) `credFingerprint` 의 agent 정의는 **연결 전** 조회 키가 될 수 없다 — 고른 키는 인증 뒤에만 안다
