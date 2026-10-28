@@ -299,13 +299,17 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   // [B-138] 을 미착수 경고로, 닫힌 [B-39] 를 "결정을 기다리는 곳" 으로 적고 있었다.
   // **셋 다 `npm run check` 초록 아래 살아 있었다.**
   //
-  // ⚠ **대상은 두 문서뿐이다.** 이 둘은 "지금 무엇을 알아야 하는가" 만 담고 이력을
-  // 담지 않는다. 계획·리뷰·`phase-notes` 는 **시점 기록**이라 과거형 서술이 정상이고,
-  // 넣으면 오탐 4건이 난다(실측). 백로그 자신도 제외한다 — 서사가 본문의 절반이다.
+  // ⚠ **대상은 유도한다 — 손목록이 아니다 (라운드89 G2).** 초판은 `CLAUDE.md`·`GOVERNANCE`
+  // 두 문서만 봤고 **그 밖이 조용히 썩었다** — 운영자 가이드가 닫힌 [B-104] 를 "아직 안
+  // 알려준다" 로, 스펙 셋이 닫힌 [B-27]·[B-89]·[B-83] 을 "아직 없다" 로 적고 있었는데
+  // `npm run check` 는 초록이었다(실측). 그래서 추적되는 마크다운 전수에서 **시점 기록만
+  // 뺀다**: 계획·리뷰·`phase-notes`·아카이브는 과거형 서술이 정상이고(넣으면 오탐 4건 —
+  // 라운드80 실측), 백로그는 서사가 본문의 절반이다.
   //
   // ⚠ **`DONE` 만 빨강이다.** `DONE-PARTIAL`·`DEFERRED` 는 잔여가 실재한다.
 
-  const STATUS_DOCS = ['CLAUDE.md', 'docs/superpowers/GOVERNANCE.md']
+  const HISTORY = /^docs\/superpowers\/(reviews|plans|phase-notes|archive)\//
+  const statusDocs = (): string[] => md.filter((f) => !HISTORY.test(f) && f !== BACKLOG)
 
   /**
    * 열림을 주장하는 어휘. **좁게 잡는다** — 넓히면 서사가 걸리고 빨간 게이트는 꺼진다.
@@ -313,13 +317,21 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
    * ⚠ **넓힐 때는 오탐을 먼저 잰다.** 라운드81 이 `남았|남은` 을 더했는데, 그 라운드가
    * [B-130] 을 닫으면서 "F3 이 **남았다**" 문장이 낡았는데도 초판 어휘가 **못 잡았기**
    * 때문이다. 더하기 전에 두 문서에 걸어 본 오탐은 0건이었다(실측).
+   * 라운드89 가 `아직` 을 더했다 — 가이드의 「아직 안 알려준다([B-104])」 를 범위로도 어휘로도
+   * 못 잡았다. 살아 있는 문서 전수에 건 오탐은 목록 항목을 자른 뒤 1건이었다(스펙의
+   * 「남은 항목은 안전망」 — 남은 **일**이 아니라 남아 있는 **항목**이다. 문장을 고쳤다).
    */
-  const OPEN_CLAIM = /잔여|열림|열려 있|결정 대기|미착수|착수|남았|남은/
+  const OPEN_CLAIM = /잔여|열림|열려 있|결정 대기|미착수|착수|남았|남은|아직/
+
+  /** 목록 항목의 첫 줄. 이어지는 들여쓴 줄(인용 블록 포함)은 그 항목에 붙는다. */
+  const LIST_ITEM = /^\s*(?:[-*+]|\d+\.)\s/
 
   /**
-   * 대조 단위. **표 행은 그 자체가 한 단위**이고 나머지는 빈 줄로 끊는 문단이다.
+   * 대조 단위. **표 행과 목록 항목은 그 자체가 한 단위**이고 나머지는 빈 줄로 끊는 문단이다.
    * 줄 단위로 보면 문단이 끊겨 `[B-138]` 과 같은 문장의 `착수` 가 갈린다(실측).
-   * 반대로 표를 문단으로 보면 행 하나의 어휘가 표 전체의 ID 로 번진다.
+   * 반대로 표를 문단으로 보면 행 하나의 어휘가 표 전체의 ID 로 번지고, 빈 줄 없는 목록을
+   * 문단으로 보면 **이웃 항목**의 어휘가 번진다 — 1-T 설계의 「합계는 아직 오지 않은」 이
+   * 옆 항목의 [B-114] 에 붙었다(라운드89 실측).
    */
   const claimUnits = (text: string): { line: number; body: string }[] => {
     const out: { line: number; body: string }[] = []
@@ -341,6 +353,7 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
         flush()
         continue
       }
+      if (LIST_ITEM.test(line)) flush()
       if (buf.length === 0) start = i + 1
       buf.push(line)
     }
@@ -355,22 +368,43 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     return [...ids].filter((id) => heads.get(id) === 'DONE')
   }
 
+  /**
+   * 문서 하나 전체의 판정. **본 시험과 자기 검사가 같은 경로를 탄다**(라운드93 M1) — 본 시험이
+   * 루프를 따로 가지면, 단위를 줄마다 쪼개 `staleIn` 에 넘기는 mutant 가 한 줄짜리 자기 검사를
+   * 전부 지나간다. 단위를 문단으로 잡은 이유(어휘와 ID 가 **다른 줄**에 있는 `[B-138]` 꼴)가
+   * 그 경로에서 시험돼야 한다.
+   */
+  const staleInDoc = (text: string, heads: Map<number, string>): { line: number; id: number }[] =>
+    claimUnits(text).flatMap((u) => staleIn(u.body, heads).map((id) => ({ line: u.line, id })))
+
   it('유도가 공허하지 않다 — 상태 문서에서 B-ID 를 실제로 읽는다', () => {
-    const cited = STATUS_DOCS.flatMap((f) =>
+    const cited = statusDocs().flatMap((f) =>
       claimUnits(read(f)).flatMap((u) => [...u.body.matchAll(/B-(\d+)/g)]),
     )
     expect(cited.length, '상태 문서에서 B-ID 를 하나도 못 읽었다').toBeGreaterThan(8)
     expect(headerState().size, '백로그 헤더를 못 읽었다').toBeGreaterThan(50)
   })
 
+  it('대상 유도가 살아 있는 문서를 넣고 시점 기록을 뺀다 (자기 검사)', () => {
+    const docs = statusDocs()
+    // 초판의 두 문서와, 범위 밖이라 썩었던 운영자 가이드 · 스펙이 들어 있다.
+    for (const f of ['CLAUDE.md', 'docs/superpowers/GOVERNANCE.md', 'docs/operator-guide.md']) {
+      expect(docs, `${f} 가 대상에서 빠졌다`).toContain(f)
+    }
+    expect(docs.some((f) => f.startsWith('docs/superpowers/specs/')), '스펙이 대상에서 빠졌다').toBe(
+      true,
+    )
+    // 시점 기록과 백로그는 빠진다 — 실재하는 파일로 본다(지어낸 경로는 필터가 죽어도 통과한다).
+    expect(md.some((f) => f.startsWith('docs/superpowers/reviews/')), '전제: 리뷰가 추적된다').toBe(true)
+    expect(docs.filter((f) => HISTORY.test(f) || f === BACKLOG)).toEqual([])
+  })
+
   it('상태 문서가 닫힌 항목을 열린 것으로 적지 않는다', () => {
     const heads = headerState()
     const stale: string[] = []
-    for (const f of STATUS_DOCS) {
-      for (const u of claimUnits(read(f))) {
-        for (const id of staleIn(u.body, heads)) {
-          stale.push(`${f}:${String(u.line)} — B-${String(id)} 는 백로그에서 DONE 이다`)
-        }
+    for (const f of statusDocs()) {
+      for (const { line, id } of staleInDoc(read(f), heads)) {
+        stale.push(`${f}:${String(line)} — B-${String(id)} 는 백로그에서 DONE 이다`)
       }
     }
     expect(stale, `닫힌 항목을 열린 것으로 적는다: ${stale.join(' | ')}`).toEqual([])
@@ -401,6 +435,17 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(staleIn(`[B-${String(closed)}] 의 F3 이 남았다`, heads), '남았다 를 안 문다').toEqual([
       closed,
     ])
+    // 라운드89 가 더한 어휘 — 가이드의 「어느 규칙인지는 아직 안 알려준다([B-104])」.
+    expect(staleIn(`어느 규칙인지는 아직 안 알려준다([B-${String(closed)}])`, heads), '아직 을 안 문다').toEqual([
+      closed,
+    ])
+    // 라운드93 M1 — 어휘와 ID 가 **한 문단의 다른 줄**에 있어도 문다. 본 시험과 같은 경로
+    // (`staleInDoc`)로 본다 — 줄마다 쪼개는 mutant 는 여기서 죽는다. 빈 줄로 갈리면 안 문다.
+    expect(
+      staleInDoc(`⚠ **[B-${String(closed)}]** 의 처리는\n아직 열려 있다\n`, heads),
+      '두 줄에 걸친 단위를 줄마다 쪼갰다 — B-138 꼴을 놓친다',
+    ).toEqual([{ line: 1, id: closed }])
+    expect(staleInDoc(`[B-${String(closed)}] 는 닫혔다\n\n착수 전에 읽을 것\n`, heads)).toEqual([])
   })
 
   it('대조 단위가 표 행과 문단을 실제로 가른다 (자기 검사)', () => {
@@ -409,6 +454,15 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     const paras = claimUnits('첫 줄은 [B-9] 다\n둘째 줄에 착수 가 있다\n\n다른 문단\n')
     expect(paras.length, '빈 줄로 문단을 끊지 못했다').toBe(2)
     expect(paras[0]?.body, '문단이 줄을 못 잇는다 — 이러면 B-138 을 놓친다').toContain('착수')
+    // 라운드89 — 빈 줄 없는 목록의 이웃 항목으로 어휘가 번지지 않는다.
+    const items = claimUnits('- 첫 항목은 [B-9] 다\n- 둘째 항목: 합계는 아직 오지 않았다\n')
+    expect(items.length, '목록 항목을 한 단위로 뭉갰다').toBe(2)
+    // 빈 줄 없이 이어지는 들여쓴 줄은 그 항목에 붙고, 다음 항목이 그것을 끊는다.
+    const cont = claimUnits('16. 첫 줄 [B-9]\n    이어지는 줄 — 아직 없다\n17. 다음 항목\n')
+    expect(cont.map((u) => u.body.includes('아직')), '들여쓴 이어짐이 항목에서 갈렸다').toEqual([
+      true,
+      false,
+    ])
   })
 
   // ── 5. 포인터 양방향 ───────────────────────────────────────────────
@@ -617,12 +671,48 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(declaredTools(productSources())).toContain('ssh_exec')
   })
 
-  it.each([EN, KO])('%s 가 등록된 툴 집합을 그대로 말한다', (f) => {
-    const drift = toolDrift(declaredTools(productSources()), mentionedTools(read(f)))
-    expect(drift, `README ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drift)}`).toEqual({
-      missing: [],
-      extra: [],
-    })
+  /**
+   * **툴 집합을 그대로 말해야 하는 표면은 유도한다 (라운드89 G1 · 라운드91 G5).**
+   *
+   * 「붙으면 툴 둘이 보인다: `ssh_exec` · `ssh_list_hosts`」 가 운영자 가이드에서 툴 여섯 아래에
+   * 살아 있었다 — 이 게이트가 `[EN, KO]` 를 **손으로** 적었기 때문이다. 가이드를 그 목록에
+   * 더하기만 하면 같은 일이 되풀이된다: 더한 가이드를 다시 지운 mutant 가 35/35 초록이었다(실측).
+   * 그래서 **운영자가 읽는 살아 있는 문서 중 툴 이름을 하나라도 적은 것**을 센다. 설계·계획
+   * (`docs/superpowers/`)은 아직 없는 툴(`ssh_upload`)을 적는 것이 일이고, 에이전트가 읽는
+   * 문서(`CLAUDE.md`·`HANDOFF.md`·`.claude/`)는 운영자 표면이 아니다.
+   *
+   * 1-C 가 `ssh_upload`·`ssh_download` 를 더하면 표면이 전부 그 이름을 적을 때까지 빨강이다 —
+   * 그것이 잠금이다. ⚠ 집합 동치는 "툴 **둘이**" 같은 **문장**을 잠그지 않는다.
+   *
+   * ⚠ **툴 하나만 다루는 운영자 문서가 생기면 여기가 빨강이다**(라운드93 B1) — 툴 이름을 하나라도
+   * 적으면 표면이 되기 때문이다. 지금 표면은 셋이고 **셋 다 열거하는 문서**라 이 엄격함에 오탐이
+   * 없다. 그런 문서가 생기는 날 표면을 "열거(동치)" 와 "일부(없는 이름 금지만)" 로 나눈다 — 게이트를
+   * 끄거나 그 문서에 툴 여섯을 억지로 적는 것은 답이 아니다.
+   */
+  const AGENT_DOCS = /^(?:CLAUDE\.md|HANDOFF\.md|\.claude\/)/
+  const toolSurfaces = (): string[] =>
+    statusDocs().filter(
+      (f) =>
+        !f.startsWith('docs/superpowers/') && !AGENT_DOCS.test(f) && mentionedTools(read(f)).length > 0,
+    )
+  const GUIDE = 'docs/operator-guide.md'
+
+  // **닻과 대조를 한 시험에서 같은 변수로 본다.** 둘로 나누면 `it.each` 의 인자만 손목록으로
+  // 되돌린 mutant 가 닻(유도 함수만 본다)을 통과한다 — 대상이 바뀌면 같은 자리에서 죽어야 한다.
+  it('툴 이름을 적은 운영자 표면이 전부 등록된 툴 집합을 그대로 말한다', () => {
+    const surfaces = toolSurfaces()
+    expect(surfaces, '표면 유도가 공허하다 — README 두 벌과 가이드가 들어야 한다').toEqual(
+      expect.arrayContaining([EN, KO, GUIDE]),
+    )
+    const declared = declaredTools(productSources())
+    const drifts = surfaces
+      .map((f) => ({ f, ...toolDrift(declared, mentionedTools(read(f))) }))
+      .filter((d) => d.missing.length + d.extra.length > 0)
+    expect(
+      drifts,
+      `표면 ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drifts)} — 새 문서가 툴 일부만 다루는 ` +
+        '절차라면 위 주석대로 표면을 열거·일부로 나눈다(게이트를 끄지 않는다)',
+    ).toEqual([])
   })
 
   it('툴 집합 탐지기가 실제로 문다 (자기 검사)', () => {
