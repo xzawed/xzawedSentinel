@@ -22,12 +22,18 @@ export const PACKAGE_NAMES = readdirSync(PACKAGES).filter((n) =>
   statSync(path.join(PACKAGES, n)).isDirectory(),
 )
 
+/**
+ * **tsc 가 컴파일하는 확장자 전부** — `.ts` 만 보면 `.mts`·`.cts`·`.tsx` 파일 하나로 모든 구조 가드가
+ * 눈먼다(라운드99 G4 실측: `include: ["src"]` 의 tsconfig 는 넷을 다 컴파일하는데 초판 열거는 `.ts` 만 셌다).
+ */
+export const TS_SOURCE = /\.(?:ts|tsx|mts|cts)$/
+
 export function tsFilesUnder(dir: string): string[] {
   const out: string[] = []
   for (const entry of readdirSync(dir)) {
     const full = path.join(dir, entry)
     if (statSync(full).isDirectory()) out.push(...tsFilesUnder(full))
-    else if (entry.endsWith('.ts')) out.push(full)
+    else if (TS_SOURCE.test(entry)) out.push(full)
   }
   return out
 }
