@@ -56,7 +56,8 @@ npm run typecheck              # tsc -b — dist 를 만든다
 ### `argPattern` 을 쓸 때
 
 부팅 게이트가 **중첩 수량자**(`(a+)+` 같은 것)를 거부한다. 그러나 **교대 중복**
-(`(a|aa)+`)은 통과하며 실측상 지수 시간이다 — 인자 40바이트에서 20초를 넘는다.
+(`(a|aa)+`)은 통과하며 지수 시간이다 — 인자가 한 바이트 늘 때마다 약 1.6배씩 느려져
+수십 바이트면 초 단위를 넘는다(실측은 스펙 §9-14 한 곳에만 둔다).
 
 **패턴을 등록하는 것은 운영자지만 그것을 발동시키는 인자는 모델이 만든다.**
 그러므로 안전한 형태만 쓴다:
@@ -64,7 +65,7 @@ npm run typecheck              # tsc -b — dist 를 만든다
 ```
 좋다   [a-zA-Z0-9@._-]{1,64}     문자 클래스 하나 + 상한
 좋다   [0-9]{1,4}
-위험   (foo|foobar)+             교대가 겹친다 — 부팅은 통과하고 매칭에서 폭발한다
+위험   ([a-z0-9]|[0-9])+         두 갈래가 같은 글자를 문다 — 부팅은 통과하고 매칭에서 폭발한다
 ```
 
 가능하면 `arg`(정확 일치)나 `pathUnder` 를 쓴다. 패턴은 **정말 값이 변할 때만**.
@@ -114,16 +115,20 @@ npm run typecheck              # tsc -b — dist 를 만든다
 호스트키가 신뢰 저장소에 없으면 실행이 **하드 실패**한다(불변조건 2). 자동 TOFU 는 없다.
 
 ```bash
-sentinel-ssh trust add web1              # 설정의 hosts[].id 를 쓴다
-sentinel-ssh trust add web1 --replace    # 등록된 키와 다를 때만 필요하다
-sentinel-ssh trust list                  # 등록된 것을 본다
+# 클론한 저장소 디렉터리에서 — §1 의 설치는 전역 `sentinel-ssh` 명령을 만들지 않는다
+node packages/mcp-server/dist/cli.js trust add web1              # 설정의 hosts[].id 를 쓴다
+node packages/mcp-server/dist/cli.js trust add web1 --replace    # 등록된 키와 다를 때만 필요하다
+node packages/mcp-server/dist/cli.js trust list                  # 등록된 것을 본다
 ```
+
+> ⚠ **`npx sentinel-ssh …` 로 줄여 쓰지 마라.** 저장소 밖에서 치면 npx 가 레지스트리에서
+> **같은 이름의 다른 패키지를 받아 실행**할 수 있다. 이 도구는 배포되지 않았다.
 
 호스트에 연결해 **제시된 키의 지문을 보여주고**, 사람이 `y` 를 입력해야 저장한다.
 
-> ⚠ **터미널에서만 된다.** `stdin` 이 TTY 가 아니면 거절한다 — `echo y | sentinel-ssh
-> trust add web1` 은 통하지 않는다. 확인이 스크립트로 대체되면 그것은 **자동 TOFU 와
-> 관측상 같다.** 확인은 사람이 지문을 *읽었다*는 증거여야 한다.
+> ⚠ **터미널에서만 된다.** `stdin` 이 TTY 가 아니면 거절한다 — `echo y | node
+> packages/mcp-server/dist/cli.js trust add web1` 은 통하지 않는다. 확인이 스크립트로 대체되면
+> 그것은 **자동 TOFU 와 관측상 같다.** 확인은 사람이 지문을 *읽었다*는 증거여야 한다.
 
 **지문은 반드시 다른 경로로 대조하라** — 호스트 콘솔·프로비저닝 로그·설치 기록 등.
 화면에 뜬 지문을 그대로 승인하는 것은 아무것도 검증하지 않는 것이다.
@@ -173,6 +178,7 @@ ssh-keyscan -t ed25519 10.0.0.11 2>/dev/null
 
 **신뢰는 `(hostId, hostname, port)` 셋 전부로 매인다.** 셋 중 하나라도 다르면 등록된 적
 없는 대상이다 — 그러므로 **`hosts[].id` 를 바꾸면 이 파일의 `hostId` 도 같이 바꿔야 한다.**
+(`hostId` 는 NFC 정준 동치로 맞춰 비교한다 — 같은 이름의 NFC·NFD 표기는 같은 항목이다.)
 `ssh-ed25519` 가 아닌 호스트는 `keyType` 이 `ssh-rsa` · `ecdsa-sha2-nistp256` 등이 된다.
 `ssh-keyscan -t <타입>` 이 출력하는 가운데 필드를 그대로 쓴다.
 
@@ -189,7 +195,8 @@ ssh-keyscan -t ed25519 10.0.0.11 2>/dev/null
 claude mcp add sentinel-ssh -- node /절대경로/sentinel-ssh/packages/mcp-server/dist/cli.js
 ```
 
-붙으면 툴 둘이 보인다: `ssh_exec` · `ssh_list_hosts`.
+붙으면 툴 여섯이 보인다: `ssh_list_hosts` · `ssh_exec` · `ssh_exec_shell` · `ssh_tunnel_open` ·
+`ssh_tunnel_list` · `ssh_tunnel_close`.
 
 확인:
 
@@ -216,8 +223,10 @@ ssh_exec        →  df -h 가 봉투와 함께 돌아오는가
         └── local.anchor.json   꼬리 앵커 (체인 밖)
 ```
 
-POSIX 에서 상태 파일 모드는 `0600` 이다. **Windows 에서는 ACL 을 강제하지 않는다** —
-사용자 프로필 경로 확인과 경고까지만 한다(스펙 §9-8).
+POSIX 에서 새로 만드는 상태 파일 모드는 `0600` 이다. **Windows 에서는 ACL 을 강제하지 않는다.**
+⚠ 스펙(§6-3 · §9-8)은 부팅 때 상태 파일이 사용자 프로필 밖이면 **경고한다**고 적지만, 그 판정
+함수가 부팅에 **배선돼 있지 않다**([B-152]) — 지금은 어떤 플랫폼에서도 권한·위치 경고가 나오지
+않는다. 상태 디렉터리의 권한은 직접 확인하라.
 
 ---
 
@@ -297,7 +306,7 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 |---|---|
 | **된다** | allowlist 에 등재된 `exec` · **allowlist 밖 실행**(승인을 물어본다) |
 | | **셸 스크립트**(`ssh_exec_shell` — 항상 다시 묻는다) |
-| | **포트 포워딩**(`ssh_tunnel_open`·`close`·`list` — 위 절) |
+| | **포트 포워딩**(`ssh_tunnel_open` · `ssh_tunnel_list` · `ssh_tunnel_close` — 위 절) |
 | | 호스트 목록 · 감사 체인 · 출력 봉투 · `trust add`/`list` CLI |
 | **안 된다** | 파일 전송(SFTP) · 커넥션 풀 · `trust remove` CLI — **지우고 다시 등록하면 그 `add` 가 첫 등록이 되어 재-TOFU 다.** 키 교체는 `trust add --replace` 로 하고, 두 지문을 한 화면에서 비교한다 |
 
@@ -319,9 +328,9 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 
 | stderr | 뜻 |
 |---|---|
-| `[CONFIG_INVALID] 부팅 실패: 설정 검증 실패` | 스키마 위반. ⚠ **어느 규칙인지는 아직 안 알려준다**([B-104]) — 예시에서 시작해 한 줄씩 줄여 가며 찾는다 |
+| `[CONFIG_INVALID] 부팅 실패: 설정 검증 실패` | 스키마 위반. 아래 `  - ` 줄마다 **어느 경로가 왜** 틀렸는지 나온다(예: `"policy.autoAllow.0: Unrecognized key: \"argPattern\""`). 앞의 열 건까지 길이를 잘라 적고, 나머지는 건수만 말한다 |
 | `[UNKNOWN] 부팅 실패: …JSON…` | JSON 문법 오류. 이쪽은 위치를 알려준다 |
-| `[경고] auto-allow 에 위험한 argv0 가 있다: …` | 부팅은 되지만 그 규칙 하나로 임의 실행이 가능하다는 뜻이다 |
+| `[경고] auto-allow 에 위험한 argv0 가 있다: …` | **실패가 아니다** — 그 `argv0` 가 인자를 다시 프로그램으로 실행하는 래퍼·인터프리터 목록에 있다는 뜻이다. 인자가 정확히 고정된 규칙은 그 argv 만 허용하지만, 인자 슬롯이 느슨하면(`anyOne` · 넓은 `argPattern`) 그 규칙 하나가 **임의 실행 허가증**이 된다 |
 | `[경고] argPattern 을 쓰는 auto-allow 규칙이 N개다` | **실패가 아니다.** 기본 프리셋도 규칙 하나가 패턴이라 이 줄이 나온다. 위의 「`argPattern` 을 쓸 때」를 다시 읽으라는 신호다 |
 
 `stdout` 에는 **어떤 경우에도** JSON-RPC 외의 바이트가 나가지 않는다(불변조건 10).
