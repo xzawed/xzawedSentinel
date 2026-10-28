@@ -368,6 +368,15 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     return [...ids].filter((id) => heads.get(id) === 'DONE')
   }
 
+  /**
+   * 문서 하나 전체의 판정. **본 시험과 자기 검사가 같은 경로를 탄다**(라운드93 M1) — 본 시험이
+   * 루프를 따로 가지면, 단위를 줄마다 쪼개 `staleIn` 에 넘기는 mutant 가 한 줄짜리 자기 검사를
+   * 전부 지나간다. 단위를 문단으로 잡은 이유(어휘와 ID 가 **다른 줄**에 있는 `[B-138]` 꼴)가
+   * 그 경로에서 시험돼야 한다.
+   */
+  const staleInDoc = (text: string, heads: Map<number, string>): { line: number; id: number }[] =>
+    claimUnits(text).flatMap((u) => staleIn(u.body, heads).map((id) => ({ line: u.line, id })))
+
   it('유도가 공허하지 않다 — 상태 문서에서 B-ID 를 실제로 읽는다', () => {
     const cited = statusDocs().flatMap((f) =>
       claimUnits(read(f)).flatMap((u) => [...u.body.matchAll(/B-(\d+)/g)]),
@@ -394,10 +403,8 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     const heads = headerState()
     const stale: string[] = []
     for (const f of statusDocs()) {
-      for (const u of claimUnits(read(f))) {
-        for (const id of staleIn(u.body, heads)) {
-          stale.push(`${f}:${String(u.line)} — B-${String(id)} 는 백로그에서 DONE 이다`)
-        }
+      for (const { line, id } of staleInDoc(read(f), heads)) {
+        stale.push(`${f}:${String(line)} — B-${String(id)} 는 백로그에서 DONE 이다`)
       }
     }
     expect(stale, `닫힌 항목을 열린 것으로 적는다: ${stale.join(' | ')}`).toEqual([])
@@ -432,6 +439,13 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(staleIn(`어느 규칙인지는 아직 안 알려준다([B-${String(closed)}])`, heads), '아직 을 안 문다').toEqual([
       closed,
     ])
+    // 라운드93 M1 — 어휘와 ID 가 **한 문단의 다른 줄**에 있어도 문다. 본 시험과 같은 경로
+    // (`staleInDoc`)로 본다 — 줄마다 쪼개는 mutant 는 여기서 죽는다. 빈 줄로 갈리면 안 문다.
+    expect(
+      staleInDoc(`⚠ **[B-${String(closed)}]** 의 처리는\n아직 열려 있다\n`, heads),
+      '두 줄에 걸친 단위를 줄마다 쪼갰다 — B-138 꼴을 놓친다',
+    ).toEqual([{ line: 1, id: closed }])
+    expect(staleInDoc(`[B-${String(closed)}] 는 닫혔다\n\n착수 전에 읽을 것\n`, heads)).toEqual([])
   })
 
   it('대조 단위가 표 행과 문단을 실제로 가른다 (자기 검사)', () => {
@@ -669,6 +683,11 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
    *
    * 1-C 가 `ssh_upload`·`ssh_download` 를 더하면 표면이 전부 그 이름을 적을 때까지 빨강이다 —
    * 그것이 잠금이다. ⚠ 집합 동치는 "툴 **둘이**" 같은 **문장**을 잠그지 않는다.
+   *
+   * ⚠ **툴 하나만 다루는 운영자 문서가 생기면 여기가 빨강이다**(라운드93 B1) — 툴 이름을 하나라도
+   * 적으면 표면이 되기 때문이다. 지금 표면은 셋이고 **셋 다 열거하는 문서**라 이 엄격함에 오탐이
+   * 없다. 그런 문서가 생기는 날 표면을 "열거(동치)" 와 "일부(없는 이름 금지만)" 로 나눈다 — 게이트를
+   * 끄거나 그 문서에 툴 여섯을 억지로 적는 것은 답이 아니다.
    */
   const AGENT_DOCS = /^(?:CLAUDE\.md|HANDOFF\.md|\.claude\/)/
   const toolSurfaces = (): string[] =>
@@ -689,7 +708,11 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     const drifts = surfaces
       .map((f) => ({ f, ...toolDrift(declared, mentionedTools(read(f))) }))
       .filter((d) => d.missing.length + d.extra.length > 0)
-    expect(drifts, `표면 ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drifts)}`).toEqual([])
+    expect(
+      drifts,
+      `표면 ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drifts)} — 새 문서가 툴 일부만 다루는 ` +
+        '절차라면 위 주석대로 표면을 열거·일부로 나눈다(게이트를 끄지 않는다)',
+    ).toEqual([])
   })
 
   it('툴 집합 탐지기가 실제로 문다 (자기 검사)', () => {
