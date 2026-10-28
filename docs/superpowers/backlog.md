@@ -2376,11 +2376,17 @@ ACCEPTED). Windows 정션은 권한 없이 서고 그것을 거친 읽기·쓰�
 테스트: 승인 대기 중 로컬 파일을 바꿔도 **올라간 바이트의 sha256 = 화면의 sha256** 인가 · 상한 초과는
 읽기 전에 거부되는가 · 다시 읽는 mutant 가 죽는가.
 
-### B-157 · 1-C · 구조 메타테스트 셋이 없다 — 불변조건 7 은 집행자가 없다 (스펙 §10-1 T4 · 라운드96)
-T4 여섯 줄 중 셋만 있다 — 폐쇄 유니온(`register.test.ts`) · `resolve()` 단일 호출(`resolver-singleton.test.ts`) ·
-stdout(린트 + `cli-smoke`, [B-19] 잔여). 없는 셋: `packages/core` 의 `@modelcontextprotocol/*` import ·
-핸들러 본문의 `adapter.*` 직접 호출 · `as Vetted`·`as any`. 실측: `packages/core` 에서
+### B-157 · 1-C · 구조 메타테스트 넷이 없다 — 불변조건 7 은 집행자가 없다 (스펙 §10-1 T4 · 라운드96)
+T4 여섯 줄 중 둘만 있다 — 폐쇄 유니온(`register.test.ts`) · stdout(린트 + `cli-smoke`, [B-19] 잔여).
+없는 넷: `packages/core` 의 `@modelcontextprotocol/*` import · `resolve()` 호출 사이트 · 핸들러 본문의
+`adapter.*` 직접 호출 · `as Vetted`·`as any`. 실측: `packages/core` 에서
 `require.resolve('@modelcontextprotocol/server')` 가 **해석된다**(호이스팅) — import 한 줄이 아무 저항 없이 통과한다.
+⚠ **`resolve()` 줄은 처음에 "있다" 고 적었다 — 틀렸다.** `resolver-singleton.test.ts` 는 해석기 **구현**이
+하나인지(정규화 · 부분 일치 · 폴딩)를 보지 **호출 사이트**를 세지 않는다. 실측(`grep inventory.resolve`):
+`src` 의 호출은 `pipeline.ts:377` 과 `server.ts:339`(터널 열기 `openTunnelOp` — 1-T Task 7b `4e0ded2`) **둘**이고,
+스펙 §5-5 의 "`pipeline.ts` 에서만 호출된다(메타테스트)" 는 메타테스트도 없이 1-T 이래 거짓이었다. 둘째 호출은
+설계상 정당하다(터널은 파이프라인 밖의 전용 경로다) — 고칠 것은 문장과 집행자다. 이 오류는 라운드96 브리핑의
+「이미 알려진 것」에서 시작됐다.
 처리: `dependency-cruiser` 를 들이지 않고 `resolver-singleton.test.ts` 가 `packages/` 를 걷는 방식으로
 import 를 걷는다(라운드96 Part B). 스펙 §10-1 T4 의 도구 표기를 그 착지와 함께 고친다. **라운드96 판정의
 첫 걸음이다**(`start with meta-tests`).
