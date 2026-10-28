@@ -55,6 +55,7 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 
 1. **무감사 실행 금지** — `audit.begin` 없이 `execute` 를 부르는 코드는 커밋하지 않는다.
    **터널 open 은 `begin` 과 동급**이다 — append 실패면 `forwardOut` 도 리스너도 없다 (1-T)
+   **SFTP 는 감사 append 뒤에만 연다** — `realpath` 도 원격 요청이다 (1-C)
 2. 호스트키 미등록/불일치 = **하드 실패**. 자동 TOFU 없음
 3. 승인 불가(부재·거부·타임아웃) = **DENY**
 4. allowlist 매칭 실패 = **에스컬레이션**(거부가 아니다). 자동 허용으로 강등 금지.
@@ -66,7 +67,8 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 6. 비밀번호 인증 **코드 경로 신설 금지**
 7. `packages/core` 의 MCP 의존 금지
 8. **와이어 단일 진실** — 정책·감사 가 본 값 = `ssh2.exec` 에 넘기는 문자열.
-   세션 grant 는 바이트를 보지 않으므로 정의역이 아니다 (1-B)
+   세션 grant 는 바이트를 보지 않으므로 정의역이 아니다 (1-B).
+   **업로드는 한 번 읽은 버퍼를 올린다** — 크기·sha256 을 승인·감사에 싣는다 (1-C)
 9. **설정 fail-closed** — 검증 실패는 프로세스 종료. 부분 로드·폴백 체인 금지
 10. **stdout 청정** — `console.log`/`process.stdout.write` 금지. 한 줄이면 stdio MCP 가 죽는다
 
@@ -190,6 +192,10 @@ append-only 라 재시도가 구멍을 메우지 못한다. 착수하려면 설�
     B-105  클라이언트 idle 30분은 **상수다** — 설정으로 빼면 데드라인이 idle 을 넘을 수 있다
     B-69   `CHANGELOG.md` 는 **만들지 않는다** — 이력의 원천은 `reviews/` 와 백로그다
     B-73   커버리지는 **기각** — 이 저장소의 증거는 mutant 사멸이다
+
+⚠ **2026-10-29 1-C 결정 넷** — 진실원은 [결정 메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md).
+원격 경로의 재해석 창은 **닫지 않고 선언했다**(GOVERNANCE §2-2 — 프로토콜에 수단이 없다). 로컬은 설정
+디렉터리 전체와 모든 `identityFile` 이 **승인으로도 못 여는 천장**이다. 둘 다 "고칠 것" 이 아니라 결정이다.
 
 ⚠ **술어는 복사하지 않고 호출한다** — `canonicalAbsPathIssue` 를 `pathUnder` 와
 `transfer.remoteRoots` 가 같이 부른다. 두 표면이 **같은 사유 문장**을 내는지 비정규형
