@@ -195,7 +195,8 @@ append-only 라 재시도가 구멍을 메우지 못한다. 착수하려면 설�
 
 ⚠ **2026-10-29 1-C 결정 넷** — 진실원은 [결정 메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md).
 원격 경로의 재해석 창은 **닫지 않고 선언했다**(GOVERNANCE §2-2 — 프로토콜에 수단이 없다). 로컬은 설정
-디렉터리 전체와 모든 `identityFile` 이 **승인으로도 못 여는 천장**이다. 둘 다 "고칠 것" 이 아니라 결정이다.
+디렉터리 전체와 모든 `identityFile` 이 **승인으로도 못 여는 천장**이고, 천장 밖의 로컬 경주 창도 같은 §2-2 가
+선언한다([전송 설계](docs/superpowers/specs/2026-10-29-slice1c-transfer-design.md) §4-5). 셋 다 "고칠 것" 이 아니라 결정이다.
 
 ⚠ **술어는 복사하지 않고 호출한다** — `canonicalAbsPathIssue` 를 `pathUnder` 와
 `transfer.remoteRoots` 가 같이 부른다. 두 표면이 **같은 사유 문장**을 내는지 비정규형
