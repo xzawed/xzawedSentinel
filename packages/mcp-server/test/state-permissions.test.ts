@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -80,6 +89,35 @@ describe('realStateFs — 진짜 파일시스템 (B-152)', () => {
     writeFileSync(path.join(dir, 'yes.json'), '[]')
     expect(typeof realStateFs.statMode(path.join(dir, 'yes.json'))).toBe('number')
   })
+
+  /**
+   * **점검은 어떤 stat 실패에서도 던지지 않는다 (라운드95 B152-4).** 던지면 `main` 이
+   * `reportBootFailure` 로 종료한다 — 경고가 부팅 실패로 바뀐다. 없는 파일(ENOENT)만 시험하면
+   * catch 를 ENOENT 로 좁힌 변이가 산다. 심링크 고리(ELOOP)는 root 로 돌아도 재현된다.
+   */
+  it.skipIf(process.platform === 'win32')('statMode · resolve — 심링크 고리(ELOOP)에서도 던지지 않는다', () => {
+    const a = path.join(dir, 'loop-a')
+    const b = path.join(dir, 'loop-b')
+    symlinkSync(b, a)
+    symlinkSync(a, b)
+    expect(realStateFs.statMode(path.join(a, 'local.json'))).toBeUndefined()
+    expect(() => realStateFs.resolve(path.join(a, 'local.json'))).not.toThrow()
+    expect(() => stateFileWarnings({ SENTINEL_SSH_CONFIG: path.join(a, 'config.json') }, dir, 'local')).not.toThrow()
+  })
+
+  /**
+   * **8.3 짧은 이름과 긴 이름은 같은 자리다 (라운드95 B152-1).** JS `realpathSync` 는
+   * `C:\PROGRA~1` 을 그대로 두고 native 는 `C:\Program Files` 로 펼친다 — 홈과 파일이 다른 표기로
+   * 오면 같은 디렉터리를 "프로필 밖" 으로 오진한다. 짧은 이름이 꺼진 볼륨에서는 잴 것이 없다.
+   */
+  it.runIf(process.platform === 'win32' && existsSync('C:\\PROGRA~1'))(
+    'resolve — 8.3 짧은 이름을 긴 이름으로 푼다 (Windows)',
+    () => {
+      expect(realStateFs.resolve('C:\\PROGRA~1\\sentinel\\state\\local.json')).toBe(
+        realStateFs.resolve('C:\\Program Files\\sentinel\\state\\local.json'),
+      )
+    },
+  )
 
   it('resolve — 없는 경로는 가장 가까운 실재 조상을 풀고 나머지를 붙인다', () => {
     expect(realStateFs.resolve(path.join(dir, 'state', 'audit', 'local.jsonl'))).toBe(

@@ -24,7 +24,9 @@ const resolveExisting = (p: string): string => {
   let cur = abs
   for (;;) {
     try {
-      return path.join(fs.realpathSync(cur), ...rest.reverse())
+      // **native 다 (라운드95 B152-1).** JS 구현은 Windows 의 8.3 짧은 이름(`C:\PROGRA~1`)을 그대로
+      // 두고 native 는 긴 이름으로 펼친다 — 홈과 파일이 다른 표기로 오면 같은 자리를 밖이라고 오진한다.
+      return path.join(fs.realpathSync.native(cur), ...rest.reverse())
     } catch {
       const parent = path.dirname(cur)
       if (parent === cur) return abs
