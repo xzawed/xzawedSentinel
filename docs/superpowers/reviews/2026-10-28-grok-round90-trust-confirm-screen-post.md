@@ -87,6 +87,30 @@ T4c 는 기존 NFD 시험이 `store.get` 으로 찾기 때문이다 — 정준 �
 NFD 바이트 시험은 **지금 코드에서 초록**이고, 그것들의 RED 는 T4 mutant 다(아래).
 픽스처는 SSH 와이어 모양 blob 으로 바꿨다 — 지문은 그 blob 의 해시다.
 
+### mutation — 커밋 00a4bd2 위 · 원본을 메모리에서 되쓰고 바이트 대조 (`restored=true`)
+
+    라운드90
+      T1a 첫 등록 줄이 수확 결과의 필드를 찍는다          KILLED  1 failed
+      T1b 「제시된 키」 줄이 필드를 찍는다                 KILLED  1 failed
+      T3  「등록된 키」 줄이 저장소 keyType 을 찍는다       KILLED  1 failed
+      T2  IPv6 를 감싸지 않는다                           KILLED  1 failed
+      T4a --replace 머리줄에서만 hostname:port 를 지운다   KILLED  1 failed   (수정 전 SURVIVED)
+      T4b put 의 keyType 을 'not-shown' 으로              KILLED  2 failed   (수정 전 SURVIVED)
+      T4c put 의 hostId 를 argv 로                        KILLED  1 failed   (수정 전 SURVIVED)
+    라운드89 N3 — 표시 헬퍼가 바뀌어 새 코드에 맞춰 다시 썼다
+      E1  첫 등록의 키 줄을 지운다                         KILLED  4 failed
+      M1  --replace 화면을 제시된 키 하나로                KILLED  2 failed
+      M2  이름표는 두고 두 값을 맞바꾼다                   KILLED  3 failed
+      M3  등록된 쪽 키 타입을 지운다                       KILLED  2 failed
+      M5  거절 화면만 풀어 값을 맞바꾼다                   KILLED  1 failed
+
+실셸 왕복도 따로 돌렸다(호스트키 경계를 건드렸으므로): `npm run test:integration` — Docker
+29.9.2 · 8 files · 95 passed · exit 0(라운드88 기준선과 같은 수).
+
+**T4 셋이 이 라운드의 값이다.** 라운드89 반영분은 "화면에 무엇이 있는가" 만 봤다 — 화면은
+맞는데 **저장되는 것이 다른** mutant 는 그 단언들의 정의역 밖이었다. 대조 방향을 뒤집자
+(레코드 → 화면) 셋 다 죽었다.
+
 ## 무너지지 않은 것 (Grok 확인)
 
 - 키가 다른 등록 + `--replace` → 저장은 `web1 · 10.0.0.11 · 22 · ssh-rsa · 새 blob`. 확인 화면의
