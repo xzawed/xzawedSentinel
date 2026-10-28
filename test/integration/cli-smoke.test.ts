@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -187,5 +187,37 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
     expect(r.code).toBe(1)
     expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
     expect(r.stderr.toString('utf8')).toMatch(/부팅 실패/)
+  })
+
+  /**
+   * **B-152 — `trust` 경로도 상태 파일을 점검한다.** `trust` 는 `main` 을 거치지 않아 따로
+   * 배선했고, 그 배선은 프로세스를 띄워야 보인다(`cli.ts` 는 import 할 수 없다 — B-88).
+   * 설정을 스테이지(= HOME) **밖**에 둔다. 무는 축은 플랫폼마다 다르다 — POSIX 는 모드(0644),
+   * Windows 는 프로필 밖 경로. 기대 문안은 판정 함수를 부르지 않고 **운영자가 보는 글자**로 적는다.
+   * 경고는 종료가 아니다 — 종료 코드는 `trust list` 의 것(0) 그대로다.
+   */
+  it('trust 경로가 상태 파일 경고를 stderr 로 내고 종료하지 않는다 (B-152)', async () => {
+    const outside = mkdtempSync(path.join(tmpdir(), 'sentinel-cli-b152-'))
+    try {
+      mkdirSync(path.join(outside, 'state'), { recursive: true })
+      const cfg = path.join(outside, 'config.json')
+      writeFileSync(cfg, JSON.stringify(CONFIG))
+      const trust = path.join(outside, 'state', 'local.json')
+      writeFileSync(trust, '[]')
+      if (process.platform !== 'win32') chmodSync(trust, 0o644)
+
+      const r = await run(['trust', 'list'], cfg, [], 1500)
+      const err = r.stderr.toString('utf8')
+      expect(r.code, err).toBe(0)
+      expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
+      expect(err).toContain('등록된 호스트 키가 없다')
+      const want =
+        process.platform === 'win32'
+          ? `[경고] 상태 파일이 사용자 프로필 밖에 있다: ${realpathSync(trust)}`
+          : `[경고] 상태 파일 권한이 느슨하다: ${realpathSync(trust)} (mode 644)`
+      expect(err).toContain(want)
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
   })
 })

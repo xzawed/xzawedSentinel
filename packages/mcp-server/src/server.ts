@@ -14,12 +14,12 @@ import {
   createSsh2TunnelConnector,
   createTunnelRegistry,
   forMessage,
-  isRiskyArgv0,
   localPrincipal,
   newTunnelId,
   openTunnel,
   parseConfig,
   resolveAllowedResource,
+  riskyArgv0Warnings,
   runPipeline,
   tunnelEpochOf,
   type GrantScope,
@@ -43,6 +43,7 @@ import {
   errorToMcpResult,
   toMcpResult,
 } from './register.js'
+import { stateDirOf, stateFileWarnings, type StateFs } from './state-permissions.js'
 import type { ToolDef } from './tool-types.js'
 import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
 
@@ -606,6 +607,11 @@ export type BootHooks = {
    */
   readonly scheduleSweep?: (registry: TunnelRegistry) => () => void
   readonly registrar?: ToolRegistrar
+  /**
+   * 상태 파일 점검이 보는 파일시스템(B-152). 기본값이 진짜 `fs`·`process.platform` 이다 —
+   * 시험이 플랫폼과 모드를 흔들 수 있게 주입으로 연다.
+   */
+  readonly stateFs?: StateFs
 }
 
 /** 테스트가 감쌀 수 있게 export 한다 — 실배선 조립기를 아무도 실제로 돌리지 않으면
@@ -632,7 +638,7 @@ export function defaultBuildDeps(
   cfg: SentinelConfig,
   io: BootIo,
 ): { deps: PipelineDeps; trust: (id: string) => TrustState; tunnelConnector: TunnelConnector } {
-  const stateDir = path.join(path.dirname(configPath(io.env, io.homedir())), 'state')
+  const stateDir = stateDirOf(io.env, io.homedir())
   const store = createFileTrustStore(stateDir)
   const inventory = createFileInventory(cfg)
   const deps: PipelineDeps = {
@@ -789,10 +795,20 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
 
     const cfg = bootConfig(io)
 
-    for (const rule of cfg.policy.autoAllow) {
-      if (isRiskyArgv0(rule.argv0)) {
-        io.stderr(`[경고] auto-allow 에 위험한 argv0 가 있다: ${rule.argv0}\n`)
-      }
+    /**
+     * **문안은 시험된 함수의 것이다 (B-152).** 전에는 여기가 `isRiskyArgv0` 로 자기 짧은 문안을
+     * 찍었고, 인자 슬롯까지 설명하는 `riskyArgv0Warnings` 는 `src` 호출자가 0 이었다 — 운영자
+     * 가이드가 그 짧은 문안을 "임의 실행이 가능하다" 로 과장해 풀었다(라운드92 G-2).
+     */
+    for (const w of riskyArgv0Warnings(cfg.policy.autoAllow)) io.stderr(`[경고] ${w}\n`)
+
+    /**
+     * **스펙 §6-3 · §9-8 이 약속한 상태 파일 경고 (B-152).** 판정 함수는 시험되고 있었지만
+     * 부팅이 부르지 않아 한 번도 나오지 않았다([B-101] 과 같은 부류). **경고이지 종료가
+     * 아니다** — `reportBootFailure` 를 타지 않는다. `trust` CLI 도 같은 헬퍼를 부른다(`cli.ts`).
+     */
+    for (const w of stateFileWarnings(io.env, io.homedir(), cfg.tenantId, hooks.stateFs)) {
+      io.stderr(`[경고] ${w}\n`)
     }
 
     /**
