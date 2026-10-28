@@ -522,7 +522,10 @@ type PolicyMeta =
 
 ### 5-5. 호스트 해석 (C1 대응)
 
-`resolve(hostRef)`는 `pipeline.ts`에서만 호출된다(메타테스트). 규칙:
+`resolve(hostRef)`의 호출자는 `pipeline.ts` 와 터널 열기(`server.ts` 의 `openTunnelOp`, 1-T) **둘뿐**이고
+`structure-gates.test.ts` 가 그 집합을 함수 단위로 센다. 초판은 "`pipeline.ts`에서만 호출된다(메타테스트)"
+라고 적었지만 그 메타테스트는 1-C 까지 없었고, 1-T 가 둘째 사이트를 더했다(터널은 파이프라인 밖의 전용
+경로라 정당하다 — [B-157]). 규칙:
 
 - 이름 정규화: **Unicode NFC + 바이트 정확 일치**. 대소문자 폴딩 없음.
 - 부분 문자열 매칭 **없음**. 호스트 substring 매칭 **없음**.
@@ -991,7 +994,7 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 | 전역 | 예외 | stderr만. **stdout 절대 금지** |
 
 **stdout 오염 금지**는 절대 규칙이다 — 한 줄이라도 오염되면 stdio 연결이 죽는다.
-모든 로깅은 `console.error`. 메타테스트로 `console.log` 0건을 강제한다.
+모든 로깅은 `console.error`. 린트(`no-console` · `process.stdout` 금지)로 `console.log` 0건을 강제한다.
 
 **취소**: 매 단계 사이 `signal.throwIfAborted()` + **서버 자체 데드라인 < 클라이언트 idle
 timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는 Claude Code #44006 이고,
@@ -1198,13 +1201,20 @@ localPath/remotePath 가 루트 밖   → 거부
 
 **T4. 구조 메타테스트** — 레퍼런스가 통째로 빠뜨린 층.
 ```
-✓ 모든 등록 툴이 PolicyMeta 폐쇄 유니온을 만족
-✓ 핸들러 본문에 adapter.* 직접 호출 0건
-✓ resolve() 호출 사이트가 pipeline.ts 밖에 0건
-✓ `as Vetted` · `as unknown as Vetted` · `as any` 등록 0건 (eslint 커스텀 룰)
-✓ packages/core 가 @modelcontextprotocol/* 를 import 하지 않음 (dependency-cruiser)
-✓ console.log · process.stdout.write 0건
+✓ 모든 등록 툴이 PolicyMeta 폐쇄 유니온을 만족                    register.test.ts
+✓ adapter.exec 의 호출자는 pipeline.ts 하나 · createSsh2Adapter 는 server.ts 하나
+✓ resolve() 호출자는 pipeline.ts runPipeline 과 server.ts openTunnelOp(1-T) 둘뿐
+✓ Vetted 로의 단언(as · 이중 as · 꺾쇠)은 vet.ts 하나 · any 단언 0건
+✓ packages/core 가 @modelcontextprotocol/* · mcp-server 를 가리키지 않음 (지정자 · 문자열 · package.json)
+✓ console.log · process.stdout.write 0건                       린트 + cli-smoke (B-19 잔여)
 ```
+
+> **1-C 가 가운데 넷을 착지시켰다**(`structure-gates.test.ts` · [B-157]) — 그 전에는 **없었다.**
+> 도구는 초판이 적은 eslint 커스텀 룰·dependency-cruiser 가 아니라 **TypeScript AST** 다(새 의존성
+> 없음 — 주석·문자열이 저절로 빠지고 `Promise<Vetted>` 와 `<Vetted>op` 를 가른다). 두 줄은 초판과
+> 문장이 다르다: 핸들러를 툴이 들지 않으므로("핸들러 본문" 이 없다) 그 줄의 실체는 **실행 사이트**이고,
+> `resolve()` 는 1-T 가 둘째 사이트를 정당하게 더했다. 초판의 "pipeline.ts 밖에 0건" 은 **집행자 없이**
+> 1-T 이래 거짓이었다.
 **이건 "구조적으로 불가능"이 아니라 CI에 박아두는 마찰이다.** grep/AST 검사는 동적 접근
 (`obj['run']`), 이름만 다른 복제 함수, `as unknown as` 이중 단언으로 우회할 수 있다. 우회
 표면을 줄이기 위해 등록 API를 `registerPipelineTool()` **한 함수**로 좁힌다.

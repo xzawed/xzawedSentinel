@@ -2376,7 +2376,7 @@ ACCEPTED). Windows 정션은 권한 없이 서고 그것을 거친 읽기·쓰�
 테스트: 승인 대기 중 로컬 파일을 바꿔도 **올라간 바이트의 sha256 = 화면의 sha256** 인가 · 상한 초과는
 읽기 전에 거부되는가 · 다시 읽는 mutant 가 죽는가.
 
-### B-157 · 1-C · 구조 메타테스트 넷이 없다 — 불변조건 7 은 집행자가 없다 (스펙 §10-1 T4 · 라운드96)
+### B-157 · 1-C · `DONE` · 구조 메타테스트 넷이 없다 — 불변조건 7 은 집행자가 없다 (스펙 §10-1 T4 · 라운드96)
 T4 여섯 줄 중 둘만 있다 — 폐쇄 유니온(`register.test.ts`) · stdout(린트 + `cli-smoke`, [B-19] 잔여).
 없는 넷: `packages/core` 의 `@modelcontextprotocol/*` import · `resolve()` 호출 사이트 · 핸들러 본문의
 `adapter.*` 직접 호출 · `as Vetted`·`as any`. 실측: `packages/core` 에서
@@ -2392,6 +2392,32 @@ import 를 걷는다(라운드96 Part B). 스펙 §10-1 T4 의 도구 표기를 
 첫 걸음이다**(`start with meta-tests`).
 테스트: core 소스에 MCP import 를 심으면 빨강인가 · 오탐 가드(주석·문자열 안의 이름은 통과) · 셋 각각을
 지운 mutant 가 죽는가.
+
+**착지(2026-10-29 · 커밋 `487b59c`).** `packages/core/test/structure-gates.test.ts` 가 **TypeScript AST** 로
+넷을 센다 — 정규식이 아니라서 주석·문자열이 저절로 빠지고 `Promise<Vetted>` 와 `<Vetted>op` 를 가른다.
+`typescript` 는 이미 루트 devDependency 다(새 의존성 0). ① core 의 src·test 모듈 지정자 일곱 형태(정적 ·
+`import type` · 부수효과 · `export … from` · `import()` · `require()` · `import x = require()` · 타입 위치
+`import('x')`) + core 제품 코드의 문자열(간접 적재) + `package.json` ② `inventory.resolve` 호출자 =
+{`pipeline.ts` `runPipeline`, `server.ts` `openTunnelOp`} **함수 단위** ③ `adapter.exec` 는 `pipeline.ts` 에서만 ·
+`createSsh2Adapter` 는 `server.ts` 에서만, 각각 정확히 한 번 ④ `Vetted` 로의 단언은 `vet.ts` 에 정확히 하나 ·
+`src` 의 `any` 단언 0(린트의 `no-explicit-any` 는 `eslint-disable` 한 줄로 지나지만 여기는 안 지난다).
+파일 열거·주석 제거는 `test/helpers/source-walk.ts` 로 옮겨 `resolver-singleton.test.ts` 와 공유한다(사본 없음).
+스펙 §5-5 · §10-1 T4 · §8 로깅 문장을 실물에 맞췄다.
+**RED 는 mutant 로 봤다** — 제품 코드는 이미 규칙을 지키고 있어서 "실패하는 시험" 은 위반을 심는 형태다.
+커밋 위에서 11개, 전부 `KILLED` · `restored=true`: MCP 타입 import · 문자열 간접 적재 · 상대 경로로
+mcp-server · `package.json` 의존 · 셋째 `resolve` · 둘째 `adapter.exec` · 둘째 `createSsh2Adapter` · `vet.ts` 밖의
+`as unknown as Vetted` · 꺾쇠 `<Vetted>` · `eslint-disable` 뒤의 `as any` · 헬퍼로 옮긴 `resolver-singleton` 이
+mcp-server 의 `NFKC` 를 여전히 문다(B-41 회귀).
+**마찰이지 봉인이 아니다** — 조립한 지정자 · 제네릭 우회(`x as T`) · `as never` 세탁은 지난다. 진짜 경계는
+런타임(WeakMap · 파이프라인 단일 진입점)이고, 이 파일은 그것을 우회하는 **가장 싼 길**을 빨갛게 만든다.
+
+**라운드99 사후** — 판정 NO, 다섯 + 오탐 하나가 붙었다(전부 재현 · 반영 `83da114`). 초판 탐지기는 **글자 그대로의
+직접 호출과 최상위 타입 노드만** 봤다: G1·G2 `!` · 괄호 · `(0, a.f)()` · `.call` · 구조 분해 · 네임스페이스 호출이
+지났다 → 호출이 아니라 **꺼냄**을 세고, `.adapter` 꺼냄을 따로 세어 별칭까지 닫았다 · G3 `Readonly<Vetted>` ·
+`Vetted & X` · 별칭 import · `{ v: any }` → 타입 부분트리 · G4 열거가 `.ts` 만 봤다 → `.mts`·`.cts`·`.tsx`
+(`resolver-singleton` 도 같은 헬퍼라 같이 눈멀어 있었다) · G5 형제 패키지 문자열 · FP1 내부 헬퍼 오탐.
+**저자 mutant 11 사멸은 증거가 아니었다** — 심은 형태가 탐지기가 이미 아는 형태였다(오라클 공모의 변이판).
+반영 뒤: 실제 트리에 심은 우회 23 · `.mts` 새 파일 · 강화를 되돌린 mutant 9 가 전부 `KILLED`.
 
 ### B-158 · 1-C · 풀 스펙 문장 셋이 글자 그대로는 틀린다 (라운드96 S3·S4 · 라운드97 A5)
 (1) `credFingerprint` 의 agent 정의는 **연결 전** 조회 키가 될 수 없다 — 고른 키는 인증 뒤에만 안다

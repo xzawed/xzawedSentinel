@@ -1,7 +1,7 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { collect as collectAll, stripComments } from './helpers/source-walk.js'
 
 /**
  * **C1 구조 가드 — 호스트 이름을 해석하는 곳이 하나뿐이어야 한다.**
@@ -11,8 +11,11 @@ import { describe, expect, it } from 'vitest'
  * 성공했다. 입력을 아무리 전수해도(라운드12 에서 102건 했다) **두 번째 해석기가 생기는
  * 순간 전부 무의미**해진다 — 그 경로는 첫 번째 해석기를 안 타기 때문이다.
  *
- * 스펙 §10-1 T4 는 이 검사를 C단계 메타테스트로 미루지만, 그때까지 이 속성이 무방비다.
- * `vet` 비export 회귀 테스트를 Task 11 에 미리 넣은 것과 같은 이유로 여기서 잠근다.
+ * 스펙 §10-1 T4 는 이 검사를 C단계 메타테스트로 미뤘지만, 그때까지 이 속성이 무방비라
+ * `vet` 비export 회귀 테스트를 Task 11 에 미리 넣은 것과 같은 이유로 여기서 잠갔다.
+ * ⚠ **이 파일은 해석기 *구현*이 하나인지를 본다 — `resolve()` *호출 사이트*는 세지 않는다.**
+ * 그 줄과 나머지 T4 는 `structure-gates.test.ts` 가 갖는다([B-157] — 둘을 혼동한 것이
+ * 라운드96 브리핑의 거짓 전제였다).
  *
  * **이건 봉인이 아니라 마찰이다.** 동적 접근이나 이름만 다른 복제 함수는 이 grep 을
  * 우회한다. 우회하면 리뷰에서 잡는다 — 과장하지 않는 것이 이 프로젝트의 서술 규칙이다.
@@ -24,15 +27,6 @@ import { describe, expect, it } from 'vitest'
  * **전수 열거 원칙**이다. 새 패키지가 추가되면 자동으로 범위에 들어온다.
  */
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-/** `packages/` — 이 파일은 `packages/core/test/` 에 산다. */
-const PACKAGES = path.resolve(HERE, '../..')
-
-/** 워크스페이스의 패키지 이름 전부. 손목록이 아니라 디렉터리에서 유도한다. */
-const PACKAGE_NAMES = readdirSync(PACKAGES).filter((n) =>
-  statSync(path.join(PACKAGES, n)).isDirectory(),
-)
-
 /**
  * **테스트 디렉터리도 훑는다.** `src` 만 보면 `test/helpers/` 에 부분 매칭 해석 헬퍼를
  * 두는 것으로 가드가 통째로 우회된다(Grok 라운드13 M2). 테스트 헬퍼는 프로덕션이
@@ -42,28 +36,8 @@ const PACKAGE_NAMES = readdirSync(PACKAGES).filter((n) =>
  */
 const SELF = fileURLToPath(import.meta.url)
 
-/**
- * 한 패키지의 `src`(또는 `test`) 아래 `.ts` 전부를 `<pkg>/<sub>/<...>` 상대경로로 준다.
- * 디렉터리가 없으면 빈 배열이다 — 패키지마다 둘 다 있으리라 가정하지 않는다.
- */
-function collect(sub: 'src' | 'test'): { rel: string; full: string }[] {
-  const out: { rel: string; full: string }[] = []
-  for (const pkg of PACKAGE_NAMES) {
-    const root = path.join(PACKAGES, pkg, sub)
-    let isDir = false
-    try {
-      isDir = statSync(root).isDirectory()
-    } catch {
-      isDir = false
-    }
-    if (!isDir) continue
-    for (const full of tsFilesUnder(root)) {
-      if (path.resolve(full) === path.resolve(SELF)) continue
-      out.push({ rel: [pkg, sub, path.relative(root, full).split(path.sep).join('/')].join('/'), full })
-    }
-  }
-  return out
-}
+/** 열거는 `helpers/source-walk.ts` 가 갖는다 — T4 가드와 같은 범위를 본다(사본을 두지 않는다). */
+const collect = (sub: 'src' | 'test'): { rel: string; full: string }[] => collectAll(sub, [SELF])
 
 /** 호스트 이름 → 설정 매핑을 하는 **유일한** 파일. 경로는 패키지 이름부터 적는다. */
 const THE_RESOLVER = ['core', 'src', 'inventory', 'file-inventory.ts'].join('/')
@@ -81,28 +55,10 @@ const RE_CLASS = /\/\[[^\n/]*\\p\{C[cf]\}/
 /** 설정 로드 시 id 중복을 보는 곳. 해석기가 아니라 게이트다. */
 const CONFIG_GATE = ['core', 'src', 'config', 'schema.ts'].join('/')
 
-function tsFilesUnder(dir: string): string[] {
-  const out: string[] = []
-  for (const entry of readdirSync(dir)) {
-    const full = path.join(dir, entry)
-    if (statSync(full).isDirectory()) out.push(...tsFilesUnder(full))
-    else if (entry.endsWith('.ts')) out.push(full)
-  }
-  return out
-}
-
-/**
- * 주석을 지운 뒤 검사한다.
- *
- * 이 파일들은 "NFKC 를 쓰면 안 된다" 를 **주석으로 설명**한다. 주석까지 훑으면 그 설명이
- * 위반으로 잡히고, **문서를 잡는 가드는 결국 지워진다.** 그래서 코드만 본다.
- *
- * 문자열 리터럴 안의 `//` 는 구분하지 않는다 — 이 가드는 린트 수준의 마찰이지 파서가
- * 아니다. 그 한계 때문에 놓치는 것이 있으면 리뷰가 잡는다.
+/*
+ * 주석을 지운 뒤 검사한다(`stripComments`) — 이 파일들은 "NFKC 를 쓰면 안 된다" 를 **주석으로
+ * 설명**하고, 주석까지 훑으면 그 설명이 위반으로 잡혀 문서를 잡는 가드는 결국 지워진다.
  */
-function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ')
-}
 
 describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
   const read = (rel: string, full: string) => ({
