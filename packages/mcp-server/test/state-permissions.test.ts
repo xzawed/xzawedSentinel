@@ -59,6 +59,16 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
   it('Windows — 프로필 아래면 조용하다 (오탐 가드)', () => {
     expect(stateFileWarnings(ENV, '/work', 'local', fakeFs({ platform: 'win32' }))).toEqual([])
   })
+
+  /**
+   * **홈과 파일을 같은 방식으로 정규화한다.** 홈이 심링크(정션)면 파일의 실경로는 홈의 실경로
+   * 아래에 있다 — 파일만 풀고 홈을 안 풀면 같은 자리를 "프로필 밖" 으로 오진한다. 가짜 `resolve`
+   * 가 `/home/me` 를 `/real/me` 로 옮긴다(구분자는 호스트마다 달라 둘 다 받는다).
+   */
+  it('Windows — 홈과 파일을 같은 방식으로 푼다: 한쪽만 풀면 가짜 경고가 난다', () => {
+    const resolve = (p: string): string => p.replace(/^[\\/]home[\\/]me/, '/real/me')
+    expect(stateFileWarnings({}, '/home/me', 'local', fakeFs({ platform: 'win32', resolve }))).toEqual([])
+  })
 })
 
 describe('realStateFs — 진짜 파일시스템 (B-152)', () => {
