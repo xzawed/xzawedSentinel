@@ -1,5 +1,7 @@
+import { isIPv6 } from 'node:net'
 import {
   forMessage,
+  parseKeyType,
   sameHostId,
   sha256Fingerprint,
   type HarvestedKey,
@@ -15,16 +17,38 @@ const fingerprintOf = (blobBase64: string): string =>
   sha256Fingerprint(Buffer.from(blobBase64, 'base64'))
 
 /**
+ * **화면의 키 한 줄은 blob 에서 그린다 — 옆에 적힌 필드가 아니다 (라운드90 T1·T3).**
+ *
+ * 타입은 `parseKeyType`, 지문은 `sha256Fingerprint` 로 **저장되는(된) 바이트**에서 만든다.
+ * 수확 결과의 `fingerprint` 나 저장소 항목의 `keyType` 을 찍으면 화면이 바이트가 아니라
+ * 그 설명을 보인다 — 필드 하나가 틀리면 사람이 대조한 지문과 저장된 키가 갈리고, 저장소
+ * `keyType` 의 개행 하나로 「제시된 키」 줄을 하나 더 심을 수 있었다(실측). 정의역 밖
+ * blob 이면 `parseKeyType` 이 빈 문자열을 주고(던지지 않는다) 그렇다고 적는다.
+ */
+const keyLineOf = (blobBase64: string): string => {
+  const type = parseKeyType(Buffer.from(blobBase64, 'base64'))
+  return `${type === '' ? '(타입 불명)' : type}  ${fingerprintOf(blobBase64)}`
+}
+
+/**
+ * `hostname:port`. **IPv6 는 대괄호로 감싼다 (라운드90 T2)** — 안 감싸면 `2001:db8::1:22`
+ * 의 포트가 주소의 마지막 마디로 읽히고, 스펙 §6-4 가 요구하는 표시가 성립하지 않는다.
+ * 판정은 부분 문자열이 아니라 `isIPv6` 다 — 호스트 이름에 부분 일치를 쓰지 않는다(C1 가드).
+ */
+const hostPortOf = (hostname: string, port: number): string =>
+  isIPv6(hostname) ? `[${hostname}]:${String(port)}` : `${hostname}:${String(port)}`
+
+/**
  * 등록된 키와 제시된 키를 **나란히** 보인다. 거절 화면과 교체 확인 화면이 **같은 것**을
  * 보여야 하므로 한 자리에서 그린다 — 한쪽만 고쳐지면 두 화면이 갈린다.
  */
 const showBoth = (
   io: TrustIo,
-  known: { readonly keyType: string; readonly keyBlobBase64: string },
+  known: { readonly keyBlobBase64: string },
   key: HarvestedKey,
 ): void => {
-  io.stderr(`  등록된 키  ${known.keyType}  ${fingerprintOf(known.keyBlobBase64)}\n`)
-  io.stderr(`  제시된 키  ${key.keyType}  ${key.fingerprint}\n`)
+  io.stderr(`  등록된 키  ${keyLineOf(known.keyBlobBase64)}\n`)
+  io.stderr(`  제시된 키  ${keyLineOf(key.keyBlobBase64)}\n`)
 }
 
 /**
@@ -129,9 +153,11 @@ export async function trustCommand(
 
   const known = deps.store.get(deps.config.tenantId, host.id, host.hostname, host.port)
 
+  const where = hostPortOf(host.hostname, host.port)
+
   if (known !== undefined && known.keyBlobBase64 === key.keyBlobBase64) {
-    io.stderr(`${host.id} (${host.hostname}:${String(host.port)}) 는 이미 같은 키로 등록돼 있다.\n`)
-    io.stderr(`  ${key.keyType}  ${key.fingerprint}\n`)
+    io.stderr(`${host.id} (${where}) 는 이미 같은 키로 등록돼 있다.\n`)
+    io.stderr(`  ${keyLineOf(key.keyBlobBase64)}\n`)
     return 0
   }
 
@@ -141,7 +167,7 @@ export async function trustCommand(
      * 자동으로 갱신하지 않는다. 두 지문을 **나란히** 보여준다 — 운영자가 대조할
      * 대상이 화면에 둘 다 없으면 확인이 성립하지 않는다.
      */
-    io.stderr(`⚠ ${host.id} (${host.hostname}:${String(host.port)}) 의 키가 등록된 것과 다르다.\n`)
+    io.stderr(`⚠ ${host.id} (${where}) 의 키가 등록된 것과 다르다.\n`)
     showBoth(io, known, key)
     io.stderr('중간자 공격과 정상 재설치는 여기서 구별되지 않는다 — 다른 경로로 확인하라.\n')
     io.stderr('확인했다면 --replace 를 붙여 다시 실행하라.\n')
@@ -149,8 +175,8 @@ export async function trustCommand(
   }
 
   if (known === undefined) {
-    io.stderr(`${host.id} (${host.hostname}:${String(host.port)}) 가 제시한 호스트 키:\n`)
-    io.stderr(`  ${key.keyType}  ${key.fingerprint}\n`)
+    io.stderr(`${host.id} (${where}) 가 제시한 호스트 키:\n`)
+    io.stderr(`  ${keyLineOf(key.keyBlobBase64)}\n`)
     io.stderr('이 지문이 맞는지 다른 경로로 확인했는가? 등록하려면 y 를 입력하라: ')
   } else {
     /**
@@ -161,7 +187,7 @@ export async function trustCommand(
      * 키 하나만 보였고, 그래서 위 주석의 "둘 다 없으면 확인이 성립하지 않는다" 가 정작
      * 확인하는 자리에서 거짓이었다. 키 **타입**이 바뀐 것도 등록된 쪽이 보여야 보인다.
      */
-    io.stderr(`⚠ ${host.id} (${host.hostname}:${String(host.port)}) 의 등록을 교체한다 (--replace).\n`)
+    io.stderr(`⚠ ${host.id} (${where}) 의 등록을 교체한다 (--replace).\n`)
     showBoth(io, known, key)
     io.stderr('제시된 키가 맞는지 다른 경로로 확인했는가? 교체하려면 y 를 입력하라: ')
   }
@@ -181,7 +207,7 @@ export async function trustCommand(
     addedAt: deps.now().toISOString(),
     addedBy: deps.addedBy,
   })
-  io.stderr(`\n등록했다: ${host.id}  ${key.fingerprint}\n`)
+  io.stderr(`\n등록했다: ${host.id}  ${fingerprintOf(key.keyBlobBase64)}\n`)
   return 0
 }
 
@@ -192,9 +218,7 @@ function listKeys(io: TrustIo, deps: TrustDeps): number {
     return 0
   }
   for (const r of rows) {
-    io.stderr(
-      `${r.hostId}  ${r.hostname}:${String(r.port)}  ${r.keyType}  ${fingerprintOf(r.keyBlobBase64)}  ${r.addedAt}\n`,
-    )
+    io.stderr(`${r.hostId}  ${hostPortOf(r.hostname, r.port)}  ${keyLineOf(r.keyBlobBase64)}  ${r.addedAt}\n`)
   }
   return 0
 }

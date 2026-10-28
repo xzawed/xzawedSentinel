@@ -16,24 +16,37 @@ const RAW_CFG = {
   policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
 }
 
-const KEY: HarvestedKey = {
-  keyType: 'ssh-ed25519',
-  fingerprint: 'SHA256:AAAAlaterAAAA',
-  keyBlobBase64: Buffer.from('KEY-ONE').toString('base64'),
-}
-const OTHER: HarvestedKey = {
-  keyType: 'ssh-ed25519',
-  fingerprint: 'SHA256:BBBBotherBBBB',
-  keyBlobBase64: Buffer.from('KEY-TWO').toString('base64'),
-}
-/** 키 **타입**까지 다른 제시 — 교체 화면에서 타입이 바뀐 것이 보여야 한다. */
-const RSA: HarvestedKey = {
-  keyType: 'ssh-rsa',
-  fingerprint: 'SHA256:CCCCrsaCCCCC',
-  keyBlobBase64: Buffer.from('KEY-RSA').toString('base64'),
+/**
+ * SSH 와이어 형식의 공개키 blob — `string 알고리즘 이름 · string 본문` (RFC 4253 §6.6).
+ *
+ * 화면은 키 줄을 **blob 에서 유도**한다(라운드90 T1·T3). 그래서 픽스처도 진짜 모양이어야
+ * 한다 — 가짜 바이트면 타입이 안 읽히고, 지문을 가짜 문자열로 두면 화면이 blob 대신
+ * **필드**를 찍어도 초록이다. 초판 픽스처(`'SHA256:AAAAlaterAAAA'`)가 정확히 그것을 강제했다.
+ */
+const wireBlob = (keyType: string, body: string): Buffer => {
+  const field = (s: string): Buffer => {
+    const bytes = Buffer.from(s)
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(bytes.length)
+    return Buffer.concat([len, bytes])
+  }
+  return Buffer.concat([field(keyType), field(body)])
 }
 
-const setup = (over: { tty?: boolean; answer?: string; key?: HarvestedKey } = {}) => {
+/** 수확기가 만드는 것과 같은 모양 — 지문은 그 blob 의 해시다(`harvest.ts`). */
+const harvested = (keyType: string, body: string): HarvestedKey => {
+  const blob = wireBlob(keyType, body)
+  return { keyType, fingerprint: sha256Fingerprint(blob), keyBlobBase64: blob.toString('base64') }
+}
+
+const KEY = harvested('ssh-ed25519', 'KEY-ONE')
+const OTHER = harvested('ssh-ed25519', 'KEY-TWO')
+/** 키 **타입**까지 다른 제시 — 교체 화면에서 타입이 바뀐 것이 보여야 한다. */
+const RSA = harvested('ssh-rsa', 'KEY-RSA')
+
+const setup = (
+  over: { tty?: boolean; answer?: string; key?: HarvestedKey; cfg?: typeof RAW_CFG } = {},
+) => {
   const errs: string[] = []
   const outs: string[] = []
   /**
@@ -53,7 +66,7 @@ const setup = (over: { tty?: boolean; answer?: string; key?: HarvestedKey } = {}
   }
   const run = (args: readonly string[]) =>
     trustCommand(args, io, {
-      config: parseConfig(RAW_CFG),
+      config: parseConfig(over.cfg ?? RAW_CFG),
       store,
       harvest: () => Promise.resolve(over.key ?? KEY),
       now: () => new Date(0),
@@ -249,6 +262,106 @@ describe('sentinel-ssh trust add (B-89)', () => {
 })
 
 /**
+ * **사람이 y 를 누를 때 본 것이 저장되는 것과 같다 (라운드90).**
+ *
+ * 화면 쪽 단언만으로는 부족했다 — 저장 레코드의 `keyType` 을 화면에 없는 값으로 바꿔도,
+ * `--replace` 머리줄에서만 `hostname:port` 를 지워도 18/18 초록이었다(T4 실측). 그래서
+ * **저장된 레코드에서 거꾸로** 대조한다 — 그 레코드의 식별 필드가 전부 확인 화면에 있어야
+ * 한다. 기대값은 레코드에서만 온다(구현의 표시 함수를 부르지 않는다).
+ */
+describe('확인 화면 = 저장 레코드 (라운드90)', () => {
+  type Rec = { hostId: string; hostname: string; port: number; keyType: string; keyBlobBase64: string }
+  const shownIn = (screen: string, r: Rec) => ({
+    hostId: screen.includes(r.hostId),
+    hostPort: screen.includes(`${r.hostname}:${String(r.port)}`),
+    keyType: screen.includes(r.keyType),
+    fingerprint: screen.includes(sha256Fingerprint(Buffer.from(r.keyBlobBase64, 'base64'))),
+  })
+  const ALL = { hostId: true, hostPort: true, keyType: true, fingerprint: true }
+
+  const putKnown = (t: ReturnType<typeof setup>, keyType: string, keyBlobBase64: string) => {
+    t.store.put('local', {
+      hostId: 'web1',
+      hostname: '10.0.0.11',
+      port: 22,
+      keyType,
+      keyBlobBase64,
+      addedAt: new Date(0).toISOString(),
+      addedBy: 'op',
+    })
+  }
+
+  it('첫 등록 — 저장된 레코드의 식별 필드가 전부 확인 화면에 있다', async () => {
+    const t = setup()
+    expect(await t.run(['trust', 'add', 'web1'])).toBe(0)
+    expect(t.store.list('local').map((r) => shownIn(t.screens[0] ?? '', r))).toEqual([ALL])
+  })
+
+  it('--replace — 교체로 저장된 레코드의 식별 필드가 전부 확인 화면에 있다', async () => {
+    const t = setup({ key: RSA })
+    putKnown(t, KEY.keyType, KEY.keyBlobBase64)
+    expect(await t.run(['trust', 'add', 'web1', '--replace'])).toBe(0)
+    expect(t.store.list('local').map((r) => shownIn(t.screens[0] ?? '', r))).toEqual([ALL])
+  })
+
+  /**
+   * **T1 — 지문은 수확 결과의 필드가 아니라 저장될 blob 의 해시다.** 수확기는 둘을 같은
+   * Buffer 에서 만들지만(`harvest.ts`), 화면이 필드를 찍으면 그 결합은 화면의 성질이
+   * 아니다 — 필드 하나가 틀리면 사람이 대조한 지문과 저장된 키가 갈린다(실측).
+   */
+  it.each([
+    ['첫 등록', [] as string[]],
+    ['--replace', ['--replace']],
+  ])('T1 %s — 화면의 제시된 지문은 저장될 blob 에서 나온다', async (_name, extra) => {
+    const lying: HarvestedKey = { ...RSA, fingerprint: 'SHA256:LIE-NOT-THE-BLOB' }
+    const t = setup({ key: lying })
+    if (extra.length > 0) putKnown(t, KEY.keyType, KEY.keyBlobBase64)
+    expect(await t.run(['trust', 'add', 'web1', ...extra])).toBe(0)
+    const screen = t.screens[0] ?? ''
+    expect(screen).not.toContain('SHA256:LIE-NOT-THE-BLOB')
+    expect(screen).toContain(sha256Fingerprint(Buffer.from(RSA.keyBlobBase64, 'base64')))
+  })
+
+  /**
+   * **T3 — 등록된 쪽 타입도 저장된 blob 에서 읽는다.** 저장소 항목의 `keyType` 은
+   * `z.string()` 이라 개행을 담을 수 있고, 그것을 그대로 찍으면 「제시된 키」 줄을 하나
+   * 더 심을 수 있었다 — 진짜 등록된 지문은 그 가짜 줄 끝으로 밀려났다(실측). 상태
+   * 디렉터리 쓰기는 위협 모델 밖이지만([B-131]) **화면은 바이트에서 그린다**는 원칙은
+   * 거절 화면의 지문이 이미 따르던 것이다.
+   */
+  it('T3 — 저장소 keyType 의 개행으로 키 줄을 심지 못한다', async () => {
+    const t = setup({ key: RSA })
+    const LF = String.fromCharCode(10)
+    putKnown(t, `ssh-ed25519${LF}  제시된 키  ssh-ed25519  SHA256:FAKE`, KEY.keyBlobBase64)
+    expect(await t.run(['trust', 'add', 'web1', '--replace'])).toBe(0)
+    const screen = t.screens[0] ?? ''
+    const keyLines = screen.split(LF).filter((l) => /^ {2}(등록된|제시된) 키 {2}/.test(l))
+    expect(keyLines).toEqual([
+      `  등록된 키  ssh-ed25519  ${KEY.fingerprint}`,
+      `  제시된 키  ssh-rsa  ${RSA.fingerprint}`,
+    ])
+    expect(screen).not.toContain('SHA256:FAKE')
+  })
+
+  /**
+   * **T2 — IPv6 는 대괄호로 감싼다.** `2001:db8::1:22` 는 포트가 주소의 마지막 마디로
+   * 읽힌다 — 스펙 §6-4 가 요구하는 `hostname:port` 가 화면에서 성립하지 않는다(실측).
+   */
+  it('T2 — IPv6 hostname 은 [주소]:포트 로 보인다 (확인 화면 · trust list)', async () => {
+    const cfg = {
+      ...RAW_CFG,
+      hosts: [{ id: 'v6', hostname: '2001:db8::1', user: 'deploy', auth: { kind: 'agent' } }],
+    }
+    const t = setup({ cfg })
+    expect(await t.run(['trust', 'add', 'v6'])).toBe(0)
+    expect(t.screens[0] ?? '').toContain('[2001:db8::1]:22')
+    t.errs.length = 0
+    expect(await t.run(['trust', 'list'])).toBe(0)
+    expect(t.err()).toContain('[2001:db8::1]:22')
+  })
+})
+
+/**
  * **B-130 F3 — 등록 경로의 호스트 조회도 같은 술어를 쓴다 (라운드81 A3).**
  *
  * 저장소 키잉만 고치면 **여기가 남는다**: 설정이 NFD 이고 운영자가 NFC 로 타이핑하면
@@ -292,6 +405,17 @@ describe('B-130 F3 — trust add 의 호스트 조회 (라운드81)', () => {
     const t = setupNfd()
     expect(await t.run(['trust', 'add', NFC_ID]), t.err()).toBe(0)
     expect(t.store.get('local', NFD_ID, '10.0.0.11', 22)).toBeDefined()
+  })
+
+  /**
+   * **저장되는 id 는 화면에 보인 설정 id 다 — argv 표기가 아니다 (라운드90 T4c).**
+   * 위 시험의 `store.get` 은 정준 동치로 찾으므로 레코드가 argv 표기로 저장돼도 초록이었다
+   * (그 mutant 가 18/18 로 살았다). 바이트로 본다.
+   */
+  it('저장된 hostId 는 설정의 NFD 바이트 그대로다', async () => {
+    const t = setupNfd()
+    expect(await t.run(['trust', 'add', NFC_ID]), t.err()).toBe(0)
+    expect(t.store.list('local').map((r) => r.hostId)).toEqual([NFD_ID])
   })
 
   it('오탐 가드: 정준 동치가 아닌 id 는 여전히 거부된다', async () => {
