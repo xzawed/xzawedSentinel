@@ -658,20 +658,38 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   })
 
   /**
-   * **운영자 가이드도 같은 축이다 (라운드89 G1).** 「붙으면 툴 둘이 보인다: `ssh_exec` ·
-   * `ssh_list_hosts`」 가 툴 여섯 아래에서 살아 있었다 — 이 게이트가 README 두 벌만 봤기
-   * 때문이다. 가이드는 운영자가 **베끼는** 표면이고, 1-C 가 `ssh_upload`·`ssh_download` 를
-   * 더하면 가이드가 그 이름을 적을 때까지 여기가 빨강이다 — 그것이 잠금이다.
-   * ⚠ 집합 동치는 "툴 **둘이**" 같은 **문장**을 잠그지 않는다(여섯 이름이 어디든 있으면 초록).
+   * **툴 집합을 그대로 말해야 하는 표면은 유도한다 (라운드89 G1 · 라운드91 G5).**
+   *
+   * 「붙으면 툴 둘이 보인다: `ssh_exec` · `ssh_list_hosts`」 가 운영자 가이드에서 툴 여섯 아래에
+   * 살아 있었다 — 이 게이트가 `[EN, KO]` 를 **손으로** 적었기 때문이다. 가이드를 그 목록에
+   * 더하기만 하면 같은 일이 되풀이된다: 더한 가이드를 다시 지운 mutant 가 35/35 초록이었다(실측).
+   * 그래서 **운영자가 읽는 살아 있는 문서 중 툴 이름을 하나라도 적은 것**을 센다. 설계·계획
+   * (`docs/superpowers/`)은 아직 없는 툴(`ssh_upload`)을 적는 것이 일이고, 에이전트가 읽는
+   * 문서(`CLAUDE.md`·`HANDOFF.md`·`.claude/`)는 운영자 표면이 아니다.
+   *
+   * 1-C 가 `ssh_upload`·`ssh_download` 를 더하면 표면이 전부 그 이름을 적을 때까지 빨강이다 —
+   * 그것이 잠금이다. ⚠ 집합 동치는 "툴 **둘이**" 같은 **문장**을 잠그지 않는다.
    */
+  const AGENT_DOCS = /^(?:CLAUDE\.md|HANDOFF\.md|\.claude\/)/
+  const toolSurfaces = (): string[] =>
+    statusDocs().filter(
+      (f) =>
+        !f.startsWith('docs/superpowers/') && !AGENT_DOCS.test(f) && mentionedTools(read(f)).length > 0,
+    )
   const GUIDE = 'docs/operator-guide.md'
 
-  it.each([EN, KO, GUIDE])('%s 가 등록된 툴 집합을 그대로 말한다', (f) => {
-    const drift = toolDrift(declaredTools(productSources()), mentionedTools(read(f)))
-    expect(drift, `${f} ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drift)}`).toEqual({
-      missing: [],
-      extra: [],
-    })
+  // **닻과 대조를 한 시험에서 같은 변수로 본다.** 둘로 나누면 `it.each` 의 인자만 손목록으로
+  // 되돌린 mutant 가 닻(유도 함수만 본다)을 통과한다 — 대상이 바뀌면 같은 자리에서 죽어야 한다.
+  it('툴 이름을 적은 운영자 표면이 전부 등록된 툴 집합을 그대로 말한다', () => {
+    const surfaces = toolSurfaces()
+    expect(surfaces, '표면 유도가 공허하다 — README 두 벌과 가이드가 들어야 한다').toEqual(
+      expect.arrayContaining([EN, KO, GUIDE]),
+    )
+    const declared = declaredTools(productSources())
+    const drifts = surfaces
+      .map((f) => ({ f, ...toolDrift(declared, mentionedTools(read(f))) }))
+      .filter((d) => d.missing.length + d.extra.length > 0)
+    expect(drifts, `표면 ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drifts)}`).toEqual([])
   })
 
   it('툴 집합 탐지기가 실제로 문다 (자기 검사)', () => {
