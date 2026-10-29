@@ -96,6 +96,10 @@
     `OPEN` 0" 을 **서버 쪽에서** 잰다(설계 §12-6 은 페이크라고 적었다 — 둘 다 둔다).
 14. Windows 장치 이름은 설계 목록(CON PRN AUX NUL COM1-9 LPT1-9)에 Windows 문서의 `COM0` · `LPT0` · 위첨자
     `¹²³`(`\u00b9` · `\u00b2` · `\u00b3`)까지 넣는다. 더 막는 쪽이다.
+15. **구조 게이트에 설계 §11 에 없던 두 줄** — `.exec` 꺼냄(클라이언트를 다루는 파일과 `transfer/` 에서 `exec.ts` 하나) ·
+    네트워크 모듈 지정자(`net`·`tls`·`dgram`·`http`·`https`·`http2` — 지금의 두 파일만). [라운드103](../reviews/2026-10-29-grok-round103-1c-transfer-plan-pre.md)
+    F1 · F3 · F4 가 보인 우회(배너 없는 원시 소켓 · `sftp()` 옆의 exec 채널 · 핸들러의 선행 다이얼)를 이름으로도 센다.
+    진짜 경계는 행동 시험(루프백 서버의 원시 수락 · `execs`)이고 이름 셈은 마찰이다.
 
 ## 검토 초점
 
@@ -304,6 +308,10 @@ it.each(['C:\\work\\a.txt', '/home/u/a.txt', 'sub\\a.txt'])('%s — 문장이 �
   호스트가 시험의 분기를 정하면 리눅스 CI 가 win32 분기를 못 본다). 장치 이름은 `/^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i`
   를 정규식 **리터럴**로(문자열로 적지 않는다 — CLAUDE.md 의 백슬래시 함정). `TransferSchema.remoteRoots` 의 판정은
   `superRefine` 의 기존 자리에서 `remotePathIssue` 로 바꾼다.
+  ⚠ **win32 분기는 정규화에 기대지 않는다** — 저자 실측(node v22.18.0 · 스크래치패드 `plan-path-probe.mjs`):
+  `path.win32.normalize` 는 끝 구분자 `C:\a\` 와 장치 경로 `\\?\C:\a` · `\\.\C:\a` 를 **항등**으로 두고(셋 다 `isAbsolute`),
+  `/srv/x` 는 `\srv\x` 로 바뀌어 `isAbsolute` 가 참이다(루트 `\`). 그래서 순서는 **`\\` 로 시작하면 거부 → 드라이브 절대
+  `/^[A-Za-z]:[\\/]/` 가 아니면 거부 → 끝 구분자(드라이브 루트 제외) 거부 → 구분자를 `\` 로 바꾼 값의 정규화 항등**이다.
 - [ ] **Step 4: 통과를 본다** — 같은 명령 → PASS.
 - [ ] **Step 5: 커밋** — `npm run check && git add … && git commit -m "feat(1-C): 전송 경로 술어 — 로컬 조각 규칙 · 원격 어휘 포함 · localRoot 부팅 판정 (B-155)"`
 - [ ] **Step 6: mutant** — `remoteUnder` 에서 `+ '/'` 제거(형제 접두) · `p !== root` 제거(루트 자체) · 가장 긴 루트 → 첫 루트 ·
@@ -370,6 +378,10 @@ export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Bu
 `identityFile` 을 풀 수 없으면(없다) `path.resolve` 한 쓴 그대로를 경로 규칙에 둔다 — 없는 개인키 자리에 다운로드가 새 파일을
 만드는 길을 막는다(계획이 정한 것 9).
 
+⚠ **디렉터리 거부는 `open` 오류가 아니라 `fstat` 의 `isFile` 이 한다** — 디렉터리를 `open(r)` 하면 Windows 에서도 **열린다**
+(저자 실측 · node v22.18.0 · `plan-open-dir-probe.mjs`: `open(dir, r) => {"opened":true,"isFile":false,"isDirectory":true}`).
+`EISDIR` 를 기다리는 구현은 디렉터리 핸들로 읽기를 시작한다.
+
 - [ ] **Step 1: 실패 시험을 쓴다** — `fake-local-fs.ts` 는 inode(bigint dev · ino) · nlink · 하드 링크(한 inode 에 이름 여럿) ·
   심볼릭 링크(`realpath` 가 따른다) · **호출 사이 훅**(`onOpen(p)` 으로 경로 판정 뒤 바꿔치기)을 가진 메모리 트리다.
   `transfer-local.test.ts`(설계 §12-3 · 9 · 8 과 검토 초점 1 · 3):
@@ -401,6 +413,11 @@ expect(() => readUploadSource(fakeFs, ROOT, 'ok.txt', CEILING)).not.toThrow()
     문장에 "디렉터리는 만들지 않는다"**(검토 초점 3) · 만든 뒤 `write` 실패(페이크) → `ftruncate(fd, 0)` · `close` ·
     `e.detail.localLeft === 대상` · `unlink(대상)` 0회.
   - **빈 파일 업로드**(실 fs) → `data.length === 0` · sha256 `e3b0c442…b855`(검토 초점 1).
+  - **대소문자만 다른 없는 키 자리**(페이크 · `platform: 'win32'` — 라운드103 F2): 루트 `C:\work` · `identityFile`
+    `C:\work\keys\id_ed25519`(없음) · 다운로드 `keys/ID_ED25519` → **계획 단계에서** `PATH_PROTECTED` · `open(wx)` 0회 ·
+    `write` 0회. 같은 대소문자 `keys/id_ed25519` 도 거부 · **옆 이름 `keys/other.txt` 는 통과**(오탐 가드 — "키 디렉터리를
+    통째로 막는" 구현이 초록이 되지 못하게). 생성 뒤 스캔은 설정 트리만 걸으므로 이 자리는 경로 규칙(fold)만 막는다.
+  - 디렉터리 업로드(실 fs) — `open(r)` 이 성공해도 `TRANSFER_SOURCE_INVALID` · `read` 0회.
   - `realLocalFs.fstat(fd).ino` 의 `typeof` 가 `'bigint'`.
   `error-codes.test.ts` `CASES` 에 이 태스크가 처음 던지는 코드마다 한 줄(페이크 · 임시 디렉터리로 낸다):
   `PATH_INVALID` · `PATH_OUTSIDE_ROOT` · `PATH_PROTECTED` · `TRANSFER_SOURCE_INVALID` · `TRANSFER_TOO_LARGE` ·
@@ -520,7 +537,7 @@ export function createSsh2TransferAdapter(deps: {
 redeemTicket → connectReady → client.sftp → _extensions['posix-rename@openssh.com'] === '1' 아니면 SFTP_UNSUPPORTED
 → realpath(remoteRoot) = R' → realpath(remotePath) = P' → remoteUnder(P', R') 아니면 PATH_OUTSIDE_ROOT
 → hooks.afterContain → lstat(P'): 없음(code 2) 새 파일 · 일반 파일 덮어쓰기 · 그 밖 TRANSFER_SOURCE_INVALID
-→ open(posix.dirname(P') + '/' + tempNameOf(id), 'wx') → write(32 KiB 조각, 위치 증가) → close
+→ open(posix.join(posix.dirname(P'), tempNameOf(id)), 'wx') → write(32 KiB 조각, 위치 증가) → close
 → sha256(넘긴 조각) === grant.sha256 아니면 INTERNAL → hooks.beforeRename → ext_openssh_rename(임시, P')
 ```
 
@@ -544,6 +561,9 @@ redeemTicket → connectReady → client.sftp → _extensions['posix-rename@open
   - **빈 파일** → `write` 0회 · `rename` 1회 · sha256 `e3b0c442…b855`(검토 초점 1).
   - 시간 초과(가짜 타이머 · `realpath` 가 답하지 않는다) → `TIMEOUT` · `destroy` 1회 · 취소(쓰는 중 `abort`) → `ABORTED` · `unlink(임시)`.
   - 성공 → `{ remoteResolved: P', bytes, sha256 }` · `sftp.end` 1 · `client.end` 1 · `destroy` 0.
+  - **루트 `/` 바로 아래** — `P'` = `/a.txt` 의 임시 이름이 `/.sentinel-<id>.tmp` 다(`//` 가 아니다). `posix.dirname('/a.txt')`
+    가 `'/'` 라서 `dirname + '/' + 이름` 으로 이으면 `//.sentinel-…` 가 된다(저자 실측 · `plan-path-probe.mjs`). `/` 는 정당한
+    전송 루트다([B-40]).
   `error-codes.test.ts` `CASES` 에 `SFTP_UNSUPPORTED` 한 줄.
 - [ ] **Step 2: 실패를 본다** — `npx vitest run --project unit packages/core/test/sftp-adapter.test.ts` → FAIL(모듈 없음).
 - [ ] **Step 3: 구현한다** — 위 순서. 기본 `makeClient` 는 `() => new Client()`(이 파일이 ssh2 를 가리키는 넷 중 하나다).
@@ -585,6 +605,7 @@ redeemTicket → connectReady → client.sftp → _extensions['posix-rename@open
 - Modify: `packages/core/src/pipeline.ts`(화이트리스트를 `audit/detail.ts` 에서 import — 동작 변화 없음)
 - Modify: `packages/core/src/index.ts`
 - Modify: `packages/core/test/structure-gates.test.ts`(`resolve()` 허용 집합 — 한 줄)
+- Create: `packages/core/test/helpers/loopback-sshd.ts`
 - Test: `packages/core/test/transfer-run.test.ts`
 - Test: `packages/core/test/transfer-loopback.test.ts`
 - Test: `packages/core/test/error-codes.test.ts`
@@ -702,27 +723,41 @@ expect(Buffer.concat(fake.writtenChunks).toString()).not.toContain('CHANGED')
     `remotePath` 가 **첫 값**.
   - epoch: 승인 중 `inventory.epoch` 가 바뀐다 → `EPOCH_MISMATCH` · `transfer.begin` 0.
   - 취소: 승인 뒤 `abort` → `ABORTED` · `transfer.begin` 0 · `begin` 뒤 `abort`(어댑터가 `ABORTED`) → `transfer.end` `failed` · `error: 'ABORTED'`.
-  `transfer-loopback.test.ts` — **착수 게이트 1**(설계 §12-1). 같은 프로세스의 `ssh2` `Server`: 공개키 인증만 받고(불변조건 6) ·
-  호스트키는 메모리 신뢰 저장소에 등록 · `identityFile` 은 `mkdtempSync` 아래 생성한 ed25519 개인키:
+  `transfer-loopback.test.ts` — **착수 게이트 1**(설계 §12-1). 서버 헬퍼 `startLoopbackSshd()`(`helpers/loopback-sshd.ts` —
+  Task 10 의 핸들러 시험도 부른다)는 같은 프로세스의 `ssh2` `Server` 다. 공개키 인증만 받고(불변조건 6) · 호스트키는 메모리 신뢰
+  저장소에 등록 · `identityFile` 은 `mkdtempSync` 아래 생성한 ed25519 개인키.
+  ⚠ **TCP 는 ssh2 의 `'connection'` 으로 세지 않는다**(라운드103 F1 · 저자 재현). 그 이벤트는 상대 배너를 받은 **뒤**
+  (`lib/server.js` 의 `onHeader`)에야 나서, 기다리지 않은 `connect()` 뒤 동기 throw 는 단언 시점에 0 이고 배너 없는 원시
+  `net.connect` 는 **영원히** 0 이다. 헬퍼가 자기 `net` 서버로 **수락**을 세고 공개 API `server.injectSocket(sock)` 으로 넘긴다.
+  그리고 0 을 단언하기 **전에** 장벽 연결 하나가 수락될 때까지 기다린다 — 같은 리스너의 수락은 FIFO 라 앞서 시작된 연결은
+  먼저 보인다. 재현(node v22.18.0 · ssh2 1.17.0 · 스크래치패드 `r103-f1-probe.mjs`):
+
+      A at-assert (microtask) {"threw":true,"sshConnection":0,"rawAccept":0}
+      A after barrier {"sshConnection":1,"rawAccept":2}
+      B raw no-banner (delta after 300ms) {"sshConnection":0,"rawAccept":1}
 
 ```ts
-const seen = { tcp: 0, sessions: 0, sftp: 0, requests: new Map<string, number>() }
-// server 'connection' → tcp · client 'session' → sessions · session 'sftp' → sftp
-// sftp 의 모든 요청 이벤트(OPEN · CLOSE · READ · WRITE · FSTAT · FSETSTAT · OPENDIR · READDIR · LSTAT · STAT ·
-//   REMOVE · RMDIR · REALPATH · READLINK · SETSTAT · MKDIR · RENAME · SYMLINK · EXTENDED) → requests
+const box = await startLoopbackSshd()   // { port, hostKey, identityFile, counts, barrier(), close() }
+// counts: accepts(원시 TCP) · sessions · execs(session 'exec') · sftp(session 'sftp') · requests(Map)
+// requests 는 SFTP 요청 이벤트 전부(OPEN · CLOSE · READ · WRITE · FSTAT · FSETSTAT · OPENDIR · READDIR · LSTAT · STAT ·
+//   REMOVE · RMDIR · REALPATH · READLINK · SETSTAT · MKDIR · RENAME · SYMLINK · EXTENDED)
 it.each(['upload', 'download'] as const)('%s — transfer.begin 이 던지면 서버는 아무것도 받지 않는다', async (dir) => {
   await expect(runTransfer({ ...deps, audit: throwingOn('transfer.begin') }, P, dir, ARGS[dir], signal))
     .rejects.toMatchObject({ code: 'AUDIT_WRITE_FAILED' })
-  expect({ tcp: seen.tcp, sessions: seen.sessions, sftp: seen.sftp, requests: seen.requests.size })
-    .toEqual({ tcp: 0, sessions: 0, sftp: 0, requests: 0 })
+  await box.barrier()                                  // 장벽 자신이 수락 하나다
+  expect({ accepts: box.counts.accepts, sessions: box.counts.sessions, sftp: box.counts.sftp,
+           requests: box.counts.requests.size }).toEqual({ accepts: 1, sessions: 0, sftp: 0, requests: 0 })
 })
-it('대조군 — append 가 되면 같은 배선이 서버에 닿는다(다운로드)', …)   // tcp > 0 · sftp === 1 · REALPATH > 0
+it('대조군 — append 가 되면 같은 배선이 서버에 닿는다(다운로드)', …)
+// accepts ≥ 1 · sessions === 1 · execs === 0 · sftp === 1 · REALPATH > 0 · OPEN > 0
+// — OPEN > 0 이 요청 계수기가 실제로 배선됐다는 증거다. 그것 없이 아래의 "OPEN 0" 은 공허하다(F1)
 it('posix-rename 을 광고하지 않는 서버 — 업로드는 OPEN 을 하나도 보내지 않는다', …)
-// SFTP_UNSUPPORTED · sftp === 1 · requests.get('OPEN') === undefined (계획이 정한 것 13)
+// SFTP_UNSUPPORTED · sftp === 1 · execs === 0 · requests.get('OPEN') === undefined (계획이 정한 것 13)
 ```
 
   서버는 `REALPATH` 는 경로를 그대로 이름으로 답하고 `LSTAT` 는 `NO_SUCH_FILE`, `OPEN` 은 `FAILURE` 로 답한다 — 확장 판정을
-  지운 mutant 가 `OPEN` 까지 가서 잡히게.
+  지운 mutant 가 `OPEN` 까지 가서 잡히고, 대조군의 다운로드는 포함 판정을 지나 `OPEN` 을 낸다. `execs === 0` 은 전송 경로가
+  exec 채널을 곁들이는 mutant 를 문다(라운드103 F3 — 구조 게이트가 같은 자리를 이름으로도 센다, Task 8).
   `error-codes.test.ts` `CASES` 에 `TRANSFER_DISABLED` 한 줄(`transfer` 절 없는 설정으로 `runTransfer`).
 - [ ] **Step 2: 실패를 본다** — `npx vitest run --project unit packages/core/test/transfer-run.test.ts packages/core/test/transfer-loopback.test.ts`
   → FAIL(모듈 없음).
@@ -734,7 +769,9 @@ it('posix-rename 을 광고하지 않는 서버 — 업로드는 OPEN 을 하나
   "1-C 의 전송이 셋째를 정당하게 더하면 이 집합을 고치는 것이 그 PR 의 일" 이라고 적었다. 제목의 "두 자리" 도 "세 자리" 로.
 - [ ] **Step 4: 통과를 본다** — 같은 명령 → PASS. `npx vitest run --project unit packages/core/test/pipeline.test.ts packages/core/test/structure-gates.test.ts` → PASS.
 - [ ] **Step 5: 커밋** — `npm run check && git add … && git commit -m "feat(1-C): runTransfer — 판정 → 승인 → transfer.begin → 표 → 원격 · append 실패면 서버가 받은 것 0 (B-153 · B-156)"`
-- [ ] **Step 6: mutant** — `transfer.begin` 을 어댑터 뒤로(루프백 `tcp` 가 문다) · 승인 생략(순서 로그) · 승인 뒤 파일을 다시
+- [ ] **Step 6: mutant** — `transfer.begin` 을 어댑터 뒤로(루프백 `accepts` 가 문다) · **`begin` 앞에서 기다리지 않은
+  `connect()`**(장벽 뒤 `accepts` 2) · **배너 없는 원시 `net.connect`**(`accepts` 2 — ssh2 계수만으로는 못 본다) ·
+  어댑터가 `sftp()` 뒤 `client.exec(…)`(대조군 `execs`) · 승인 생략(순서 로그) · 승인 뒤 파일을 다시
   읽는다(바뀐 파일 시험 — 셋 중 하나가 문다: 화면 sha · `begin` sha · 쓴 조각 sha) · 결과에 `remoteResolved` 를 싣는다(키 열 개) ·
   `auditIncomplete` 고정 `false` · 표를 `begin` 전에 발급(Task 8 의 쓰임 셈과 순서 로그) · 천장에서 승인자를 먼저 부른다.
 
@@ -764,7 +801,16 @@ createSsh2TransferAdapter     정확히 ['core/src/index.ts export', 'core/src/s
 transferAdapter 의 upload ·    각각 정확히 하나 — core/src/transfer/run.ts runTransfer
   download 꺼냄
 issueTicket 쓰임               정확히 ['core/src/transfer/run.ts import', 'core/src/transfer/run.ts use', 'core/src/transfer/ticket.ts def']
+.exec 꺼냄                     클라이언트를 다루는 파일(ssh2 집합 ∪ core/src/ssh/connect.ts)과 core/src/transfer/ 에서 정확히 하나 —
+                              core/src/ssh/exec.ts(openChannel 의 client.exec). 정규식은 .test 로 쓴다 (라운드103 F3)
+네트워크 모듈 지정자            net · tls · dgram · http · https · http2 (node: 접두 포함)를 가리키는 src 파일이 정확히
+                              {core/src/tunnel/net-server.ts · mcp-server/src/trust-cli.ts} (라운드103 F1·F4 — 원시 소켓)
 ```
+
+뒤의 두 줄은 설계 §11 에 없던 것이다(라운드103). 기존 `takes(f, 'adapter', 'exec')` 는 `client.exec` 를 **일부러** 안 세고
+(자기 검사의 `'client.exec(cmd, cb)'` 줄), 문 목록에는 `exec` 가 없어서 전송 어댑터가 `sftp()` 옆에 exec 채널을 여는 형태가
+이름으로는 아무 데도 안 걸렸다. 지금 `src` 의 실측: ssh 파일의 `.exec` 꺼냄은 `exec.ts` 하나(`collect.ts` 의 것은 주석이다) ·
+`node:net` 은 `tunnel/net-server.ts`(`createServer`) · `trust-cli.ts`(`isIPv6`) 둘. 행동 쪽 짝은 Task 7 의 `accepts` · `execs` 다.
 
 ⚠ **`server.ts` 는 `.transferAdapter` 를 꺼내지 않는다** — 부팅은 `defaultBuildDeps` 가 조립한 전송 런타임을 통째로 넘긴다
 (Task 10). `built.transferAdapter` 한 줄이면 둘째 꺼냄이 생겨 이 게이트가 빨갛다 — exec 어댑터가 `built.deps` 로만 건너가는
@@ -772,13 +818,14 @@ issueTicket 쓰임               정확히 ['core/src/transfer/run.ts import', '
 
 - [ ] **Step 1: 시험을 쓴다** — 위 줄과 자기 검사: 가짜 소스에서 `import { Client } from 'ssh2'` · `import type { SFTPWrapper } from 'ssh2'` ·
   `require('ssh2/lib/protocol/SFTP.js')` 를 다 읽는다 · `client.subsys('sftp', cb)` · `c['fastPut'](a, b, cb)` ·
-  `const { fastGet } = sftp` · `sftp.readFile(p, cb)` · `const { writeFile } = sftp` 를 문다 · `fs.appendFileSync(…)` ·
-  `io.readFile(p)`(ssh2 파일 밖) 는 안 문다(오탐 가드).
+  `const { fastGet } = sftp` · `sftp.readFile(p, cb)` · `const { writeFile } = sftp` · `c.exec('id', cb)` · `import('node:net')` ·
+  `require('tls')` 를 문다 · `fs.appendFileSync(…)` · `io.readFile(p)`(ssh2 파일 밖) · `'node:path'` 는 안 문다(오탐 가드).
 - [ ] **Step 2: 초록을 본다** — `npx vitest run --project unit packages/core/test/structure-gates.test.ts` → PASS.
 - [ ] **Step 3: 커밋** — `npm run check && git add packages/core/test/structure-gates.test.ts && git commit -m "test(structure): 전송 게이트 — ssh2 파일 집합 · .sftp 하나 · 다른 문 0 · 표와 어댑터 꺼냄 (설계 §11)"`
 - [ ] **Step 4: RED 를 mutant 로 본다(커밋 위 · 실제 트리에 심는다)** — `connect.ts` 에 `import 'ssh2'` · `sftp.ts` 에
   `client.subsys('sftp', cb)` · `sftp.fastPut(…)` · `sftp.writeFile(…)` · `server.ts` 에 `built.transferAdapter` ·
-  `sftp.ts` 에서 `issueTicket(…)` · `sftp.ts` 에서 `inventory.resolve(…)` · `index.ts` 가 `issueTicket` 재수출 —
+  `sftp.ts` 에서 `issueTicket(…)` · `sftp.ts` 에서 `inventory.resolve(…)` · `index.ts` 가 `issueTicket` 재수출 ·
+  `sftp.ts` 에 `client.exec('uname', cb)` · `run.ts` 에 `import net from 'node:net'` · `connect.ts` 에 `require('node:tls')` —
   전부 `KILLED` · 원복 뒤 `git status --short` 가 빈 것.
 
 ## Task 9: 전송 전용 승인 화면
@@ -888,9 +935,16 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
     `auditIncomplete` 면 `isError` · 결과 어디에도 `verified` · `present` · `written` 키가 없다(설계 §12-2) ·
     `createFailureNotifier` 가 `SFTP_UNSUPPORTED` 를 운영자에게 찍는다.
   - `transfer-wiring.test.ts`(신규 — `tunnel-wiring.test.ts` 의 가짜 등록기 모양): 업로드 핸들러 → `structuredContent.outcome
-    === 'renamed'` · 화면 1회 · 감사에 `transfer.begin`/`end` · **exec 의미론을 타지 않는다**(설계 §12-13 — `ctx.runPipeline` 과
-    `ctx.deps.grants` 의 `find`·`mint`·`use`·`revoke` 를 **던지는 페이크**로 두고 업로드·다운로드가 성공 · 화면에 exec 세션 문장
-    없음) · `transfer` 절 없는 설정 → 코드 `TRANSFER_DISABLED` · 화면 0 · 천장 거부가 `PATH_PROTECTED` 코드로 나간다.
+    === 'renamed'` · 화면 1회 · 감사에 `transfer.begin`/`end` · **exec 의미론을 타지 않는다**(설계 §12-13) — `ctx.runPipeline` 과
+    `ctx.deps.grants` 의 `find`·`mint`·`use`·`revoke` 를 **세는** 페이크로 두고 업로드·다운로드 뒤 `pipelineCalls === 0` ·
+    네 메서드 호출 수 전부 0 · 화면에 exec 세션 문장 없음. ⚠ **던지는 페이크만으로는 증거가 아니다** — 핸들러가 `try { … }
+    catch {}` 로 삼키면 전송은 성공하고 시험도 초록이다(라운드103 F3). 세고, 0 을 단언한다.
+    `transfer` 절 없는 설정 → 코드 `TRANSFER_DISABLED` · 화면 0 · 천장 거부가 `PATH_PROTECTED` 코드로 나간다.
+  - **핸들러가 `runTransfer` 앞에서 다이얼하지 않는다**(라운드103 F4): 등록된 `ssh_upload`·`ssh_download` 핸들러를 Task 7 의
+    `startLoopbackSshd()`(`../../core/test/helpers/loopback-sshd.js` — 두 패키지 시험을 `tsconfig.test.json` 이 함께 본다)를
+    향한 설정으로 부르고 감사는 `transfer.begin` 에서 던지게 둔다 → `AUDIT_WRITE_FAILED` · `barrier()` 뒤 `accepts === 1`(장벽뿐) ·
+    `sessions`·`sftp`·`requests` 0. 코어 루프백 시험은 `runTransfer` 만 부르므로 **이음매(핸들러)** 의 선행 연결을 못 본다 —
+    1-T 게이트 4 가 배운 것이다.
   - `boot.test.ts`: `transfer.localRoot` 가 설정 디렉터리 안 → `exit(1)` · stderr `[CONFIG_INVALID]` · `ssh_list_hosts` 의
     `structuredContent.transfer` 가 키 정확히 둘(`localRoot` · `remoteRoots`) · 절이 없으면 `null` · 호스트 항목 키 여섯 그대로 ·
     `defaultBuildDeps` 의 `transfer.audit`·`inventory`·`taint` 가 `deps` 의 것과 `toBe` · `buildDeps` 스텁 전부에
@@ -908,7 +962,9 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   절 본문은 Task 12 다.
 - [ ] **Step 4: 통과를 본다** — 같은 명령 + `packages/mcp-server/test/tunnel-wiring.test.ts packages/mcp-server/test/error-codes.test.ts packages/core/test/structure-gates.test.ts packages/core/test/doc-integrity.test.ts` → PASS.
 - [ ] **Step 5: 커밋** — `npm run check && git add … && git commit -m "feat(1-C): ssh_upload · ssh_download — transfer 모드 · 전용 화면 · ssh_list_hosts 의 transfer 절 · 터널 화면 taint (B-161)"`
-- [ ] **Step 6: mutant** — `transfer` 분기에서 `createElicitApprover` 를 쓴다 · 전송 런타임의 `audit` 를 새 싱크로 ·
+- [ ] **Step 6: mutant** — `transfer` 분기에서 `createElicitApprover` 를 쓴다 · 분기가 `try { await ctx.runPipeline(…) } catch {}`
+  를 곁들인다(호출 수가 문다) · 분기가 `runTransfer` 앞에서 호스트로 `net.connect`(핸들러 루프백의 `accepts`) ·
+  전송 런타임의 `audit` 를 새 싱크로 ·
   `list-hosts` 의 `transfer` 에 세 번째 키 · 부팅 `localRootBootIssue` 생략 · `openTunnelOp` 를 `[]` 로 되돌린다 ·
   `OPERATOR_VISIBLE_CODES` 에서 `SFTP_UNSUPPORTED` 제거.
 
@@ -924,8 +980,12 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - Consumes: `runTransfer`(실 `createSsh2TransferAdapter` · `realLocalFs` · 메모리 싱크 · `accept` 승인자 · `stageHooks` ·
   고정 `newTransferId`) · `startSshd` · `inContainer`
 
-`Dockerfile.sshd` 에는 `AllowTcpForwarding` 줄과 같은 실효값 검사를 하나 더한다 — `sshd -T` 의 sftp 서브시스템 줄을 **먼저 재고**
-그 출력으로 `grep -q` 를 고정한다(빌드 때 죽은 설정이 초록으로 지나가지 않게 — 터널 주석의 교훈).
+`Dockerfile.sshd` 에는 `AllowTcpForwarding` 줄과 같은 모양의 실효값 검사를 하나 더한다 —
+`&& /usr/sbin/sshd -T | grep -qx 'subsystem sftp internal-sftp'`. 빌드 때 죽은 설정이 초록으로 지나가지 않게(터널 주석의 교훈).
+저자 실측(2026-10-29 · 이미지 `sentinel-sshd:test`):
+
+    $ MSYS_NO_PATHCONV=1 docker run --rm sentinel-sshd:test sh -c 'ssh-keygen -A >/dev/null 2>&1; /usr/sbin/sshd -T | grep -i "^subsystem"'
+    subsystem sftp internal-sftp
 
 - [ ] **Step 1: 시험을 쓴다** — 원격 루트 `/srv/root`(tester 소유) · 밖 `/home/tester/outside` · `victim`:
   1. 업로드 성공 — `outcome: 'renamed'` · 원격 `sha256sum` = 로컬. **확장이 있는 실 서버에서 rename 까지 간다** — ssh2 의
@@ -998,7 +1058,8 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 
 - `npm run check` 초록 · `npm run test:integration` 초록 · PR 마다 CI 다섯 잡 초록.
 - **착수 게이트 넷이 전부 있고 각각 이름 붙은 mutant 로 물린다**(설계 §12) —
-  `transfer-loopback.test.ts`(append 실패 → 서버가 받은 것 0) · `test/integration/transfer.test.ts`(바꿔치기 · 선언된 한계) ·
+  `transfer-loopback.test.ts`(append 실패 → 서버가 **수락한** 것 0 — 장벽 뒤에 센다. 핸들러 쪽은 `transfer-wiring.test.ts` 가
+  같은 서버로) · `test/integration/transfer.test.ts`(바꿔치기 · 선언된 한계) ·
   `transfer-local.test.ts`(천장 — 중첩 · 상한 · bigint) · `transfer-run.test.ts`(승인 대기 중 바뀐 파일).
   **넷이 각각 다른 경로를 막는다** — 하나가 빠지면 나머지가 초록인 채로 뚫린다(1-T 게이트 넷과 같은 문장).
 - 구조 게이트(Task 8)의 줄마다 심은 위반이 `KILLED`.
