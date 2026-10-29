@@ -443,6 +443,8 @@ const WIN32_ROOT_UNC_MSG =
   'UNC 경로와 장치 경로(역슬래시 둘로 시작하는 경로)는 쓸 수 없다 — 드라이브 절대 경로를 적으라 (예: C:/work)'
 const WIN32_ROOT_DRIVE_MSG =
   '드라이브 절대 경로여야 한다 (예: C:/work) — 드라이브 없는 경로 · 드라이브 상대 경로 · 상대 경로는 쓸 수 없다'
+/** 와이어 사유(`wireEncodableIssue`)에 덧붙이는 결과. 사유 자체는 그 함수의 문장 그대로다 — 문구도 사본을 두지 않는다. */
+const ROOT_WIRE_CONSEQUENCE_MSG = '설정에 적은 이름과 파일시스템이 여는 이름이 갈린다 — 이름을 고쳐 적으라'
 
 function posixRootShapeIssue(p: string): string | undefined {
   if (!p.startsWith('/')) return POSIX_ROOT_ABSOLUTE_MSG
@@ -479,12 +481,21 @@ function win32RootShapeIssue(p: string): string | undefined {
  *
  * 기만 코드포인트는 원격 경로와 같은 절·같은 문장으로 거부한다(`DECEPTIVE_PATH_MSG`). 사유는 값을 싣지 않는다.
  *
+ * ⚠ **와이어 정의역(NUL · 고립 서로게이트)도 거른다 — `wireEncodableIssue` 를 부른다.** 고립 서로게이트는 `hasDeceptive` 가
+ * 못 물고(Cs), `fs` 는 그것을 U+FFFD 이름으로 바꿔 연다 — 설정에 적은 이름과 열리는 이름이 다른 **쓸 수 없는 루트**,
+ * 곧 죽은 설정이다(불변조건 9: 조용히 죽은 설정보다 부팅 오류가 낫다). `remoteRoots` 는 같은 정의역을 `remotePathIssue`
+ * 로 이미 거른다. 이 정의역의 주인은 `wire/quote.ts` 하나라 **부르고** 사본을 두지 않는다. NUL 은 앞의 `hasDeceptive`
+ * 가 먼저 문다(Cc). 근거와 실측은 `transfer-paths.test.ts` 의 「근거: UTF-8 인코딩은 …」.
+ *
  * `platform` 은 **인자**다(`PathPlatform`). 기본값은 호출자가 `HOST_PLATFORM` 으로 준다 — 이 함수는 읽지 않는다.
  */
 export function localRootIssue(p: string, platform: PathPlatform): string | undefined {
   const shape = platform === 'win32' ? win32RootShapeIssue(p) : posixRootShapeIssue(p)
   if (shape !== undefined) return shape
-  return hasDeceptive(p) ? DECEPTIVE_PATH_MSG : undefined
+  if (hasDeceptive(p)) return DECEPTIVE_PATH_MSG
+  const wire = wireEncodableIssue(p)
+  if (wire !== undefined) return `${wire}. ${ROOT_WIRE_CONSEQUENCE_MSG}`
+  return undefined
 }
 
 /**

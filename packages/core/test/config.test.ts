@@ -1221,6 +1221,39 @@ describe('transfer.localRoot 부팅 판정 (B-155)', () => {
     expect(issuesOf(rawWith(`C:/w${bidi}`), 'win32').join('\n')).toMatch(/^transfer\.localRoot: .*제어문자/)
   })
 
+  /**
+   * **와이어 정의역도 부팅에서 거부한다** — 고립 서로게이트가 든 루트는 `fs` 가 U+FFFD 이름으로 바꿔 열어 적은 이름과
+   * 갈린다(근거와 실측은 `transfer-paths.test.ts` 의 「근거: UTF-8 인코딩은 …」). 쓸 수 없는 루트는 죽은 설정이고
+   * (불변조건 9: 조용히 죽은 설정보다 부팅 오류가 낫다) `remoteRoots` 는 같은 정의역을 이미 거부한다. 서로게이트는
+   * `String.fromCharCode` 로 만든다.
+   */
+  it.each([
+    ['posix', '/srv/x'],
+    ['win32', 'C:/w'],
+  ] as const)('%s — 고립 서로게이트를 담은 루트는 CONFIG_INVALID 이고 사유가 transfer.localRoot 를 가리킨다', (platform, base) => {
+    for (const code of [0xd800, 0xdc00]) {
+      const c = String.fromCharCode(code)
+      let thrown: unknown
+      try {
+        parseConfig(rawWith(`${base}${c}`), platform)
+      } catch (e) {
+        thrown = e
+      }
+      expect(thrown, `${platform} U+${code.toString(16)}`).toBeInstanceOf(SentinelError)
+      expect((thrown as SentinelError).code).toBe('CONFIG_INVALID')
+      const issues = ((thrown as SentinelError).detail as { issues?: string[] } | undefined)?.issues ?? []
+      expect(issues).toHaveLength(1)
+      expect(issues[0]).toMatch(/^transfer\.localRoot: .*서로게이트/)
+      expect(issues[0]).not.toContain(c)
+    }
+  })
+
+  it('짝이 맞는 서로게이트(이모지)를 담은 루트는 통과한다 — 와이어 거부의 오탐 가드', () => {
+    const emoji = String.fromCodePoint(0x1f600)
+    expect(() => parseConfig(rawWith(`/srv/${emoji}`), 'posix')).not.toThrow()
+    expect(() => parseConfig(rawWith(`C:/${emoji}`), 'win32')).not.toThrow()
+  })
+
   it('transfer 절이 없으면 판정할 것이 없다 — 어느 플랫폼에서도 통과한다', () => {
     expect(() => parseConfig(minimal, 'posix')).not.toThrow()
     expect(() => parseConfig(minimal, 'win32')).not.toThrow()

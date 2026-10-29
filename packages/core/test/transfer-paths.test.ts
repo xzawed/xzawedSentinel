@@ -303,6 +303,9 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['끝 구분자', '/a/', '끝에 구분자'],
       ['연속 구분자', '//a', '정규형이 아니다'],
       ['윈도우 드라이브 경로', 'C:/w', '절대 경로여야'],
+      // 와이어 정의역 — 짝 없는 서로게이트는 `fs` 가 U+FFFD 이름으로 바꿔 열어 적은 이름과 갈린다. 쓸 수 없는 루트는 죽은 설정이다.
+      ['고립 높은 서로게이트(와이어 정의역)', `/srv/a${LONE_HIGH}b`, '서로게이트'],
+      ['고립 낮은 서로게이트(와이어 정의역)', `/srv/${LONE_LOW}`, '서로게이트'],
     ]
 
     it.each(BAD)('%s — 거부한다', (_name, p, keyword) => {
@@ -317,6 +320,7 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['루트 "/"', '/'],
       ['공백이 있는 이름', '/srv/x y/z'],
       ['역슬래시는 posix 의 구분자가 아니다', '/srv/a\\b'],
+      ['짝이 맞는 서로게이트(이모지)는 고립이 아니다', `/srv/${EMOJI}`],
     ]
 
     it.each(OK)('%s — 통과한다', (_name, p) => {
@@ -341,6 +345,8 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['UNC', '\\\\server\\share', 'UNC'],
       ['장치 경로 \\\\?\\', '\\\\?\\C:\\a', 'UNC'],
       ['장치 경로 \\\\.\\', '\\\\.\\C:\\a', 'UNC'],
+      ['고립 높은 서로게이트(와이어 정의역)', `C:/w/a${LONE_HIGH}b`, '서로게이트'],
+      ['고립 낮은 서로게이트(와이어 정의역)', `D:/${LONE_LOW}`, '서로게이트'],
     ]
 
     it.each(BAD)('%s — 거부한다', (_name, p, keyword) => {
@@ -361,6 +367,7 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['소문자 드라이브 + 깊은 경로', 'c:/w/x'],
       ['구분자가 섞인 정규형', 'C:\\a/b'],
       ['공백이 있는 이름', 'C:\\Users\\me\\work dir'],
+      ['짝이 맞는 서로게이트(이모지)는 고립이 아니다', `C:/${EMOJI}/w`],
     ]
 
     it.each(OK)('%s — 통과한다', (_name, p) => {
@@ -378,6 +385,24 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
           const why = run(platform, p)
           expect(why, `${platform} ${JSON.stringify(p)}`).toBeDefined()
           expect(why).toContain('제어문자')
+          expect(why).not.toContain(c)
+        }
+      }
+    })
+
+    /**
+     * 와이어 정의역은 두 플랫폼 **모두** 거부한다 — 호출 한 줄이 플랫폼 분기 뒤에 있으므로 한 분기에만 걸려도 위 표 하나가
+     * 초록인 채 다른 쪽이 뚫린다. 사유는 `wireEncodableIssue` 의 문장이고 입력을 되풀이하지 않는다(`localPathIssue` 와 같다).
+     */
+    it('고립 서로게이트는 둘 다 거부하고 사유가 그 문자를 되풀이하지 않는다 — 화면 ≠ 실제', () => {
+      for (const c of [LONE_HIGH, LONE_LOW]) {
+        for (const [platform, p] of [
+          ['posix', `/srv/x${c}`],
+          ['win32', `C:/w${c}`],
+        ] as const) {
+          const why = run(platform, p)
+          expect(why, `${platform} ${JSON.stringify(p)}`).toBeDefined()
+          expect(why).toContain('서로게이트')
           expect(why).not.toContain(c)
         }
       }
