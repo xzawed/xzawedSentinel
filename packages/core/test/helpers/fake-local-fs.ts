@@ -33,11 +33,15 @@ export type FakeHooks = {
   /**
    * **경로 판정 뒤의 바꿔치기.** `open(p, flags)` 이 실제로 열(만들) 경로를 돌려준다 — `undefined` 면 `p` 그대로.
    * `{ path, as: 'dir' }` 는 'wx' 가 그 자리에 **빈 디렉터리**를 만들고 그 fd 를 준다: Windows 에서 매달린(dangling)
-   * 정션 이름에 `wx` 를 하면 그렇게 된다(저자 실측 · node v22.18.0 — `transfer-local.test.ts` 의 실 fs 경주 시험).
+   * 정션 이름에 `wx` 를 하면 정션이 가리키는 자리에 그렇게 된다(저자 실측 · node v22.18.0 — `transfer-local.test.ts` 의
+   * 실 fs 경주 시험). 그때 `path` 가 정션이 가리키는 자리다.
    */
   onOpen?: ((p: string, flags: 'r' | 'wx') => string | { readonly path: string; readonly as: 'dir' } | undefined) | undefined
-  /** 그 연산이 이 errno 코드로 던진다. `close` 는 fd 를 놓은 **뒤에** 던진다(POSIX 처럼). */
-  fail?: Partial<Record<FakeOp, string>> | undefined
+  /**
+   * 그 연산이 이 errno 코드로 던진다 — `{ code, path }` 면 인자가 그 경로일 때만. `close` 는 fd 를 놓은 **뒤에**
+   * 던진다(POSIX 처럼).
+   */
+  fail?: Partial<Record<FakeOp, string | { readonly code: string; readonly path: string }>> | undefined
   /** `write` 한 번이 받는 최대 바이트 — 부분 쓰기. `0` 이면 진행하지 않는다. */
   writeChunk?: number | undefined
   /** 이만큼 받은 뒤의 `write` 는 `ENOSPC` 다 — 쓰다 만 파일을 만든다. */
@@ -92,8 +96,10 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
   let written = 0
 
   const fail = (op: FakeOp, where: string): void => {
-    const code = hooks.fail?.[op]
-    if (code !== undefined) throw errno(code, where)
+    const f = hooks.fail?.[op]
+    if (f === undefined) return
+    if (typeof f === 'string') throw errno(f, where)
+    if (f.path === where) throw errno(f.code, where)
   }
   const keyOf = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p)
   const freshIno = (): bigint => {

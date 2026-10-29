@@ -680,6 +680,23 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
     expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', CEILING))).toBe('PATH_PROTECTED')
     expect(fs.calls.open).toEqual([])
   })
+
+  it('있는 identityFile 의 정체를 읽지 못하면 PATH_PROTECTED — 그 키를 정체 집합에서 빼고 진행하지 않는다', () => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { lstat: { code: 'EIO', path: KEY } }
+    const e = rejection(() => readUploadSource(fs, ROOT, 'a.txt', CEILING))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.message).toContain('identityFile 의 정체')
+    expect(fs.calls.open).toEqual([])
+  })
+
+  it('다운로드 대상 이름을 확인할 수 없으면(ENOENT 가 아닌 lstat 실패) 없다고 치지 않는다 — PATH_INVALID', () => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { lstat: { code: 'EACCES', path: `${ROOT}/sub/new` } }
+    const e = rejection(() => planDownloadTarget(fs, ROOT, 'sub/new', CEILING))
+    expect(e.code).toBe('PATH_INVALID')
+    expect(e.message).toContain('확인할 수 없다')
+  })
 })
 
 describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityFile 전부다', () => {

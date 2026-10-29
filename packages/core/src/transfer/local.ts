@@ -12,8 +12,9 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  * **천장** = 설정 디렉터리 **트리 전체**(상태 · 감사 · 신뢰 저장소 포함) + 설정된 **모든 `identityFile`**. 승인과 무관하다 —
  * 여기서 나는 `PATH_PROTECTED` 는 승인 화면을 띄우지 않는다. 전송마다 새로 계산한다. 두 규칙으로 본다(설계 §4-4):
  *
- *     경로   풀린(realpath) 경로가 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음   미리 깔린 링크
- *     정체   연(만든) fd 의 bigint (dev, ino) 가 천장 트리의 항목 · 있는 identityFile 중 하나        하드 링크 · 판정 뒤 경주
+ *     경로          풀린(realpath) 경로가 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음   미리 깔린 링크
+ *     정체(업로드)  연 fd 의 bigint (dev, ino) 가 천장 트리의 항목 · 있는 identityFile 중 하나         하드 링크 · 판정 뒤 경주
+ *     정체(다운로드) 만든 fd 의 bigint (dev, ino) 가 천장 트리 어디엔가 보임(계획이 정한 것 9)          판정 뒤 경주
  *
  * 경로는 판정한 순간의 이름이고 fd 는 실제로 연 파일이다 — 어떤 링크 놀음이든 fd 가 가리키는 inode 는 속일 수 없다.
  *
@@ -31,8 +32,8 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  * 않는다(설계 §11 이 `transfer/` 에 그것을 0 으로 요구한다). 업로드의 바이트는 판정한 그 fd 에서 한 번 읽은 버퍼뿐이고,
  * 경로로 다시 읽는 길은 처음부터 없다.
  *
- * ⚠ **오류 문장에 경로를 싣지 않는다** — 풀린 로컬 경로는 링크가 어디를 가리키는지 드러낸다. 경로는 `detail.localLeft`
- * 로만 나가고 감사가 받는다.
+ * ⚠ **오류 문장에 경로를 싣지 않는다** — 풀린 로컬 경로는 링크가 어디를 가리키는지 드러낸다. 오류에서 경로는
+ * `detail.localLeft` 로만 나가고 감사가 받는다.
  *
  * ⚠ **막지 못하는 것** — 천장 **밖**의 일반 범위 경주(경로 판정과 open · wx 생성 사이에 루트 아래 디렉터리 조각을 링크로
  * 바꾸기: 업로드는 루트 밖 파일을 읽고 다운로드는 루트 밖에 새 파일을 만든다). Node 에 이식 가능한 `openat` ·
@@ -307,7 +308,7 @@ function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
  * 천장을 전송 시점에 푼다. 설정 디렉터리가 풀리지 않으면 판정할 수 없으므로 `PATH_PROTECTED` 다(닫힌 쪽).
  *
  * `identityFile` 은 `path[platform].resolve` 한 뒤 푼다(`resolveAuth` 가 읽는 것과 같은 기준 — 상대 경로는 현재 디렉터리).
- * 풀리면 그 **실제 경로**가 경로 규칙에, `(dev, ino)` 가 정체 집합에 간다. 풀리지 않으면(없는 키) 정체가 없으므로 경로
+ * 풀리면 그 **실제 경로**가 경로 규칙에, (업로드면) `(dev, ino)` 가 정체 집합에 간다. 풀리지 않으면(없는 키) 정체가 없으므로 경로
  * 규칙만 남는다 — **쓴 그대로**(계획이 정한 것 9)와 **가장 가까운 조상을 푼 자리** 둘 다. 다운로드의 목적지는 부모를
  * 푼 경로라서, 쓴 그대로만 두면 키의 위 디렉터리가 링크일 때(`~/.ssh` → dotfiles 디렉터리) 둘이 갈리고 없는 키 자리에
  * 새 파일이 생긴다.
@@ -397,7 +398,17 @@ export function readUploadSource(
   const paths = ceilingPathsOf(fs, ceiling)
   if (touchesCeiling(fs.platform, localResolved, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
   const identity = new Map(walkCeiling(fs, paths.configDirReal))
-  for (const key of paths.keyReals) identity.set(identityKey(attempt(() => fs.lstat(key), unjudgeable)), key)
+  for (const key of paths.keyReals) {
+    const st = attempt(
+      () => fs.lstat(key),
+      (e) =>
+        new SentinelError(
+          'PATH_PROTECTED',
+          `identityFile 의 정체를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+        ),
+    )
+    identity.set(identityKey(st), key)
+  }
 
   const fd = attempt(
     () => fs.open(localResolved, 'r'),
@@ -512,10 +523,10 @@ function writeAll(fs: LocalFs, fd: number, data: Buffer): void {
  * §4-4 · 라운드102 LC-2).
  *
  * `wx` 로 대상에 바로 만든다 — 임시 이름 + rename 처럼 **정체를 본 뒤에** 경로를 한 번 더 해석하는 단계가 없다. 파일은
- * 만들어진 자리에 머물고, 그 자리가 천장 안인지는 바이트를 쓰기 **전에** inode 로 본다: 설정 디렉터리 트리에서 그 `(dev, ino)` 가 보이면 **찾은 경로**
- * (실제 천장 디렉터리를 읽어 찾은 이름 — 경로 재해석이 끼지 않는다)를 지우고 `PATH_PROTECTED` 다. 못 지우면 그 이름이
- * `localLeft` 다. 생성 뒤 스캔은 설정 디렉터리 트리만 본다(계획이 정한 것 9) — 없는 `identityFile` 자리에 경주로 생기는
- * 파일은 경로 규칙(계획)과 §4-5 의 선언이 갖는다.
+ * 만들어진 자리에 머물고, 그 자리가 천장 안인지는 바이트를 쓰기 **전에** inode 로 본다: 설정 디렉터리 트리에서 그
+ * `(dev, ino)` 가 보이면 **찾은 경로**(실제 천장 디렉터리를 읽어 찾은 이름 — 경로 재해석이 끼지 않는다)를 지우고
+ * `PATH_PROTECTED` 다. 못 지우면 그 이름이 `localLeft` 다. 생성 뒤 스캔은 설정 디렉터리 트리만 본다(계획이 정한 것 9) —
+ * 없는 `identityFile` 자리에 경주로 생기는 파일은 경로 규칙(계획)과 §4-5 의 선언이 갖는다.
  *
  * 만든 것이 일반 파일이 아니면 쓰지 않는다 — Windows 는 매달린 정션 이름의 `wx` 에서 디렉터리를 만든다(저자 실측).
  */
