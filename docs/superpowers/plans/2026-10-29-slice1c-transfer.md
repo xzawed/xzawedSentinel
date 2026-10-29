@@ -991,8 +991,9 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - `openTunnelOp` 의 `recentTaints: []` → `ctx.deps.taint.recent(3).map((t) => t.id)`([B-161] · 계획이 정한 것 12).
 - `OPERATOR_VISIBLE_CODES` 에 `'SFTP_UNSUPPORTED'` 와 주석 표 한 줄(계획이 정한 것 11 — 표와 집합을 **같이** 고친다).
 - **천장을 판정할 수 없는 `PATH_PROTECTED` 는 운영자에게 보인다**(stderr — 1-C 최종 검토 Declined 12). 트리 상한 초과 · 설정
-  디렉터리나 `identityFile` 을 풀거나 읽지 못함 · 만든 것이 만든 그것인지 확인할 수 없음 · 만든 것이 없는 키 자리에 있음은
-  운영자만 고친다(`errors.ts` 의 `PATH_PROTECTED` 주석). `PATH_PROTECTED` 를 집합에 통째로 넣지는 않는다 — 보통의 천장 거부
+  디렉터리나 `identityFile` 을 풀거나 읽지 못함 · 설정한 `identityFile` 이 매달린 링크이거나 그 이름을 볼 수 없어 다운로드를
+  거부함(라운드104) · 만든 것이 만든 그것인지 확인할 수 없음 · 만든 것이 없는 키 자리에 있음은 운영자만 고친다(`errors.ts` 의
+  `PATH_PROTECTED` 주석). `PATH_PROTECTED` 를 집합에 통째로 넣지는 않는다 — 보통의 천장 거부
   (제품이 제 일을 한 것)까지 경보가 된다(계획이 정한 것 11). 둘을 가를 표시(core 오류의 `detail` 한 필드)를 이 태스크가 정한다.
 
 - [ ] **Step 1: 실패 시험을 쓴다**
@@ -1085,7 +1086,7 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - Modify: `packages/mcp-server/test/operator-guide.test.ts`
 - Modify: `packages/core/src/types.ts`
 
-> **백로그**: [B-154](../backlog.md) `SECURITY.md` 범위 밖 목록에 §2-2 · [B-159](../backlog.md) 스펙 §9 의 한 문장 · [B-153](../backlog.md) · [B-155](../backlog.md) · [B-156](../backlog.md) · [B-161](../backlog.md) 착지 표기
+> **백로그**: [B-154](../backlog.md) `SECURITY.md` 범위 밖 목록에 §2-2 · [B-159](../backlog.md) 스펙 §9 의 한 문장 · [B-153](../backlog.md) · [B-155](../backlog.md) · [B-156](../backlog.md) · [B-161](../backlog.md) 착지 표기 · [B-162](../backlog.md) 로컬 천장에 남은 자리를 소유자 질문이나 선언으로(이 태스크가 소유한다)
 
 **문서(같은 커밋):** `docs/operator-guide.md` · `SECURITY.md` · `docs/superpowers/specs/2026-08-10-sentinel-ssh-slice1-design.md` ·
 `docs/superpowers/specs/2026-10-29-slice1c-transfer-design.md` · `CLAUDE.md` · `docs/superpowers/GOVERNANCE.md` · `docs/superpowers/backlog.md`

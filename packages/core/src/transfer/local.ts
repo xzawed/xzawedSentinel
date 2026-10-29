@@ -327,7 +327,8 @@ type CeilingPaths = {
    */
   readonly missingKeyPaths: readonly string[]
   /**
-   * 없는 identityFile 중 **그 이름 자체가 링크**인 것이 있다(매달린 키 링크 — `isDanglingKeyLink`). 그 링크가 가리키는 자리는
+   * 없는 identityFile 중 **그 이름 자체가 링크**인 것이 있다(매달린 키 링크 — `isDanglingKeyLink`) — 또는 그 이름을 **볼 수
+   * 없는** 것이 있다(ENOENT · ENOTDIR 가 아닌 `lstat` 실패 — 링크가 아니라고 말할 수 없다). 어느 쪽이든 그 키가 가리키는 자리는
    * 판정할 수 없으므로 다운로드는 거부한다(계획 · 쓰기 둘 다). 업로드는 이것을 보지 않는다 — 아무것도 만들지 않는다.
    */
   readonly danglingKeyLink: boolean
@@ -385,8 +386,9 @@ function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
  * "없는 키" 는 `realpath` 가 ENOENT · ENOTDIR 로 실패한 키뿐이다(`MISSING_ERRNOS`) — 그 밖의 실패는 판정할 수 없으므로
  * `PATH_PROTECTED` 다. 운영자만 고칠 수 있다(키의 경로 · 권한). `detail` 은 `configDirRealOf` 와 같다.
  *
- * 없는 키의 이름 자체가 링크면(`isDanglingKeyLink`) `danglingKeyLink` 를 세운다 — 경로 규칙의 두 자리는 링크 자리일 뿐 그
- * 대상 자리가 아니다. 판정은 다운로드가 한다(이 함수는 업로드도 부른다).
+ * 없는 키의 이름 자체가 링크면 — 또는 그 이름을 볼 수 없으면(ENOENT · ENOTDIR 가 아닌 `lstat` 실패) — `danglingKeyLink` 를
+ * 세운다(`isDanglingKeyLink`). 경로 규칙의 두 자리는 링크 자리일 뿐 그 대상 자리가 아니다. 판정은 다운로드가 한다(이 함수는
+ * 업로드도 부른다).
  */
 function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, unknown>): CeilingPaths {
   const configDirReal = configDirRealOf(fs, ceiling, detail)
@@ -428,8 +430,13 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
 /**
  * **매달린 키 링크인가** — `realpath` 가 ENOENT · ENOTDIR 로 실패한 키의 **그 이름 자체**를 `lstat` 한다(Grok 라운드104 ·
  * 수정 재검토 Minor 2 · 컨트롤러 판정). 링크라고 하면(Windows 정션도 `lstat` 이 링크로 본다) 그 키는 대상 없는 링크다 — 경로
- * 규칙은 링크 자리만 막으므로 다운로드가 그 **대상 자리**에 만든 파일을 `resolveAuth` 가 링크를 따라 읽는다(`readFileSync`).
- * 경주가 필요 없다. 그 이름을 볼 수 없으면(ENOENT · ENOTDIR 가 아닌 실패) 링크가 아니라고 말할 수 없으므로 참이다.
+ * 규칙은 링크 자리만 막으므로 다운로드는 그 **대상 자리**에 만든다. 경주가 필요 없다. 그 이름을 볼 수 없으면(ENOENT · ENOTDIR 가
+ * 아닌 실패) 링크가 아니라고 말할 수 없으므로 참이다.
+ *
+ * 그 뒤 `resolveAuth`(`readFileSync`)가 링크를 따라 그 바이트를 읽는 것은 **리눅스에서 쟀다**(심볼릭 링크 · 수정 구현자 프로브
+ * `f1-plant-probe.mjs`: 키 경로로 읽으면 받은 바이트). win32 에서는 파일을 가리키는 **정션**을 따라 읽지 못한다(ENOENT · 같은
+ * 프로브) — 그래서 정션에 대한 win32 의 이 거부는 보수적이다. win32 의 파일 심볼릭 링크는 권한이 있어야 만들어지고(이 호스트에서
+ * EPERM) 재지 않았다.
  */
 function isDanglingKeyLink(fs: LocalFs, lexical: string): boolean {
   try {
