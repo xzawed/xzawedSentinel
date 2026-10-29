@@ -13,6 +13,7 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  * 여기서 나는 `PATH_PROTECTED` 는 승인 화면을 띄우지 않는다. 전송마다 새로 계산한다. 두 규칙으로 본다(설계 §4-4):
  *
  *     경로          풀린(realpath) 경로가 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음   미리 깔린 링크
+ *                   (키 자리는 모든 플랫폼에서 대소문자를 접는다 — macOS 기본 볼륨은 대소문자를 가리지 않는다)
  *     정체(업로드)  연 fd 의 bigint (dev, ino) 가 천장 트리의 항목 · 있는 identityFile 중 하나         하드 링크 · 판정 뒤 경주
  *     정체(다운로드) 만든 fd 의 bigint (dev, ino) 가 천장 트리 어디엔가 보임(계획이 정한 것 9)          판정 뒤 경주
  *
@@ -21,11 +22,12 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  * **판정 순서가 계약이다** — 아래 함수들이 이 순서를 지킨다:
  *
  *     업로드    localPathIssue → realpath(root/rel) → 루트 포함(exact · 루트 자체는 아님) → 천장 경로(fold)
- *               → walkCeiling(상한) + identityFile 정체 → open(r) → fstat: 일반 파일 · nlink 1 · 정체 밖 · size ≤ 상한
+ *               → walkCeiling(상한) + identityFile 정체 → lstat: 특수 파일(FIFO 등)이면 열지 않고 거부
+ *               → open(r, POSIX 는 O_NONBLOCK) → fstat: 일반 파일 · nlink 1 · 정체 밖 · size ≤ 상한
  *               → 같은 fd 로 EOF 까지(상한 + 1 에서 멈춤) → sha256 → close
  *     다운로드  계획: localPathIssue → realpath(부모) · 디렉터리 → 루트 포함 → 천장 경로(fold) → walkCeiling(상한)
  *                     → lstat(대상) 이 있으면 TRANSFER_TARGET_EXISTS
- *               쓰기: open(wx) → fstat → 정체 스캔(찾으면 **찾은 경로**를 unlink · PATH_PROTECTED) → 일반 파일인가
+ *               쓰기: open(wx) → fstat → 정체 스캔(찾으면 **찾은 경로**를 unlink · rmdir · PATH_PROTECTED) → 일반 파일인가
  *                     → write 전부 → close
  *
  * ⚠ **로컬 파일시스템 호출은 전부 주입된 `LocalFs` 를 지난다** — 이 모듈은 경로로 통째로 읽고 쓰는 편의 함수를 쓰지
@@ -62,6 +64,7 @@ export type LocalFs = {
   /** `fs.lstatSync(p, { bigint: true })` — 마지막 조각을 따르지 않는다. */
   lstat(p: string): LocalStat
   readdir(p: string): readonly string[]
+  /** `'r'` 은 POSIX 에서 O_NONBLOCK 으로 연다(`openFlagsFor`) — FIFO 가 열기를 막지 못한다. */
   open(p: string, flags: 'r' | 'wx'): number
   /** `fs.fstatSync(fd, { bigint: true })`. */
   fstat(fd: number): LocalStat
@@ -74,6 +77,28 @@ export type LocalFs = {
   unlink(p: string): void
   /** `unlink` 와 같은 자리 · 같은 규칙 — 찾은 것이 (빈) 디렉터리일 때만 쓴다. */
   rmdir(p: string): void
+}
+
+/**
+ * **`open` 의 실제 플래그 — POSIX 의 읽기 열기는 O_NONBLOCK 이다** (Task 3 검토 IMPORTANT 1 · 컨트롤러 판정).
+ *
+ * POSIX 에서 FIFO 를 막히는 `open(O_RDONLY)` 으로 열면 쓰는 쪽이 올 때까지 기다린다. 이 호출은 **동기**라 stdio MCP 서버
+ * 전체가 멈추고 시간 상한 타이머도 돌지 못한다. `readUploadSource` 가 열기 전에 lstat 으로 특수 파일을 거부하지만, 그 lstat 과
+ * `open` 사이에 일반 파일을 FIFO 로 바꾸는 경주(설계 §4-5 의 선언된 로컬 경주)가 남는다 — O_NONBLOCK 이면 바로 열리고 `fstat`
+ * 의 isFile 이 거부한다. 일반 파일 읽기에는 영향이 없다(실측 · `transfer-local.test.ts` 의 실 fs 읽기 시험).
+ *
+ * win32 에는 O_NONBLOCK 이 없다(`fs.constants` 에 정의되지 않는다) — `'r'` 그대로다. `'wx'` 는 어디서나 그대로다(이름이 있으면
+ * EEXIST 라 기다리지 않는다). 상수는 시험이 주입할 수 있게 인자로 받는다 — win32 호스트에서 posix 분기를 재려면 필요하다.
+ */
+export function openFlagsFor(
+  flags: 'r' | 'wx',
+  platform: PathPlatform,
+  constants: { readonly O_RDONLY?: number; readonly O_NONBLOCK?: number } = nodeFs.constants,
+): string | number {
+  if (flags !== 'r' || platform === 'win32') return flags
+  const { O_RDONLY, O_NONBLOCK } = constants
+  if (O_RDONLY === undefined || O_NONBLOCK === undefined) return flags
+  return O_RDONLY | O_NONBLOCK
 }
 
 const statOf = (s: BigIntStats): LocalStat => ({
@@ -91,7 +116,7 @@ export const realLocalFs: LocalFs = Object.freeze({
   realpath: (p: string): string => nodeFs.realpathSync.native(p),
   lstat: (p: string): LocalStat => statOf(nodeFs.lstatSync(p, { bigint: true })),
   readdir: (p: string): readonly string[] => nodeFs.readdirSync(p),
-  open: (p: string, flags: 'r' | 'wx'): number => nodeFs.openSync(p, flags),
+  open: (p: string, flags: 'r' | 'wx'): number => nodeFs.openSync(p, openFlagsFor(flags, HOST_PLATFORM)),
   fstat: (fd: number): LocalStat => statOf(nodeFs.fstatSync(fd, { bigint: true })),
   read: (fd: number, buf: Buffer, offset: number, length: number): number =>
     nodeFs.readSync(fd, buf, offset, length, null),
@@ -174,9 +199,9 @@ function attempt<T>(run: () => T, fail: (e: unknown) => SentinelError): T {
 const identityKey = (st: LocalStat): string => `${String(st.dev)}:${String(st.ino)}`
 
 /**
- * 같은 자리인가 — 대소문자를 접는 쪽(`'fold'`)이다. 거부하는 판정(천장)과 루트 동일성(설계 §4-3: win32 는 대소문자 ·
- * 구분자 무시)이 쓴다. ⚠ 두 값 모두 `isSameOrUnder` 의 `parent` 로 들어가므로 **정규화된** 경로만 넘긴다(끝 구분자가
- * 붙은 값은 거짓이 된다 — 거부 판정에는 열린 방향이다).
+ * 같은 자리인가 — `isSameOrUnder` 의 `'fold'` 다(win32 만 대소문자 · 구분자를 접고 posix 는 문자열 그대로). 루트
+ * 동일성(설계 §4-3)과 win32 의 키 자리 판정(`sameKeyPosition`)이 쓴다. ⚠ 두 값 모두 `isSameOrUnder` 의 `parent` 로 들어가므로
+ * **정규화된** 경로만 넘긴다(끝 구분자가 붙은 값은 거짓이 된다 — 거부 판정에는 열린 방향이다).
  */
 const samePath = (a: string, b: string, platform: PathPlatform): boolean =>
   isSameOrUnder(a, b, platform, 'fold') && isSameOrUnder(b, a, platform, 'fold')
@@ -343,10 +368,25 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling): CeilingPaths {
   return { configDirReal, keyPaths, keyReals }
 }
 
-/** 천장의 경로 규칙 — 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음. win32 는 대소문자를 접는다. */
+/**
+ * identityFile 자리와 같은가 — **모든 플랫폼에서** 대소문자를 접는다 (Task 3 검토 IMPORTANT 2 · 컨트롤러 판정). macOS 기본
+ * 볼륨은 대소문자를 가리지 않는데 `HOST_PLATFORM` 은 darwin 을 posix 로 본다 — 접지 않으면 `keys/ID_ED25519` 가 없는
+ * `id_ed25519` 자리를 지나고 `wx` 가 `resolveAuth` 가 읽을 바로 그 파일을 만든다(생성 뒤 스캔은 설정 트리만 본다 — 계획이
+ * 정한 것 9). 거부 규칙이라 잃는 것은 대소문자를 가르는 리눅스에서 키 이름의 대소문자 변형을 거부하는 것뿐이다.
+ *
+ * win32 는 구분자까지 맞추는 `samePath` 그대로다. `isSameOrUnder` 의 계약(posix 는 접지 않는다)은 바꾸지 않는다 — 그 함수는
+ * 통과 판정에도 쓰인다. 두 값 다 정규화된 절대 경로라(realpath · resolve · join 의 결과) 소문자로 바꾼 뒤의 같음이 같은 자리다.
+ */
+const sameKeyPosition = (p: string, key: string, platform: PathPlatform): boolean =>
+  platform === 'win32' ? samePath(p, key, platform) : p.toLowerCase() === key.toLowerCase()
+
+/**
+ * 천장의 경로 규칙 — 설정 디렉터리와 같거나 그 아래(win32 만 접는다 — 양쪽 다 풀린 철자다) · 어느 identityFile 자리와
+ * 같음(모든 플랫폼에서 접는다 — `sameKeyPosition`).
+ */
 function touchesCeiling(platform: PathPlatform, p: string, paths: CeilingPaths): boolean {
   if (isSameOrUnder(p, paths.configDirReal, platform, 'fold')) return true
-  return paths.keyPaths.some((k) => samePath(p, k, platform))
+  return paths.keyPaths.some((k) => sameKeyPosition(p, k, platform))
 }
 
 /**
@@ -414,6 +454,16 @@ export function readUploadSource(
     )
     identity.set(identityKey(st), key)
   }
+
+  // **열기 전에 특수 파일을 거부한다** (Task 3 검토 IMPORTANT 1). POSIX 에서 FIFO 를 막히는 open 으로 열면 쓰는 쪽을 기다리며
+  // 동기 호출이 서버 전체를 멈춘다. `localResolved` 는 realpath 의 결과라 마지막 조각이 링크가 아니다. 디렉터리는 여기서 거르지
+  // 않는다 — 열어도 막히지 않고(실측) 아래 `fstat` 의 isFile 이 거부한다. 경주에 대한 판정은 그 isFile 이고, 이 lstat 은 열기를
+  // 지킬 뿐이다(그 사이의 바꿔치기는 O_NONBLOCK 이 받는다 — `openFlagsFor`).
+  const before = attempt(
+    () => fs.lstat(localResolved),
+    (e) => new SentinelError('TRANSFER_SOURCE_INVALID', `업로드할 로컬 파일을 확인할 수 없다 (${errnoOf(e)})`),
+  )
+  if (!before.isFile && !before.isDirectory) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE_MSG)
 
   const fd = attempt(
     () => fs.open(localResolved, 'r'),

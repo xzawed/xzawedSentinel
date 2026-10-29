@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  constants as fsConstants,
   existsSync,
   linkSync,
   mkdirSync,
@@ -18,6 +20,7 @@ import { SentinelError, type SentinelErrorCode } from '../src/errors.js'
 import { CEILING_MAX_ENTRIES, MAX_TRANSFER_BYTES } from '../src/transfer/limits.js'
 import {
   ceilingOf,
+  openFlagsFor,
   planDownloadTarget,
   readUploadSource,
   realLocalFs,
@@ -189,6 +192,39 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
     expect(c.opened).toBe(1)
     expect(c.read).toBe(0)
     expect(c.closed).toBe(1)
+  })
+
+  /**
+   * **FIFO 는 열기 전에 거부한다** (Task 3 검토 IMPORTANT 1). 막히는 `open(O_RDONLY)` 은 쓰는 쪽을 기다리고, 호출이 동기라
+   * stdio MCP 서버 전체가 멈춘다 — 시간 상한 타이머도 돌지 못한다. `mkfifo` 는 권한이 필요 없다.
+   *
+   * ⚠ **이 시험은 mutant 의 사멸 근거가 아니다** — 막히면 vitest 의 시간 상한도 돌지 못한다. 사멸은 페이크(`open` 0회)와
+   * `openFlagsFor` 단위 시험이 맡는다. 이 시험은 두 방어 중 하나만 남아 있어도 막히지 않는다: lstat 이 먼저 거부하거나,
+   * O_NONBLOCK 이라 열기가 기다리지 않는다.
+   */
+  it.skipIf(process.platform === 'win32')('POSIX FIFO — 열지 않고 TRANSFER_SOURCE_INVALID', () => {
+    execFileSync('mkfifo', [path.join(root, 'pub', 'pipe')])
+    const { fs, c } = counting(realLocalFs)
+    expect(codeOf(() => readUploadSource(fs, root, 'pub/pipe', ceiling))).toBe('TRANSFER_SOURCE_INVALID')
+    expect(c.opened).toBe(0)
+  })
+
+  /**
+   * `openFlagsFor` 가 제품 배선에 실제로 쓰이는지 — 막히지 않고 잰다. 리눅스 `/proc/self/fdinfo/<fd>` 의 `flags`(8진수)에 연
+   * fd 의 상태 플래그가 나온다. 실측(node:22 컨테이너 · node v22.23.3): O_NONBLOCK 으로 열면 `02104000`, `'r'` 이면 `02100000`.
+   */
+  it.runIf(process.platform === 'linux')('realLocalFs.open(r) 은 O_NONBLOCK 으로 연다 — /proc/self/fdinfo 의 flags', () => {
+    const fd = realLocalFs.open(path.join(root, 'pub', 'a.txt'), 'r')
+    try {
+      const line = readFileSync(`/proc/self/fdinfo/${String(fd)}`, 'utf8')
+        .split('\n')
+        .find((l) => l.startsWith('flags:'))
+      expect(line).toBeDefined()
+      const flags = Number.parseInt((line ?? '').slice('flags:'.length).trim(), 8)
+      expect(flags & fsConstants.O_NONBLOCK).toBe(fsConstants.O_NONBLOCK)
+    } finally {
+      realLocalFs.close(fd)
+    }
   })
 
   it('realLocalFs.fstat — dev · ino 는 bigint 다 (number 는 Windows 에서 정밀도를 잃는다 · 설계 §4-4)', () => {
@@ -368,6 +404,26 @@ describe('페이크 — 경로 판정 뒤의 경주: 연 fd 의 정체가 천장
     expect(codeOf(() => readUploadSource(fs, ROOT, 'sub', CEILING))).toBe('TRANSFER_SOURCE_INVALID')
     expect(fs.calls.read).toBe(0)
     expect(fs.openFds()).toBe(0)
+  })
+
+  /**
+   * **특수 파일은 열기 전에 거부한다** (Task 3 검토 IMPORTANT 1). POSIX 에서 FIFO 를 막히는 `open` 으로 열면 쓰는 쪽을 기다리며
+   * 동기 호출이 서버 전체를 멈춘다. 그래서 판정은 `open` 이 **불리지 않았다**로 본다 — 거부 코드만 보면 `fstat` 의 isFile 이
+   * 같은 코드를 내서 이 판정을 지운 mutant 가 산다.
+   */
+  it('FIFO(특수 파일) — open 을 부르기 전에 TRANSFER_SOURCE_INVALID · open 0회 · read 0회', () => {
+    const fs = fakeWorld()
+    fs.fifo(`${ROOT}/pipe`)
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'pipe', CEILING))).toBe('TRANSFER_SOURCE_INVALID')
+    expect(fs.calls.open).toEqual([])
+    expect(fs.calls.read).toBe(0)
+  })
+
+  it('열기 전 lstat 이 실패하면(판정 뒤 사라짐) TRANSFER_SOURCE_INVALID · open 0회', () => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { lstat: { code: 'ENOENT', path: `${ROOT}/a.txt` } }
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', CEILING))).toBe('TRANSFER_SOURCE_INVALID')
+    expect(fs.calls.open).toEqual([])
   })
 
   it('fstat · read 가 실패하면 TRANSFER_SOURCE_INVALID · fd 는 닫힌다', () => {
@@ -670,13 +726,42 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     )
   })
 
+  /**
+   * **posix 에서도 키 자리는 대소문자를 접는다** (Task 3 검토 IMPORTANT 2). macOS 기본 볼륨은 대소문자를 가리지 않는데
+   * `HOST_PLATFORM` 은 darwin 을 posix 로 본다 — 접지 않으면 `keys/ID_ED25519` 가 경로 규칙과 존재 판정(ENOENT)을 지나고 `wx`
+   * 가 `resolveAuth` 가 읽을 바로 그 파일을 만든다. 생성 뒤 스캔은 설정 트리만 본다(계획이 정한 것 9). 거부 규칙이라 잃는 것은
+   * 대소문자를 가르는 리눅스에서 그 이름의 대소문자 변형을 거부하는 것뿐이다.
+   */
+  it.each(['keys/ID_ED25519', 'keys/id_ed25519', 'keys/Id_Ed25519'])(
+    'posix — %s 다운로드도 계획 단계에서 PATH_PROTECTED (macOS 는 대소문자를 가리지 않는다)',
+    (rel) => {
+      const fs = createFakeLocalFs('posix')
+      fs.mkdir('/w/work/keys')
+      fs.mkdir(CFG)
+      const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'] } // 없다
+      const e = rejection(() => planDownloadTarget(fs, '/w/work', rel, c))
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.message).toContain('닿는다')
+      expect(fs.calls.open).toEqual([])
+    },
+  )
+
+  it('오탐 가드 — posix 에서도 옆 이름 keys/other.txt 는 통과한다', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir('/w/work/keys')
+    fs.mkdir(CFG)
+    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'] }
+    expect(planDownloadTarget(fs, '/w/work', 'keys/other.txt', c).localResolved).toBe('/w/work/keys/other.txt')
+  })
+
   it('posix — 없는 키의 위 디렉터리가 링크면 풀린 자리도 막는다', () => {
     const fs = createFakeLocalFs('posix')
     fs.mkdir(CFG)
     fs.mkdir('/w/home/dotfiles/ssh')
     fs.symlink('/w/home/.ssh', '/w/home/dotfiles/ssh')
     const c: Ceiling = { configDir: CFG, identityFiles: ['/w/home/.ssh/id_ed25519'] }
-    for (const rel of ['.ssh/id_ed25519', 'dotfiles/ssh/id_ed25519']) {
+    // 마지막 하나는 풀린 조상 자리의 대소문자 변형이다 — 그 자리도 모든 플랫폼에서 접는다(아래 시험).
+    for (const rel of ['.ssh/id_ed25519', 'dotfiles/ssh/id_ed25519', 'dotfiles/ssh/ID_ED25519']) {
       expect(codeOf(() => planDownloadTarget(fs, '/w/home', rel, c))).toBe('PATH_PROTECTED')
     }
     expect(planDownloadTarget(fs, '/w/home', 'dotfiles/ssh/known_hosts', c).localResolved).toBe(
@@ -715,6 +800,40 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
     const e = rejection(() => planDownloadTarget(fs, ROOT, 'sub/new', CEILING))
     expect(e.code).toBe('PATH_INVALID')
     expect(e.message).toContain('확인할 수 없다')
+  })
+})
+
+/**
+ * **POSIX 의 읽기 열기는 막히지 않는다** (Task 3 검토 IMPORTANT 1 · 컨트롤러 판정). 열기 전 lstat 이 특수 파일을 거부해도 그
+ * lstat 과 `open` 사이에 일반 파일을 FIFO 로 바꾸는 경주(선언된 로컬 경주)가 남는다 — 막히는 `open` 이면 서버가 멈추고,
+ * O_NONBLOCK 이면 바로 열려 `fstat` 의 isFile 이 거부한다. 상수는 주입한다 — win32 호스트에는 O_NONBLOCK 이 없어서, 주입하지
+ * 않으면 posix 분기를 이 호스트에서 잴 수 없다.
+ */
+describe('openFlagsFor — POSIX 의 읽기 열기는 O_NONBLOCK 이다', () => {
+  const LINUX = { O_RDONLY: 0, O_NONBLOCK: 0o4000 } // 실측(node:22 컨테이너): O_RDONLY 0 · O_NONBLOCK 2048
+
+  it('posix · r → O_RDONLY | O_NONBLOCK (숫자 플래그)', () => {
+    const f = openFlagsFor('r', 'posix', LINUX)
+    expect(typeof f).toBe('number')
+    expect(Number(f) & LINUX.O_NONBLOCK).toBe(LINUX.O_NONBLOCK)
+  })
+
+  it('win32 · r → r 그대로 (O_NONBLOCK 이 없다)', () => {
+    expect(openFlagsFor('r', 'win32', LINUX)).toBe('r')
+    expect(openFlagsFor('r', 'win32', {})).toBe('r')
+  })
+
+  it('wx 는 어느 플랫폼에서도 그대로다 — 새 파일만 만든다', () => {
+    expect(openFlagsFor('wx', 'posix', LINUX)).toBe('wx')
+    expect(openFlagsFor('wx', 'win32', LINUX)).toBe('wx')
+  })
+
+  it('이 호스트의 실제 상수 — POSIX 면 O_NONBLOCK 이 들어 있고 win32 면 r 이다', () => {
+    if (process.platform === 'win32') {
+      expect(openFlagsFor('r', 'win32')).toBe('r')
+    } else {
+      expect(Number(openFlagsFor('r', 'posix')) & fsConstants.O_NONBLOCK).toBe(fsConstants.O_NONBLOCK)
+    }
   })
 })
 

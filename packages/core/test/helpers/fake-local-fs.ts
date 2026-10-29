@@ -8,7 +8,7 @@ import type { LocalFs, LocalStat } from '../../src/transfer/local.js'
  * 실 파일시스템으로는 만들 수 없는 순간을 만든다: 경로 판정이 끝난 **뒤** `open` 이 다른 inode 를 여는 경주
  * (`hooks.onOpen`) · number 로는 같고 bigint 로는 다른 `ino` · 상한을 넘는 크기 · 쓰기 도중의 실패.
  *
- *     inode     bigint dev · ino · 종류(파일 · 디렉터리 · 심볼릭 링크) · nlink 는 그 inode 를 가리키는 이름 수
+ *     inode     bigint dev · ino · 종류(파일 · 디렉터리 · 심볼릭 링크 · FIFO) · nlink 는 그 inode 를 가리키는 이름 수
  *     이름      정규 철자(spelling) → inode. win32 는 대소문자를 접어 찾고 **저장한 철자**를 돌려준다(Windows 처럼)
  *     realpath  조각마다 심볼릭 링크를 따른다 · lstat 은 마지막 조각을 따르지 않는다
  *     open      'r' 은 디렉터리도 연다(실측: Windows 도 열린다) · 'wx' 는 마지막 조각이 링크여도 EEXIST
@@ -21,7 +21,9 @@ import type { LocalFs, LocalStat } from '../../src/transfer/local.js'
 type FileInode = { kind: 'file'; dev: bigint; ino: bigint; content: Buffer | number; size?: bigint }
 type DirInode = { kind: 'dir'; dev: bigint; ino: bigint }
 type LinkInode = { kind: 'symlink'; dev: bigint; ino: bigint; target: string }
-type Inode = FileInode | DirInode | LinkInode
+/** 특수 파일의 대역(FIFO). `open('r')` 은 막히지 않고 열린다 — 제품의 POSIX 열기가 O_NONBLOCK 이라서다. 읽기는 EAGAIN. */
+type FifoInode = { kind: 'fifo'; dev: bigint; ino: bigint }
+type Inode = FileInode | DirInode | LinkInode | FifoInode
 
 type Entry = { readonly spelling: string; readonly name: string; readonly parentKey: string; readonly inode: Inode }
 
@@ -80,6 +82,8 @@ export type FakeLocalFs = LocalFs & {
   hardlink(existing: string, p: string): void
   /** 심볼릭 링크(정션의 대역). `target` 은 절대 경로다. */
   symlink(p: string, target: string): void
+  /** FIFO(특수 파일의 대역) — `lstat` · `fstat` 이 파일도 디렉터리도 링크도 아니라고 답한다. */
+  fifo(p: string): void
   exists(p: string): boolean
   contentOf(p: string): Buffer
   openFds(): number
@@ -285,6 +289,7 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
       calls.read += 1
       fail('read', String(fd))
       const f = fdEntry(fd)
+      if (f.inode.kind === 'fifo') throw errno('EAGAIN', String(fd))
       if (f.inode.kind !== 'file') throw errno('EISDIR', String(fd))
       const n = Math.max(0, Math.min(length, lengthOf(f.inode.content) - f.pos))
       const content = f.inode.content
@@ -366,6 +371,10 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
     },
     symlink(p, target) {
       addName(newSlot(p), { kind: 'symlink', dev: 1n, ino: freshIno(), target })
+    },
+    fifo(p) {
+      const spelling = newSlot(p)
+      addName(spelling, { kind: 'fifo', dev: inodeAtReal(mod.dirname(spelling)).dev, ino: freshIno() })
     },
     exists(p) {
       try {
