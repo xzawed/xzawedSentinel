@@ -357,6 +357,19 @@ describe('페이크 — 경로 판정 뒤의 경주: 연 fd 의 정체가 천장
     expect(fs.calls.read).toBe(0)
   })
 
+  /**
+   * 실 fs 의 디렉터리 업로드 시험은 **리눅스에서 이 판정을 지키지 못한다** — 리눅스 디렉터리는 nlink ≥ 2 라 nlink 판정이
+   * 먼저 막는다. 실측(node:22 컨테이너 · node v22.23.3): isFile 판정을 지운 mutant 가 그 시험을 통과했다(Windows 에서는
+   * 디렉터리 nlink 가 1 이라 죽었다). CI 는 리눅스이므로 nlink 1 인 디렉터리로 플랫폼과 무관하게 잰다.
+   */
+  it('디렉터리를 연 fd — nlink 가 1 이어도(Windows 의 디렉터리처럼) isFile 이 거부한다 · read 0회', () => {
+    const fs = fakeWorld()
+    expect(fs.lstat(`${ROOT}/sub`).nlink).toBe(1n) // 전제: nlink 판정이 대신 막아 주지 않는다
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'sub', CEILING))).toBe('TRANSFER_SOURCE_INVALID')
+    expect(fs.calls.read).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  })
+
   it('fstat · read 가 실패하면 TRANSFER_SOURCE_INVALID · fd 는 닫힌다', () => {
     for (const fail of [{ fstat: 'EIO' }, { read: 'EIO' }]) {
       const fs = fakeWorld()
