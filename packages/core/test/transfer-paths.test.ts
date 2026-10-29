@@ -31,6 +31,8 @@ const RLO = String.fromCharCode(0x202e) // U+202E RIGHT-TO-LEFT OVERRIDE — BiD
 const ZWSP = String.fromCharCode(0x200b) // U+200B ZERO WIDTH SPACE
 const LS = String.fromCharCode(0x2028) // U+2028 LINE SEPARATOR — Cf 가 아니라 Zl
 const SUP1 = String.fromCharCode(0xb9) // U+00B9 — Windows 가 COM 뒤의 위첨자 1 도 장치로 읽는다
+const SUP2 = String.fromCharCode(0xb2) // U+00B2 — 위첨자 2
+const SUP3 = String.fromCharCode(0xb3) // U+00B3 — 위첨자 3
 const LONE_HIGH = String.fromCharCode(0xd800) // 짝 없는 높은 서로게이트 — Cs, Cc/Cf 가 아니라서 hasDeceptive 가 못 문다
 const LONE_LOW = String.fromCharCode(0xdc00) // 짝 없는 낮은 서로게이트
 const EMOJI = String.fromCodePoint(0x1f600) // 짝이 맞는 서로게이트 한 쌍 — 고립이 아니다
@@ -74,6 +76,12 @@ describe('localPathIssue — 조각마다 같은 규칙, 모든 플랫폼에서 
     ['장치 COM0', 'COM0', '장치 이름'],
     ['장치 LPT9 + 확장자', 'LPT9.log', '장치 이름'],
     ['장치 COM + 위첨자 1', `COM${SUP1}`, '장치 이름'],
+    // 정규식의 갈래마다 한 줄 — 갈래 하나를 지운 mutant(prn|aux 제거 · lpt[0-9] → lpt[1-9] · 위첨자 2·3 제거)가 여기서 죽는다.
+    ['장치 PRN', 'PRN', '장치 이름'],
+    ['장치 AUX + 확장자(소문자)', 'aux.log', '장치 이름'],
+    ['장치 LPT0', 'LPT0', '장치 이름'],
+    ['장치 COM + 위첨자 2', `COM${SUP2}`, '장치 이름'],
+    ['장치 LPT + 위첨자 3', `LPT${SUP3}`, '장치 이름'],
     ['길이 상한 + 1', 'a'.repeat(MAX_TRANSFER_PATH_CHARS + 1), String(MAX_TRANSFER_PATH_CHARS)],
     // 와이어 정의역 — 짝 없는 서로게이트. 판정은 `wireEncodableIssue` 의 것이고(`hasDeceptive` 는 Cs 를 못 문다) 위치마다 본다.
     ['고립 높은 서로게이트 — 첫 조각', `a${LONE_HIGH}b/c`, '서로게이트'],
@@ -321,10 +329,36 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['공백이 있는 이름', '/srv/x y/z'],
       ['역슬래시는 posix 의 구분자가 아니다', '/srv/a\\b'],
       ['짝이 맞는 서로게이트(이모지)는 고립이 아니다', `/srv/${EMOJI}`],
+      // win32 의 조각 규칙(끝 점·공백 · 스트림 · 장치 이름)은 posix 로 새지 않는다 — posix 에서는 정상 이름이다.
+      ['끝이 점인 이름', '/srv/w.'],
+      ['끝이 공백인 이름', '/srv/w '],
+      ['콜론이 있는 이름', '/srv/a:b'],
+      ['장치 이름과 같은 이름', '/srv/CON'],
     ]
 
     it.each(OK)('%s — 통과한다', (_name, p) => {
       expect(run('posix', p)).toBeUndefined()
+    })
+
+    /**
+     * **posix 모양 규칙은 `canonicalAbsPathIssue` 와 같은 판정이다** (Task 2 검토 M3 · 컨트롤러 판정). 결정 3 이 그 함수를
+     * 부르지 못하게 해서(`C:/w` 를 거부한다) posix 분기는 같은 규칙을 따로 갖는다 — 그래서 둘이 갈리지 않는지 같은 줄에서 같이
+     * 본다. 어느 쪽이든 모양 규칙 하나를 바꾼 mutant 가 여기서 죽는다. 사유 **문장**은 다르다(루트는 루트의 말을 한다) — 같아야
+     * 하는 것은 판정이다.
+     */
+    it.each([
+      ['/srv/x', true],
+      ['/', true],
+      ['rel', false],
+      ['/a/../b', false],
+      ['/a/', false],
+      ['//a', false],
+      ['/a/./b', false],
+      ['/a//b', false],
+      ['/..', false],
+    ] as const)('%s — posix 루트 판정과 canonicalAbsPathIssue 가 같은 답이다 (통과: %s)', (p, ok) => {
+      expect(run('posix', p) === undefined, 'localRootIssue(posix)').toBe(ok)
+      expect(canonicalAbsPathIssue(p) === undefined, 'canonicalAbsPathIssue').toBe(ok)
     })
   })
 
@@ -347,6 +381,17 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['장치 경로 \\\\.\\', '\\\\.\\C:\\a', 'UNC'],
       ['고립 높은 서로게이트(와이어 정의역)', `C:/w/a${LONE_HIGH}b`, '서로게이트'],
       ['고립 낮은 서로게이트(와이어 정의역)', `D:/${LONE_LOW}`, '서로게이트'],
+      // 드라이브 뒤의 **조각마다** — Windows 가 다른 것을 여는 이름이면 그 루트는 적은 이름으로 영원히 풀리지 않는다.
+      // 전송마다 CONFIG_INVALID 로 실패하는 죽은 설정이라 부팅이 거부한다(불변조건 9 · 최종 검토 m4). 마지막 조각에만 걸면
+      // 아래의 "가운데" 줄들이 통과한다.
+      ['끝이 점인 조각', 'C:\\w.', '공백이나'],
+      ['끝이 공백인 조각', 'C:\\w ', '공백이나'],
+      ['가운데 조각이 점으로 끝난다', 'C:\\a.\\b', '공백이나'],
+      ['스트림 조각 ":"', 'C:\\w:s', '스트림'],
+      ['가운데 조각의 스트림(슬래시)', 'C:/a:s/b', '스트림'],
+      ['장치 이름 조각', 'C:\\CON', '장치 이름'],
+      ['장치 이름 + 확장자 — 깊은 조각', 'C:\\a\\nul.txt', '장치 이름'],
+      ['가운데 조각이 장치 이름(슬래시)', 'C:/com1/b', '장치 이름'],
     ]
 
     it.each(BAD)('%s — 거부한다', (_name, p, keyword) => {
@@ -354,6 +399,18 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       expect(why).toBeDefined()
       expect(why).toContain(keyword)
     })
+
+    /**
+     * **술어는 복사하지 않고 호출한다** — 끝 점·공백과 장치 이름은 로컬 조각 규칙(`localPathIssue`)과 같은 잎 술어
+     * (`transfer/win32-names.ts`)를 부른다. 그래서 같은 조각을 두 표면이 같이 거부한다 — 한쪽에 사본을 두면 여기서 갈린다.
+     */
+    it.each(['w.', 'w ', 'CON', 'nul.txt', 'LPT9.log', `COM${SUP1}`])(
+      '조각 %j — 루트(win32)와 로컬 조각 규칙이 같이 거부한다',
+      (segment) => {
+        expect(run('win32', `C:\\${segment}`), 'localRootIssue').toBeDefined()
+        expect(localPathIssue(segment), 'localPathIssue').toBeDefined()
+      },
+    )
 
     /**
      * 오탐 가드. **`C:/w` 는 통과한다** — JSON 에 백슬래시를 이스케이프해 적게 만들지 않는다 (B-155).
@@ -368,6 +425,9 @@ describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · 
       ['구분자가 섞인 정규형', 'C:\\a/b'],
       ['공백이 있는 이름', 'C:\\Users\\me\\work dir'],
       ['짝이 맞는 서로게이트(이모지)는 고립이 아니다', `C:/${EMOJI}/w`],
+      ['점이 가운데 있는 조각', 'C:\\w.x\\v1.2'],
+      ['점으로 시작하는 조각', 'C:\\Users\\me\\.config'],
+      ['장치 이름의 접두일 뿐인 조각', 'C:\\CONSOLE\\COM10'],
     ]
 
     it.each(OK)('%s — 통과한다', (_name, p) => {

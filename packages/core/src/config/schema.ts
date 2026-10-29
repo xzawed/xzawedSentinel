@@ -2,6 +2,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
 import { hasDeceptive } from '../text/deceptive.js'
+import { endsWithDotOrSpace, isWindowsDeviceName } from '../transfer/win32-names.js'
 import { wireEncodableIssue } from '../wire/quote.js'
 
 /**
@@ -445,6 +446,11 @@ const WIN32_ROOT_DRIVE_MSG =
   '드라이브 절대 경로여야 한다 (예: C:/work) — 드라이브 없는 경로 · 드라이브 상대 경로 · 상대 경로는 쓸 수 없다'
 /** 와이어 사유(`wireEncodableIssue`)에 덧붙이는 결과. 사유 자체는 그 함수의 문장 그대로다 — 문구도 사본을 두지 않는다. */
 const ROOT_WIRE_CONSEQUENCE_MSG = '설정에 적은 이름과 파일시스템이 여는 이름이 갈린다 — 이름을 고쳐 적으라'
+/** win32 조각 규칙의 결과 — 그 루트는 적은 이름으로 영원히 풀리지 않아 모든 전송이 전송 시점에 실패한다(죽은 설정). */
+const WIN32_ROOT_DEAD_SUFFIX = '그 루트는 적은 이름으로 풀리지 않아 모든 전송이 실패하는 죽은 설정이다. 실제 디렉터리 이름을 적으라'
+const WIN32_ROOT_STREAM_MSG = `드라이브 뒤의 조각에 ":" 를 쓸 수 없다 — Windows 는 그것을 대체 데이터 스트림으로 읽는다. ${WIN32_ROOT_DEAD_SUFFIX}`
+const WIN32_ROOT_TRAILING_MSG = `조각이 공백이나 "." 로 끝나면 안 된다 — Windows 는 끝의 공백·점을 떼어 다른 이름을 연다. ${WIN32_ROOT_DEAD_SUFFIX}`
+const WIN32_ROOT_DEVICE_MSG = `Windows 장치 이름(CON · PRN · AUX · NUL · COM0-9 · LPT0-9, 확장자가 붙어도)인 조각은 쓸 수 없다 — 디렉터리가 아니라 장치를 가리킨다. ${WIN32_ROOT_DEAD_SUFFIX}`
 
 function posixRootShapeIssue(p: string): string | undefined {
   if (!p.startsWith('/')) return POSIX_ROOT_ABSOLUTE_MSG
@@ -463,6 +469,15 @@ function win32RootShapeIssue(p: string): string | undefined {
   if (!isDriveRoot && /[\\/]$/.test(p)) return ROOT_TRAILING_SEPARATOR_MSG
   const separatorNormalized = p.replaceAll('/', '\\')
   if (path.win32.normalize(separatorNormalized) !== separatorNormalized) return ROOT_NON_CANONICAL_MSG
+  // **드라이브 뒤의 조각마다** — Windows 가 적은 이름과 다른 것을 여는 조각이면 그 루트는 영원히 자기 자신으로 풀리지 않는다
+  // (최종 검토 m4 · 검토자 프로브: 부팅은 받았고 전송은 매번 CONFIG_INVALID 였다). 정규화는 이것들을 항등으로 둔다. 끝
+  // 점·공백과 장치 이름은 로컬 조각 규칙과 **같은 잎 술어**를 부른다(`transfer/win32-names.ts` — 사본을 두지 않는다).
+  if (isDriveRoot) return undefined
+  for (const segment of separatorNormalized.slice(3).split('\\')) {
+    if (segment.includes(':')) return WIN32_ROOT_STREAM_MSG
+    if (endsWithDotOrSpace(segment)) return WIN32_ROOT_TRAILING_MSG
+    if (isWindowsDeviceName(segment)) return WIN32_ROOT_DEVICE_MSG
+  }
   return undefined
 }
 
@@ -472,6 +487,10 @@ function win32RootShapeIssue(p: string): string | undefined {
  *     posix   `/` 로 시작 · `path.posix.normalize` 항등 · 끝 `/` 없음 (`/` 자체는 통과)
  *     win32   드라이브 절대(`X:\` 또는 `X:/`) · 구분자를 `\` 로 바꾼 값이 `path.win32.normalize` 항등 ·
  *             끝 구분자 없음(드라이브 루트는 통과) · UNC 와 장치 경로(`\\?\` · `\\.\`) 거부
+ *
+ * ⚠ **win32 는 드라이브 뒤의 조각마다** 끝 점·공백 · `:`(대체 데이터 스트림) · 장치 이름을 거부한다 (최종 검토 m4). 그런
+ * 루트는 적은 이름으로 영원히 풀리지 않아 전송마다 `CONFIG_INVALID` 로 실패한다 — 조용히 죽은 설정보다 부팅 오류가 낫다
+ * (불변조건 9). 끝 점·공백과 장치 이름은 로컬 조각 규칙과 같은 잎 술어(`transfer/win32-names.ts`)다.
  *
  * ⚠ **`canonicalAbsPathIssue` 를 부르지 않는다** (결정 3). 그것은 POSIX 술어라 Windows 경로(`C:/w`)를 거부한다.
  * **`C:/w` 는 win32 에서 통과한다** — 운영자가 JSON 에 백슬래시를 이스케이프해 적게 만들지 않는다.

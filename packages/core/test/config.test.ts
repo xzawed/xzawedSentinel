@@ -1215,6 +1215,19 @@ describe('transfer.localRoot 부팅 판정 (B-155)', () => {
     expect(issuesOf(rawWith(bad), platform).join('\n')).toMatch(/^transfer\.localRoot: /)
   })
 
+  /**
+   * **영원히 자기 자신으로 풀리지 않는 win32 루트는 부팅에서 죽는다** (최종 검토 m4). 끝 점 · 끝 공백 · 스트림(`:`) · 장치
+   * 이름 조각은 `realpathSync.native` 가 ENOENT 라(검토자 프로브 `probe-root-dead.mjs`) 그 루트는 모든 전송을 전송 시점의
+   * CONFIG_INVALID 로 실패시킨다 — 불변조건 9 가 말하는 조용히 죽은 설정이다. 술어의 표는 `transfer-paths.test.ts` 가 갖고
+   * 여기는 배선을 본다.
+   */
+  it.each(['C:/w.', 'C:/w ', 'C:/w:s', 'C:/CON', 'C:/a/nul.txt'])(
+    'win32 — 풀리지 않는 루트 %j 는 부팅에서 CONFIG_INVALID',
+    (bad) => {
+      expect(issuesOf(rawWith(bad), 'win32').join('\n')).toMatch(/^transfer\.localRoot: /)
+    },
+  )
+
   it('기만 코드포인트를 담은 루트를 거부한다 — 사람이 읽는 표면으로 가는 설정이다', () => {
     const bidi = String.fromCharCode(0x202e)
     expect(issuesOf(rawWith(`/srv/x${bidi}`), 'posix').join('\n')).toMatch(/^transfer\.localRoot: .*제어문자/)

@@ -3,6 +3,7 @@ import { remotePathIssue, DECEPTIVE_PATH_MSG, type PathPlatform } from '../confi
 import { hasDeceptive } from '../text/deceptive.js'
 import { wireEncodableIssue } from '../wire/quote.js'
 import { MAX_TRANSFER_PATH_CHARS } from './limits.js'
+import { endsWithDotOrSpace, isWindowsDeviceName } from './win32-names.js'
 
 /**
  * **전송 경로 술어 — 순수 문자열 판정만 있다** (설계 §4-1 · §4-2 · §4-3 · [B-155]).
@@ -43,16 +44,6 @@ const LOCAL_DEVICE_PART_MSG =
 const LOCAL_WIRE_CONSEQUENCE_MSG = '승인 화면에 보인 이름과 로컬에서 실제로 열리거나 만들어지는 이름이 갈린다'
 
 /**
- * Windows 장치 이름. 정규식 **리터럴**이다 — 문자열로 적으면 백슬래시가 한 겹 더 필요하고, 그것을 틀리면 클래스가
- * 평범한 글자(`p`)를 문다(CLAUDE.md 「정규식 집합을 문자열로 적지 마라」). 플래그 `g` 가 없어 `.test` 에 상태가 없다.
- *
- * 설계 목록(CON PRN AUX NUL COM1-9 LPT1-9)에 `COM0` · `LPT0` · 위첨자 1·2·3(U+00B9 · U+00B2 · U+00B3)을 더했다 —
- * Windows 문서가 그것들도 예약으로 적는다. 더 막는 쪽이다(1-C 계획이 정한 것 14). `COM10` · `CONSOLE.txt` 는 접두가
- * 같을 뿐 장치가 아니다 — 이름 뒤에는 끝이나 `.` 만 올 수 있다.
- */
-const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i
-
-/**
  * **모델이 준 `localPath` 의 조각 규칙 — `transfer.localRoot` 기준 상대 경로이고 구분자는 `/` 하나다** (설계 §4-2).
  *
  *     전체   길이 ≤ MAX_TRANSFER_PATH_CHARS · 절대 경로가 아니다 · "\" 와 ":" 가 없다 · 기만 코드포인트(제어문자 포함)가 없다 ·
@@ -78,11 +69,12 @@ export function localPathIssue(rel: string): string | undefined {
   if (hasDeceptive(rel)) return DECEPTIVE_PATH_MSG
   const wire = wireEncodableIssue(rel)
   if (wire !== undefined) return `${wire}. ${LOCAL_WIRE_CONSEQUENCE_MSG}`
+  // 끝 점·공백과 장치 이름은 `localRoot` 의 win32 부팅 판정과 **같은 잎 술어**다(`win32-names.ts` — 사본을 두지 않는다).
   for (const part of rel.split('/')) {
     if (part === '') return LOCAL_EMPTY_PART_MSG
     if (part === '.' || part === '..') return LOCAL_DOT_PART_MSG
-    if (part.endsWith('.') || part.endsWith(' ')) return LOCAL_TRAILING_PART_MSG
-    if (WINDOWS_DEVICE_NAME.test(part)) return LOCAL_DEVICE_PART_MSG
+    if (endsWithDotOrSpace(part)) return LOCAL_TRAILING_PART_MSG
+    if (isWindowsDeviceName(part)) return LOCAL_DEVICE_PART_MSG
   }
   return undefined
 }
