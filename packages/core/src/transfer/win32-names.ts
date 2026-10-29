@@ -7,6 +7,7 @@
  *
  *     끝 점 · 끝 공백   Windows 는 이름 끝의 점과 공백을 떼고 연다 — 적은 이름과 열리는 이름이 갈린다
  *     장치 이름         CON · PRN · AUX · NUL · COM0-9 · LPT0-9 · 위첨자 1·2·3 (확장자가 붙어도) — 파일이 아니라 장치다
+ *     금지 문자         ? * < > | " — NTFS 가 이름에 받지 않는다. **루트 판정만** 부른다(아래 `hasWin32ForbiddenChar`)
  *
  * 저자 실측(Windows 11 · node v22.18.0 · 설계 §4-2): 끝 점 · 끝 공백 · `CON` · `nul.txt` 는 `realpathSync.native` 가
  * ENOENT 다. 그래서 조각이면 열 수 없는 이름이고, 루트면 영원히 자기 자신으로 풀리지 않는 죽은 설정이다(검토자 프로브
@@ -26,6 +27,17 @@ const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-
 /** 조각의 끝이 점이나 공백인가 — Windows 는 그것을 떼고 연다. */
 export function endsWithDotOrSpace(segment: string): boolean {
   return segment.endsWith('.') || segment.endsWith(' ')
+}
+
+/**
+ * 조각에 NTFS 가 이름에 쓰지 못하게 하는 문자(`? * < > | "`)가 있는가 (1-C 후속 판정 F2). 그런 이름의 디렉터리는 만들 수도
+ * 열 수도 없다 — 루트면 `realpathSync.native` 가 ENOENT 라 영원히 풀리지 않는다. `:` 은 여기 없다(드라이브 뒤에서는 대체
+ * 데이터 스트림이라 부르는 쪽이 따로 말한다). 제어문자는 `hasDeceptive` 가 먼저 문다.
+ *
+ * ⚠ **루트 판정만 부른다** — 로컬 조각 규칙(`localPathIssue`)은 설계 §4-2 의 목록이 정하고, 리눅스에서는 정상 이름이다.
+ */
+export function hasWin32ForbiddenChar(segment: string): boolean {
+  return /[?*<>|"]/.test(segment)
 }
 
 /** 조각이 Windows 장치 이름인가 — 확장자가 붙어도(`nul.txt`) 장치다. */

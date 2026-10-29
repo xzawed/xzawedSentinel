@@ -407,6 +407,40 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
   })
 
   /**
+   * **매달린 키 링크** (Grok 라운드104 · 수정 재검토 Minor 2). 설정한 `identityFile` 이 대상 없는 링크면(Windows 정션 · POSIX
+   * 심볼릭 링크 — 플랫폼이 고른다) 경로 규칙은 링크 자리만 막고 그 **대상 자리**는 막지 않았다. 계획이 통과하고 `wx` 가 그
+   * 대상 자리에 받은 바이트를 썼다 — 경주 없이. `resolveAuth` 는 그 링크를 따라 읽는다(`readFileSync`). 대상 자리를 판정할 수
+   * 없으므로 다운로드를 계획에서도 쓰기 직전에도 거부한다. 업로드는 아무것도 만들지 않으므로 그대로다.
+   */
+  it('매달린 키 링크 — 그 대상 자리로의 다운로드는 계획도 쓰기도 PATH_PROTECTED · open 0회 · 업로드는 그대로 (라운드104)', () => {
+    withTempTree('sentinel-dangkey-', (b) => {
+      const r = path.join(b, 'root')
+      const cfgDir = path.join(b, 'cfg')
+      mkdirSync(path.join(r, 'keys'), { recursive: true })
+      mkdirSync(path.join(r, 'plant'))
+      mkdirSync(cfgDir)
+      const key = path.join(r, 'keys', 'id_ed25519')
+      const target = path.join(r, 'plant', 'id_ed25519') // 아직 없다 — 링크는 여기를 가리킨다
+      linkTo(target, key)
+      expect(realLocalFs.lstat(key).isSymbolicLink).toBe(true) // 전제: 키 자리는 링크다
+      expect(() => realLocalFs.realpath(key)).toThrow() // 전제: 풀리지 않는다(대상이 없다)
+      const c: Ceiling = { configDir: cfgDir, identityFiles: [key] }
+      const { fs, c: n } = counting(realLocalFs)
+      const plan = rejection(() => planDownloadTarget(fs, r, 'plant/id_ed25519', c))
+      expect(plan.code).toBe('PATH_PROTECTED')
+      expect(plan.message).toContain('천장을 판정할 수 없다')
+      expect(plan.message).not.toContain(b)
+      const write = rejection(() => writeDownloadTarget(fs, target, Buffer.from('ATTACKER KEY'), c))
+      expect(write.code).toBe('PATH_PROTECTED')
+      expect(write.detail).toEqual({ stage: 'local' })
+      expect(n.opened).toBe(0)
+      expect(existsSync(target)).toBe(false)
+      writeFileSync(path.join(r, 'a.txt'), 'hello')
+      expect(readUploadSource(realLocalFs, r, 'a.txt', c).data.toString('utf8')).toBe('hello')
+    })
+  })
+
+  /**
    * **(dev, ino) 가 유일하지 않은 파일시스템** (최종 검토 C1 · 검토자 프로브 `probe-m6.mjs` · `probe-m6-cascade.mjs` 그대로).
    * ino 0 을 보고하는 마운트(일부 네트워크 · FUSE)의 대역으로 모든 stat 의 ino 를 0 으로 바꾼다. 고치기 전에는 **보통
    * 다운로드 한 번**이 생성 뒤 스캔에서 아무 천장 항목을 "찾아" 지웠고(감사 체인이 사라졌다), "다른 이름을 고르라" 에 따라
@@ -1070,6 +1104,9 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
    * 만든 뒤 키 자리를 **볼 수 없으면** 쓰지 않는다 — ENOENT · ENOTDIR 만 "그 자리에 없다" 다. 그 밖의 lstat 실패(EACCES 등)는
    * 만든 것이 거기 있는지 모르는 것이라 만든 뒤의 다른 판정 실패와 같은 길(`TRANSFER_FAILED` · fd 로 비움 · localLeft 는 대상)로
    * 간다. 모든 실패를 "없다" 로 치는 mutant 는 받은 바이트를 쓴다.
+   *
+   * 그 이름이 **처음부터** 안 보이면 만들기 전의 매달린 키 링크 판정이 먼저 거부한다(라운드104 — 위 「매달린 키 링크」 묶음).
+   * 그래서 이 시험은 `wx` 뒤에만 안 보이게 된 경우를 만든다 — 그 갈래는 그 경우에만 닿는다.
    */
   it('만든 뒤 없는 키 자리를 lstat 하지 못하면(EACCES) 쓰지 않는다 — TRANSFER_FAILED · write 0회', () => {
     const fs = createFakeLocalFs('posix')
@@ -1079,8 +1116,21 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     const key = '/w/work/keys/id_ed25519' // 설정됐지만 없다
     const c: Ceiling = { configDir: CFG, identityFiles: [key] }
     const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
-    fs.hooks.fail = { lstat: { code: 'EACCES', path: key } }
-    const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('ATTACKER KEY'), c))
+    let created = false
+    const blindAfterCreate: LocalFs = {
+      ...fs,
+      open: (p, flags) => {
+        const fd = fs.open(p, flags)
+        if (flags === 'wx') created = true
+        return fd
+      },
+      lstat: (p) => {
+        if (created && p === key) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+        return fs.lstat(p)
+      },
+    }
+    const e = rejection(() => writeDownloadTarget(blindAfterCreate, target, Buffer.from('ATTACKER KEY'), c))
+    expect(created).toBe(true) // 전제: 만들기 전의 판정은 그 이름을 봤다
     expect(e.code).toBe('TRANSFER_FAILED')
     expect(e.detail).toEqual({ stage: 'local', localLeft: target })
     expect(e.message).toContain('EACCES')
@@ -1100,6 +1150,73 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     writeDownloadTarget(fs, target, Buffer.from('BYTES'), c)
     expect(fs.contentOf(target).toString('utf8')).toBe('BYTES')
     expect(fs.exists('/w/work/keys/id_ed25519')).toBe(false)
+  })
+})
+
+/**
+ * **매달린 키 링크는 다운로드를 거부한다** (Grok 라운드104 · 수정 재검토 Minor 2 · 컨트롤러 판정). 설정한 `identityFile` 의 이름
+ * 자체가 링크인데(`lstat` 이 링크라고 한다) `realpath` 가 ENOENT · ENOTDIR 이면 그 링크가 가리키는 자리를 판정할 수 없다 —
+ * 경로 규칙은 링크 자리만 막으므로 `wx` 가 그 대상 자리에 만들면 키 경로가 그것을 가리킨다. 다운로드는 계획에서 한 번 · 쓰기
+ * 직전에 한 번 거부하고, 업로드는 아무것도 만들지 않으므로 그대로다. 페이크는 자기 `platform` 으로 문법을 골라 리눅스 CI 와
+ * 이 호스트에서 같은 답을 낸다.
+ */
+describe('페이크 — 매달린 키 링크는 다운로드를 거부한다 (라운드104)', () => {
+  const KEYLINK = '/w/work/keys/id_ed25519'
+  const PLANT = '/w/work/plant/id_ed25519'
+  const keyWorld = (): { fs: FakeLocalFs; c: Ceiling } => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.mkdir('/w/work/keys')
+    fs.mkdir('/w/work/plant')
+    fs.file('/w/work/a.txt', 'hello')
+    return { fs, c: { configDir: CFG, identityFiles: [KEYLINK] } }
+  }
+
+  it('대상 자리로의 다운로드 — 계획도 쓰기도 PATH_PROTECTED · open(wx) 0회 · 아무것도 만들지 않는다', () => {
+    const { fs, c } = keyWorld()
+    fs.symlink(KEYLINK, PLANT) // 대상은 아직 없다
+    const plan = rejection(() => planDownloadTarget(fs, '/w/work', 'plant/id_ed25519', c))
+    expect(plan.code).toBe('PATH_PROTECTED')
+    expect(plan.message).toContain('천장을 판정할 수 없다')
+    expect(plan.message).not.toContain('/w/')
+    const write = rejection(() => writeDownloadTarget(fs, PLANT, Buffer.from('ATTACKER KEY'), c))
+    expect(write.code).toBe('PATH_PROTECTED')
+    expect(write.detail).toEqual({ stage: 'local' })
+    expect(fs.calls.open).toEqual([])
+    expect(fs.exists(PLANT)).toBe(false)
+  })
+
+  it('키 이름을 lstat 하지 못하면(EACCES) 링크가 아니라고 말할 수 없다 — 다운로드는 PATH_PROTECTED · 업로드는 된다', () => {
+    const { fs, c } = keyWorld()
+    fs.hooks.fail = { lstat: { code: 'EACCES', path: KEYLINK } }
+    expect(codeOf(() => planDownloadTarget(fs, '/w/work', 'plant/x', c))).toBe('PATH_PROTECTED')
+    expect(codeOf(() => writeDownloadTarget(fs, '/w/work/plant/x', Buffer.from('DATA'), c))).toBe('PATH_PROTECTED')
+    expect(fs.calls.open).toEqual([])
+    expect(readUploadSource(fs, '/w/work', 'a.txt', c).data.toString('utf8')).toBe('hello')
+  })
+
+  it('오탐 가드 — 매달린 키 링크가 있어도 업로드는 된다 (만드는 것이 없다)', () => {
+    const { fs, c } = keyWorld()
+    fs.symlink(KEYLINK, PLANT)
+    expect(readUploadSource(fs, '/w/work', 'a.txt', c).data.toString('utf8')).toBe('hello')
+  })
+
+  it('오탐 가드 — 그냥 없는 키(링크가 아니다)는 지금처럼: 키 자리가 아닌 이름의 다운로드는 된다', () => {
+    const { fs, c } = keyWorld()
+    expect(planDownloadTarget(fs, '/w/work', 'plant/id_ed25519', c).localResolved).toBe(PLANT)
+    writeDownloadTarget(fs, PLANT, Buffer.from('BYTES'), c)
+    expect(fs.contentOf(PLANT).toString('utf8')).toBe('BYTES')
+  })
+
+  it('오탐 가드 — 살아 있는 키 링크는 지금처럼: 실제 키 자리는 천장이고 다른 이름의 다운로드는 된다', () => {
+    const { fs, c } = keyWorld()
+    fs.file('/w/work/real/id_ed25519', 'PRIVATE')
+    fs.symlink(KEYLINK, '/w/work/real/id_ed25519')
+    const e = rejection(() => planDownloadTarget(fs, '/w/work', 'real/id_ed25519', c))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.message).toContain('닿는다') // 경로 규칙이 물었다 — 판정 불능 문장이 아니다
+    expect(codeOf(() => readUploadSource(fs, '/w/work', 'real/id_ed25519', c))).toBe('PATH_PROTECTED')
+    expect(planDownloadTarget(fs, '/w/work', 'plant/x', c).localResolved).toBe('/w/work/plant/x')
   })
 })
 

@@ -1216,12 +1216,13 @@ describe('transfer.localRoot 부팅 판정 (B-155)', () => {
   })
 
   /**
-   * **영원히 자기 자신으로 풀리지 않는 win32 루트는 부팅에서 죽는다** (최종 검토 m4). 끝 점 · 끝 공백 · 스트림(`:`) · 장치
-   * 이름 조각은 `realpathSync.native` 가 ENOENT 라(검토자 프로브 `probe-root-dead.mjs`) 그 루트는 모든 전송을 전송 시점의
+   * **영원히 자기 자신으로 풀리지 않는 win32 루트는 부팅에서 죽는다** (최종 검토 m4 · 후속 판정 F2). 끝 점 · 끝 공백 · 스트림(`:`) ·
+   * 장치 이름 조각과 NTFS 가 금지하는 문자(`? * < > | "`)는 `realpathSync.native` 가 ENOENT 라(검토자 프로브 `probe-root-dead.mjs` ·
+   * 수정 구현자 프로브 `b1-scope-probe.mjs`) 그 루트는 모든 전송을 전송 시점의
    * CONFIG_INVALID 로 실패시킨다 — 불변조건 9 가 말하는 조용히 죽은 설정이다. 술어의 표는 `transfer-paths.test.ts` 가 갖고
    * 여기는 배선을 본다.
    */
-  it.each(['C:/w.', 'C:/w ', 'C:/w:s', 'C:/CON', 'C:/a/nul.txt'])(
+  it.each(['C:/w.', 'C:/w ', 'C:/w:s', 'C:/CON', 'C:/a/nul.txt', 'C:/w?', 'C:/a|b/c'])(
     'win32 — 풀리지 않는 루트 %j 는 부팅에서 CONFIG_INVALID',
     (bad) => {
       expect(issuesOf(rawWith(bad), 'win32').join('\n')).toMatch(/^transfer\.localRoot: /)

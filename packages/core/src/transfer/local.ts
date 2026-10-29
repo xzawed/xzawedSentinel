@@ -18,6 +18,8 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  *     정체(다운로드) 만든 fd 의 bigint (dev, ino) 가 없는 identityFile 자리 · 천장 트리 어디엔가 보임     판정 뒤 경주
  *
  * 경로는 판정한 순간의 이름이고 fd 는 실제로 연 파일이다 — 어떤 링크 놀음이든 fd 가 가리키는 inode 는 속일 수 없다.
+ * 두 규칙 어느 쪽으로도 판정할 수 없는 자리가 하나 있다 — **매달린 키 링크**(설정한 identityFile 이 대상 없는 링크)의 대상
+ * 자리다. 그래서 다운로드를 거부한다(계획 · 쓰기 둘 다 · `isDanglingKeyLink`). 업로드는 아무것도 만들지 않으므로 그대로다.
  *
  * **판정 순서가 계약이다** — 아래 함수들이 이 순서를 지킨다:
  *
@@ -25,9 +27,9 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  *               → walkCeiling(상한) + identityFile 정체 → lstat: 특수 파일(FIFO 등)이면 열지 않고 거부
  *               → open(r, POSIX 는 O_NONBLOCK) → fstat: 일반 파일 · nlink 1 · 정체 밖 · size ≤ 상한
  *               → 같은 fd 로 EOF 까지(상한 + 1 에서 멈춤) → 제 크기의 버퍼 → sha256 → close
- *     다운로드  계획: localPathIssue → realpath(부모) · 디렉터리 → 루트 포함 → 천장 경로(fold) → walkCeiling(상한)
- *                     → lstat(대상) 이 있으면 TRANSFER_TARGET_EXISTS
- *               쓰기: 천장을 푼다(만들기 전 — 없는 키 자리도 그때의 것) → open(wx) → fstat
+ *     다운로드  계획: localPathIssue → realpath(부모) · 디렉터리 → 루트 포함 → 매달린 키 링크 없음 → 천장 경로(fold)
+ *                     → walkCeiling(상한) → lstat(대상) 이 있으면 TRANSFER_TARGET_EXISTS
+ *               쓰기: 천장을 푼다(만들기 전 — 없는 키 자리도 그때의 것) → 매달린 키 링크 없음 → open(wx) → fstat
  *                     → 없는 키 자리 lstat: 만든 정체면 PATH_PROTECTED(쓰지도 지우지도 않는다)
  *                     → 정체 스캔: 트리에서 보이면 찾은 이름이 하나 · 정체 · 종류 · 빈 것을 확인한 뒤에만 unlink · rmdir,
  *                       아니면 아무것도 지우지 않는다 — 어느 쪽이든 PATH_PROTECTED
@@ -175,6 +177,8 @@ const CEILING_CREATED_UNJUDGED_MSG =
   '만든 것의 정체(dev · ino)가 천장(설정 디렉터리 트리)에서 보였지만 그 항목이 만든 것인지 확인할 수 없어 천장을 판정할 수 없다 — 이 파일시스템은 정체가 유일하지 않을 수 있다. 아무것도 지우지 않았고 바이트는 쓰지 않았다. localLeft 는 만든 대상 이름이다(판정 뒤 경로가 바뀌었으면 실제로 만든 자리는 다를 수 있다) — 운영자가 확인해야 한다'
 const CEILING_CREATED_AT_KEY_MSG =
   '만든 것이 없는 identityFile 자리에 있다 — 판정 뒤 경로의 디렉터리가 바뀌었다. 바이트는 쓰지 않았고 아무것도 지우지 않았다(그 자리의 디렉터리는 경주한 쪽이 쥐고 있을 수 있어 이름으로 지우지 않는다). 그 자리(localLeft)의 것은 만든 채로 비어 있고 빈 키로는 인증이 닫힌 쪽으로 실패한다 — 운영자가 확인하고 지워야 한다'
+const DANGLING_KEY_LINK_MSG =
+  '설정된 identityFile 하나가 대상이 없는 링크(매달린 키 링크 · 정션 포함)이거나 그 이름을 확인할 수 없어, 그 키가 가리키는 자리를 판정할 수 없다 — 천장을 판정할 수 없다. 다운로드는 하지 않는다(업로드는 된다). 운영자가 그 키 링크를 고치거나 지워야 한다'
 const NOT_A_FILE_MSG =
   '업로드할 로컬 원본이 일반 파일이 아니다 — 디렉터리 · 장치 · 그 밖의 특수 파일은 올리지 않는다. 일반 파일 하나를 가리키라'
 const TOO_LARGE_MSG = `업로드할 로컬 파일이 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트 · 64 MiB)을 넘는다 — 상한은 설정이 아니다. 파일을 나누라`
@@ -322,6 +326,11 @@ type CeilingPaths = {
    * 여기를 lstat 해 만든 정체가 보이는지 본다(`writeDownloadTarget`).
    */
   readonly missingKeyPaths: readonly string[]
+  /**
+   * 없는 identityFile 중 **그 이름 자체가 링크**인 것이 있다(매달린 키 링크 — `isDanglingKeyLink`). 그 링크가 가리키는 자리는
+   * 판정할 수 없으므로 다운로드는 거부한다(계획 · 쓰기 둘 다). 업로드는 이것을 보지 않는다 — 아무것도 만들지 않는다.
+   */
+  readonly danglingKeyLink: boolean
 }
 
 /**
@@ -375,6 +384,9 @@ function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
  *
  * "없는 키" 는 `realpath` 가 ENOENT · ENOTDIR 로 실패한 키뿐이다(`MISSING_ERRNOS`) — 그 밖의 실패는 판정할 수 없으므로
  * `PATH_PROTECTED` 다. 운영자만 고칠 수 있다(키의 경로 · 권한). `detail` 은 `configDirRealOf` 와 같다.
+ *
+ * 없는 키의 이름 자체가 링크면(`isDanglingKeyLink`) `danglingKeyLink` 를 세운다 — 경로 규칙의 두 자리는 링크 자리일 뿐 그
+ * 대상 자리가 아니다. 판정은 다운로드가 한다(이 함수는 업로드도 부른다).
  */
 function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, unknown>): CeilingPaths {
   const configDirReal = configDirRealOf(fs, ceiling, detail)
@@ -382,6 +394,7 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
   const keyPaths: string[] = []
   const keyReals: string[] = []
   const missingKeyPaths: string[] = []
+  let danglingKeyLink = false
   for (const file of ceiling.identityFiles) {
     const lexical = mod.resolve(file)
     let real: string | undefined
@@ -402,13 +415,28 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
       keyReals.push(real)
       continue
     }
+    if (isDanglingKeyLink(fs, lexical)) danglingKeyLink = true
     const positions = [lexical]
     const nearest = resolveNearest(fs, lexical)
     if (nearest !== undefined) positions.push(nearest)
     keyPaths.push(...positions)
     missingKeyPaths.push(...positions)
   }
-  return { configDirReal, keyPaths, keyReals, missingKeyPaths }
+  return { configDirReal, keyPaths, keyReals, missingKeyPaths, danglingKeyLink }
+}
+
+/**
+ * **매달린 키 링크인가** — `realpath` 가 ENOENT · ENOTDIR 로 실패한 키의 **그 이름 자체**를 `lstat` 한다(Grok 라운드104 ·
+ * 수정 재검토 Minor 2 · 컨트롤러 판정). 링크라고 하면(Windows 정션도 `lstat` 이 링크로 본다) 그 키는 대상 없는 링크다 — 경로
+ * 규칙은 링크 자리만 막으므로 다운로드가 그 **대상 자리**에 만든 파일을 `resolveAuth` 가 링크를 따라 읽는다(`readFileSync`).
+ * 경주가 필요 없다. 그 이름을 볼 수 없으면(ENOENT · ENOTDIR 가 아닌 실패) 링크가 아니라고 말할 수 없으므로 참이다.
+ */
+function isDanglingKeyLink(fs: LocalFs, lexical: string): boolean {
+  try {
+    return fs.lstat(lexical).isSymbolicLink
+  } catch (e) {
+    return !MISSING_ERRNOS.has(errnoOf(e))
+  }
 }
 
 /**
@@ -571,6 +599,7 @@ export function planDownloadTarget(
   if (!isSameOrUnder(parentReal, rootReal, fs.platform, 'exact')) throw new SentinelError('PATH_OUTSIDE_ROOT', OUTSIDE_ROOT_MSG)
   const target = mod.join(parentReal, name)
   const paths = ceilingPathsOf(fs, ceiling)
+  if (paths.danglingKeyLink) throw new SentinelError('PATH_PROTECTED', DANGLING_KEY_LINK_MSG)
   if (touchesCeiling(fs.platform, target, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
   walkCeiling(fs, paths.configDirReal) // 상한 — 승인 전에 크게 실패한다
   if (existsNoFollow(fs, target)) throw new SentinelError('TRANSFER_TARGET_EXISTS', TARGET_EXISTS_MSG)
@@ -723,11 +752,12 @@ function settleFoundInCeiling(
  *    그 자리에 키를 둔다 — 이 검사가 닫는 것은 경주자가 스스로 못 쓰는 키 자리에 우리 프로세스가 대신 만드는 길이다.
  * 2. **설정 디렉터리 트리** — 그 `(dev, ino)` 가 보이면 `settleFoundInCeiling` 이 찾은 이름을 확인한 뒤에만 지운다.
  *
- * 천장을 풀지 못하면(설정 디렉터리 · identityFile) 아무것도 만들지 않고 `PATH_PROTECTED` 다. 만든 것이 일반 파일이 아니면
+ * 천장을 풀지 못하면(설정 디렉터리 · identityFile) · 매달린 키 링크가 있으면 아무것도 만들지 않고 `PATH_PROTECTED` 다. 만든 것이 일반 파일이 아니면
  * 쓰지 않는다 — Windows 는 매달린 정션 이름의 `wx` 에서 디렉터리를 만든다(저자 실측).
  */
 export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Buffer, ceiling: Ceiling): void {
   const paths = ceilingPathsOf(fs, ceiling, { stage: 'local' })
+  if (paths.danglingKeyLink) throw new SentinelError('PATH_PROTECTED', DANGLING_KEY_LINK_MSG, { stage: 'local' })
   const fd = attempt(
     () => fs.open(localResolved, 'wx'),
     (e) =>
