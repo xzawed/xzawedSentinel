@@ -1081,7 +1081,7 @@ describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
    *
    * 전송 루트는 이제 **승인 화면에 간다** — 사람이 읽는 경로와 실제 경로가 갈리면 안 된다. 와이어 정의역(NUL ·
    * 고립 서로게이트)과 별개의 절이다: BiDi · zero-width 는 와이어를 **무사히 건넌다.** 보이지 않는 문자는
-   * `String.fromCharCode` 로 만든다 — 소스는 ASCII 로 남는다.
+   * `String.fromCharCode` 로 만든다 — 그 줄은 ASCII 로 남는다.
    */
   it.each([
     ['RLO(BiDi)', 0x202e],

@@ -93,8 +93,10 @@ export function requestedRemoteIssue(p: string): string | undefined {
  * 형제 접두 사례). 루트 `/` 는 이미 구분자로 끝나므로 하나 더 붙이지 않는다 — 붙이면 `//` 가 되어 아무것도 물지
  * 못한다. `p !== root` 는 그 `/` 를 위한 줄이다(`'/'.startsWith('/')` 는 참이다).
  *
- * 입력은 **정규형 절대 경로**다 — `requestedRemoteIssue` 와 `remoteRoots` 부팅 판정이 그것을 요구한다. 상대 경로는
- * 접두가 맞지 않아 거짓이 되므로(루트 `/` 도 마찬가지다) 정규형이 아닌 입력에 열리는 쪽으로 실패하지 않는다.
+ * ⚠ **입력은 정규형 절대 경로여야 하고, 그것을 보증하는 것은 이 함수가 아니라 호출자다** — `requestedRemoteIssue` 와
+ * `remoteRoots` 부팅 판정이 보증한다. 이 함수는 정규화하지 않으므로 비정규형은 여기서 걸러지지 않는다:
+ * `/srv/app/../../etc/x` 는 접두가 맞아 `/srv/app` 아래로 읽힌다. 그래서 포함 판정은 `requestedRemoteIssue` 를 통과한
+ * 값에만 부른다. 상대 경로만은 접두가 맞지 않아 거짓이 된다(루트 `/` 도 마찬가지다).
  */
 export function remoteUnder(p: string, root: string): boolean {
   const prefix = root === '/' ? '/' : `${root}/`
