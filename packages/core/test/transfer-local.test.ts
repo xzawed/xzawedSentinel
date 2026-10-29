@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -243,11 +242,12 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
     const e = rejection(() => writeDownloadTarget(realLocalFs, localResolved, Buffer.from('BYTES'), ceiling))
     if (process.platform === 'win32') {
       // 저자 실측(Windows 11 · node v22.18.0): 매달린 정션 이름에 wx 를 하면 EEXIST 가 아니다 — 정션이 가리키는 자리에
-      // **빈 디렉터리**가 생기고 fd 가 그것을 연다. 생성 뒤 정체 스캔이 그 inode 를 천장 트리에서 찾는다. 디렉터리는
-      // unlink 로 지워지지 않으므로(EPERM) 그 이름이 localLeft 로 운영자에게 간다.
+      // **빈 디렉터리**가 생기고 fd 가 그것을 연다. 생성 뒤 정체 스캔이 그 inode 를 천장 트리에서 찾고, 찾은 이름이
+      // 디렉터리라 rmdir 로 지운다(unlink 는 EPERM). 천장 안에 아무것도 남지 않는다 — 정션(모델이 고른 이름)은 그대로다.
       expect(e.code).toBe('PATH_PROTECTED')
-      expect(e.detail).toEqual({ stage: 'local', localLeft: inCeiling })
-      expect(readdirSync(inCeiling)).toEqual([])
+      expect(e.detail).toEqual({ stage: 'local' })
+      expect(existsSync(inCeiling)).toBe(false)
+      expect(realLocalFs.lstat(localResolved).isSymbolicLink).toBe(true)
     } else {
       // POSIX: O_CREAT|O_EXCL 은 마지막 조각의 심볼릭 링크를 따르지 않는다 — EEXIST, 아무것도 생기지 않는다.
       expect(e.code).toBe('TRANSFER_TARGET_EXISTS')
@@ -399,6 +399,7 @@ describe('페이크 — 다운로드 생성 뒤의 정체 스캔 (설계 §3-4 �
     expect(e.code).toBe('PATH_PROTECTED')
     expect(e.detail).toEqual({ stage: 'local' })
     expect(fs.calls.unlink).toEqual([NEW_IN_CEILING]) // 찾은 경로로 정확히 한 번 · 대상 경로로는 0번
+    expect(fs.calls.rmdir).toEqual([]) // 찾은 것이 파일이면 unlink 다
     expect(fs.calls.write).toBe(0)
     expect(fs.exists(NEW_IN_CEILING)).toBe(false)
     expect(fs.openFds()).toBe(0)
@@ -419,15 +420,33 @@ describe('페이크 — 다운로드 생성 뒤의 정체 스캔 (설계 §3-4 �
     expect(fs.openFds()).toBe(0)
   })
 
-  it('매달린 정션의 대역 — wx 가 천장 안에 빈 디렉터리를 만들면 그것을 찾아 PATH_PROTECTED · write 0회', () => {
+  it('매달린 정션의 대역 — wx 가 천장 안에 빈 디렉터리를 만들면 찾은 경로를 rmdir 로 정확히 한 번 지우고 PATH_PROTECTED · write 0회', () => {
     const fs = fakeWorld()
     const { localResolved } = planDownloadTarget(fs, ROOT, 'sub/new', CEILING)
     const dirInCeiling = `${CFG}/state/trust.json`
     fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? { path: dirInCeiling, as: 'dir' } : undefined)
     const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
     expect(e.code).toBe('PATH_PROTECTED')
-    expect(e.detail).toEqual({ stage: 'local', localLeft: dirInCeiling }) // 디렉터리는 unlink 로 지워지지 않는다
-    expect(fs.calls.unlink).toEqual([dirInCeiling])
+    expect(e.detail).toEqual({ stage: 'local' }) // 지웠다 — localLeft 없음
+    expect(fs.calls.rmdir).toEqual([dirInCeiling]) // 찾은 경로로 정확히 한 번 · 대상 이름으로는 0번
+    expect(fs.calls.unlink).toEqual([]) // 디렉터리는 unlink 로 지워지지 않는다
+    expect(fs.calls.write).toBe(0)
+    expect(fs.exists(dirInCeiling)).toBe(false)
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('찾은 디렉터리를 지우지 못하면 그 이름을 localLeft 로 남긴다 — 운영자가 지운다', () => {
+    const fs = fakeWorld()
+    const { localResolved } = planDownloadTarget(fs, ROOT, 'sub/new', CEILING)
+    const dirInCeiling = `${CFG}/state/trust.json`
+    fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? { path: dirInCeiling, as: 'dir' } : undefined)
+    fs.hooks.fail = { rmdir: 'EBUSY' }
+    const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: dirInCeiling })
+    expect(e.message).toContain('운영자')
+    expect(fs.calls.rmdir).toEqual([dirInCeiling])
+    expect(fs.calls.unlink).toEqual([])
     expect(fs.calls.write).toBe(0)
     expect(fs.openFds()).toBe(0)
   })

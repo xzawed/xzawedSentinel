@@ -72,6 +72,8 @@ export type LocalFs = {
   close(fd: number): void
   /** 천장 안에서 **읽어 찾은** 이름에만 쓴다. 모델이 고른 이름을 이것으로 지우지 않는다(설계 §3-4). */
   unlink(p: string): void
+  /** `unlink` 와 같은 자리 · 같은 규칙 — 찾은 것이 (빈) 디렉터리일 때만 쓴다. */
+  rmdir(p: string): void
 }
 
 const statOf = (s: BigIntStats): LocalStat => ({
@@ -103,6 +105,9 @@ export const realLocalFs: LocalFs = Object.freeze({
   },
   unlink: (p: string): void => {
     nodeFs.unlinkSync(p)
+  },
+  rmdir: (p: string): void => {
+    nodeFs.rmdirSync(p)
   },
 })
 
@@ -524,8 +529,8 @@ function writeAll(fs: LocalFs, fd: number, data: Buffer): void {
  *
  * `wx` 로 대상에 바로 만든다 — 임시 이름 + rename 처럼 **정체를 본 뒤에** 경로를 한 번 더 해석하는 단계가 없다. 파일은
  * 만들어진 자리에 머물고, 그 자리가 천장 안인지는 바이트를 쓰기 **전에** inode 로 본다: 설정 디렉터리 트리에서 그
- * `(dev, ino)` 가 보이면 **찾은 경로**(실제 천장 디렉터리를 읽어 찾은 이름 — 경로 재해석이 끼지 않는다)를 지우고
- * `PATH_PROTECTED` 다. 못 지우면 그 이름이 `localLeft` 다. 생성 뒤 스캔은 설정 디렉터리 트리만 본다(계획이 정한 것 9) —
+ * `(dev, ino)` 가 보이면 **찾은 경로**(실제 천장 디렉터리를 읽어 찾은 이름 — 경로 재해석이 끼지 않는다)를 지우고 — 디렉터리면
+ * `rmdir`, 아니면 `unlink` — `PATH_PROTECTED` 다. 못 지우면 그 이름이 `localLeft` 다. 생성 뒤 스캔은 설정 디렉터리 트리만 본다(계획이 정한 것 9) —
  * 없는 `identityFile` 자리에 경주로 생기는 파일은 경로 규칙(계획)과 §4-5 의 선언이 갖는다.
  *
  * 만든 것이 일반 파일이 아니면 쓰지 않는다 — Windows 는 매달린 정션 이름의 `wx` 에서 디렉터리를 만든다(저자 실측).
@@ -552,9 +557,13 @@ export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Bu
     throw abandonCreated(fs, fd, localResolved, e)
   }
   if (found !== undefined) {
+    // **찾은 이름만** 지운다 — 실제 천장 디렉터리를 읽어 찾은 이름이라 경로 재해석이 끼지 않는다. 모델이 고른 대상 이름은
+    // 건드리지 않는다. 그 이름이 디렉터리면(매달린 정션의 wx 가 만든 것 — 저자 실측) rmdir, 아니면 unlink 다.
     let left: string | undefined
     try {
-      fs.unlink(found)
+      const st = fs.lstat(found)
+      if (st.isDirectory && !st.isSymbolicLink) fs.rmdir(found)
+      else fs.unlink(found)
     } catch {
       left = found
     }

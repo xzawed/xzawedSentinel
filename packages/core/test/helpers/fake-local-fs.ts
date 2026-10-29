@@ -12,6 +12,7 @@ import type { LocalFs, LocalStat } from '../../src/transfer/local.js'
  *     이름      정규 철자(spelling) → inode. win32 는 대소문자를 접어 찾고 **저장한 철자**를 돌려준다(Windows 처럼)
  *     realpath  조각마다 심볼릭 링크를 따른다 · lstat 은 마지막 조각을 따르지 않는다
  *     open      'r' 은 디렉터리도 연다(실측: Windows 도 열린다) · 'wx' 는 마지막 조각이 링크여도 EEXIST
+ *     지우기    unlink 은 디렉터리를 지우지 않는다(EPERM) · rmdir 은 빈 디렉터리만 지운다 — 링크는 ENOTDIR(POSIX 처럼)
  *
  * 경로 문법은 **자기 `platform` 필드로** 고른다(`path.win32` / `path.posix`) — 호스트를 보지 않으므로 리눅스 CI 와 이
  * 윈도우 호스트에서 같은 답을 낸다. 절대 경로만 받는다. 실제 디스크를 건드리지 않는다.
@@ -27,7 +28,17 @@ type Entry = { readonly spelling: string; readonly name: string; readonly parent
 /** `file()` 의 선택. `size` 는 `fstat` 이 보고하는 크기만 바꾼다 — 읽기는 실제 내용을 준다(자라는 파일). */
 export type FakeFileOptions = { readonly dev?: bigint; readonly ino?: bigint; readonly size?: bigint }
 
-export type FakeOp = 'realpath' | 'lstat' | 'readdir' | 'fstat' | 'read' | 'write' | 'ftruncate' | 'close' | 'unlink'
+export type FakeOp =
+  | 'realpath'
+  | 'lstat'
+  | 'readdir'
+  | 'fstat'
+  | 'read'
+  | 'write'
+  | 'ftruncate'
+  | 'close'
+  | 'unlink'
+  | 'rmdir'
 
 export type FakeHooks = {
   /**
@@ -55,6 +66,7 @@ export type FakeCalls = {
   readonly ftruncate: { fd: number; len: number }[]
   close: number
   readonly unlink: string[]
+  readonly rmdir: string[]
 }
 
 export type FakeLocalFs = LocalFs & {
@@ -88,7 +100,7 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
   const links = new Map<Inode, number>()
   const roots = new Map<string, DirInode>()
   const fds = new Map<number, { inode: Inode; pos: number }>()
-  const calls: FakeCalls = { open: [], read: 0, write: 0, ftruncate: [], close: 0, unlink: [] }
+  const calls: FakeCalls = { open: [], read: 0, write: 0, ftruncate: [], close: 0, unlink: [], rmdir: [] }
   const hooks: FakeHooks = {}
   let nextIno = 100n
   let nextFd = 3
@@ -321,6 +333,15 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
       const { entry } = slotOf(p)
       if (entry === undefined) throw errno('ENOENT', p)
       if (entry.inode.kind === 'dir') throw errno('EPERM', p)
+      removeName(entry)
+    },
+    rmdir(p) {
+      calls.rmdir.push(p)
+      fail('rmdir', p)
+      const { spelling, entry } = slotOf(p)
+      if (entry === undefined) throw errno('ENOENT', p)
+      if (entry.inode.kind !== 'dir') throw errno('ENOTDIR', p)
+      if ((children.get(keyOf(spelling))?.size ?? 0) > 0) throw errno('ENOTEMPTY', p)
       removeName(entry)
     },
 
