@@ -724,6 +724,25 @@ describe('페이크 — 생성 뒤 스캔은 찾은 이름을 확인한 뒤에�
     expect(fs.exists(victim)).toBe(true)
   })
 
+  it('확인 — 지우기 전에 찾은 이름을 읽지 못하면 지우지 않는다 (확인하지 못한 것은 확인된 것이 아니다)', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    const victim = `${CFG}/state/audit/local.jsonl`
+    const base = createdReportsAs(fs, victim)
+    let seen = 0
+    const flaky: LocalFs = {
+      ...base,
+      lstat: (p) => {
+        if (p === victim && ++seen > 1) throw Object.assign(new Error('EIO'), { code: 'EIO' })
+        return base.lstat(p)
+      },
+    }
+    const e = rejection(() => writeDownloadTarget(flaky, target, Buffer.from('DATA'), CEILING))
+    expectNothingRemoved(fs, e, target)
+    expect(seen).toBe(2)
+    expect(fs.exists(victim)).toBe(true)
+  })
+
   it('하나뿐 — 정체가 트리에서 두 번 보이면(ino 0 을 보고하는 마운트) 어느 것도 지우지 않고, 다시 불러도 번지지 않는다', () => {
     // 천장 트리에는 빈 파일 둘만 있다 — 어느 쪽을 골라도 정체 · 종류 · 크기가 맞으므로 "하나뿐" 만이 둘을 구한다.
     const fs = createFakeLocalFs('posix')
@@ -1047,6 +1066,30 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     expect(fs.openFds()).toBe(0)
   })
 
+  /**
+   * 만든 뒤 키 자리를 **볼 수 없으면** 쓰지 않는다 — ENOENT · ENOTDIR 만 "그 자리에 없다" 다. 그 밖의 lstat 실패(EACCES 등)는
+   * 만든 것이 거기 있는지 모르는 것이라 만든 뒤의 다른 판정 실패와 같은 길(`TRANSFER_FAILED` · fd 로 비움 · localLeft 는 대상)로
+   * 간다. 모든 실패를 "없다" 로 치는 mutant 는 받은 바이트를 쓴다.
+   */
+  it('만든 뒤 없는 키 자리를 lstat 하지 못하면(EACCES) 쓰지 않는다 — TRANSFER_FAILED · write 0회', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.mkdir('/w/work/keys')
+    fs.mkdir('/w/work/x')
+    const key = '/w/work/keys/id_ed25519' // 설정됐지만 없다
+    const c: Ceiling = { configDir: CFG, identityFiles: [key] }
+    const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
+    fs.hooks.fail = { lstat: { code: 'EACCES', path: key } }
+    const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('ATTACKER KEY'), c))
+    expect(e.code).toBe('TRANSFER_FAILED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: target })
+    expect(e.message).toContain('EACCES')
+    expect(fs.calls.write).toBe(0)
+    expect(fs.calls.unlink).toEqual([])
+    expect(fs.contentOf(target).length).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  })
+
   it('오탐 가드 — 없는 키가 있어도 그 자리가 아닌 곳에 만든 다운로드는 그대로 쓴다', () => {
     const fs = createFakeLocalFs('posix')
     fs.mkdir(CFG)
@@ -1066,6 +1109,25 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
     const c: Ceiling = { configDir: '/w/no-cfg', identityFiles: [] }
     expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', c))).toBe('PATH_PROTECTED')
     expect(codeOf(() => planDownloadTarget(fs, ROOT, 'sub/new', c))).toBe('PATH_PROTECTED')
+  })
+
+  /**
+   * 다운로드 쓰기는 천장을 **만들기 전에** 푼다 — 풀지 못하면 아무것도 만들지 않는다. 그 실패도 그 함수의 다른 실패처럼
+   * `stage: 'local'` 을 싣는다(`transfer.end` 의 stage 가 그것을 받는다 — 계획 Task 7).
+   */
+  it('다운로드 쓰기도 천장을 못 풀면 아무것도 만들지 않는다 — PATH_PROTECTED · stage local · open 0회', () => {
+    const fs = fakeWorld()
+    for (const c of [
+      { configDir: '/w/no-cfg', identityFiles: [] },
+      { configDir: CFG, identityFiles: [KEY] },
+    ] satisfies Ceiling[]) {
+      if (c.identityFiles.length > 0) fs.hooks.fail = { realpath: { code: 'EACCES', path: KEY } }
+      const e = rejection(() => writeDownloadTarget(fs, `${ROOT}/sub/new`, Buffer.from('DATA'), c))
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.detail).toEqual({ stage: 'local' })
+    }
+    expect(fs.calls.open).toEqual([])
+    expect(fs.exists(`${ROOT}/sub/new`)).toBe(false)
   })
 
   it('트리를 읽지 못하면 PATH_PROTECTED — 읽지 못한 디렉터리를 건너뛰지 않는다', () => {
