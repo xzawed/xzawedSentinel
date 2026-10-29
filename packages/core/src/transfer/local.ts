@@ -1,0 +1,573 @@
+import { createHash } from 'node:crypto'
+import nodeFs, { type BigIntStats } from 'node:fs'
+import path from 'node:path'
+import { HOST_PLATFORM, type PathPlatform, type SentinelConfig } from '../config/schema.js'
+import { SentinelError } from '../errors.js'
+import { CEILING_MAX_ENTRIES, MAX_TRANSFER_BYTES } from './limits.js'
+import { isSameOrUnder, localPathIssue } from './paths.js'
+
+/**
+ * **전송의 로컬 쪽 — 천장 · 열린 파일의 정체 · 한 번 읽기 · 새 파일만** (설계 §3-2 · §3-4 · §4-3 · §4-4 · [B-155] · [B-156]).
+ *
+ * **천장** = 설정 디렉터리 **트리 전체**(상태 · 감사 · 신뢰 저장소 포함) + 설정된 **모든 `identityFile`**. 승인과 무관하다 —
+ * 여기서 나는 `PATH_PROTECTED` 는 승인 화면을 띄우지 않는다. 전송마다 새로 계산한다. 두 규칙으로 본다(설계 §4-4):
+ *
+ *     경로   풀린(realpath) 경로가 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음   미리 깔린 링크
+ *     정체   연(만든) fd 의 bigint (dev, ino) 가 천장 트리의 항목 · 있는 identityFile 중 하나        하드 링크 · 판정 뒤 경주
+ *
+ * 경로는 판정한 순간의 이름이고 fd 는 실제로 연 파일이다 — 어떤 링크 놀음이든 fd 가 가리키는 inode 는 속일 수 없다.
+ *
+ * **판정 순서가 계약이다** — 아래 함수들이 이 순서를 지킨다:
+ *
+ *     업로드    localPathIssue → realpath(root/rel) → 루트 포함(exact · 루트 자체는 아님) → 천장 경로(fold)
+ *               → walkCeiling(상한) + identityFile 정체 → open(r) → fstat: 일반 파일 · nlink 1 · 정체 밖 · size ≤ 상한
+ *               → 같은 fd 로 EOF 까지(상한 + 1 에서 멈춤) → sha256 → close
+ *     다운로드  계획: localPathIssue → realpath(부모) · 디렉터리 → 루트 포함 → 천장 경로(fold) → walkCeiling(상한)
+ *                     → lstat(대상) 이 있으면 TRANSFER_TARGET_EXISTS
+ *               쓰기: open(wx) → fstat → 정체 스캔(찾으면 **찾은 경로**를 unlink · PATH_PROTECTED) → 일반 파일인가
+ *                     → write 전부 → close
+ *
+ * ⚠ **로컬 파일시스템 호출은 전부 주입된 `LocalFs` 를 지난다** — 이 모듈은 경로로 통째로 읽고 쓰는 편의 함수를 쓰지
+ * 않는다(설계 §11 이 `transfer/` 에 그것을 0 으로 요구한다). 업로드의 바이트는 판정한 그 fd 에서 한 번 읽은 버퍼뿐이고,
+ * 경로로 다시 읽는 길은 처음부터 없다.
+ *
+ * ⚠ **오류 문장에 경로를 싣지 않는다** — 풀린 로컬 경로는 링크가 어디를 가리키는지 드러낸다. 경로는 `detail.localLeft`
+ * 로만 나가고 감사가 받는다.
+ *
+ * ⚠ **막지 못하는 것** — 천장 **밖**의 일반 범위 경주(경로 판정과 open · wx 생성 사이에 루트 아래 디렉터리 조각을 링크로
+ * 바꾸기: 업로드는 루트 밖 파일을 읽고 다운로드는 루트 밖에 새 파일을 만든다). Node 에 이식 가능한 `openat` ·
+ * `O_NOFOLLOW` · fd → 경로가 없다. 소유자 결정(2026-10-29)으로 **선언했다** — GOVERNANCE §2-2 · 설계 §4-5.
+ */
+
+/** `fs.*Sync(…, { bigint: true })` 가 준 것 중 판정이 쓰는 것만. `dev` · `ino` · `nlink` · `size` 는 **bigint** 다. */
+export type LocalStat = {
+  readonly isFile: boolean
+  readonly isDirectory: boolean
+  readonly isSymbolicLink: boolean
+  readonly nlink: bigint
+  readonly size: bigint
+  readonly dev: bigint
+  readonly ino: bigint
+}
+
+/**
+ * 로컬 파일시스템 — **주입**이다. 시험이 경로 판정과 `open` 사이를 벌려 경주를 만들 수 있게 한다
+ * (`test/helpers/fake-local-fs.ts`). 제품은 `realLocalFs` 를 넘긴다.
+ */
+export type LocalFs = {
+  readonly platform: PathPlatform
+  /** `fs.realpathSync.native` — JS 구현은 8.3 짧은 이름을 펼치지 않는다(라운드95 B152-1). */
+  realpath(p: string): string
+  /** `fs.lstatSync(p, { bigint: true })` — 마지막 조각을 따르지 않는다. */
+  lstat(p: string): LocalStat
+  readdir(p: string): readonly string[]
+  open(p: string, flags: 'r' | 'wx'): number
+  /** `fs.fstatSync(fd, { bigint: true })`. */
+  fstat(fd: number): LocalStat
+  /** position `null` — 같은 fd 로 이어 읽는다. */
+  read(fd: number, buf: Buffer, offset: number, length: number): number
+  write(fd: number, buf: Buffer, offset: number, length: number): number
+  ftruncate(fd: number, len: number): void
+  close(fd: number): void
+  /** 천장 안에서 **읽어 찾은** 이름에만 쓴다. 모델이 고른 이름을 이것으로 지우지 않는다(설계 §3-4). */
+  unlink(p: string): void
+}
+
+const statOf = (s: BigIntStats): LocalStat => ({
+  isFile: s.isFile(),
+  isDirectory: s.isDirectory(),
+  isSymbolicLink: s.isSymbolicLink(),
+  nlink: s.nlink,
+  size: s.size,
+  dev: s.dev,
+  ino: s.ino,
+})
+
+export const realLocalFs: LocalFs = Object.freeze({
+  platform: HOST_PLATFORM,
+  realpath: (p: string): string => nodeFs.realpathSync.native(p),
+  lstat: (p: string): LocalStat => statOf(nodeFs.lstatSync(p, { bigint: true })),
+  readdir: (p: string): readonly string[] => nodeFs.readdirSync(p),
+  open: (p: string, flags: 'r' | 'wx'): number => nodeFs.openSync(p, flags),
+  fstat: (fd: number): LocalStat => statOf(nodeFs.fstatSync(fd, { bigint: true })),
+  read: (fd: number, buf: Buffer, offset: number, length: number): number =>
+    nodeFs.readSync(fd, buf, offset, length, null),
+  write: (fd: number, buf: Buffer, offset: number, length: number): number =>
+    nodeFs.writeSync(fd, buf, offset, length),
+  ftruncate: (fd: number, len: number): void => {
+    nodeFs.ftruncateSync(fd, len)
+  },
+  close: (fd: number): void => {
+    nodeFs.closeSync(fd)
+  },
+  unlink: (p: string): void => {
+    nodeFs.unlinkSync(p)
+  },
+})
+
+/** 천장. 경로는 쓴 그대로다 — 푸는 것은 전송마다 판정이 한다(링크가 바뀌면 다음 전송이 새로 본다). */
+export type Ceiling = { readonly configDir: string; readonly identityFiles: readonly string[] }
+
+/**
+ * 설정에서 천장을 꺼낸다 — `configDir` 는 설정 파일의 디렉터리다(스키마가 모르는 값이라 부팅이 넘긴다). `identityFile`
+ * 은 `auth.kind === 'key'` 인 호스트에만 있다.
+ */
+export function ceilingOf(config: SentinelConfig, configDir: string): Ceiling {
+  const identityFiles: string[] = []
+  for (const host of config.hosts) {
+    if (host.auth.kind === 'key') identityFiles.push(host.auth.identityFile)
+  }
+  return Object.freeze({ configDir, identityFiles: Object.freeze(identityFiles) })
+}
+
+/** 업로드 원본을 읽는 조각. 상한 + 1 에서 멈추려고 나눠 읽는다 — 자라는 파일을 끝까지 따라가지 않는다. */
+const READ_CHUNK_BYTES = 65_536
+
+const OUTSIDE_ROOT_MSG =
+  '로컬 경로를 풀면 transfer.localRoot 아래가 아니다 — 링크(심볼릭 · 정션)가 루트 밖이나 루트 자체를 가리킨다. 루트 안의 실제 경로를 쓰라'
+const CEILING_PATH_MSG =
+  '로컬 경로가 천장(설정 디렉터리 전체 · 설정된 모든 identityFile)에 닿는다 — 승인으로도 열 수 없다. 천장 밖의 다른 파일이나 이름을 고르라'
+const CEILING_IDENTITY_MSG =
+  '연 파일이 천장(설정 디렉터리 트리 · identityFile)의 파일이다 — 경로로는 천장 밖이었지만 fd 가 가리키는 파일은 천장 안에 있다(판정 뒤 링크가 바뀌었거나 같은 파일의 다른 경로다). 승인으로도 열 수 없다'
+const CEILING_TOO_WIDE_MSG = `설정 디렉터리 트리의 항목이 ${String(CEILING_MAX_ENTRIES)}개를 넘어 천장을 판정할 수 없다 — 설정 파일을 전용 디렉터리에 두라(운영자 조치). 넓은 디렉터리를 전송마다 걷지 않는다`
+const CEILING_CREATED_MSG =
+  '만든 파일이 천장(설정 디렉터리 트리) 안에 있다 — 판정 뒤 디렉터리가 바뀌었거나 같은 디렉터리의 다른 경로다. 바이트를 쓰기 전에 찾은 이름을 지웠다. 다른 이름을 고르라'
+const CEILING_CREATED_LEFT_MSG =
+  '만든 것이 천장(설정 디렉터리 트리) 안에 있다 — 판정 뒤 디렉터리가 바뀌었거나 같은 디렉터리의 다른 경로다. 바이트는 쓰지 않았지만 그것을 지우지 못했다 — 운영자가 지워야 한다(localLeft)'
+const NOT_A_FILE_MSG =
+  '업로드할 로컬 원본이 일반 파일이 아니다 — 디렉터리 · 장치 · 그 밖의 특수 파일은 올리지 않는다. 일반 파일 하나를 가리키라'
+const TOO_LARGE_MSG = `업로드할 로컬 파일이 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트 · 64 MiB)을 넘는다 — 상한은 설정이 아니다. 파일을 나누라`
+const GREW_MSG = `업로드할 로컬 파일이 읽는 동안 자라 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트 · 64 MiB)을 넘었다 — 크기는 읽은 바이트로 정하므로 올리지 않는다`
+const TARGET_EXISTS_MSG =
+  '다운로드할 로컬 이름이 이미 있다 — 다운로드는 새 파일만 만든다(있는 파일 · 링크 · 하드 링크를 덮지도 지우지도 않는다). 새 이름을 고르라'
+const NO_PARENT_DIR_MSG = '디렉터리는 만들지 않는다. 있는 디렉터리 아래의 새 이름을 고르라'
+const NOT_CREATED_FILE_MSG =
+  '만든 것이 일반 파일이 아니다(예: 판정 뒤 대상 이름이 매달린 정션으로 바뀌었다) — 바이트를 쓰지 않았다(localLeft). 이름으로 지우지 않는다'
+
+const pathOf = (platform: PathPlatform): path.PlatformPath => (platform === 'win32' ? path.win32 : path.posix)
+
+/** errno 분류(`ENOENT` 등)만 꺼낸다 — 라이브러리 문장은 경로를 담는다(`ssh/exec.ts` 의 `resolveAuth` 와 같은 이유). */
+function errnoOf(e: unknown): string {
+  if (typeof e === 'object' && e !== null && 'code' in e && typeof e.code === 'string') return e.code
+  return 'UNKNOWN'
+}
+
+/** `run` 이 던지면 `fail` 이 만든 오류로 바꿔 던진다. */
+function attempt<T>(run: () => T, fail: (e: unknown) => SentinelError): T {
+  try {
+    return run()
+  } catch (e) {
+    throw fail(e)
+  }
+}
+
+/**
+ * 정체 키. bigint 를 **문자열로** 잇는다 — number 로 바꾸면 2^53 을 넘는 `ino` 의 서로 다른 두 파일이 같은 키가 된다
+ * (설계 §4-4 실측: Windows `ino` 는 number 로 정밀도를 잃는다). 정체는 `(dev, ino)` **쌍**이다.
+ */
+const identityKey = (st: LocalStat): string => `${String(st.dev)}:${String(st.ino)}`
+
+/**
+ * 같은 자리인가 — 대소문자를 접는 쪽(`'fold'`)이다. 거부하는 판정(천장)과 루트 동일성(설계 §4-3: win32 는 대소문자 ·
+ * 구분자 무시)이 쓴다. ⚠ 두 값 모두 `isSameOrUnder` 의 `parent` 로 들어가므로 **정규화된** 경로만 넘긴다(끝 구분자가
+ * 붙은 값은 거짓이 된다 — 거부 판정에는 열린 방향이다).
+ */
+const samePath = (a: string, b: string, platform: PathPlatform): boolean =>
+  isSameOrUnder(a, b, platform, 'fold') && isSameOrUnder(b, a, platform, 'fold')
+
+/**
+ * 루트 **아래**인가 — 루트 자체는 아니다. 통과시키는 판정이라 대소문자를 접지 않는다(`'exact'` — `isSameOrUnder` 주석).
+ * 두 값 다 `realpath` 의 결과라 같은 자리의 철자가 같다.
+ */
+const strictlyUnder = (p: string, rootReal: string, platform: PathPlatform): boolean =>
+  isSameOrUnder(p, rootReal, platform, 'exact') && !isSameOrUnder(rootReal, p, platform, 'exact')
+
+/**
+ * 판정이 끝난 자리에서만 부른다: 읽기 전용 fd 에서 이미 읽은 버퍼는 닫기와 무관하고, 나머지는 이미 거부하는 길이다.
+ * 그래서 닫기 실패가 결과를 바꾸지 않는다.
+ */
+function closeQuietly(fs: LocalFs, fd: number): void {
+  try {
+    fs.close(fd)
+  } catch {
+    // 결과는 이미 정해졌다(위).
+  }
+}
+
+/**
+ * **`localRoot` 를 전송 시점에 푼다** (설계 §4-3 · 계획이 정한 것 2). 풀린 값이 설정에 적은 값과 **같아야** 한다 —
+ * win32 는 대소문자 · 구분자를 무시한다(`C:/w` 설정에 `C:\W` 가 풀려도 같은 자리다). 다르면 루트가 링크나 짧은 이름을
+ * 거친다: 루트의 부모를 쓸 수 있는 자가 루트를 정션으로 갈아끼우는 것을 전송마다 막는다.
+ *
+ * 없거나 다르면 `CONFIG_INVALID` — 모델이 고칠 수 없는 운영자 설정이다(운영자 stderr 통보 집합에 이미 있다). 돌려주는 값은
+ * **풀린** 경로이고 이후 판정(`readUploadSource` · `planDownloadTarget` 의 `rootReal`)이 그것을 쓴다.
+ */
+export function resolveLocalRoot(fs: LocalFs, localRoot: string): string {
+  const real = attempt(
+    () => fs.realpath(localRoot),
+    (e) =>
+      new SentinelError(
+        'CONFIG_INVALID',
+        `transfer.localRoot 를 풀 수 없다 (${errnoOf(e)}) — 디렉터리가 없거나 열 수 없다. 운영자가 그 디렉터리를 만들거나 설정을 고쳐야 한다`,
+      ),
+  )
+  if (!samePath(real, localRoot, fs.platform)) {
+    throw new SentinelError(
+      'CONFIG_INVALID',
+      'transfer.localRoot 를 풀면 설정에 적은 경로와 다르다 — 링크(심볼릭 · 정션)나 짧은 이름(8.3)을 거친다. 설정에 실제 경로를 적으라',
+    )
+  }
+  return real
+}
+
+function unjudgeable(e: unknown): SentinelError {
+  return new SentinelError(
+    'PATH_PROTECTED',
+    `설정 디렉터리 트리를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+  )
+}
+
+/**
+ * **천장 정체 집합 — 설정 디렉터리 트리 전체를 걷는다** (설계 §4-4 · 라운드102 LC-1 · LC-2). `${dev}:${ino}` → 경로.
+ *
+ * - 반복 스택 · **`lstat` 만** — 디렉터리이고 링크가 아닐 때만 내려간다. 링크 너머는 천장이 아니다(따라가면 루프와 무한한
+ *   넓이가 생긴다). 실측: Windows 정션도 `lstat` 이 `isSymbolicLink = true` · `isDirectory = false` 로 본다
+ *   (`transfer-local.test.ts` 의 walkCeiling 실 fs 시험).
+ * - **디렉터리도 집합에 든다** — Windows 에서 매달린(dangling) 정션 이름에 `wx` 를 하면 정션이 가리키는 자리에 빈
+ *   **디렉터리**가 생긴다(저자 실측 · 같은 시험 파일의 실 fs 경주). 파일만 담으면 천장 안에 생긴 그것을 못 찾는다.
+ * - 항목(트리의 모든 이름 — 꼭대기 디렉터리 자신은 빼고)이 `CEILING_MAX_ENTRIES` 를 **넘는 순간** `PATH_PROTECTED` —
+ *   넓은 설정 디렉터리가 조용히 느려지지 않고 크게 실패한다. 그 전송의 거부이지 부팅 실패가 아니다.
+ * - 읽지 못한 디렉터리 · 항목을 건너뛰지 않는다 — 판정할 수 없으면 `PATH_PROTECTED` 다.
+ *
+ * 걷는 일 자체는 경주의 대상이 아니다 — 설정 디렉터리를 쓸 수 있는 OS 사용자는 위협 모델 밖이다([B-131]).
+ */
+export function walkCeiling(fs: LocalFs, configDirReal: string): ReadonlyMap<string, string> {
+  const mod = pathOf(fs.platform)
+  const found = new Map<string, string>()
+  const pending = [configDirReal]
+  let entries = 0
+  for (;;) {
+    const dir = pending.pop()
+    if (dir === undefined) break
+    const names = attempt(() => fs.readdir(dir), unjudgeable)
+    for (const name of names) {
+      entries += 1
+      if (entries > CEILING_MAX_ENTRIES) throw new SentinelError('PATH_PROTECTED', CEILING_TOO_WIDE_MSG)
+      const entry = mod.join(dir, name)
+      const st = attempt(() => fs.lstat(entry), unjudgeable)
+      found.set(identityKey(st), entry)
+      if (st.isDirectory && !st.isSymbolicLink) pending.push(entry)
+    }
+  }
+  return found
+}
+
+/** 판정에 쓰는 천장의 풀린 모습. */
+type CeilingPaths = {
+  readonly configDirReal: string
+  /** 경로 규칙이 "같음" 으로 막는 identityFile 자리들. */
+  readonly keyPaths: readonly string[]
+  /** 있는(풀린) identityFile — 정체 집합에 `(dev, ino)` 를 넣는다. */
+  readonly keyReals: readonly string[]
+}
+
+function configDirRealOf(fs: LocalFs, ceiling: Ceiling): string {
+  return attempt(
+    () => fs.realpath(ceiling.configDir),
+    (e) =>
+      new SentinelError(
+        'PATH_PROTECTED',
+        `설정 디렉터리를 풀 수 없어 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+      ),
+  )
+}
+
+/**
+ * 없는 경로의 **가장 가까운 실재 조상**을 풀고 나머지 이름을 붙인다(`state-permissions.ts` 의 `resolveExisting` 과 같은
+ * 꼴). 아무 조상도 풀리지 않으면 `undefined`.
+ */
+function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
+  const mod = pathOf(fs.platform)
+  const tail: string[] = []
+  let cur = lexical
+  for (;;) {
+    const parent = mod.dirname(cur)
+    if (parent === cur) return undefined
+    tail.unshift(mod.basename(cur))
+    cur = parent
+    try {
+      return mod.join(fs.realpath(cur), ...tail)
+    } catch {
+      // 이 조상도 풀리지 않는다 — 한 칸 더 오른다.
+    }
+  }
+}
+
+/**
+ * 천장을 전송 시점에 푼다. 설정 디렉터리가 풀리지 않으면 판정할 수 없으므로 `PATH_PROTECTED` 다(닫힌 쪽).
+ *
+ * `identityFile` 은 `path[platform].resolve` 한 뒤 푼다(`resolveAuth` 가 읽는 것과 같은 기준 — 상대 경로는 현재 디렉터리).
+ * 풀리면 그 **실제 경로**가 경로 규칙에, `(dev, ino)` 가 정체 집합에 간다. 풀리지 않으면(없는 키) 정체가 없으므로 경로
+ * 규칙만 남는다 — **쓴 그대로**(계획이 정한 것 9)와 **가장 가까운 조상을 푼 자리** 둘 다. 다운로드의 목적지는 부모를
+ * 푼 경로라서, 쓴 그대로만 두면 키의 위 디렉터리가 링크일 때(`~/.ssh` → dotfiles 디렉터리) 둘이 갈리고 없는 키 자리에
+ * 새 파일이 생긴다.
+ */
+function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling): CeilingPaths {
+  const configDirReal = configDirRealOf(fs, ceiling)
+  const mod = pathOf(fs.platform)
+  const keyPaths: string[] = []
+  const keyReals: string[] = []
+  for (const file of ceiling.identityFiles) {
+    const lexical = mod.resolve(file)
+    let real: string | undefined
+    try {
+      real = fs.realpath(lexical)
+    } catch {
+      real = undefined
+    }
+    if (real !== undefined) {
+      keyPaths.push(real)
+      keyReals.push(real)
+      continue
+    }
+    keyPaths.push(lexical)
+    const nearest = resolveNearest(fs, lexical)
+    if (nearest !== undefined) keyPaths.push(nearest)
+  }
+  return { configDirReal, keyPaths, keyReals }
+}
+
+/** 천장의 경로 규칙 — 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음. win32 는 대소문자를 접는다. */
+function touchesCeiling(platform: PathPlatform, p: string, paths: CeilingPaths): boolean {
+  if (isSameOrUnder(p, paths.configDirReal, platform, 'fold')) return true
+  return paths.keyPaths.some((k) => samePath(p, k, platform))
+}
+
+/**
+ * 같은 fd 로 EOF 까지 읽되 **상한 + 1 에서 멈춘다.** 크기는 `fstat` 이 아니라 **읽은 바이트**로 정한다 — `fstat` 과 읽기
+ * 사이에 파일이 자랄 수 있다(설계 §3-2).
+ */
+function readCapped(fs: LocalFs, fd: number): Buffer {
+  const chunks: Buffer[] = []
+  let total = 0
+  for (;;) {
+    const want = Math.min(READ_CHUNK_BYTES, MAX_TRANSFER_BYTES + 1 - total)
+    if (want === 0) break
+    const chunk = Buffer.alloc(want)
+    const n = attempt(
+      () => fs.read(fd, chunk, 0, want),
+      (e) => new SentinelError('TRANSFER_SOURCE_INVALID', `업로드할 로컬 파일을 읽을 수 없다 (${errnoOf(e)})`),
+    )
+    if (n <= 0) break
+    const piece = chunk.subarray(0, n)
+    chunks.push(piece)
+    total += piece.length
+  }
+  if (total > MAX_TRANSFER_BYTES) throw new SentinelError('TRANSFER_TOO_LARGE', GREW_MSG)
+  return Buffer.concat(chunks, total)
+}
+
+/**
+ * **업로드 원본을 판정하고 한 번 읽는다** (설계 §3-2 · §4-4 · [B-156]). 순서는 모듈 머리의 표 그대로다.
+ *
+ * 돌려주는 `data` 가 화면의 크기 · sha256, `transfer.begin`, `sftp.write` 의 유일한 출처다 — 경로로 다시 열지 않는다.
+ * `localResolved` 는 판정하고 연 **풀린** 경로다 — 감사와 전송 결과(설계 §12-14)가 받고, 오류 문장에는 싣지 않는다.
+ *
+ * ⚠ **디렉터리 거부는 `open` 오류가 아니라 `fstat` 의 `isFile` 이 한다** — 디렉터리를 `open(r)` 하면 Windows 에서도
+ * 열린다(저자 실측). `EISDIR` 를 기다리는 구현은 디렉터리 핸들로 읽기를 시작한다.
+ */
+export function readUploadSource(
+  fs: LocalFs,
+  rootReal: string,
+  rel: string,
+  ceiling: Ceiling,
+): { readonly localResolved: string; readonly data: Buffer; readonly sha256: string } {
+  const issue = localPathIssue(rel)
+  if (issue !== undefined) throw new SentinelError('PATH_INVALID', issue)
+  const mod = pathOf(fs.platform)
+  const localResolved = attempt(
+    () => fs.realpath(mod.join(rootReal, ...rel.split('/'))),
+    (e) =>
+      new SentinelError(
+        'TRANSFER_SOURCE_INVALID',
+        `업로드할 로컬 파일을 풀 수 없다 (${errnoOf(e)}) — transfer.localRoot 아래에 있는 일반 파일을 가리키라`,
+      ),
+  )
+  if (!strictlyUnder(localResolved, rootReal, fs.platform)) throw new SentinelError('PATH_OUTSIDE_ROOT', OUTSIDE_ROOT_MSG)
+  const paths = ceilingPathsOf(fs, ceiling)
+  if (touchesCeiling(fs.platform, localResolved, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
+  const identity = new Map(walkCeiling(fs, paths.configDirReal))
+  for (const key of paths.keyReals) identity.set(identityKey(attempt(() => fs.lstat(key), unjudgeable)), key)
+
+  const fd = attempt(
+    () => fs.open(localResolved, 'r'),
+    (e) => new SentinelError('TRANSFER_SOURCE_INVALID', `업로드할 로컬 파일을 열 수 없다 (${errnoOf(e)})`),
+  )
+  try {
+    const st = attempt(
+      () => fs.fstat(fd),
+      (e) => new SentinelError('TRANSFER_SOURCE_INVALID', `업로드할 로컬 파일을 읽을 수 없다 (${errnoOf(e)})`),
+    )
+    if (!st.isFile) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE_MSG)
+    if (st.nlink !== 1n) {
+      throw new SentinelError(
+        'TRANSFER_SOURCE_INVALID',
+        `업로드할 로컬 파일의 nlink 가 ${String(st.nlink)} 이다 — 이름이 둘 이상인 파일(하드 링크)은 올리지 않는다. 다른 이름이 루트 밖이나 천장의 파일일 수 있다`,
+      )
+    }
+    if (identity.has(identityKey(st))) throw new SentinelError('PATH_PROTECTED', CEILING_IDENTITY_MSG)
+    if (st.size > BigInt(MAX_TRANSFER_BYTES)) throw new SentinelError('TRANSFER_TOO_LARGE', TOO_LARGE_MSG)
+    const data = readCapped(fs, fd)
+    return Object.freeze({ localResolved, data, sha256: createHash('sha256').update(data).digest('hex') })
+  } finally {
+    closeQuietly(fs, fd)
+  }
+}
+
+/**
+ * **다운로드 대상을 계획한다 — 승인 전, 원격 접촉 전** (설계 §3-4). 부모 디렉터리를 풀어 루트 안 · 천장 밖 · 대상 이름이
+ * 없음을 본다. 디렉터리는 만들지 않는다(없으면 `PATH_INVALID`). 천장 트리 상한도 **여기서** 본다 — 넓은 설정 디렉터리는
+ * 사람이 승인하기 전에 실패한다.
+ *
+ * 돌려주는 `localResolved` 는 풀린 부모 + 이름이고 `writeDownloadTarget` 이 그 이름에 `wx` 로 만든다. 그 사이에 이름이
+ * 생기거나 디렉터리가 바뀌는 경주는 그쪽이 다룬다.
+ */
+export function planDownloadTarget(
+  fs: LocalFs,
+  rootReal: string,
+  rel: string,
+  ceiling: Ceiling,
+): { readonly localResolved: string } {
+  const issue = localPathIssue(rel)
+  if (issue !== undefined) throw new SentinelError('PATH_INVALID', issue)
+  const mod = pathOf(fs.platform)
+  const cut = rel.lastIndexOf('/')
+  const name = rel.slice(cut + 1)
+  const parentCandidate = cut < 0 ? rootReal : mod.join(rootReal, ...rel.slice(0, cut).split('/'))
+  const noParent = (e: unknown): SentinelError =>
+    new SentinelError('PATH_INVALID', `다운로드할 로컬 디렉터리가 없다 (${errnoOf(e)}) — ${NO_PARENT_DIR_MSG}`)
+  const parentReal = attempt(() => fs.realpath(parentCandidate), noParent)
+  if (!attempt(() => fs.lstat(parentReal), noParent).isDirectory) {
+    throw new SentinelError('PATH_INVALID', `다운로드할 로컬 경로의 부모가 디렉터리가 아니다 — ${NO_PARENT_DIR_MSG}`)
+  }
+  if (!isSameOrUnder(parentReal, rootReal, fs.platform, 'exact')) throw new SentinelError('PATH_OUTSIDE_ROOT', OUTSIDE_ROOT_MSG)
+  const target = mod.join(parentReal, name)
+  const paths = ceilingPathsOf(fs, ceiling)
+  if (touchesCeiling(fs.platform, target, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
+  walkCeiling(fs, paths.configDirReal) // 상한 — 승인 전에 크게 실패한다
+  if (existsNoFollow(fs, target)) throw new SentinelError('TRANSFER_TARGET_EXISTS', TARGET_EXISTS_MSG)
+  return Object.freeze({ localResolved: target })
+}
+
+/**
+ * 이름이 있는가 — 마지막 조각을 따르지 않는다(`lstat`). 매달린 링크도 "있다" 다: Windows 에서 매달린 정션 이름에 `wx` 를
+ * 하면 EEXIST 가 아니라 그 대상 자리에 디렉터리가 생기므로(저자 실측) 계획이 먼저 거부해야 한다. `ENOENT` 가 아닌 실패는
+ * 없다고 말할 수 없으므로 거부한다.
+ */
+function existsNoFollow(fs: LocalFs, p: string): boolean {
+  try {
+    fs.lstat(p)
+    return true
+  } catch (e) {
+    if (errnoOf(e) === 'ENOENT') return false
+    throw new SentinelError('PATH_INVALID', `다운로드할 로컬 이름을 확인할 수 없다 (${errnoOf(e)}) — 다른 이름을 고르라`)
+  }
+}
+
+/**
+ * 만든 뒤의 실패 — **이름으로 지우지 않는다**(설계 §3-4). 대상 이름은 모델이 고른 것이라 이름으로 지우면 경로를 다시 찾고,
+ * 그 사이 정션이 끼면 루트 밖의 **남의 파일**을 지운다. fd 로 0 바이트로 자르고 닫는다 — 이름에는 빈 파일이 남고
+ * `localLeft` 가 그 이름을 적는다. 자르지 못했으면 그렇게 말한다(빈 파일이라고 주장하지 않는다).
+ */
+function abandonCreated(fs: LocalFs, fd: number, localResolved: string, cause: unknown): SentinelError {
+  let emptied = true
+  try {
+    fs.ftruncate(fd, 0)
+  } catch {
+    emptied = false
+  }
+  closeQuietly(fs, fd)
+  const why = errnoOf(cause)
+  return new SentinelError(
+    'TRANSFER_FAILED',
+    emptied
+      ? `다운로드한 바이트를 로컬 파일에 놓지 못했다 (${why}) — 만든 파일을 fd 로 0 바이트로 비워 남겼다(localLeft). 이름으로 지우지 않는다 — 다시 받으려면 새 이름을 고르라`
+      : `다운로드한 바이트를 로컬 파일에 놓지 못했다 (${why}) — 만든 파일을 비우지 못한 채 남겼다(localLeft) — 쓰다 만 바이트가 남았을 수 있다. 이름으로 지우지 않는다`,
+    { stage: 'local', localLeft: localResolved },
+  )
+}
+
+function writeAll(fs: LocalFs, fd: number, data: Buffer): void {
+  let offset = 0
+  while (offset < data.length) {
+    const n = fs.write(fd, data, offset, data.length - offset)
+    // 진행하지 않는 쓰기에서 그 자리를 돌지 않는다.
+    if (n <= 0) throw Object.assign(new Error('write 가 진행하지 않았다'), { code: 'WRITE_STALLED' })
+    offset += n
+  }
+}
+
+/**
+ * **다운로드한 바이트를 새 파일에 놓는다 — `wx` 로 만들고, 만든 inode 가 천장 안에 없는지 본 뒤에 쓴다** (설계 §3-4 ·
+ * §4-4 · 라운드102 LC-2).
+ *
+ * `wx` 로 대상에 바로 만든다 — 임시 이름 + rename 처럼 **정체를 본 뒤에** 경로를 한 번 더 해석하는 단계가 없다. 파일은
+ * 만들어진 자리에 머물고, 그 자리가 천장 안인지는 바이트를 쓰기 **전에** inode 로 본다: 설정 디렉터리 트리에서 그 `(dev, ino)` 가 보이면 **찾은 경로**
+ * (실제 천장 디렉터리를 읽어 찾은 이름 — 경로 재해석이 끼지 않는다)를 지우고 `PATH_PROTECTED` 다. 못 지우면 그 이름이
+ * `localLeft` 다. 생성 뒤 스캔은 설정 디렉터리 트리만 본다(계획이 정한 것 9) — 없는 `identityFile` 자리에 경주로 생기는
+ * 파일은 경로 규칙(계획)과 §4-5 의 선언이 갖는다.
+ *
+ * 만든 것이 일반 파일이 아니면 쓰지 않는다 — Windows 는 매달린 정션 이름의 `wx` 에서 디렉터리를 만든다(저자 실측).
+ */
+export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Buffer, ceiling: Ceiling): void {
+  const fd = attempt(
+    () => fs.open(localResolved, 'wx'),
+    (e) =>
+      errnoOf(e) === 'EEXIST'
+        ? new SentinelError('TRANSFER_TARGET_EXISTS', TARGET_EXISTS_MSG, { stage: 'local' })
+        : new SentinelError(
+            'TRANSFER_FAILED',
+            `다운로드할 로컬 파일을 만들 수 없다 (${errnoOf(e)}) — 아무것도 만들지 않았다`,
+            { stage: 'local' },
+          ),
+  )
+  // ── 여기부터 이름이 하나 생겼다. 실패는 이름으로 지우지 않는다.
+  let created: LocalStat
+  let found: string | undefined
+  try {
+    created = fs.fstat(fd)
+    found = walkCeiling(fs, configDirRealOf(fs, ceiling)).get(identityKey(created))
+  } catch (e) {
+    throw abandonCreated(fs, fd, localResolved, e)
+  }
+  if (found !== undefined) {
+    let left: string | undefined
+    try {
+      fs.unlink(found)
+    } catch {
+      left = found
+    }
+    closeQuietly(fs, fd)
+    throw left === undefined
+      ? new SentinelError('PATH_PROTECTED', CEILING_CREATED_MSG, { stage: 'local' })
+      : new SentinelError('PATH_PROTECTED', CEILING_CREATED_LEFT_MSG, { stage: 'local', localLeft: left })
+  }
+  if (!created.isFile) {
+    closeQuietly(fs, fd)
+    throw new SentinelError('TRANSFER_FAILED', NOT_CREATED_FILE_MSG, { stage: 'local', localLeft: localResolved })
+  }
+  try {
+    writeAll(fs, fd, data)
+  } catch (e) {
+    throw abandonCreated(fs, fd, localResolved, e)
+  }
+  try {
+    fs.close(fd)
+  } catch (e) {
+    throw new SentinelError(
+      'TRANSFER_FAILED',
+      `다운로드한 로컬 파일을 닫지 못했다 (${errnoOf(e)}) — 바이트가 다 남았는지 알 수 없다(localLeft). 이름으로 지우지 않는다 — 다시 받으려면 새 이름을 고르라`,
+      { stage: 'local', localLeft: localResolved },
+    )
+  }
+}

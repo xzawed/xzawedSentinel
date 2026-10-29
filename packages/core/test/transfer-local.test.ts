@@ -1,0 +1,685 @@
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { parseConfig } from '../src/config/load.js'
+import { SentinelError, type SentinelErrorCode } from '../src/errors.js'
+import { CEILING_MAX_ENTRIES, MAX_TRANSFER_BYTES } from '../src/transfer/limits.js'
+import {
+  ceilingOf,
+  planDownloadTarget,
+  readUploadSource,
+  realLocalFs,
+  resolveLocalRoot,
+  walkCeiling,
+  writeDownloadTarget,
+  type Ceiling,
+  type LocalFs,
+} from '../src/transfer/local.js'
+import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
+
+/**
+ * **로컬 전송 — 천장 · 정체 · 한 번 읽기 · 새 파일만 (설계 §3-2 · §3-4 · §4-3 · §4-4 · §12-3 · §12-8 · §12-9).**
+ *
+ * 두 갈래로 잰다.
+ *
+ * 1. **실 파일시스템** — 링크 종류는 플랫폼이 고른다(Windows 정션 · POSIX 심볼릭 링크 · 둘 다 하드 링크). 미리 깔린 링크는
+ *    실물로만 증명된다. 루트는 `realpathSync.native` 로 푼 임시 디렉터리다(전역 제약 — 8.3 이름이면 루트 판정이 막는다).
+ * 2. **페이크**(`helpers/fake-local-fs.ts`) — 경로 판정 **뒤에** `open` 이 다른 inode 를 여는 경주, number 로는 같은 bigint
+ *    `ino`, 상한을 넘는 크기, 쓰기 도중의 실패. 페이크는 자기 `platform` 으로 경로 문법을 골라 리눅스 CI 와 이 호스트에서
+ *    같은 답을 낸다.
+ *
+ * 거부는 **코드까지** 본다(`tdd-evidence.md`). 같은 코드를 내는 규칙이 둘 이상인 자리(천장의 경로 규칙과 정체 규칙)는
+ * 문장의 말로 어느 규칙이 물었는지까지 본다.
+ */
+
+const rejection = (fn: () => unknown): SentinelError => {
+  try {
+    fn()
+  } catch (e) {
+    if (e instanceof SentinelError) return e
+    throw e
+  }
+  throw new Error('거부되지 않았다')
+}
+const codeOf = (fn: () => unknown): SentinelErrorCode => rejection(fn).code
+
+const sha256 = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex')
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
+/** 디렉터리를 가리키는 링크 — Windows 는 정션(관리자 권한 없이 생긴다 · 설계 §4-4 실측), POSIX 는 심볼릭 링크. */
+const linkTo = (target: string, at: string): void => {
+  symlinkSync(target, at, process.platform === 'win32' ? 'junction' : undefined)
+}
+
+/** 실 fs 를 감싸 연 · 읽은 · 닫은 횟수를 센다. 나머지는 그대로 지난다. */
+const counting = (base: LocalFs): { fs: LocalFs; c: { opened: number; read: number; closed: number } } => {
+  const c = { opened: 0, read: 0, closed: 0 }
+  const fs: LocalFs = {
+    ...base,
+    open: (p, flags) => {
+      const fd = base.open(p, flags)
+      c.opened += 1
+      return fd
+    },
+    read: (fd, buf, offset, length) => {
+      c.read += 1
+      return base.read(fd, buf, offset, length)
+    },
+    close: (fd) => {
+      c.closed += 1
+      base.close(fd)
+    },
+  }
+  return { fs, c }
+}
+
+describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · 새 파일만', () => {
+  let base = ''
+  let root = ''
+  let outside = ''
+  let cfg = ''
+  let cfg2 = ''
+  let home = ''
+  let ceiling: Ceiling = { configDir: '', identityFiles: [] }
+
+  beforeAll(() => {
+    base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-local-')))
+    root = path.join(base, 'root')
+    outside = path.join(base, 'outside')
+    cfg = path.join(root, 'cfg') // 정상 구성 — 설정 디렉터리가 루트 안에 있다(설계 §4-3). 그때를 위해 천장이 있다
+    cfg2 = path.join(base, 'cfg2')
+    home = path.join(base, 'home')
+    const key = path.join(root, 'keys', 'id_ed25519')
+    for (const d of [
+      path.join(cfg, 'state'),
+      path.join(root, 'keys'),
+      path.join(root, 'pub', 'dir'),
+      outside,
+      path.join(cfg2, 'nested', 'deep'),
+      path.join(home, 'dotfiles', 'ssh'),
+    ]) {
+      mkdirSync(d, { recursive: true })
+    }
+    writeFileSync(path.join(cfg, 'config.json'), '{}')
+    writeFileSync(key, 'PRIVATE KEY')
+    writeFileSync(path.join(root, 'pub', 'a.txt'), 'hello')
+    writeFileSync(path.join(root, 'pub', 'empty.txt'), '')
+    writeFileSync(path.join(outside, 'a.txt'), 'outside')
+    writeFileSync(path.join(outside, 'h.txt'), 'outside-hard')
+    writeFileSync(path.join(cfg2, 'nested', 'deep', 'x.json'), '{}')
+    linkTo(outside, path.join(root, 'link'))
+    linkTo(path.join(base, 'never-made'), path.join(root, 'pub', 'dangling'))
+    linkTo(path.join(root, 'pub'), path.join(cfg2, 'pub-link'))
+    linkTo(root, path.join(base, 'root-link'))
+    linkTo(root, path.join(root, 'self'))
+    linkTo(path.join(home, 'dotfiles', 'ssh'), path.join(home, '.ssh'))
+    linkSync(path.join(outside, 'h.txt'), path.join(root, 'pub', 'h.txt'))
+    ceiling = { configDir: cfg, identityFiles: [key] }
+  })
+  afterAll(() => {
+    rmSync(base, { recursive: true, force: true })
+  })
+
+  it('정션 · 심볼릭 — 루트 밖을 가리키는 링크를 거친 업로드 · 다운로드는 PATH_OUTSIDE_ROOT', () => {
+    expect(codeOf(() => readUploadSource(realLocalFs, root, 'link/a.txt', ceiling))).toBe('PATH_OUTSIDE_ROOT')
+    expect(codeOf(() => planDownloadTarget(realLocalFs, root, 'link/new.txt', ceiling))).toBe('PATH_OUTSIDE_ROOT')
+    expect(existsSync(path.join(outside, 'new.txt'))).toBe(false)
+  })
+
+  it('루트 자체를 가리키는 링크 — 업로드 원본은 루트 **아래**여야 한다 (PATH_OUTSIDE_ROOT)', () => {
+    expect(realpathSync.native(path.join(root, 'self'))).toBe(root) // 전제: 풀면 루트 자신이다
+    expect(codeOf(() => readUploadSource(realLocalFs, root, 'self', ceiling))).toBe('PATH_OUTSIDE_ROOT')
+  })
+
+  it('하드 링크 — realpath 는 루트 안이라고 답하지만 nlink 가 2 라서 TRANSFER_SOURCE_INVALID', () => {
+    const h = path.join(root, 'pub', 'h.txt')
+    expect(realpathSync.native(h)).toBe(h) // 전제: 경로 규칙으로는 잡을 수 없다
+    const e = rejection(() => readUploadSource(realLocalFs, root, 'pub/h.txt', ceiling))
+    expect(e.code).toBe('TRANSFER_SOURCE_INVALID')
+    expect(e.message).toContain('nlink')
+  })
+
+  it('천장 경로 — 루트 안의 설정 파일 · identityFile · 없는 상태 파일이 전부 PATH_PROTECTED (승인과 무관하다)', () => {
+    for (const fn of [
+      () => readUploadSource(realLocalFs, root, 'cfg/config.json', ceiling),
+      () => readUploadSource(realLocalFs, root, 'keys/id_ed25519', ceiling),
+      () => planDownloadTarget(realLocalFs, root, 'cfg/state/local.json', ceiling),
+    ]) {
+      const e = rejection(fn)
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.message).toContain('닿는다') // 경로 규칙이 물었다 — 판정 불능 · 정체 규칙의 문장이 아니다
+    }
+    // 오탐 가드 — 같은 천장 아래에서 루트의 보통 파일은 오르내린다.
+    expect(readUploadSource(realLocalFs, root, 'pub/a.txt', ceiling).data.toString('utf8')).toBe('hello')
+    expect(planDownloadTarget(realLocalFs, root, 'pub/fresh.txt', ceiling).localResolved).toBe(
+      path.join(root, 'pub', 'fresh.txt'),
+    )
+  })
+
+  it('업로드 — 한 번 읽은 버퍼 · 그 sha256 · 풀린 경로를 돌려준다', () => {
+    expect(readUploadSource(realLocalFs, root, 'pub/a.txt', ceiling)).toEqual({
+      localResolved: path.join(root, 'pub', 'a.txt'),
+      data: Buffer.from('hello'),
+      sha256: sha256('hello'),
+    })
+  })
+
+  it('빈 파일 업로드 — 0 바이트 버퍼와 빈 입력의 sha256 (검토 초점 1)', () => {
+    const got = readUploadSource(realLocalFs, root, 'pub/empty.txt', ceiling)
+    expect(got.data.length).toBe(0)
+    expect(got.sha256).toBe(EMPTY_SHA256)
+  })
+
+  it('디렉터리 업로드 — open(r) 은 성공한다 · 거부는 fstat 의 isFile 이 한다 · read 0회', () => {
+    const { fs, c } = counting(realLocalFs)
+    expect(codeOf(() => readUploadSource(fs, root, 'pub/dir', ceiling))).toBe('TRANSFER_SOURCE_INVALID')
+    // 디렉터리도 열린다(저자 실측 — Windows 도). EISDIR 을 기다리는 구현은 여기서 디렉터리 핸들로 읽기를 시작한다.
+    expect(c.opened).toBe(1)
+    expect(c.read).toBe(0)
+    expect(c.closed).toBe(1)
+  })
+
+  it('realLocalFs.fstat — dev · ino 는 bigint 다 (number 는 Windows 에서 정밀도를 잃는다 · 설계 §4-4)', () => {
+    const fd = realLocalFs.open(path.join(root, 'pub', 'a.txt'), 'r')
+    try {
+      const st = realLocalFs.fstat(fd)
+      expect(typeof st.ino).toBe('bigint')
+      expect(typeof st.dev).toBe('bigint')
+      expect(st.isFile).toBe(true)
+    } finally {
+      realLocalFs.close(fd)
+    }
+  })
+
+  it('다운로드 — 있는 이름(파일 · 정션 · 하드 링크 · 매달린 링크)은 TRANSFER_TARGET_EXISTS', () => {
+    for (const rel of ['pub/a.txt', 'link', 'pub/h.txt', 'pub/dangling']) {
+      expect(codeOf(() => planDownloadTarget(realLocalFs, root, rel, ceiling))).toBe('TRANSFER_TARGET_EXISTS')
+    }
+  })
+
+  it('다운로드 — 부모 디렉터리가 없으면 PATH_INVALID 이고 디렉터리를 만들지 않는다 (검토 초점 3)', () => {
+    const e = rejection(() => planDownloadTarget(realLocalFs, root, 'pub/nope/new.txt', ceiling))
+    expect(e.code).toBe('PATH_INVALID')
+    expect(e.message).toContain('디렉터리는 만들지 않는다')
+    expect(existsSync(path.join(root, 'pub', 'nope'))).toBe(false)
+    // 부모가 있지만 파일이다 — 같은 코드 · 같은 말(이름 확인 실패의 문장이 아니다).
+    const f = rejection(() => planDownloadTarget(realLocalFs, root, 'pub/a.txt/new.txt', ceiling))
+    expect(f.code).toBe('PATH_INVALID')
+    expect(f.message).toContain('디렉터리는 만들지 않는다')
+  })
+
+  it('다운로드 — 계획 · 쓰기가 새 파일 하나를 만들고 받은 바이트를 그대로 둔다', () => {
+    const { localResolved } = planDownloadTarget(realLocalFs, root, 'pub/got.bin', ceiling)
+    writeDownloadTarget(realLocalFs, localResolved, Buffer.from('remote bytes'), ceiling)
+    expect(readFileSync(localResolved, 'utf8')).toBe('remote bytes')
+  })
+
+  it('다운로드 경주 — 계획 뒤에 생긴 이름은 wx 가 덮지 않는다 (TRANSFER_TARGET_EXISTS · 원래 내용 그대로)', () => {
+    const { localResolved } = planDownloadTarget(realLocalFs, root, 'pub/late.txt', ceiling)
+    writeFileSync(localResolved, 'theirs')
+    expect(codeOf(() => writeDownloadTarget(realLocalFs, localResolved, Buffer.from('ours'), ceiling))).toBe(
+      'TRANSFER_TARGET_EXISTS',
+    )
+    expect(readFileSync(localResolved, 'utf8')).toBe('theirs')
+  })
+
+  it('다운로드 경주 — 계획 뒤 대상 이름에 천장 안을 가리키는 매달린 링크를 끼워도 천장 안에 바이트가 쓰이지 않는다', () => {
+    const { localResolved } = planDownloadTarget(realLocalFs, root, 'pub/swap.json', ceiling)
+    const inCeiling = path.join(cfg, 'state', 'swap.json') // 아직 없는 상태 파일 자리
+    linkTo(inCeiling, localResolved)
+    const e = rejection(() => writeDownloadTarget(realLocalFs, localResolved, Buffer.from('BYTES'), ceiling))
+    if (process.platform === 'win32') {
+      // 저자 실측(Windows 11 · node v22.18.0): 매달린 정션 이름에 wx 를 하면 EEXIST 가 아니다 — 정션이 가리키는 자리에
+      // **빈 디렉터리**가 생기고 fd 가 그것을 연다. 생성 뒤 정체 스캔이 그 inode 를 천장 트리에서 찾는다. 디렉터리는
+      // unlink 로 지워지지 않으므로(EPERM) 그 이름이 localLeft 로 운영자에게 간다.
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.detail).toEqual({ stage: 'local', localLeft: inCeiling })
+      expect(readdirSync(inCeiling)).toEqual([])
+    } else {
+      // POSIX: O_CREAT|O_EXCL 은 마지막 조각의 심볼릭 링크를 따르지 않는다 — EEXIST, 아무것도 생기지 않는다.
+      expect(e.code).toBe('TRANSFER_TARGET_EXISTS')
+      expect(existsSync(inCeiling)).toBe(false)
+    }
+  })
+
+  it('walkCeiling — 진짜 디렉터리로는 내려가고 링크(정션 · 심볼릭)로는 내려가지 않는다 (lstat)', () => {
+    // 실측 전제: 이 호스트의 lstat 이 그 링크를 링크로 본다 — Windows 정션도 isSymbolicLink = true · isDirectory = false.
+    expect(realLocalFs.lstat(path.join(cfg2, 'pub-link'))).toMatchObject({ isSymbolicLink: true, isDirectory: false })
+    const seen = [...walkCeiling(realLocalFs, cfg2).values()]
+    expect(seen).toContain(path.join(cfg2, 'nested', 'deep', 'x.json'))
+    expect(seen).toContain(path.join(cfg2, 'pub-link'))
+    expect(seen.filter((p) => p.startsWith(path.join(cfg2, 'pub-link') + path.sep))).toEqual([])
+    // 그래서 그 링크 너머(루트의 보통 파일)는 천장이 아니다.
+    const got = readUploadSource(realLocalFs, root, 'pub/a.txt', { configDir: cfg2, identityFiles: [] })
+    expect(got.data.toString('utf8')).toBe('hello')
+  })
+
+  it('resolveLocalRoot — 실제 경로는 그대로 돌려준다 · 링크를 거치거나 없으면 CONFIG_INVALID', () => {
+    expect(resolveLocalRoot(realLocalFs, root)).toBe(root)
+    expect(codeOf(() => resolveLocalRoot(realLocalFs, path.join(base, 'root-link')))).toBe('CONFIG_INVALID')
+    expect(codeOf(() => resolveLocalRoot(realLocalFs, path.join(base, 'no-root')))).toBe('CONFIG_INVALID')
+  })
+
+  it('없는 identityFile — 그 위 디렉터리가 링크여도(~/.ssh → dotfiles) 키 자리에 새 파일을 만들지 못한다', () => {
+    // 다운로드의 목적지는 부모를 **푼** 경로다. 경로 규칙이 쓴 그대로(home/.ssh/…)만 보면 그것과 갈려 키 자리가 열린다.
+    const c: Ceiling = { configDir: cfg, identityFiles: [path.join(home, '.ssh', 'id_ed25519')] } // 없다
+    for (const rel of ['.ssh/id_ed25519', 'dotfiles/ssh/id_ed25519']) {
+      const e = rejection(() => planDownloadTarget(realLocalFs, home, rel, c))
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.message).toContain('닿는다')
+    }
+    // 오탐 가드 — 같은 디렉터리의 다른 이름은 통과한다.
+    expect(planDownloadTarget(realLocalFs, home, 'dotfiles/ssh/known_hosts', c).localResolved).toBe(
+      path.join(home, 'dotfiles', 'ssh', 'known_hosts'),
+    )
+  })
+
+  it('거부 문장에 파일시스템 경로를 싣지 않는다 — 풀린 경로는 링크가 어디를 가리키는지 드러낸다', () => {
+    const messages = [
+      () => readUploadSource(realLocalFs, root, 'link/a.txt', ceiling),
+      () => planDownloadTarget(realLocalFs, root, 'link/new.txt', ceiling),
+      () => readUploadSource(realLocalFs, root, 'pub/h.txt', ceiling),
+      () => readUploadSource(realLocalFs, root, 'pub/dir', ceiling),
+      () => readUploadSource(realLocalFs, root, 'pub/missing.txt', ceiling),
+      () => readUploadSource(realLocalFs, root, 'cfg/config.json', ceiling),
+      () => planDownloadTarget(realLocalFs, root, 'pub/a.txt', ceiling),
+      () => planDownloadTarget(realLocalFs, root, 'pub/nope/new.txt', ceiling),
+      () => resolveLocalRoot(realLocalFs, path.join(base, 'root-link')),
+      () => resolveLocalRoot(realLocalFs, path.join(base, 'no-root')),
+      () => readUploadSource(realLocalFs, root, 'pub/a.txt', { configDir: path.join(base, 'no-cfg'), identityFiles: [] }),
+    ].map((fn) => rejection(fn).message)
+    expect(messages).toHaveLength(11)
+    for (const m of messages) expect(m).not.toContain(base)
+  })
+})
+
+/** 페이크 세계 — posix 문법. 경로는 메모리 안에만 있다(디스크에 닿지 않는다). 설정 디렉터리와 키는 루트 밖이다. */
+const ROOT = '/w/root'
+const CFG = '/w/cfg'
+const KEY = '/w/keys/id_ed25519'
+const CEILING: Ceiling = { configDir: CFG, identityFiles: [KEY] }
+const NO_KEYS: Ceiling = { configDir: CFG, identityFiles: [] }
+
+const fakeWorld = (): FakeLocalFs => {
+  const fs = createFakeLocalFs('posix')
+  fs.file(`${CFG}/config.json`, '{}')
+  fs.file(`${CFG}/state/local.json`, '[]')
+  fs.file(`${CFG}/state/audit/local.jsonl`, '')
+  fs.file(`${CFG}/nested/x`, 'nested')
+  fs.file(`${CFG}/state/audit/archive/y`, 'archived')
+  fs.file(KEY, 'PRIVATE')
+  fs.file(`${ROOT}/a.txt`, 'hello')
+  fs.mkdir(`${ROOT}/sub`)
+  return fs
+}
+
+describe('페이크 — 경로 판정 뒤의 경주: 연 fd 의 정체가 천장을 지킨다 (설계 §4-4 · 라운드102 LC-1)', () => {
+  it('통제군 — 바꿔치기가 없으면 루트의 보통 파일은 올라간다', () => {
+    const fs = fakeWorld()
+    expect(readUploadSource(fs, ROOT, 'a.txt', CEILING).data.toString('utf8')).toBe('hello')
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it.each([
+    ['identityFile', KEY],
+    ['설정 디렉터리 중첩 nested/x', `${CFG}/nested/x`],
+    ['감사 아카이브 state/audit/archive/y', `${CFG}/state/audit/archive/y`],
+  ])('경로는 root/a.txt 인데 open 이 %s 의 inode 를 연다 → PATH_PROTECTED · read 0회', (_label, swapped) => {
+    const fs = fakeWorld()
+    fs.hooks.onOpen = (p, flags) => (flags === 'r' && p === `${ROOT}/a.txt` ? swapped : undefined)
+    const e = rejection(() => readUploadSource(fs, ROOT, 'a.txt', CEILING))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.message).toContain('연 파일')
+    expect(fs.calls.read).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('하드 링크 — 루트 안 이름이 루트 밖 파일과 inode 를 나누면 nlink 2 로 거부한다', () => {
+    const fs = fakeWorld()
+    fs.file('/w/outside/secret', 'outside')
+    fs.hardlink('/w/outside/secret', `${ROOT}/innocent.txt`)
+    const e = rejection(() => readUploadSource(fs, ROOT, 'innocent.txt', CEILING))
+    expect(e.code).toBe('TRANSFER_SOURCE_INVALID')
+    expect(e.message).toContain('nlink')
+    expect(fs.calls.read).toBe(0)
+  })
+
+  it('fstat · read 가 실패하면 TRANSFER_SOURCE_INVALID · fd 는 닫힌다', () => {
+    for (const fail of [{ fstat: 'EIO' }, { read: 'EIO' }]) {
+      const fs = fakeWorld()
+      fs.hooks.fail = fail
+      expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', CEILING))).toBe('TRANSFER_SOURCE_INVALID')
+      expect(fs.openFds()).toBe(0)
+    }
+  })
+
+  it('읽기 전용 fd 의 close 실패는 읽은 버퍼를 바꾸지 않는다 — 그 버퍼를 돌려준다', () => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { close: 'EIO' }
+    expect(readUploadSource(fs, ROOT, 'a.txt', CEILING).data.toString('utf8')).toBe('hello')
+    expect(fs.openFds()).toBe(0)
+  })
+})
+
+describe('페이크 — 다운로드 생성 뒤의 정체 스캔 (설계 §3-4 · 라운드102 LC-2)', () => {
+  const NEW_IN_CEILING = `${CFG}/state/audit/archive/new`
+
+  it('wx 로 만든 inode 가 천장 트리 깊은 곳에서 보이면 찾은 경로를 정확히 한 번 지우고 PATH_PROTECTED · write 0회', () => {
+    const fs = fakeWorld()
+    const { localResolved } = planDownloadTarget(fs, ROOT, 'sub/new', CEILING)
+    expect(localResolved).toBe(`${ROOT}/sub/new`)
+    fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? NEW_IN_CEILING : undefined)
+    const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.detail).toEqual({ stage: 'local' })
+    expect(fs.calls.unlink).toEqual([NEW_IN_CEILING]) // 찾은 경로로 정확히 한 번 · 대상 경로로는 0번
+    expect(fs.calls.write).toBe(0)
+    expect(fs.exists(NEW_IN_CEILING)).toBe(false)
+    expect(fs.openFds()).toBe(0)
+    expect(e.message).not.toContain('/w/')
+  })
+
+  it('찾은 이름을 지우지 못하면 그 이름을 localLeft 로 남긴다 — 빈 파일이고 운영자가 지운다', () => {
+    const fs = fakeWorld()
+    const { localResolved } = planDownloadTarget(fs, ROOT, 'sub/new', CEILING)
+    fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? NEW_IN_CEILING : undefined)
+    fs.hooks.fail = { unlink: 'EPERM' }
+    const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: NEW_IN_CEILING })
+    expect(e.message).toContain('운영자')
+    expect(fs.calls.write).toBe(0)
+    expect(fs.contentOf(NEW_IN_CEILING).length).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('매달린 정션의 대역 — wx 가 천장 안에 빈 디렉터리를 만들면 그것을 찾아 PATH_PROTECTED · write 0회', () => {
+    const fs = fakeWorld()
+    const { localResolved } = planDownloadTarget(fs, ROOT, 'sub/new', CEILING)
+    const dirInCeiling = `${CFG}/state/trust.json`
+    fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? { path: dirInCeiling, as: 'dir' } : undefined)
+    const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: dirInCeiling }) // 디렉터리는 unlink 로 지워지지 않는다
+    expect(fs.calls.unlink).toEqual([dirInCeiling])
+    expect(fs.calls.write).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('천장 밖에 일반 파일이 아닌 것이 만들어지면 쓰지 않는다 — TRANSFER_FAILED · localLeft 는 대상 이름', () => {
+    const fs = fakeWorld()
+    const { localResolved } = planDownloadTarget(fs, ROOT, 'sub/new', CEILING)
+    fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? { path: '/w/elsewhere', as: 'dir' } : undefined)
+    const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
+    expect(e.code).toBe('TRANSFER_FAILED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: localResolved })
+    expect(fs.calls.write).toBe(0)
+    expect(fs.calls.unlink).toEqual([])
+    expect(fs.openFds()).toBe(0)
+  })
+})
+
+describe('페이크 — 천장 트리 항목 상한 (설계 §10 · CEILING_MAX_ENTRIES)', () => {
+  /**
+   * 설정 디렉터리 트리에 항목을 정확히 `n` 개 둔다 — 디렉터리 둘(`state` · `state/audit`)도 항목이다. 파일이 전부 중첩
+   * 디렉터리에 있어서 직속 항목만 세는 구현은 1 을 센다.
+   */
+  const withEntries = (n: number): FakeLocalFs => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(`${CFG}/state/audit`)
+    for (let i = 0; i < n - 2; i += 1) fs.file(`${CFG}/state/audit/f${String(i)}`)
+    fs.file(`${ROOT}/a.txt`, 'hello')
+    fs.mkdir(`${ROOT}/sub`)
+    return fs
+  }
+
+  it(`${String(CEILING_MAX_ENTRIES)} 항목은 통과한다 (경계)`, () => {
+    const fs = withEntries(CEILING_MAX_ENTRIES)
+    expect(walkCeiling(fs, CFG).size).toBe(CEILING_MAX_ENTRIES) // 디렉터리도 정체 집합에 든다
+    expect(() => readUploadSource(fs, ROOT, 'a.txt', NO_KEYS)).not.toThrow()
+    expect(() => planDownloadTarget(fs, ROOT, 'sub/new', NO_KEYS)).not.toThrow()
+  })
+
+  it(`${String(CEILING_MAX_ENTRIES + 1)} 항목이면 업로드와 다운로드 계획 모두 PATH_PROTECTED — 운영자에게 전용 디렉터리를 말한다`, () => {
+    const fs = withEntries(CEILING_MAX_ENTRIES + 1)
+    for (const fn of [() => readUploadSource(fs, ROOT, 'a.txt', NO_KEYS), () => planDownloadTarget(fs, ROOT, 'sub/new', NO_KEYS)]) {
+      const e = rejection(fn)
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.message).toContain('전용 디렉터리')
+    }
+    expect(fs.calls.open).toEqual([]) // 크게 실패한다 — 열기 전에, 승인 전에
+  })
+})
+
+describe('페이크 — (dev, ino) 는 bigint 로만 비교한다 (설계 §4-4 실측)', () => {
+  it('number 로는 같고 bigint 로는 다른 ino — 천장 파일 a 와 올릴 파일 b 는 다른 파일이다', () => {
+    const a = 9_007_199_254_740_992n
+    const b = 9_007_199_254_740_993n
+    expect(Number(a)).toBe(Number(b)) // 전제: number 로는 같다
+    const fs = createFakeLocalFs('posix')
+    fs.file(`${CFG}/big`, 'ceiling', { ino: a })
+    fs.file(`${ROOT}/ok.txt`, 'payload', { ino: b }) // 같은 dev
+    expect(() => readUploadSource(fs, ROOT, 'ok.txt', NO_KEYS)).not.toThrow()
+  })
+
+  it('identityFile 의 정체도 bigint 다 — 키 ino = a, 올릴 파일 ino = a + 1 은 통과', () => {
+    const a = 9_007_199_254_740_992n
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.file(KEY, 'PRIVATE', { ino: a })
+    fs.file(`${ROOT}/ok.txt`, 'payload', { ino: a + 1n })
+    expect(() => readUploadSource(fs, ROOT, 'ok.txt', CEILING)).not.toThrow()
+  })
+
+  it('ino 가 같아도 dev 가 다르면 다른 파일이다 — 정체는 (dev, ino) 쌍이다', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.file(`${CFG}/same`, 'ceiling', { ino: 77n, dev: 1n })
+    fs.file(`${ROOT}/other-volume.txt`, 'payload', { ino: 77n, dev: 2n })
+    expect(() => readUploadSource(fs, ROOT, 'other-volume.txt', NO_KEYS)).not.toThrow()
+  })
+})
+
+describe('페이크 — 크기 상한 MAX_TRANSFER_BYTES (설계 §3-2 · §12-8)', () => {
+  const sized = (name: string, content: string | number, size?: bigint): FakeLocalFs => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.file(`${ROOT}/${name}`, content, size === undefined ? {} : { size })
+    return fs
+  }
+
+  it('fstat.size = 67_108_865n → 읽기 전에 TRANSFER_TOO_LARGE · read 0회', () => {
+    expect(67_108_865n).toBe(BigInt(MAX_TRANSFER_BYTES) + 1n)
+    const fs = sized('big.bin', 'x', 67_108_865n)
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'big.bin', NO_KEYS))).toBe('TRANSFER_TOO_LARGE')
+    expect(fs.calls.read).toBe(0)
+  })
+
+  it('fstat 은 10 바이트라는데 읽는 동안 자란다 — 상한 + 1 에서 멈추고 TRANSFER_TOO_LARGE', () => {
+    const fs = sized('grow.bin', MAX_TRANSFER_BYTES + 4_096, 10n)
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'grow.bin', NO_KEYS))).toBe('TRANSFER_TOO_LARGE')
+    expect(fs.served()).toBe(MAX_TRANSFER_BYTES + 1) // 끝까지 따라가지 않는다
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('정확히 상한이면 올라간다 (경계)', () => {
+    const fs = sized('cap.bin', MAX_TRANSFER_BYTES)
+    expect(readUploadSource(fs, ROOT, 'cap.bin', NO_KEYS).data.length).toBe(MAX_TRANSFER_BYTES)
+  })
+})
+
+describe('페이크 — resolveLocalRoot: 루트는 전송 시점에 링크를 거치지 않는다 (설계 §4-3 · 계획이 정한 것 2)', () => {
+  it('posix — 링크면 CONFIG_INVALID · 없으면 CONFIG_INVALID · 실제 경로면 그 값', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir('/data/w')
+    fs.symlink('/w', '/data/w')
+    fs.mkdir('/plain')
+    const e = rejection(() => resolveLocalRoot(fs, '/w'))
+    expect(e.code).toBe('CONFIG_INVALID')
+    expect(e.message).toContain('실제 경로를 적으라')
+    expect(codeOf(() => resolveLocalRoot(fs, '/nope'))).toBe('CONFIG_INVALID')
+    expect(resolveLocalRoot(fs, '/plain')).toBe('/plain')
+  })
+
+  it('win32 — 설정 C:/w 를 realpath 가 구분자만 · 대소문자만 다르게 풀면 통과한다 · 다른 드라이브면 CONFIG_INVALID', () => {
+    const lower = createFakeLocalFs('win32')
+    lower.mkdir('C:/w')
+    expect(resolveLocalRoot(lower, 'C:/w')).toBe(path.win32.normalize('C:/w'))
+    const upper = createFakeLocalFs('win32')
+    upper.mkdir('C:/W')
+    expect(resolveLocalRoot(upper, 'C:/w')).toBe(path.win32.normalize('C:/W'))
+    const junction = createFakeLocalFs('win32')
+    junction.mkdir('D:/w')
+    junction.symlink('C:/w', 'D:/w')
+    expect(codeOf(() => resolveLocalRoot(junction, 'C:/w'))).toBe('CONFIG_INVALID')
+  })
+})
+
+describe('페이크 — 다운로드를 만든 뒤의 실패는 이름으로 지우지 않는다 (설계 §3-4 · §12-9)', () => {
+  const plan = (fs: FakeLocalFs): string => planDownloadTarget(fs, ROOT, 'sub/new', CEILING).localResolved
+
+  it('쓰기 도중 실패 → ftruncate(fd, 0) · close · localLeft = 대상 · unlink 0회 · 남은 파일은 비었다', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    fs.hooks.writeBudget = 4 // 넷을 받고 ENOSPC — 쓰다 만 파일
+    const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('0123456789'), CEILING))
+    expect(e.code).toBe('TRANSFER_FAILED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: target })
+    expect(fs.calls.ftruncate.map((c) => c.len)).toEqual([0])
+    expect(fs.calls.unlink).toEqual([])
+    expect(fs.contentOf(target).length).toBe(0)
+    expect(fs.openFds()).toBe(0)
+    expect(e.message).not.toContain('/w/')
+  })
+
+  it('비우지도 못하면 그렇게 말한다 — 빈 파일이라고 주장하지 않는다', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    fs.hooks.writeBudget = 4
+    fs.hooks.fail = { ftruncate: 'EIO' }
+    const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('0123456789'), CEILING))
+    expect(e.code).toBe('TRANSFER_FAILED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: target })
+    expect(e.message).toContain('비우지 못')
+    expect(fs.contentOf(target).toString('utf8')).toBe('0123')
+    expect(fs.calls.unlink).toEqual([])
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('다 쓴 뒤 close 가 실패하면 TRANSFER_FAILED · localLeft — 다시 닫거나 자르지 않는다', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    fs.hooks.fail = { close: 'EIO' }
+    const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('abc'), CEILING))
+    expect(e.code).toBe('TRANSFER_FAILED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: target })
+    expect(fs.calls.close).toBe(1)
+    expect(fs.calls.ftruncate).toEqual([])
+    expect(fs.calls.unlink).toEqual([])
+  })
+
+  it('부분 쓰기 — 다 쓸 때까지 같은 fd 로 이어 쓴다', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    fs.hooks.writeChunk = 3
+    writeDownloadTarget(fs, target, Buffer.from('0123456789'), CEILING)
+    expect(fs.contentOf(target).toString('utf8')).toBe('0123456789')
+    expect(fs.calls.write).toBe(4)
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('쓰기가 진행하지 않으면 그 자리에서 돌지 않는다 — TRANSFER_FAILED', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    fs.hooks.writeChunk = 0
+    expect(codeOf(() => writeDownloadTarget(fs, target, Buffer.from('abc'), CEILING))).toBe('TRANSFER_FAILED')
+    expect(fs.calls.write).toBe(1)
+    expect(fs.openFds()).toBe(0)
+  })
+})
+
+describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획이 정한 것 9 · 라운드103 F2)', () => {
+  const winRoot = path.win32.normalize('C:/work')
+  const winCeiling: Ceiling = { configDir: 'C:/sentinel', identityFiles: ['C:/work/keys/id_ed25519'] } // 키는 없다
+  const winWorld = (): FakeLocalFs => {
+    const fs = createFakeLocalFs('win32')
+    fs.mkdir('C:/work/keys')
+    fs.mkdir('C:/sentinel')
+    return fs
+  }
+
+  it.each(['keys/ID_ED25519', 'keys/id_ed25519'])(
+    'win32 — %s 다운로드는 계획 단계에서 PATH_PROTECTED · open(wx) 0회 · write 0회',
+    (rel) => {
+      const fs = winWorld()
+      const e = rejection(() => planDownloadTarget(fs, winRoot, rel, winCeiling))
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.message).toContain('닿는다')
+      expect(fs.calls.open).toEqual([])
+      expect(fs.calls.write).toBe(0)
+    },
+  )
+
+  it('오탐 가드 — 옆 이름 keys/other.txt 는 통과한다 (키 디렉터리를 통째로 막지 않는다)', () => {
+    expect(planDownloadTarget(winWorld(), winRoot, 'keys/other.txt', winCeiling).localResolved).toBe(
+      path.win32.normalize('C:/work/keys/other.txt'),
+    )
+  })
+
+  it('posix — 없는 키의 위 디렉터리가 링크면 풀린 자리도 막는다', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.mkdir('/w/home/dotfiles/ssh')
+    fs.symlink('/w/home/.ssh', '/w/home/dotfiles/ssh')
+    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/home/.ssh/id_ed25519'] }
+    for (const rel of ['.ssh/id_ed25519', 'dotfiles/ssh/id_ed25519']) {
+      expect(codeOf(() => planDownloadTarget(fs, '/w/home', rel, c))).toBe('PATH_PROTECTED')
+    }
+    expect(planDownloadTarget(fs, '/w/home', 'dotfiles/ssh/known_hosts', c).localResolved).toBe(
+      '/w/home/dotfiles/ssh/known_hosts',
+    )
+  })
+})
+
+describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다', () => {
+  it('설정 디렉터리가 풀리지 않으면 PATH_PROTECTED — 업로드도 다운로드 계획도', () => {
+    const fs = fakeWorld()
+    const c: Ceiling = { configDir: '/w/no-cfg', identityFiles: [] }
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', c))).toBe('PATH_PROTECTED')
+    expect(codeOf(() => planDownloadTarget(fs, ROOT, 'sub/new', c))).toBe('PATH_PROTECTED')
+  })
+
+  it('트리를 읽지 못하면 PATH_PROTECTED — 읽지 못한 디렉터리를 건너뛰지 않는다', () => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { readdir: 'EACCES' }
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', CEILING))).toBe('PATH_PROTECTED')
+    expect(fs.calls.open).toEqual([])
+  })
+})
+
+describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityFile 전부다', () => {
+  it('agent 호스트는 identityFile 이 없다 · key 호스트는 전부 모은다', () => {
+    const config = parseConfig({
+      tenantId: 'local',
+      hosts: [
+        { id: 'a', hostname: 'h1', user: 'u', auth: { kind: 'agent' } },
+        { id: 'b', hostname: 'h2', user: 'u', auth: { kind: 'key', identityFile: 'keys/b' } },
+        { id: 'c', hostname: 'h3', user: 'u', auth: { kind: 'key', identityFile: 'keys/c' } },
+      ],
+      policy: { autoAllow: [] },
+    })
+    expect(ceilingOf(config, 'cfgdir')).toEqual({ configDir: 'cfgdir', identityFiles: ['keys/b', 'keys/c'] })
+  })
+})
