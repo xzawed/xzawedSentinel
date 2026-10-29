@@ -2460,3 +2460,13 @@ taint 집합에 넣어 "N건" 에 포함한다 — 봉인은 못 해도 §1-1 �
 테스트: exec 의 연결 실패 시험 전부(R31-03 의 조용한 닫힘 · P2-08 의 destroy)가 그대로 초록인가 · 공유 배선의 한 줄을
 지운 mutant 가 exec·터널·전송 셋에서 같이 죽는가.
 
+### B-161 · 1-T · 터널 승인 화면의 taint 경고가 한 번도 안 나온다 — 배선이 `recentTaints: []` 를 넘긴다 (전송 실행계획 작성 중 발견) — 소유: **1-C 전송 계획의 MCP 배선 태스크**
+`server.ts` 의 `openTunnelOp` 가 `createTunnelApprover(...).request({ …, recentTaints: [] })` 로 부른다. 승인자는 건수를 받으면
+"⚠ 직전에 신뢰 불가 출력을 N건 읽었습니다" 를 싣고 그 문안은 `tunnel-approver.test.ts` 가 시험한다 — **부품은 맞고 배선이 0 을
+고정했다.** exec 화면은 `deps.taint.recent(3)` 를 싣는다. 오염된 출력을 읽은 직후 모델이 여는 터널은 그 경고 없이 사람에게 간다
+— 출처 표시가 사람에게 닿는 유일한 자리다(스펙 §1-1). [B-152] 와 같은 부류다(시험된 함수를 배선이 부르지 않았다).
+처리: `recentTaints: ctx.deps.taint.recent(3).map((t) => t.id)` 한 줄. 전송 화면이 같은 문장을 같은 출처로 싣는 태스크에서 같이
+고친다([전송 실행계획](plans/2026-10-29-slice1c-transfer.md) 「계획이 정한 것」 12). 착지한 1-T 배선이므로 그 PR 의 사후 라운드가 본다.
+테스트: exec taint 하나를 만든 뒤 터널을 열면 화면에 `신뢰 불가 출력을 1건` 이 있는가(`tunnel-wiring.test.ts`) · `[]` 로 되돌린
+mutant 가 죽는가.
+
