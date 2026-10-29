@@ -56,19 +56,26 @@ const issued = new WeakMap<TransferTicket, TicketGrant>()
 /**
  * 표를 발급한다. **`transfer.begin` append 가 성공한 뒤에만 부른다.**
  *
- * `grant` 는 받은 그대로 저장한다 — 사본을 만들지 않는다. 업로드 버퍼를 복사하지 않는 것이 요점이다(한 번 읽은
- * 버퍼). 표는 동결된 `{ transferId }` 뿐이라 내용을 열어 볼 길이 없다. 발급 뒤 호출자가 `grant` 를 바꾸지 않는
- * 것은 `readonly` 의 약속이다 — 런타임 봉인은 아니다.
+ * **호출자가 넘긴 객체를 붙잡지 않고 동결한 사본을 저장한다** (`vet.ts` 의 기록 · `taint/session.ts` R35-03 과 같은
+ * 이유). 참조를 저장하면 발급 뒤 호출자가 `grant` 의 필드를 바꾸는 것이 교환 결과에 그대로 반영된다 — 감사에
+ * 기록된 전송과 어댑터가 받는 전송이 갈리고, `hostId` 를 바꾸면 표가 값에 대해 하는 유일한 검사(호스트 결합)가
+ * 발급 뒤에 우회된다. `readonly` 는 타입 마찰일 뿐이다.
+ *
+ * 사본은 **얕다** — `data` 버퍼는 그대로 둔다. 한 번 읽은 버퍼를 복사하지 않는 것이 요점이고(최대 64 MiB 를 다시
+ * 담지 않는다), 원소가 있는 타입 배열은 `Object.freeze` 가 던지므로 동결할 수도 없다. 그 바이트를 지키는 것은
+ * 동결이 아니라 어댑터의 rename 직전 sha256 재확인이다. 표는 동결된 `{ transferId }` 뿐이라 내용을 열어 볼 길이 없다.
  */
 export function issueTicket(grant: TicketGrant): TransferTicket {
-  const ticket = Object.freeze({ transferId: grant.transferId }) as TransferTicket
-  issued.set(ticket, grant)
+  const stored = Object.freeze({ ...grant })
+  const ticket = Object.freeze({ transferId: stored.transferId }) as TransferTicket
+  issued.set(ticket, stored)
   return ticket
 }
 
 /**
- * 표를 바꾼다 — 어댑터가 **연결하기 전에** 부른다. 위반은 전부 `INTERNAL` 이다: 표가 없다(위조 포함) · 이미
- * 썼다 · 호스트가 다르다. 사용자 입력이 아니라 **우리 쪽 불변식이 깨진 것**이다.
+ * 표를 바꾼다 — 어댑터가 **연결하기 전에** 부른다. 돌려주는 것은 발급 때 만들어 둔 **동결된 사본**이다. 위반은
+ * 전부 `INTERNAL` 이다: 표가 없다(위조 포함) · 이미 썼다 · 호스트가 다르다. 사용자 입력이 아니라 **우리 쪽
+ * 불변식이 깨진 것**이다.
  *
  * ⚠ **먼저 지우고 나중에 비교한다.** 호스트가 달라 거부하는 경우에도 표는 이미 소비돼 있다. 비교를 먼저 하면
  * 틀린 호스트로 한 번 시도하고 실패한 뒤 맞는 호스트로 **다시** 시도하는 길이 열린다 — 재시도로 맞는 호스트를

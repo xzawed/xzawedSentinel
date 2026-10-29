@@ -110,6 +110,36 @@ describe('일회용 표 (설계 §8)', () => {
     expect(t.transferId).toBe(GRANT.transferId)
   })
 
+  type Mutable<T> = { -readonly [K in keyof T]: T[K] }
+
+  /**
+   * **호출자의 객체를 붙잡지 않는다 — 동결한 사본을 저장한다** (`vet.ts` 의 기록 · `taint/session.ts` R35-03 과 같은
+   * 이유). 참조를 저장하면 발급 뒤 호출자가 `grant` 를 바꾸는 것이 교환 결과에 그대로 반영된다. `readonly` 는 타입
+   * 마찰일 뿐 런타임에는 아무것도 막지 않으므로, 아래는 가변 타입으로 푼 객체를 만들어 그 약속을 **일부러 깬다.**
+   */
+  it('발급 뒤에 호출자가 넘긴 객체를 바꿔도 교환하는 값은 발급 때의 것이고 동결돼 있다', () => {
+    const mine: Mutable<TicketGrant> = { ...GRANT }
+    const t = issueTicket(mine)
+    mine.remotePath = '/etc/shadow'
+    mine.remoteRoot = '/'
+    mine.sha256 = 'f'.repeat(64)
+    mine.beginSeq = 99
+    const redeemed = redeemTicket(t, HOST)
+    expect(redeemed).toEqual(GRANT)
+    expect(Object.isFrozen(redeemed)).toBe(true)
+  })
+
+  /**
+   * 표가 값에 대해 하는 검사는 호스트 결합 하나다. 참조를 저장하면 **그 하나가 발급 뒤에 우회된다** — 감사에 web1 로
+   * 기록된 전송이 db1 로 열린다.
+   */
+  it('발급 뒤에 호출자가 hostId 를 바꿔도 표는 다른 호스트로 열리지 않는다', () => {
+    const mine: Mutable<TicketGrant> = { ...GRANT }
+    const t = issueTicket(mine)
+    mine.hostId = 'db1'
+    expect(codeOf(() => redeemTicket(t, OTHER_HOST))).toBe('INTERNAL')
+  })
+
   /**
    * **업로드 바이트는 복사하지 않는다 (B-156).** 승인 화면의 크기·sha256, `transfer.begin`, 어댑터가 쓰는
    * 바이트가 전부 **한 번 읽은 그 버퍼**에서 와야 한다. 어댑터는 쓰기 직전에 그 버퍼를 다시 해시해
