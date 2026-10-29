@@ -738,6 +738,9 @@ M2) — 사유를 감사에 실어야 한다면 먼저 `remotePathIssue` 의 순
 5 뒤의 실패는 `transfer.end`(`failed` · `stage` · `error` · `remoteResolved?` · `tempLeft?` · `localLeft?` · `detail?`)를
 best-effort 로 남기고(실패하면 `warn`) 던진다. `stage` 는 여덟 값 중 하나일 때만 싣고, 경로 셋은 `forAuditDetail(v, 1024)` 로
 묶는다 — 원격이 고른 `realpath` 결과가 무한정 들어가면 꼬리 캐시 창(64 KiB)을 넘긴다.
+⚠ 다운로드 쓰기(`writeDownloadTarget`)가 천장을 못 풀거나 매달린 키 링크를 보면 **아무것도 만들지 않고** `PATH_PROTECTED`
+(`stage: 'local'` · `localLeft` 없음)다 — 예전의 "빈 파일을 만든 뒤 `TRANSFER_FAILED`" 가 아니다(1-C 최종 검토 뒤 · 라운드104).
+`transfer.end` 의 대응이 그것을 받는다.
 
 - [ ] **Step 1: 실패 시험을 쓴다** — `transfer-run.test.ts`(페이크 어댑터 · 임시 디렉터리 실 fs · 메모리 싱크):
   - 순서 로그: 업로드 `['resolve', 'local', 'approve', 'append transfer.begin', 'adapter upload', 'append transfer.end']` ·
