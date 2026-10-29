@@ -79,9 +79,11 @@
    지위다(우리 불변식이 깨졌다). 호스트가 다르면 **표를 소비한 뒤** 거부한다(재시도로 맞는 호스트를 찾지 못한다).
 8. **인자는 한 번 읽어 얼린다**(파이프라인 `snapshotIntent` 와 같은 이유 — 승인 화면과 원격에 간 경로가 갈리지 않게) ·
    **승인 뒤 `transfer.begin` 직전에 `inventoryEpoch` 를 다시 본다**(파이프라인 선례 — 승인이 `await` 를 끼운다).
-9. **다운로드 생성 뒤 정체 스캔은 설정 디렉터리 트리만 본다**(설계 §4-4 그대로). 없는 `identityFile` 자리에 **경주로**
-   파일이 생기는 경우는 §4-5 의 일반 범위 선언에 든다. 경로 규칙은 win32 에서 대소문자를 무시한다 — 없는 키 자리를
-   `ID_ED25519` 로 비켜 가지 못한다.
+9. **다운로드 생성 뒤 정체 스캔은 설정 디렉터리 트리를 걷는다**(설계 §4-4). 없는 `identityFile` 은 트리에 없으므로 걷지
+   않고 **그 자리들을 `lstat` 한다** — 만든 정체가 보이면 쓰지도 지우지도 않고 `PATH_PROTECTED`(1-C 최종 검토 I1 · 컨트롤러
+   판정). 처음 판은 이 경우를 §4-5 의 일반 범위 선언에 넣었는데 그 선언은 천장 **밖**의 것이라 맞지 않았고, 실 fs 경주로
+   키 자리에 받은 바이트가 쓰였다. 경로 규칙은 키 자리에서 **모든 플랫폼에서** 대소문자를 접는다(macOS 기본 볼륨 — Task 3
+   검토 IMPORTANT 2) — 없는 키 자리를 `ID_ED25519` 로 비켜 가지 못한다.
 10. **`transfer.end` 가 exec `end` 와 같은 `detail` 을 싣는다** — 호스트키 지문 · 라이브러리 원문(`known` · `offered` ·
     `fingerprint` · `keyType` · `why`). 설계 §7 에 없던 선택 필드다. 전송 연결도 중간자를 만날 수 있는데 코드만
     남기면 [B-138] 이 exec 에서 닫은 구멍이 전송에 다시 열린다. 화이트리스트는 `pipeline.ts` 에서 `audit/detail.ts` 로
@@ -235,6 +237,14 @@ it('tempNameOf 는 설계 §10 의 이름이다', () => {
 - [ ] **Step 6: mutant(커밋 뒤)** — `redeemTicket` 이 지우지 않는다(재사용 시험) · `WeakMap` 대신 `transferId` 문자열 키
   `Map`(위조 시험) · 호스트 비교 제거(호스트 시험) · 호스트 불일치 때 지우기 전에 던진다(소비 시험).
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+위 스니펫은 착지 이후 수정을 담고 있지 않다. 실물은 `packages/core/src/transfer/ticket.ts` · `limits.ts` ·
+`audit/chain.ts` · `errors.ts` 와 `transfer-ticket.test.ts` · `audit.test.ts` 다. 스니펫과 다른 둘: 위조 시험은 **같은
+`transferId` 로 진짜 표를 먼저 발급한 뒤** 모양만 같은 표를 낸다(먼저 발급하지 않으면 문자열 키 `Map` mutant 가 산다) ·
+`issueTicket` 은 호출자의 객체가 아니라 **얼린 사본**(`Object.freeze({ ...grant })` — 버퍼는 참조 그대로)을 담는다 — 발급 뒤
+호출자가 `hostId` 를 바꿔도 표는 다른 호스트로 열리지 않는다.
+
 ## Task 2: 경로 술어 — 로컬 조각 규칙 · 원격 어휘 포함 · `localRoot` 부팅 판정
 
 **Files:**
@@ -317,6 +327,16 @@ it.each(['C:\\work\\a.txt', '/home/u/a.txt', 'sub\\a.txt'])('%s — 문장이 �
 - [ ] **Step 6: mutant** — `remoteUnder` 에서 `+ '/'` 제거(형제 접두) · `p !== root` 제거(루트 자체) · 가장 긴 루트 → 첫 루트 ·
   win32 분기를 `path.posix.normalize` 로(`C:/w`) · 장치 정규식의 `(\..*)?` 제거(`con.txt`) · exact 에서도 접는다(`C:\\A\\b`) ·
   `hasDeceptive` 절 제거(BiDi) · `parseConfig` 의 `localRoot` 판정 제거(`rel/x`).
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/config/schema.ts` · `load.ts` · `transfer/paths.ts` · `transfer/win32-names.ts` 와
+`transfer-paths.test.ts` · `config.test.ts` 다. 스니펫 너머의 셋: 고립 서로게이트를 `localPathIssue` 와 `localRootIssue` 가
+`wireEncodableIssue` 를 불러 거부한다(화면에 보인 이름과 만들어지는 이름이 U+FFFD 로 갈린다) · win32 `localRootIssue` 가
+드라이브 뒤의 **조각마다** 끝 점·공백 · `:` · 장치 이름을 거부한다(영원히 자기 자신으로 풀리지 않는 죽은 설정 — 1-C 최종
+검토 m4. 끝 점·공백과 장치 정규식은 잎 모듈 `win32-names.ts` 로 옮겨 `paths.ts` 와 `schema.ts` 가 같이 부른다 — 위 Step 3 은
+장치 정규식을 `paths.ts` 의 일로 적었다) · 조각 규칙의 거부 표는 조각 **위치마다**(첫 · 가운데 · 마지막) 줄을 둔다(마지막
+조각에만 거는 mutant 가 산다).
 
 ## Task 3: 로컬 — 천장 · 정체 · 한 번 읽기 · 새 파일 만들기
 
@@ -432,6 +452,24 @@ expect(() => readUploadSource(fakeFs, ROOT, 'ok.txt', CEILING)).not.toThrow()
   `nlink` 판정 제거(하드 링크) · 실패 때 대상 경로 unlink(다운로드 쓰기 실패) · 생성 뒤 스캔 생략(다운로드 경주) ·
   상한 `>` → `>=`(경계) · 루트 동일성 판정 생략(루트 링크) · 다운로드 계획의 `walkCeiling` 생략(승인 전 상한).
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/transfer/local.ts` · `test/helpers/fake-local-fs.ts` · `transfer-local.test.ts` 다. 위 판정 순서와
+인터페이스는 착지 뒤 여러 번 바뀌었다 — **지금의 순서는 `local.ts` 머리의 표다.** 스니펫 너머(또는 반대로):
+- `LocalFs` 에 `rmdir` 이 있다 — 생성 뒤 스캔이 찾은 것이 디렉터리면(매달린 정션의 `wx` 가 만든 것) 그것으로 지운다.
+- 업로드는 열기 **전에** `lstat` 으로 특수 파일(FIFO 등)을 거부하고, POSIX 의 읽기 열기는 `O_NONBLOCK` 이다(`openFlagsFor`) —
+  막히는 `open` 이 서버 전체를 멈춘다.
+- 키 자리는 **모든 플랫폼에서** 대소문자를 접고(위 시험 줄은 win32 페이크만 적었다 — macOS 기본 볼륨도 가리지 않는다), 없는
+  키는 **가장 가까운 조상을 푼 자리**도 막는다(`~/.ssh` 가 링크일 때).
+- 정체 집합에 디렉터리도 들고, 만든 것이 일반 파일이 아니면 쓰지 않는다.
+- 생성 뒤 스캔은 찾은 이름이 **하나뿐**이고 정체 · 종류 · 빈 것을 이름으로 확인한 뒤에만 지운다 — 아니면 아무것도 지우지
+  않고 "판정할 수 없다"(1-C 최종 검토 C1). 그래서 `walkCeiling` 은 정체마다 이름 **전부**를 돌려준다
+  (`ReadonlyMap<string, readonly string[]>` — 위 서명은 낡았다).
+- 다운로드 쓰기는 천장을 만들기 **전에** 풀고, 만든 뒤 없는 키 자리를 `lstat` 해 만든 정체면 쓰지도 지우지도 않는다
+  (1-C 최종 검토 I1 — 위 "생성 뒤 스캔은 설정 트리만 걸으므로 이 자리는 경로 규칙만 막는다" 는 낡았다). `identityFile` 의
+  `realpath` 실패는 ENOENT · ENOTDIR 만 "없는 키" 다.
+- 업로드 버퍼는 제 크기로 새로 잡는다(`Buffer.concat` 은 작은 결과를 공유 풀에서 잘라 준다).
+
 ## Task 4: 연결 배선 꺼내기 — `connectReady`
 
 터널 커넥터의 "준비될 때까지" 배선을 그대로 옮긴다. **채널을 열지 않는다**(라운드101 R2). exec 의 `openChannel` 은
@@ -534,12 +572,18 @@ export function createSsh2TransferAdapter(deps: {
 업로드 순서(시험이 로그로 잠근다):
 
 ```
-redeemTicket → connectReady → client.sftp → _extensions['posix-rename@openssh.com'] === '1' 아니면 SFTP_UNSUPPORTED
+redeemTicket → grant.direction === 'upload' 이고 data · sha256 이 있다 — 아니면 INTERNAL(연결 전)
+→ connectReady → client.sftp → _extensions['posix-rename@openssh.com'] === '1' 아니면 SFTP_UNSUPPORTED
 → realpath(remoteRoot) = R' → realpath(remotePath) = P' → remoteUnder(P', R') 아니면 PATH_OUTSIDE_ROOT
 → hooks.afterContain → lstat(P'): 없음(code 2) 새 파일 · 일반 파일 덮어쓰기 · 그 밖 TRANSFER_SOURCE_INVALID
+→ transferId 가 /^[0-9a-f]{32}$/ 아니면 INTERNAL(임시 이름에 구분자가 끼지 못한다 — 만들기 전)
 → open(posix.join(posix.dirname(P'), tempNameOf(id)), 'wx') → write(32 KiB 조각, 위치 증가) → close
 → sha256(넘긴 조각) === grant.sha256 아니면 INTERNAL → hooks.beforeRename → ext_openssh_rename(임시, P')
 ```
+
+재확인의 계약은 **rename 직전, `sftp.write` 에 넘긴 조각들의 해시**다(설계 §3-2 · `ticket.ts`) — 표의 버퍼를 다시 해시하면
+넘긴 조각이 그 버퍼와 갈리는 결함을 못 본다. 방향 · 재료 판정은 표를 바꾼 **직후 · 연결 전**이다 — 표는 호스트만 묶고 방향은
+묶지 않는다(1-C 최종 검토 m6). `download` 도 같은 앞부분에서 `direction === 'download'` 를 본다(Task 6).
 
 시간 상한은 `opts.timeoutMs` 하나 — 만료하면 `destroy` 하고 `TIMEOUT`(그때의 stage). 취소는 `ABORTED`. 임시 파일을 만든 뒤의
 실패 · 취소 · 시간 초과는 `unlink(임시)` 를 best-effort 로 하고, 못 지우면 `detail.tempLeft`.
@@ -547,6 +591,9 @@ redeemTicket → connectReady → client.sftp → _extensions['posix-rename@open
 - [ ] **Step 1: 실패 시험을 쓴다** — `fake-sftp.ts` 는 호출 로그 · 경로별 답 대본 · `_extensions` 를 갖는 페이크 클라이언트와
   래퍼다. **`rename` 메서드를 두지 않는다** — 일반 `SSH_FXP_RENAME` 을 부르면 `TypeError` 로 죽게. `sftp-adapter.test.ts`:
   - 표 없음 · 위조 · 재사용 → `INTERNAL` · `makeClient` 0회.
+  - 방향이 다른 표(`upload` 에 다운로드 표 · `download` 에 업로드 표) · `data` 나 `sha256` 이 없는 업로드 표 → `INTERNAL` ·
+    `makeClient` 0회(1-C 최종 검토 m6). `transferId` 가 32 hex 가 아닌 표(`'../x'` · 대문자 hex) → `INTERNAL` · `open` 0회
+    (Task 1 검토 M8).
   - **확장 없음**(`_extensions: {}`) → `SFTP_UNSUPPORTED` · `stage: 'sftp'` · 로그에 `realpath`·`open` 0회(설계 §12-6).
   - 순서: 성공 로그가 정확히 `['sftp', 'realpath /srv/app', 'realpath /srv/app/a.txt', 'lstat /srv/app/a.txt',
     'open /srv/app/.sentinel-<id>.tmp wx', 'write 0', 'close', 'rename /srv/app/.sentinel-<id>.tmp /srv/app/a.txt', 'end']`.
@@ -583,7 +630,7 @@ redeemTicket → connectReady → client.sftp → _extensions['posix-rename@open
 
 **Interfaces:**
 - Consumes: Task 5 의 타입 전부
-- Produces: `TransferAdapter.download` — 순서 `redeemTicket → connectReady → client.sftp → realpath(R) → realpath(P) →
+- Produces: `TransferAdapter.download` — 순서 `redeemTicket → direction === 'download' 아니면 INTERNAL → connectReady → client.sftp → realpath(R) → realpath(P) →
   remoteUnder → hooks.afterContain → open(P', 'r') → fstat: 일반 파일 · size ≤ 상한 → read(EOF 까지, 상한 + 1 에서 멈춤)
   → sha256 → close → end`. **확장 판정을 하지 않는다** — 다운로드는 원격에 쓰지 않는다.
 
@@ -605,6 +652,7 @@ redeemTicket → connectReady → client.sftp → _extensions['posix-rename@open
 - Modify: `packages/core/src/pipeline.ts`(화이트리스트를 `audit/detail.ts` 에서 import — 동작 변화 없음)
 - Modify: `packages/core/src/index.ts`
 - Modify: `packages/core/test/structure-gates.test.ts`(`resolve()` 허용 집합 — 한 줄)
+- Modify: `packages/core/test/helpers/fake-local-fs.ts`(`open` 실패 훅 — Task 3 검토 M3)
 - Create: `packages/core/test/helpers/loopback-sshd.ts`
 - Test: `packages/core/test/transfer-run.test.ts`
 - Test: `packages/core/test/transfer-loopback.test.ts`
@@ -679,7 +727,14 @@ export const endDetailBound: (k: string, v: string) => string
 8  audit.append(transfer.end) — 던지면 auditIncomplete: true + warn (결과는 그대로)
 ```
 
+`runTransfer` 가 `issueTicket` 의 **유일한** 호출자다 — `ticket.ts` 의 "한 `transfer.begin` 에 원격 전송은 하나" 가 이 자리
+하나에 기댄다(Task 8 의 쓰임 셈이 잠근다). 표의 `hostId` 와 어댑터에 넘기는 `host` 는 1 단계에서 푼 **같은** `ResolvedHost`
+하나에서 온다 — 다시 풀지 않는다(Task 1 검토 M2 · M5).
+
 0~4 의 거부는 `security` 레코드(`code` 만)를 best-effort 로 남기고 던진다 — 파이프라인 `securityEvent` 와 같은 지위다.
+⚠ `requestedRemoteIssue` 의 사유 문장은 `SentinelError` 의 문장으로만 나간다(MCP 경계의 `forMessage` 가 위생한다) — 감사
+`detail` 에 싣지 않는다. 비정규형 경로의 사유는 `JSON.stringify(normalize(p))` 를 담아 BiDi 원문을 되풀이한다(Task 2 검토
+M2) — 사유를 감사에 실어야 한다면 먼저 `remotePathIssue` 의 순서를 와이어 → 기만 → 모양으로 바꾼다.
 5 뒤의 실패는 `transfer.end`(`failed` · `stage` · `error` · `remoteResolved?` · `tempLeft?` · `localLeft?` · `detail?`)를
 best-effort 로 남기고(실패하면 `warn`) 던진다. `stage` 는 여덟 값 중 하나일 때만 싣고, 경로 셋은 `forAuditDetail(v, 1024)` 로
 묶는다 — 원격이 고른 `realpath` 결과가 무한정 들어가면 꼬리 캐시 창(64 KiB)을 넘긴다.
@@ -689,6 +744,12 @@ best-effort 로 남기고(실패하면 `warn`) 던진다. `stage` 는 여덟 값
     다운로드 `[… 'adapter download', 'local write', 'append transfer.end']`.
   - **천장은 승인자를 부르지 않는다**(설계 §12-3): 승인자가 `accept` 를 주도록 짜 두고도 `request` 0회 · `PATH_PROTECTED` ·
     `security` 레코드 · 어댑터 0. `TRANSFER_DISABLED` · `HOST_NOT_FOUND` · `PATH_INVALID` · 어휘 `PATH_OUTSIDE_ROOT` 도 같다.
+  - 비정규형 + BiDi `remotePath`(`/srv/app/../a` 에 U+202E 를 `String.fromCharCode` 로) → `PATH_INVALID` · `security` 레코드
+    어디에도 사유 문장이 없다(Task 2 검토 M2).
+  - **`open` 실패 훅**(`fake-local-fs.ts` 의 `FakeOp` 에 `'open'`) — 그것이 내는 코드를 `transfer.end` 까지 적는다: 업로드
+    `open(r)` 실패 → `TRANSFER_SOURCE_INVALID` · 다운로드 `wx` 의 EEXIST 아닌 실패 → `TRANSFER_FAILED`(아무것도 만들지 않았다) ·
+    만든 뒤의 판정 실패(트리 상한 · 판정 불능)는 `abandonCreated` 가 `TRANSFER_FAILED` 로 바꾼다 — 그 운영자 문장이 사라지는
+    것을 Task 10 과 맞춘다(Task 3 검토 M3).
   - 승인: `decline` → `APPROVAL_DENIED` · `unavailable` → `APPROVAL_UNAVAILABLE` · `reject(new Error())` → `INTERNAL` ·
     `{ kind: 'session' }`(모르는 값) → `APPROVAL_DENIED` — 전부 `transfer.begin` 0.
   - 승인 요청: 업로드 `sha256` = 읽은 바이트의 sha256 · `bytes` · `localResolved` = 실제 경로 · `remotePath` = 요청 그대로 ·
@@ -926,6 +987,10 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   JSON · `isError = auditIncomplete` · 그때 `toMcpResult` 와 같은 `[불완전]` 줄.
 - `openTunnelOp` 의 `recentTaints: []` → `ctx.deps.taint.recent(3).map((t) => t.id)`([B-161] · 계획이 정한 것 12).
 - `OPERATOR_VISIBLE_CODES` 에 `'SFTP_UNSUPPORTED'` 와 주석 표 한 줄(계획이 정한 것 11 — 표와 집합을 **같이** 고친다).
+- **천장을 판정할 수 없는 `PATH_PROTECTED` 는 운영자에게 보인다**(stderr — 1-C 최종 검토 Declined 12). 트리 상한 초과 · 설정
+  디렉터리나 `identityFile` 을 풀거나 읽지 못함 · 만든 것이 만든 그것인지 확인할 수 없음 · 만든 것이 없는 키 자리에 있음은
+  운영자만 고친다(`errors.ts` 의 `PATH_PROTECTED` 주석). `PATH_PROTECTED` 를 집합에 통째로 넣지는 않는다 — 보통의 천장 거부
+  (제품이 제 일을 한 것)까지 경보가 된다(계획이 정한 것 11). 둘을 가를 표시(core 오류의 `detail` 한 필드)를 이 태스크가 정한다.
 
 - [ ] **Step 1: 실패 시험을 쓴다**
   - `register.test.ts`: 툴 표면이 정확히 여덟(`ssh_download` · `ssh_upload` 포함 — 테스트 제목의 "여섯" 도 고친다) · 모드 목록에
@@ -933,7 +998,8 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
     리터럴을 다시 적지 않는다) · 설명의 극성(업로드: `항상 사람 승인이 필요하다` · `모드·소유자는 유지되지 않는다` ·
     `ssh_exec` 를 권한다 / 다운로드: `덮어쓰지 않는다` · `봉투`) · `toTransferResult` 의 키 열 개 · 업로드 문장 ·
     `auditIncomplete` 면 `isError` · 결과 어디에도 `verified` · `present` · `written` 키가 없다(설계 §12-2) ·
-    `createFailureNotifier` 가 `SFTP_UNSUPPORTED` 를 운영자에게 찍는다.
+    `createFailureNotifier` 가 `SFTP_UNSUPPORTED` 를 운영자에게 찍는다 · 트리 상한 초과와 판정 불능 `PATH_PROTECTED` 는
+    stderr 에 한 줄씩 · 경로가 천장에 닿은 보통 `PATH_PROTECTED` 는 0줄.
   - `transfer-wiring.test.ts`(신규 — `tunnel-wiring.test.ts` 의 가짜 등록기 모양): 업로드 핸들러 → `structuredContent.outcome
     === 'renamed'` · 화면 1회 · 감사에 `transfer.begin`/`end` · **exec 의미론을 타지 않는다**(설계 §12-13) — `ctx.runPipeline` 과
     `ctx.deps.grants` 의 `find`·`mint`·`use`·`revoke` 를 **세는** 페이크로 두고 업로드·다운로드 뒤 `pipelineCalls === 0` ·
@@ -1034,7 +1100,9 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
     다른 문서가 절 번호로 가리키는 곳이 있다): `transfer` 절 · `localRoot` 는 실제 경로(링크 금지 — Windows 는 `C:/…`) ·
     설정 디렉터리를 담지 않는다 · 천장 · 64 MiB · 다운로드는 새 파일만 · 업로드는 임시 이름 + `posix-rename`(모드·소유자 비보존 ·
     `posix-rename@openssh.com` 이 없는 서버는 `SFTP_UNSUPPORTED`) · `ChrootDirectory` 면 `remoteRoots` 를 chroot 안의 시야로 ·
-    선언된 창(GOVERNANCE §2-2) · 예시 파일.
+    선언된 창(GOVERNANCE §2-2) · 예시 파일 · 이름에 ZWNJ · ZWJ 가 든 파일(페르시아어 · 인도계 문자 · 이모지 결합)은 전송하지
+    못한다(`hasDeceptive` 가 거부한다 — Task 2 검토 M6) · 매핑된 네트워크 드라이브(`Z:`)는 `localRoot` 가 될 수 없다
+    (`realpath` 가 UNC 로 풀고 부팅 판정이 UNC 를 거부한다).
   - `SECURITY.md` — 영문 · 한국어 둘 다 범위 밖 목록에 §2-2(원격 전송 루트를 SSH 사용자 외에 쓸 수 있는 경우 · 천장 밖 로컬 경주).
   - 1-A 스펙(설계 §14 「착지할 때 고칠 문장」): §4-2 의 `SftpOperation` · `Operation.kind:'sftp'` → 전송 설계를 가리킨다 · §5-1
     "모든 원격 작업이 이 단일 진입점" → exec 계열 · 터널과 전송은 전용 경로 · "SFTP 연산은 truncate/taint 가 no-op" 삭제 · §6-2

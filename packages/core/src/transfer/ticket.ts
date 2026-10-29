@@ -24,7 +24,8 @@ import type { ResolvedHost } from '../inventory/types.js'
  * 만들지 않는다** — 화면과 감사가 본 것과 원격에 가는 것이 같은 값에서 온다.
  *
  * `data` · `sha256` 은 **업로드만** 갖는다. `data` 는 한 번 읽은 버퍼 **그대로**다 — 복사하지 않는다(불변조건 8 의
- * 1-C 문장). 어댑터가 쓰기 직전 그 버퍼를 다시 해시해 `sha256` 과 대조하는 것이 이 문장을 집행하는 런타임이다.
+ * 1-C 문장). 어댑터가 **rename 직전에 `sftp.write` 에 넘긴 조각들**을 다시 해시해 `sha256` 과 대조하는 것이 이 문장을
+ * 집행하는 런타임이다(설계 §3-2).
  */
 export type TicketGrant = {
   readonly transferId: string
