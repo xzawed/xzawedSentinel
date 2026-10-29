@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -29,6 +30,7 @@ import {
   writeDownloadTarget,
   type Ceiling,
   type LocalFs,
+  type LocalStat,
 } from '../src/transfer/local.js'
 import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
 
@@ -66,9 +68,11 @@ const linkTo = (target: string, at: string): void => {
   symlinkSync(target, at, process.platform === 'win32' ? 'junction' : undefined)
 }
 
-/** 실 fs 를 감싸 연 · 읽은 · 닫은 횟수를 센다. 나머지는 그대로 지난다. */
-const counting = (base: LocalFs): { fs: LocalFs; c: { opened: number; read: number; closed: number } } => {
-  const c = { opened: 0, read: 0, closed: 0 }
+/** 실 fs 를 감싸 연 · 읽은 · 쓴 · 닫은 횟수를 센다. 나머지는 그대로 지난다. */
+const counting = (
+  base: LocalFs,
+): { fs: LocalFs; c: { opened: number; read: number; written: number; closed: number } } => {
+  const c = { opened: 0, read: 0, written: 0, closed: 0 }
   const fs: LocalFs = {
     ...base,
     open: (p, flags) => {
@@ -80,12 +84,26 @@ const counting = (base: LocalFs): { fs: LocalFs; c: { opened: number; read: numb
       c.read += 1
       return base.read(fd, buf, offset, length)
     },
+    write: (fd, buf, offset, length) => {
+      c.written += 1
+      return base.write(fd, buf, offset, length)
+    },
     close: (fd) => {
       c.closed += 1
       base.close(fd)
     },
   }
   return { fs, c }
+}
+
+/** 임시 디렉터리 하나를 만들어 `run` 에 주고 끝나면 지운다 — 실 fs 경주 시험이 기존 트리를 흔들지 않게. */
+const withTempTree = (prefix: string, run: (base: string) => void): void => {
+  const b = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)))
+  try {
+    run(b)
+  } finally {
+    rmSync(b, { recursive: true, force: true })
+  }
 }
 
 describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · 새 파일만', () => {
@@ -177,6 +195,41 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       data: Buffer.from('hello'),
       sha256: sha256('hello'),
     })
+  })
+
+  /**
+   * **버퍼는 제 바이트만 담는다** (최종 검토 m1). `Buffer.concat` 은 작은 결과를 Node 의 공유 풀(8 KiB)에서 잘라 주므로
+   * `data.buffer` 가 남의 바이트를 담은 큰 ArrayBuffer 다(검토자 실측: byteOffset 8 · buffer.byteLength 8192). 표가 그
+   * 버퍼를 그대로 어댑터에 넘기므로(불변조건 8 의 1-C 문장) 그 바깥이 섞일 자리를 처음부터 두지 않는다.
+   */
+  it('업로드 버퍼는 제 크기의 ArrayBuffer 를 혼자 쓴다 — 공유 풀의 조각이 아니다 (최종 검토 m1)', () => {
+    for (const rel of ['pub/a.txt', 'pub/empty.txt']) {
+      const { data } = readUploadSource(realLocalFs, root, rel, ceiling)
+      expect(data.byteOffset, rel).toBe(0)
+      expect(data.buffer.byteLength, rel).toBe(data.length)
+    }
+  })
+
+  /**
+   * **업로드 정체 규칙의 실 fs 증거** (최종 검토 m5). 페이크의 경주 시험과 같은 순간을 실 파일로 만든다 — 경로 판정은
+   * `pub/a.txt` 로 끝났는데 `open` 이 천장의 파일을 연다. 실제 `fstat` 의 (dev, ino) 가 천장 집합에서 물려야 한다.
+   */
+  it.each([
+    ['설정 디렉터리의 파일', (): string => path.join(cfg, 'config.json')],
+    ['identityFile', (): string => path.join(root, 'keys', 'id_ed25519')],
+  ])('실 fs — 경로 판정 뒤 open 이 %s 을 연다 → PATH_PROTECTED(연 파일) · read 0회 (최종 검토 m5)', (_label, swapped) => {
+    const { fs: counted, c } = counting(realLocalFs)
+    const source = path.join(root, 'pub', 'a.txt')
+    const swapping: LocalFs = {
+      ...counted,
+      open: (p, flags) => counted.open(flags === 'r' && p === source ? swapped() : p, flags),
+    }
+    const e = rejection(() => readUploadSource(swapping, root, 'pub/a.txt', ceiling))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.message).toContain('연 파일')
+    expect(c.opened).toBe(1)
+    expect(c.read).toBe(0)
+    expect(c.closed).toBe(1)
   })
 
   it('빈 파일 업로드 — 0 바이트 버퍼와 빈 입력의 sha256 (검토 초점 1)', () => {
@@ -294,7 +347,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
   it('walkCeiling — 진짜 디렉터리로는 내려가고 링크(정션 · 심볼릭)로는 내려가지 않는다 (lstat)', () => {
     // 실측 전제: 이 호스트의 lstat 이 그 링크를 링크로 본다 — Windows 정션도 isSymbolicLink = true · isDirectory = false.
     expect(realLocalFs.lstat(path.join(cfg2, 'pub-link'))).toMatchObject({ isSymbolicLink: true, isDirectory: false })
-    const seen = [...walkCeiling(realLocalFs, cfg2).values()]
+    const seen = [...walkCeiling(realLocalFs, cfg2).values()].flat()
     expect(seen).toContain(path.join(cfg2, 'nested', 'deep', 'x.json'))
     expect(seen).toContain(path.join(cfg2, 'pub-link'))
     expect(seen.filter((p) => p.startsWith(path.join(cfg2, 'pub-link') + path.sep))).toEqual([])
@@ -321,6 +374,75 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
     expect(planDownloadTarget(realLocalFs, home, 'dotfiles/ssh/known_hosts', c).localResolved).toBe(
       path.join(home, 'dotfiles', 'ssh', 'known_hosts'),
     )
+  })
+
+  /**
+   * **없는 identityFile 자리도 경주에 닫힌다** (최종 검토 I1 · 검토자 프로브 `probe-missing-key-race.mjs` 그대로). 계획은
+   * `x/id_ed25519` 를 키 자리가 아니라고 본다(맞다). 그 뒤 `x` 를 `keys` 로 가는 링크로 바꾸면 `wx` 가 중간 조각을 따라가
+   * 없는 키 자리에 파일을 만든다 — 고치기 전에는 거기에 받은 바이트가 그대로 쓰였다. 만든 뒤 그 자리들을 lstat 해 만든
+   * 정체를 보면 쓰지 않는다. 지우지도 않는다 — 그 자리의 디렉터리는 경주한 쪽이 쥐고 있을 수 있다. 빈 키로는 인증이
+   * 닫힌 쪽으로 실패한다(`resolveAuth`). 링크 종류는 플랫폼이 고른다(Windows 정션 · POSIX 심볼릭 링크).
+   */
+  it('없는 identityFile — 계획 뒤 중간 디렉터리를 키 디렉터리로 가는 링크로 바꿔도 키 자리에 바이트가 쓰이지 않는다 (최종 검토 I1)', () => {
+    withTempTree('sentinel-keyrace-', (b) => {
+      const r = path.join(b, 'root')
+      const cfgDir = path.join(b, 'cfg')
+      mkdirSync(path.join(r, 'keys'), { recursive: true })
+      mkdirSync(path.join(r, 'x'))
+      mkdirSync(cfgDir)
+      const key = path.join(r, 'keys', 'id_ed25519') // 설정됐지만 없다
+      const c: Ceiling = { configDir: cfgDir, identityFiles: [key] }
+      const { localResolved } = planDownloadTarget(realLocalFs, r, 'x/id_ed25519', c)
+      expect(localResolved).toBe(path.join(r, 'x', 'id_ed25519')) // 전제: 계획은 키 자리가 아니라고 본다
+      renameSync(path.join(r, 'x'), path.join(r, 'x.old'))
+      linkTo(path.join(r, 'keys'), path.join(r, 'x'))
+      const { fs, c: n } = counting(realLocalFs)
+      const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('ATTACKER KEY'), c))
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.detail).toEqual({ stage: 'local', localLeft: key })
+      expect(n.written).toBe(0)
+      expect(n.opened).toBe(n.closed)
+      expect(readFileSync(key).length).toBe(0) // 그 자리에 남은 것은 만든 채로 비어 있다
+    })
+  })
+
+  /**
+   * **(dev, ino) 가 유일하지 않은 파일시스템** (최종 검토 C1 · 검토자 프로브 `probe-m6.mjs` · `probe-m6-cascade.mjs` 그대로).
+   * ino 0 을 보고하는 마운트(일부 네트워크 · FUSE)의 대역으로 모든 stat 의 ino 를 0 으로 바꾼다. 고치기 전에는 **보통
+   * 다운로드 한 번**이 생성 뒤 스캔에서 아무 천장 항목을 "찾아" 지웠고(감사 체인이 사라졌다), "다른 이름을 고르라" 에 따라
+   * 여섯 번 다시 부르면 설정 트리가 통째로 사라졌다. 이제 정체가 트리에서 두 번 보이면 어느 것도 지우지 않는다.
+   */
+  it('실 fs — 모든 ino 가 0 인 파일시스템에서 보통 다운로드를 여섯 번 해도 설정 트리가 그대로다 (최종 검토 C1)', () => {
+    withTempTree('sentinel-ino0-', (b) => {
+      const r = path.join(b, 'root')
+      const cfgDir = path.join(b, 'cfg')
+      mkdirSync(path.join(r, 'sub'), { recursive: true })
+      mkdirSync(path.join(cfgDir, 'state', 'audit'), { recursive: true })
+      const files: [string, string][] = [
+        [path.join(cfgDir, 'config.json'), '{"real":"config"}'],
+        [path.join(cfgDir, 'state', 'local.json'), '[{"trusted":"key"}]'],
+        [path.join(cfgDir, 'state', 'audit', 'local.jsonl'), '{"seq":1}\n'],
+        [path.join(cfgDir, 'state', 'audit', 'local.anchor.json'), ''], // 빈 파일 — 크기로는 가를 수 없다
+      ]
+      for (const [f, text] of files) writeFileSync(f, text)
+      const zero = (st: LocalStat): LocalStat => ({ ...st, ino: 0n })
+      const ino0: LocalFs = {
+        ...realLocalFs,
+        lstat: (p) => zero(realLocalFs.lstat(p)),
+        fstat: (fd) => zero(realLocalFs.fstat(fd)),
+      }
+      const c: Ceiling = { configDir: cfgDir, identityFiles: [] }
+      for (let i = 1; i <= 6; i += 1) {
+        const { localResolved } = planDownloadTarget(ino0, r, `sub/try${String(i)}.txt`, c)
+        const e = rejection(() => writeDownloadTarget(ino0, localResolved, Buffer.from('x'), c))
+        expect(e.code).toBe('PATH_PROTECTED')
+        expect(e.detail).toEqual({ stage: 'local', localLeft: localResolved })
+        expect(e.message).not.toContain('다른 이름을 고르라')
+        expect(readFileSync(localResolved).length).toBe(0)
+      }
+      for (const [f, text] of files) expect(readFileSync(f, 'utf8'), f).toBe(text)
+      expect(existsSync(path.join(cfgDir, 'state', 'audit'))).toBe(true)
+    })
   })
 
   it('거부 문장에 파일시스템 경로를 싣지 않는다 — 풀린 경로는 링크가 어디를 가리키는지 드러낸다', () => {
@@ -517,6 +639,117 @@ describe('페이크 — 다운로드 생성 뒤의 정체 스캔 (설계 §3-4 �
     expect(fs.calls.write).toBe(0)
     expect(fs.calls.unlink).toEqual([])
     expect(fs.openFds()).toBe(0)
+  })
+})
+
+/**
+ * 만든 fd 의 `fstat` 이 `victim` 의 정체를 보고하게 한다 — (dev, ino) 가 유일하지 않은 파일시스템의 대역이다(ino 0 을
+ * 보고하는 마운트 · 유일하지 않은 id 를 주는 ReFS · Dev Drive). 그 밖의 호출은 그대로 지난다.
+ */
+const createdReportsAs = (base: FakeLocalFs, victim: string): LocalFs => {
+  const { dev, ino } = base.lstat(victim)
+  let createdFd: number | undefined
+  return {
+    ...base,
+    open: (p, flags) => {
+      const fd = base.open(p, flags)
+      if (flags === 'wx') createdFd = fd
+      return fd
+    },
+    fstat: (fd) => (fd === createdFd ? { ...base.fstat(fd), dev, ino } : base.fstat(fd)),
+  }
+}
+
+/**
+ * **찾은 이름은 확인한 뒤에만 지운다** (최종 검토 C1 · 컨트롤러 판정). 정체 집합은 `(dev, ino)` 가 유일하다는 전제에 선다 —
+ * 그 전제가 깨진 파일시스템에서 "찾은 이름" 은 **아무 천장 항목**이다. 그래서 지우기 전에 넷을 본다: 찾은 이름이 하나뿐이다 ·
+ * 그 이름의 lstat 이 만든 정체를 지닌다 · 만든 것과 종류가 같다 · 파일이면 비어 있다. 하나라도 어긋나면 아무것도 지우지
+ * 않고 "판정할 수 없다" 로 끝낸다 — `localLeft` 는 만든 **대상** 이름이다(확인하지 않은 찾은 이름이 아니다).
+ *
+ * 각 시험은 **한 조건만** 피해자를 구하도록 짰다 — 조건 하나를 지운 mutant 가 그 시험에서 죽는다.
+ */
+describe('페이크 — 생성 뒤 스캔은 찾은 이름을 확인한 뒤에만 지운다 (최종 검토 C1)', () => {
+  const plan = (fs: LocalFs): string => planDownloadTarget(fs, ROOT, 'sub/new', CEILING).localResolved
+
+  const expectNothingRemoved = (fs: FakeLocalFs, e: SentinelError, target: string): void => {
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: target })
+    expect(e.message).toContain('판정할 수 없다')
+    expect(e.message).not.toContain('다른 이름을 고르라')
+    expect(fs.calls.unlink).toEqual([])
+    expect(fs.calls.rmdir).toEqual([])
+    expect(fs.calls.write).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  }
+
+  it('크기 — 만든 fd 가 비어 있지 않은 천장 파일의 정체를 보고하면 그 파일을 지우지 않는다 · 바이트 그대로', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    const victim = `${CFG}/state/local.json` // 신뢰 저장소의 대역 — '[]'
+    const e = rejection(() => writeDownloadTarget(createdReportsAs(fs, victim), target, Buffer.from('DATA'), CEILING))
+    expectNothingRemoved(fs, e, target)
+    expect(fs.contentOf(victim).toString('utf8')).toBe('[]')
+    expect(fs.contentOf(target).length).toBe(0) // 만든 이름은 비어 있다
+  })
+
+  it('종류 — 만든 파일이 천장의 빈 디렉터리 정체를 보고하면 그 디렉터리를 지우지 않는다', () => {
+    const fs = fakeWorld()
+    fs.mkdir(`${CFG}/state/spool`) // 빈 디렉터리 — 크기(0)로는 가를 수 없다
+    const target = plan(fs)
+    const e = rejection(() =>
+      writeDownloadTarget(createdReportsAs(fs, `${CFG}/state/spool`), target, Buffer.from('DATA'), CEILING),
+    )
+    expectNothingRemoved(fs, e, target)
+    expect(fs.exists(`${CFG}/state/spool`)).toBe(true)
+  })
+
+  it('정체 — 걸은 뒤 지우기 전에 찾은 이름의 정체가 바뀌면 지우지 않는다 (걷기의 기억이 아니라 지금의 이름을 본다)', () => {
+    const fs = fakeWorld()
+    const target = plan(fs)
+    const victim = `${CFG}/state/audit/local.jsonl` // 빈 파일 — 크기 · 종류로는 가를 수 없다
+    const base = createdReportsAs(fs, victim)
+    let seen = 0
+    const unstable: LocalFs = {
+      ...base,
+      lstat: (p) => {
+        const st = base.lstat(p)
+        if (p !== victim) return st
+        seen += 1
+        return seen === 1 ? st : { ...st, ino: st.ino + 1_000n } // 걷기가 본 것만 같은 정체다
+      },
+    }
+    const e = rejection(() => writeDownloadTarget(unstable, target, Buffer.from('DATA'), CEILING))
+    expectNothingRemoved(fs, e, target)
+    expect(seen).toBe(2) // 전제: 걷기 한 번 · 지우기 전 확인 한 번
+    expect(fs.exists(victim)).toBe(true)
+  })
+
+  it('하나뿐 — 정체가 트리에서 두 번 보이면(ino 0 을 보고하는 마운트) 어느 것도 지우지 않고, 다시 불러도 번지지 않는다', () => {
+    // 천장 트리에는 빈 파일 둘만 있다 — 어느 쪽을 골라도 정체 · 종류 · 크기가 맞으므로 "하나뿐" 만이 둘을 구한다.
+    const fs = createFakeLocalFs('posix')
+    fs.file(`${CFG}/a.lock`, '')
+    fs.file(`${CFG}/b.lock`, '')
+    fs.mkdir(`${ROOT}/sub`)
+    const ino0: LocalFs = {
+      ...fs,
+      lstat: (p) => ({ ...fs.lstat(p), ino: 0n }),
+      fstat: (fd) => ({ ...fs.fstat(fd), ino: 0n }),
+    }
+    for (const name of ['one', 'two']) {
+      const target = planDownloadTarget(ino0, ROOT, `sub/${name}`, NO_KEYS).localResolved
+      const e = rejection(() => writeDownloadTarget(ino0, target, Buffer.from('DATA'), NO_KEYS))
+      expectNothingRemoved(fs, e, target)
+    }
+    expect(fs.exists(`${CFG}/a.lock`)).toBe(true)
+    expect(fs.exists(`${CFG}/b.lock`)).toBe(true)
+  })
+
+  it('walkCeiling 은 한 정체의 이름을 전부 돌려준다 — 트리 안의 하드 링크는 이름이 둘이다', () => {
+    const fs = fakeWorld()
+    fs.hardlink(`${CFG}/config.json`, `${CFG}/nested/config-copy.json`)
+    const { dev, ino } = fs.lstat(`${CFG}/config.json`)
+    const names = walkCeiling(fs, CFG).get(`${String(dev)}:${String(ino)}`)
+    expect([...(names ?? [])].sort()).toEqual([`${CFG}/config.json`, `${CFG}/nested/config-copy.json`])
   })
 })
 
@@ -768,6 +1001,63 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
       '/w/home/dotfiles/ssh/known_hosts',
     )
   })
+
+  /**
+   * **설정한 키가 대문자여도 접는다** (Task 3 검토 M9). 위 시험들은 설정한 키가 전부 소문자라 한쪽만 접는 mutant
+   * (`p.toLowerCase() === key`)가 산다 — 설정 쪽 철자도 접어야 같은 자리다.
+   */
+  it.each([
+    ['posix', '/w/work', '/w/work/keys/ID_ED25519'],
+    ['win32', path.win32.normalize('C:/work'), 'C:/work/keys/ID_ED25519'],
+  ] as const)('%s — 설정한 키가 keys/ID_ED25519 여도 소문자 이름 keys/id_ed25519 는 계획 단계에서 PATH_PROTECTED', (platform, root, key) => {
+    const fs = createFakeLocalFs(platform)
+    fs.mkdir(platform === 'win32' ? 'C:/work/keys' : '/w/work/keys')
+    const configDir = platform === 'win32' ? 'C:/sentinel' : CFG
+    fs.mkdir(configDir)
+    const c: Ceiling = { configDir, identityFiles: [key] } // 없다
+    const e = rejection(() => planDownloadTarget(fs, root, 'keys/id_ed25519', c))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.message).toContain('닿는다')
+    expect(fs.calls.open).toEqual([])
+  })
+
+  /**
+   * **없는 키 자리는 만든 뒤에도 본다** (최종 검토 I1 · 컨트롤러 판정). 계획의 경로 규칙은 판정한 순간의 이름이다 — 그 뒤
+   * 중간 디렉터리가 키 디렉터리로 가는 링크로 바뀌면 `wx` 가 없는 키 자리에 만든다(실 fs 재현은 위 「실 파일시스템」 묶음).
+   * `onOpen` 이 그 경주의 대역이다. 만든 정체가 그 자리에 보이면 쓰지 않고, 지우지도 않는다.
+   */
+  it('계획 뒤 wx 가 없는 identityFile 자리에 만들어지면 PATH_PROTECTED — 쓰지도 지우지도 않는다 · localLeft 는 그 자리', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.mkdir('/w/work/keys')
+    fs.mkdir('/w/work/x')
+    const key = '/w/work/keys/id_ed25519' // 설정됐지만 없다
+    const c: Ceiling = { configDir: CFG, identityFiles: [key] }
+    const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
+    expect(target).toBe('/w/work/x/id_ed25519') // 전제: 계획은 키 자리가 아니라고 본다
+    fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? key : undefined) // x 가 keys 로 바뀐 경주의 대역
+    const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('ATTACKER KEY'), c))
+    expect(e.code).toBe('PATH_PROTECTED')
+    expect(e.detail).toEqual({ stage: 'local', localLeft: key })
+    expect(e.message).not.toContain('/w/')
+    expect(fs.calls.write).toBe(0)
+    expect(fs.calls.unlink).toEqual([])
+    expect(fs.calls.rmdir).toEqual([])
+    expect(fs.contentOf(key).length).toBe(0)
+    expect(fs.openFds()).toBe(0)
+  })
+
+  it('오탐 가드 — 없는 키가 있어도 그 자리가 아닌 곳에 만든 다운로드는 그대로 쓴다', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.mkdir('/w/work/keys')
+    fs.mkdir('/w/work/x')
+    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'] }
+    const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
+    writeDownloadTarget(fs, target, Buffer.from('BYTES'), c)
+    expect(fs.contentOf(target).toString('utf8')).toBe('BYTES')
+    expect(fs.exists('/w/work/keys/id_ed25519')).toBe(false)
+  })
 })
 
 describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다', () => {
@@ -794,6 +1084,35 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
     expect(fs.calls.open).toEqual([])
   })
 
+  /**
+   * **"없는 키" 는 ENOENT · ENOTDIR 뿐이다** (최종 검토 m2). 그 밖의 errno(EACCES · ELOOP · EIO)는 "없다" 가 아니라
+   * "모른다" 다 — 없다고 치면 그 키의 정체가 집합에서 조용히 빠지고, 있는 키를 하드 링크로 올리는 업로드가 지나간다.
+   * 다운로드 쓰기도 천장을 만들기 **전에** 풀므로 그때는 아무것도 만들지 않는다(`open` 0회).
+   */
+  it.each(['EACCES', 'ELOOP', 'EIO'])('identityFile 을 풀다 %s — 없다고 치지 않는다: 업로드 · 다운로드 계획 · 쓰기 모두 PATH_PROTECTED', (code) => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { realpath: { code, path: KEY } }
+    for (const fn of [
+      () => readUploadSource(fs, ROOT, 'a.txt', CEILING),
+      () => planDownloadTarget(fs, ROOT, 'sub/new', CEILING),
+      () => writeDownloadTarget(fs, `${ROOT}/sub/new`, Buffer.from('DATA'), CEILING),
+    ]) {
+      const e = rejection(fn)
+      expect(e.code).toBe('PATH_PROTECTED')
+      expect(e.message).toContain('identityFile')
+      expect(e.message).toContain(code)
+    }
+    expect(fs.calls.open).toEqual([])
+    expect(fs.exists(`${ROOT}/sub/new`)).toBe(false)
+  })
+
+  it.each(['ENOENT', 'ENOTDIR'])('오탐 가드 — identityFile 을 풀다 %s 면 없는 키다: 경로 규칙만 남고 보통 파일은 오르내린다', (code) => {
+    const fs = fakeWorld()
+    fs.hooks.fail = { realpath: { code, path: KEY } }
+    expect(readUploadSource(fs, ROOT, 'a.txt', CEILING).data.toString('utf8')).toBe('hello')
+    expect(planDownloadTarget(fs, ROOT, 'sub/new', CEILING).localResolved).toBe(`${ROOT}/sub/new`)
+  })
+
   it('다운로드 대상 이름을 확인할 수 없으면(ENOENT 가 아닌 lstat 실패) 없다고 치지 않는다 — PATH_INVALID', () => {
     const fs = fakeWorld()
     fs.hooks.fail = { lstat: { code: 'EACCES', path: `${ROOT}/sub/new` } }
@@ -801,6 +1120,60 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
     expect(e.code).toBe('PATH_INVALID')
     expect(e.message).toContain('확인할 수 없다')
   })
+})
+
+/**
+ * 디렉터리 `parent` 안의 `.ssh` 가 가진 8.3 짧은 이름 — `dir /x` 의 그 줄(`<DIR>  SSH~1  .ssh`)에서 읽는다. 없으면(그 볼륨이
+ * 짧은 이름을 만들지 않는다) `undefined`. Node 에는 짧은 이름을 묻는 API 가 없다. 실측(Windows 11 · node v22.18.0 ·
+ * 스크래치패드 `a3-shortname-probe.mjs`): `os.tmpdir()` 아래 새 `.ssh` 의 별칭은 `SSH~1` · native 는 `.ssh` 로 펼치고 JS 는
+ * `SSH~1` 그대로 둔다.
+ */
+const dotSshAliasOf = (parent: string): string | undefined => {
+  const listing = execFileSync('cmd', ['/d', '/c', 'dir', '/x', '/a:d', parent], { encoding: 'utf8' })
+  for (const line of listing.split(/\r?\n/)) {
+    const m = /<DIR>\s+(\S+)\s+\.ssh\s*$/.exec(line)
+    if (m?.[1] !== undefined) return m[1]
+  }
+  return undefined
+}
+
+/**
+ * **`realpathSync.native` 가 짐을 진다 — 8.3 짧은 이름** (최종 검토 I2 · 라운드95 B152-1). JS `realpathSync` 는 짧은 이름을
+ * 펼치지 않는다. 그러면 모델이 고른 `SSH~1/id_ed25519` 가 없는 `.ssh/id_ed25519` 자리와 다른 경로로 읽혀 계획을 지나고, `wx` 가
+ * 경주 없이 개인키 자리에 파일을 만든다(검토자 실측 · 이 호스트 — 스크래치패드 `probe-m4.mjs`). 루트 판정(설계 §4-3)도 같은
+ * 짐을 진다 — 짧은 이름으로 적은 루트가 자기 자신으로 풀리면 링크·별칭 검사가 아무것도 못 본다.
+ *
+ * ⚠ **리눅스 CI 는 이 시험을 돌리지 못한다** — 8.3 이름이 없다. `realLocalFs.realpath` 를 JS 구현으로 바꾼 mutant 는 Windows
+ * 호스트에서만 죽는다. 짧은 이름이 꺼진 볼륨이면 둘째 시험은 건너뛴다고 **표시된다**(조용히 초록이 되지 않는다).
+ */
+describe('Windows 8.3 짧은 이름 — realLocalFs.realpath 는 native 다 (최종 검토 I2)', () => {
+  it.runIf(process.platform === 'win32' && existsSync('C:\\PROGRA~1'))(
+    'C:\\PROGRA~1 은 긴 이름으로 풀리고, 그 별칭을 루트로 적으면 CONFIG_INVALID',
+    () => {
+      expect(realLocalFs.realpath('C:\\PROGRA~1')).toBe(realLocalFs.realpath('C:\\Program Files'))
+      expect(codeOf(() => resolveLocalRoot(realLocalFs, 'C:\\PROGRA~1'))).toBe('CONFIG_INVALID')
+    },
+  )
+
+  it.runIf(process.platform === 'win32')(
+    '없는 키의 점 디렉터리를 8.3 별칭으로 겨눈 다운로드(SSH~1/id_ed25519)는 계획 단계에서 PATH_PROTECTED',
+    ({ skip }) => {
+      withTempTree('sentinel-83-', (b) => {
+        const home = path.join(b, 'home')
+        const cfgDir = path.join(b, 'cfg')
+        mkdirSync(path.join(home, '.ssh'), { recursive: true })
+        mkdirSync(cfgDir)
+        const alias = dotSshAliasOf(home)
+        skip(alias === undefined, '이 볼륨은 새 디렉터리에 8.3 짧은 이름을 만들지 않는다')
+        expect(alias).not.toBe('.ssh') // 전제: 정말로 다른 철자다
+        const c: Ceiling = { configDir: cfgDir, identityFiles: [path.join(home, '.ssh', 'id_ed25519')] } // 없다
+        const e = rejection(() => planDownloadTarget(realLocalFs, home, `${String(alias)}/id_ed25519`, c))
+        expect(e.code).toBe('PATH_PROTECTED')
+        expect(e.message).toContain('닿는다')
+        expect(existsSync(path.join(home, '.ssh', 'id_ed25519'))).toBe(false)
+      })
+    },
+  )
 })
 
 /**

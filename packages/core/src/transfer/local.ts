@@ -15,7 +15,7 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  *     경로          풀린(realpath) 경로가 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음   미리 깔린 링크
  *                   (키 자리는 모든 플랫폼에서 대소문자를 접는다 — macOS 기본 볼륨은 대소문자를 가리지 않는다)
  *     정체(업로드)  연 fd 의 bigint (dev, ino) 가 천장 트리의 항목 · 있는 identityFile 중 하나         하드 링크 · 판정 뒤 경주
- *     정체(다운로드) 만든 fd 의 bigint (dev, ino) 가 천장 트리 어디엔가 보임(계획이 정한 것 9)          판정 뒤 경주
+ *     정체(다운로드) 만든 fd 의 bigint (dev, ino) 가 없는 identityFile 자리 · 천장 트리 어디엔가 보임     판정 뒤 경주
  *
  * 경로는 판정한 순간의 이름이고 fd 는 실제로 연 파일이다 — 어떤 링크 놀음이든 fd 가 가리키는 inode 는 속일 수 없다.
  *
@@ -24,11 +24,14 @@ import { isSameOrUnder, localPathIssue } from './paths.js'
  *     업로드    localPathIssue → realpath(root/rel) → 루트 포함(exact · 루트 자체는 아님) → 천장 경로(fold)
  *               → walkCeiling(상한) + identityFile 정체 → lstat: 특수 파일(FIFO 등)이면 열지 않고 거부
  *               → open(r, POSIX 는 O_NONBLOCK) → fstat: 일반 파일 · nlink 1 · 정체 밖 · size ≤ 상한
- *               → 같은 fd 로 EOF 까지(상한 + 1 에서 멈춤) → sha256 → close
+ *               → 같은 fd 로 EOF 까지(상한 + 1 에서 멈춤) → 제 크기의 버퍼 → sha256 → close
  *     다운로드  계획: localPathIssue → realpath(부모) · 디렉터리 → 루트 포함 → 천장 경로(fold) → walkCeiling(상한)
  *                     → lstat(대상) 이 있으면 TRANSFER_TARGET_EXISTS
- *               쓰기: open(wx) → fstat → 정체 스캔(찾으면 **찾은 경로**를 unlink · rmdir · PATH_PROTECTED) → 일반 파일인가
- *                     → write 전부 → close
+ *               쓰기: 천장을 푼다(만들기 전 — 없는 키 자리도 그때의 것) → open(wx) → fstat
+ *                     → 없는 키 자리 lstat: 만든 정체면 PATH_PROTECTED(쓰지도 지우지도 않는다)
+ *                     → 정체 스캔: 트리에서 보이면 찾은 이름이 하나 · 정체 · 종류 · 빈 것을 확인한 뒤에만 unlink · rmdir,
+ *                       아니면 아무것도 지우지 않는다 — 어느 쪽이든 PATH_PROTECTED
+ *                     → 일반 파일인가 → write 전부 → close
  *
  * ⚠ **로컬 파일시스템 호출은 전부 주입된 `LocalFs` 를 지난다** — 이 모듈은 경로로 통째로 읽고 쓰는 편의 함수를 쓰지
  * 않는다(설계 §11 이 `transfer/` 에 그것을 0 으로 요구한다). 업로드의 바이트는 판정한 그 fd 에서 한 번 읽은 버퍼뿐이고,
@@ -73,9 +76,12 @@ export type LocalFs = {
   write(fd: number, buf: Buffer, offset: number, length: number): number
   ftruncate(fd: number, len: number): void
   close(fd: number): void
-  /** 천장 안에서 **읽어 찾은** 이름에만 쓴다. 모델이 고른 이름을 이것으로 지우지 않는다(설계 §3-4). */
+  /**
+   * 천장 안에서 **읽어 찾고 이름으로 다시 확인한** 이름에만 쓴다(`writeDownloadTarget`). 모델이 고른 이름을 이것으로 지우지
+   * 않는다(설계 §3-4).
+   */
   unlink(p: string): void
-  /** `unlink` 와 같은 자리 · 같은 규칙 — 찾은 것이 (빈) 디렉터리일 때만 쓴다. */
+  /** `unlink` 와 같은 자리 · 같은 규칙 — 만든 것이 디렉터리일 때만 쓴다(빈 디렉터리만 지워진다). */
   rmdir(p: string): void
 }
 
@@ -162,9 +168,13 @@ const CEILING_IDENTITY_MSG =
   '연 파일이 천장(설정 디렉터리 트리 · identityFile)의 파일이다 — 경로로는 천장 밖이었지만 fd 가 가리키는 파일은 천장 안에 있다(판정 뒤 링크가 바뀌었거나 같은 파일의 다른 경로다). 승인으로도 열 수 없다'
 const CEILING_TOO_WIDE_MSG = `설정 디렉터리 트리의 항목이 ${String(CEILING_MAX_ENTRIES)}개를 넘어 천장을 판정할 수 없다 — 설정 파일을 전용 디렉터리에 두라(운영자 조치). 넓은 디렉터리를 전송마다 걷지 않는다`
 const CEILING_CREATED_MSG =
-  '만든 파일이 천장(설정 디렉터리 트리) 안에 있다 — 판정 뒤 디렉터리가 바뀌었거나 같은 디렉터리의 다른 경로다. 바이트를 쓰기 전에 찾은 이름을 지웠다. 다른 이름을 고르라'
+  '만든 것이 천장(설정 디렉터리 트리) 안에 있다 — 판정 뒤 디렉터리가 바뀌었거나 같은 디렉터리의 다른 경로다. 바이트를 쓰기 전에 찾은 이름이 만든 그것인지 확인하고 지웠다. 다른 이름을 고르라'
 const CEILING_CREATED_LEFT_MSG =
-  '만든 것이 천장(설정 디렉터리 트리) 안에 있다 — 판정 뒤 디렉터리가 바뀌었거나 같은 디렉터리의 다른 경로다. 바이트는 쓰지 않았지만 그것을 지우지 못했다 — 운영자가 지워야 한다(localLeft)'
+  '만든 것이 천장(설정 디렉터리 트리) 안에 있다 — 판정 뒤 디렉터리가 바뀌었거나 같은 디렉터리의 다른 경로다. 바이트는 쓰지 않았다. 찾은 이름(localLeft)이 만든 것과 정체 · 종류가 같고 비어 있음을 확인했지만 지우지 못했다 — 운영자가 지워야 한다'
+const CEILING_CREATED_UNJUDGED_MSG =
+  '만든 것의 정체(dev · ino)가 천장(설정 디렉터리 트리)에서 보였지만 그 항목이 만든 것인지 확인할 수 없어 천장을 판정할 수 없다 — 이 파일시스템은 정체가 유일하지 않을 수 있다. 아무것도 지우지 않았고 바이트는 쓰지 않았다. localLeft 는 만든 대상 이름이다(판정 뒤 경로가 바뀌었으면 실제로 만든 자리는 다를 수 있다) — 운영자가 확인해야 한다'
+const CEILING_CREATED_AT_KEY_MSG =
+  '만든 것이 없는 identityFile 자리에 있다 — 판정 뒤 경로의 디렉터리가 바뀌었다. 바이트는 쓰지 않았고 아무것도 지우지 않았다(그 자리의 디렉터리는 경주한 쪽이 쥐고 있을 수 있어 이름으로 지우지 않는다). 그 자리(localLeft)의 것은 만든 채로 비어 있고 빈 키로는 인증이 닫힌 쪽으로 실패한다 — 운영자가 확인하고 지워야 한다'
 const NOT_A_FILE_MSG =
   '업로드할 로컬 원본이 일반 파일이 아니다 — 디렉터리 · 장치 · 그 밖의 특수 파일은 올리지 않는다. 일반 파일 하나를 가리키라'
 const TOO_LARGE_MSG = `업로드할 로컬 파일이 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트 · 64 MiB)을 넘는다 — 상한은 설정이 아니다. 파일을 나누라`
@@ -259,8 +269,12 @@ function unjudgeable(e: unknown): SentinelError {
 }
 
 /**
- * **천장 정체 집합 — 설정 디렉터리 트리 전체를 걷는다** (설계 §4-4 · 라운드102 LC-1 · LC-2). `${dev}:${ino}` → 경로.
+ * **천장 정체 집합 — 설정 디렉터리 트리 전체를 걷는다** (설계 §4-4 · 라운드102 LC-1 · LC-2). `${dev}:${ino}` → 그 정체를 가진
+ * 트리의 **모든** 이름.
  *
+ * - **이름이 둘 이상인 정체는 그대로 둘 이상이다** (최종 검토 C1). 트리 안의 하드 링크가 그렇고, `(dev, ino)` 가 유일하지
+ *   않은 파일시스템(ino 0 을 보고하는 마운트 · 유일하지 않은 id 의 ReFS · Dev Drive)에서는 서로 다른 항목이 그렇다. 생성 뒤
+ *   스캔은 이름이 하나뿐인 정체만 지울 후보로 본다 — 마지막 이름만 남기던 판은 아무 천장 항목을 "찾아" 지웠다.
  * - 반복 스택 · **`lstat` 만** — 디렉터리이고 링크가 아닐 때만 내려간다. 링크 너머는 천장이 아니다(따라가면 루프와 무한한
  *   넓이가 생긴다). 실측: Windows 정션도 `lstat` 이 `isSymbolicLink = true` · `isDirectory = false` 로 본다
  *   (`transfer-local.test.ts` 의 walkCeiling 실 fs 시험).
@@ -272,9 +286,9 @@ function unjudgeable(e: unknown): SentinelError {
  *
  * 걷는 일 자체는 경주의 대상이 아니다 — 설정 디렉터리를 쓸 수 있는 OS 사용자는 위협 모델 밖이다([B-131]).
  */
-export function walkCeiling(fs: LocalFs, configDirReal: string): ReadonlyMap<string, string> {
+export function walkCeiling(fs: LocalFs, configDirReal: string): ReadonlyMap<string, readonly string[]> {
   const mod = pathOf(fs.platform)
-  const found = new Map<string, string>()
+  const found = new Map<string, string[]>()
   const pending = [configDirReal]
   let entries = 0
   for (;;) {
@@ -286,7 +300,10 @@ export function walkCeiling(fs: LocalFs, configDirReal: string): ReadonlyMap<str
       if (entries > CEILING_MAX_ENTRIES) throw new SentinelError('PATH_PROTECTED', CEILING_TOO_WIDE_MSG)
       const entry = mod.join(dir, name)
       const st = attempt(() => fs.lstat(entry), unjudgeable)
-      found.set(identityKey(st), entry)
+      const key = identityKey(st)
+      const seen = found.get(key)
+      if (seen === undefined) found.set(key, [entry])
+      else seen.push(entry)
       if (st.isDirectory && !st.isSymbolicLink) pending.push(entry)
     }
   }
@@ -300,15 +317,28 @@ type CeilingPaths = {
   readonly keyPaths: readonly string[]
   /** 있는(풀린) identityFile — 정체 집합에 `(dev, ino)` 를 넣는다. */
   readonly keyReals: readonly string[]
+  /**
+   * 없는 identityFile 의 자리들(쓴 그대로 · 가장 가까운 조상을 푼 자리) — `keyPaths` 의 부분집합이다. 다운로드는 만든 **뒤**
+   * 여기를 lstat 해 만든 정체가 보이는지 본다(`writeDownloadTarget`).
+   */
+  readonly missingKeyPaths: readonly string[]
 }
 
-function configDirRealOf(fs: LocalFs, ceiling: Ceiling): string {
+/**
+ * "없다" 고 말할 수 있는 실패 — 그 밖의 errno(EACCES · ELOOP · EIO …)는 "없다" 가 아니라 "모른다" 다 (최종 검토 m2). 없다고
+ * 치면 있는 키의 정체가 집합에서 조용히 빠진다.
+ */
+const MISSING_ERRNOS: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR'])
+
+/** `detail` 은 그 실패가 실릴 자리다 — 다운로드 쓰기는 `{ stage: 'local' }` 을 넘긴다(그 함수의 다른 실패와 같은 모양). */
+function configDirRealOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, unknown>): string {
   return attempt(
     () => fs.realpath(ceiling.configDir),
     (e) =>
       new SentinelError(
         'PATH_PROTECTED',
         `설정 디렉터리를 풀 수 없어 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+        detail,
       ),
   )
 }
@@ -342,18 +372,29 @@ function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
  * 규칙만 남는다 — **쓴 그대로**(계획이 정한 것 9)와 **가장 가까운 조상을 푼 자리** 둘 다. 다운로드의 목적지는 부모를
  * 푼 경로라서, 쓴 그대로만 두면 키의 위 디렉터리가 링크일 때(`~/.ssh` → dotfiles 디렉터리) 둘이 갈리고 없는 키 자리에
  * 새 파일이 생긴다.
+ *
+ * "없는 키" 는 `realpath` 가 ENOENT · ENOTDIR 로 실패한 키뿐이다(`MISSING_ERRNOS`) — 그 밖의 실패는 판정할 수 없으므로
+ * `PATH_PROTECTED` 다. 운영자만 고칠 수 있다(키의 경로 · 권한). `detail` 은 `configDirRealOf` 와 같다.
  */
-function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling): CeilingPaths {
-  const configDirReal = configDirRealOf(fs, ceiling)
+function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, unknown>): CeilingPaths {
+  const configDirReal = configDirRealOf(fs, ceiling, detail)
   const mod = pathOf(fs.platform)
   const keyPaths: string[] = []
   const keyReals: string[] = []
+  const missingKeyPaths: string[] = []
   for (const file of ceiling.identityFiles) {
     const lexical = mod.resolve(file)
     let real: string | undefined
     try {
       real = fs.realpath(lexical)
-    } catch {
+    } catch (e) {
+      if (!MISSING_ERRNOS.has(errnoOf(e))) {
+        throw new SentinelError(
+          'PATH_PROTECTED',
+          `identityFile 을 풀지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 없는 키로 치는 것은 ENOENT · ENOTDIR 뿐이다. 판정할 수 없는 전송은 하지 않는다 — 운영자가 그 키의 경로와 권한을 고쳐야 한다`,
+          detail,
+        )
+      }
       real = undefined
     }
     if (real !== undefined) {
@@ -361,18 +402,21 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling): CeilingPaths {
       keyReals.push(real)
       continue
     }
-    keyPaths.push(lexical)
+    const positions = [lexical]
     const nearest = resolveNearest(fs, lexical)
-    if (nearest !== undefined) keyPaths.push(nearest)
+    if (nearest !== undefined) positions.push(nearest)
+    keyPaths.push(...positions)
+    missingKeyPaths.push(...positions)
   }
-  return { configDirReal, keyPaths, keyReals }
+  return { configDirReal, keyPaths, keyReals, missingKeyPaths }
 }
 
 /**
  * identityFile 자리와 같은가 — **모든 플랫폼에서** 대소문자를 접는다 (Task 3 검토 IMPORTANT 2 · 컨트롤러 판정). macOS 기본
  * 볼륨은 대소문자를 가리지 않는데 `HOST_PLATFORM` 은 darwin 을 posix 로 본다 — 접지 않으면 `keys/ID_ED25519` 가 없는
- * `id_ed25519` 자리를 지나고 `wx` 가 `resolveAuth` 가 읽을 바로 그 파일을 만든다(생성 뒤 스캔은 설정 트리만 본다 — 계획이
- * 정한 것 9). 거부 규칙이라 잃는 것은 대소문자를 가르는 리눅스에서 키 이름의 대소문자 변형을 거부하는 것뿐이다.
+ * `id_ed25519` 자리를 지나고 `wx` 가 `resolveAuth` 가 읽을 바로 그 파일을 만든다. 그런 볼륨이면 만든 뒤의 키 자리 lstat
+ * (`writeDownloadTarget`)도 그것을 보지만 그때는 이미 빈 파일이 그 자리에 생겼다 — 계획에서 막는 쪽이 아무것도 만들지 않는다.
+ * 거부 규칙이라 잃는 것은 대소문자를 가르는 리눅스에서 키 이름의 대소문자 변형을 거부하는 것뿐이다.
  *
  * win32 는 구분자까지 맞추는 `samePath` 그대로다. `isSameOrUnder` 의 계약(posix 는 접지 않는다)은 바꾸지 않는다 — 그 함수는
  * 통과 판정에도 쓰인다. 두 값 다 정규화된 절대 경로라(realpath · resolve · join 의 결과) 소문자로 바꾼 뒤의 같음이 같은 자리다.
@@ -410,7 +454,15 @@ function readCapped(fs: LocalFs, fd: number): Buffer {
     total += piece.length
   }
   if (total > MAX_TRANSFER_BYTES) throw new SentinelError('TRANSFER_TOO_LARGE', GREW_MSG)
-  return Buffer.concat(chunks, total)
+  // **제 크기로 새로 잡는다** (최종 검토 m1). `Buffer.concat` 은 작은 결과를 Node 의 공유 풀(8 KiB)에서 잘라 준다 — 그러면
+  // `data.buffer` 가 남의 바이트를 담은 큰 ArrayBuffer 이고, 표는 그 버퍼를 그대로 어댑터에 넘긴다. `Buffer.alloc` 은 풀을 쓰지 않는다.
+  const data = Buffer.alloc(total)
+  let at = 0
+  for (const piece of chunks) {
+    piece.copy(data, at)
+    at += piece.length
+  }
+  return data
 }
 
 /**
@@ -442,7 +494,7 @@ export function readUploadSource(
   if (!strictlyUnder(localResolved, rootReal, fs.platform)) throw new SentinelError('PATH_OUTSIDE_ROOT', OUTSIDE_ROOT_MSG)
   const paths = ceilingPathsOf(fs, ceiling)
   if (touchesCeiling(fs.platform, localResolved, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
-  const identity = new Map(walkCeiling(fs, paths.configDirReal))
+  const identity = new Set(walkCeiling(fs, paths.configDirReal).keys())
   for (const key of paths.keyReals) {
     const st = attempt(
       () => fs.lstat(key),
@@ -452,7 +504,7 @@ export function readUploadSource(
           `identityFile 의 정체를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
         ),
     )
-    identity.set(identityKey(st), key)
+    identity.add(identityKey(st))
   }
 
   // **열기 전에 특수 파일을 거부한다** (Task 3 검토 IMPORTANT 1). POSIX 에서 FIFO 를 막히는 open 으로 열면 쓰는 쪽을 기다리며
@@ -574,18 +626,106 @@ function writeAll(fs: LocalFs, fd: number, data: Buffer): void {
 }
 
 /**
+ * 그 자리(마지막 조각은 따르지 않는다)에 **만든 정체**가 있는가. 없으면(ENOENT · ENOTDIR) 거짓 — 그 밖의 실패는 판정할 수
+ * 없으므로 던진다(만든 뒤라 `abandonCreated` 가 받는다).
+ */
+function holdsCreated(fs: LocalFs, p: string, created: LocalStat): boolean {
+  let st: LocalStat
+  try {
+    st = fs.lstat(p)
+  } catch (e) {
+    if (MISSING_ERRNOS.has(errnoOf(e))) return false
+    throw e
+  }
+  return st.dev === created.dev && st.ino === created.ino
+}
+
+/**
+ * 찾은 이름이 **만든 그것**인가 — 지우기 직전에 이름으로 다시 본다 (최종 검토 C1 · 컨트롤러 판정). 셋이 다 맞을 때만 참이다:
+ *
+ *     정체   lstat(찾은 이름) 의 (dev, ino) 가 만든 fd 의 것과 같다 — 걷기와 지우기 사이에 바뀐 이름을 지우지 않는다
+ *     종류   만든 것과 같은 종류다(파일 ↔ 파일 · 디렉터리 ↔ 디렉터리 · 링크는 아니다)
+ *     크기   파일이면 0 바이트다 — 만든 파일에는 아직 아무것도 쓰지 않았다. 디렉터리는 rmdir 이 빈 것만 지운다
+ *
+ * 정체가 트리에서 두 번 이상 보이면 여기까지 오지 않는다(`settleFoundInCeiling` — 어느 이름인지 가를 수 없다). 이름을 못
+ * 읽으면 거짓이다 — 확인하지 못한 것은 지우지 않는다.
+ */
+function isCreatedEntry(fs: LocalFs, found: string, created: LocalStat): boolean {
+  let st: LocalStat
+  try {
+    st = fs.lstat(found)
+  } catch {
+    return false
+  }
+  if (st.dev !== created.dev || st.ino !== created.ino) return false
+  if (st.isSymbolicLink || st.isFile !== created.isFile || st.isDirectory !== created.isDirectory) return false
+  if (created.isFile && st.size !== 0n) return false
+  return created.isFile || created.isDirectory
+}
+
+/**
+ * **만든 정체가 천장 트리에서 보였다 — 찾은 이름을 확인한 뒤에만 지운다** (설계 §3-4 · 최종 검토 C1 · 컨트롤러 판정).
+ *
+ * 정체 집합은 `(dev, ino)` 가 유일하다는 전제에 선다. 그 전제가 깨지는 파일시스템(ino 0 을 보고하는 마운트 · 유일하지 않은
+ * id 의 ReFS · Dev Drive)에서 "찾은 이름" 은 **아무 천장 항목**이다 — 고치기 전에는 보통 다운로드 한 번이 감사 체인을 지웠고
+ * "다른 이름을 고르라" 에 따라 다시 부르면 설정 트리가 통째로 사라졌다(검토자 실측). 그래서:
+ *
+ * - 찾은 이름이 **하나뿐**이고 `isCreatedEntry` 가 참이면 그 이름을 지운다 — 디렉터리면 `rmdir`, 아니면 `unlink`. 실제 천장
+ *   디렉터리를 읽어 찾은 이름이라 경로 재해석이 끼지 않는다. 못 지우면 그 (확인한) 이름이 `localLeft` 다.
+ * - 아니면 **아무것도 지우지 않고** "판정할 수 없다" 로 끝낸다. `localLeft` 는 만든 **대상** 이름이다 — 확인하지 않은 찾은
+ *   이름을 운영자에게 지우라고 주지 않는다.
+ *
+ * 모델이 고른 대상 이름은 어느 쪽이든 건드리지 않는다. 어느 쪽이든 바이트는 쓰지 않았다.
+ */
+function settleFoundInCeiling(
+  fs: LocalFs,
+  fd: number,
+  localResolved: string,
+  names: readonly string[],
+  created: LocalStat,
+): SentinelError {
+  const found = names.length === 1 ? names[0] : undefined
+  if (found === undefined || !isCreatedEntry(fs, found, created)) {
+    closeQuietly(fs, fd)
+    return new SentinelError('PATH_PROTECTED', CEILING_CREATED_UNJUDGED_MSG, {
+      stage: 'local',
+      localLeft: localResolved,
+    })
+  }
+  let removed = true
+  try {
+    if (created.isDirectory) fs.rmdir(found)
+    else fs.unlink(found)
+  } catch {
+    removed = false
+  }
+  closeQuietly(fs, fd)
+  return removed
+    ? new SentinelError('PATH_PROTECTED', CEILING_CREATED_MSG, { stage: 'local' })
+    : new SentinelError('PATH_PROTECTED', CEILING_CREATED_LEFT_MSG, { stage: 'local', localLeft: found })
+}
+
+/**
  * **다운로드한 바이트를 새 파일에 놓는다 — `wx` 로 만들고, 만든 inode 가 천장 안에 없는지 본 뒤에 쓴다** (설계 §3-4 ·
  * §4-4 · 라운드102 LC-2).
  *
  * `wx` 로 대상에 바로 만든다 — 임시 이름 + rename 처럼 **정체를 본 뒤에** 경로를 한 번 더 해석하는 단계가 없다. 파일은
- * 만들어진 자리에 머물고, 그 자리가 천장 안인지는 바이트를 쓰기 **전에** inode 로 본다: 설정 디렉터리 트리에서 그
- * `(dev, ino)` 가 보이면 **찾은 경로**(실제 천장 디렉터리를 읽어 찾은 이름 — 경로 재해석이 끼지 않는다)를 지우고 — 디렉터리면
- * `rmdir`, 아니면 `unlink` — `PATH_PROTECTED` 다. 못 지우면 그 이름이 `localLeft` 다. 생성 뒤 스캔은 설정 디렉터리 트리만 본다(계획이 정한 것 9) —
- * 없는 `identityFile` 자리에 경주로 생기는 파일은 경로 규칙(계획)과 §4-5 의 선언이 갖는다.
+ * 만들어진 자리에 머물고, 그 자리가 천장 안인지는 바이트를 쓰기 **전에** inode 로 본다. 두 곳을 본다:
  *
- * 만든 것이 일반 파일이 아니면 쓰지 않는다 — Windows 는 매달린 정션 이름의 `wx` 에서 디렉터리를 만든다(저자 실측).
+ * 1. **없는 `identityFile` 자리** (최종 검토 I1 · 컨트롤러 판정). 계획의 경로 규칙은 판정한 순간의 이름이다 — 그 뒤 중간
+ *    디렉터리를 키 디렉터리로 가는 링크로 바꾸면 `wx` 가 없는 키 자리에 만든다(검토자 실측: 받은 바이트가 키 자리에 쓰였다).
+ *    그 자리들(쓴 그대로 · 가장 가까운 조상을 푼 자리)을 lstat 해 만든 정체가 보이면 `PATH_PROTECTED` — 쓰지 않고 **지우지도
+ *    않는다**(그 자리의 디렉터리는 경주한 쪽이 쥐고 있을 수 있다). `localLeft` 는 그 자리다 — 빈 키로는 인증이 닫힌 쪽으로
+ *    실패한다(`resolveAuth`). 그 자리들은 **만들기 전에** 푼다 — 만든 뒤에 풀면 거기 만들어진 것 때문에 "있는 키" 로 보인다.
+ *    이 검사를 비켜 가려면 경주자가 키 자리의 조상 디렉터리를 바꿔 lstat 순간에 숨겨야 하는데, 그럴 수 있는 자는 우리 없이도
+ *    그 자리에 키를 둔다 — 이 검사가 닫는 것은 경주자가 스스로 못 쓰는 키 자리에 우리 프로세스가 대신 만드는 길이다.
+ * 2. **설정 디렉터리 트리** — 그 `(dev, ino)` 가 보이면 `settleFoundInCeiling` 이 찾은 이름을 확인한 뒤에만 지운다.
+ *
+ * 천장을 풀지 못하면(설정 디렉터리 · identityFile) 아무것도 만들지 않고 `PATH_PROTECTED` 다. 만든 것이 일반 파일이 아니면
+ * 쓰지 않는다 — Windows 는 매달린 정션 이름의 `wx` 에서 디렉터리를 만든다(저자 실측).
  */
 export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Buffer, ceiling: Ceiling): void {
+  const paths = ceilingPathsOf(fs, ceiling, { stage: 'local' })
   const fd = attempt(
     () => fs.open(localResolved, 'wx'),
     (e) =>
@@ -599,29 +739,20 @@ export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Bu
   )
   // ── 여기부터 이름이 하나 생겼다. 실패는 이름으로 지우지 않는다.
   let created: LocalStat
-  let found: string | undefined
+  let atKey: string | undefined
+  let names: readonly string[] | undefined
   try {
     created = fs.fstat(fd)
-    found = walkCeiling(fs, configDirRealOf(fs, ceiling)).get(identityKey(created))
+    atKey = paths.missingKeyPaths.find((k) => holdsCreated(fs, k, created))
+    names = atKey === undefined ? walkCeiling(fs, paths.configDirReal).get(identityKey(created)) : undefined
   } catch (e) {
     throw abandonCreated(fs, fd, localResolved, e)
   }
-  if (found !== undefined) {
-    // **찾은 이름만** 지운다 — 실제 천장 디렉터리를 읽어 찾은 이름이라 경로 재해석이 끼지 않는다. 모델이 고른 대상 이름은
-    // 건드리지 않는다. 그 이름이 디렉터리면(매달린 정션의 wx 가 만든 것 — 저자 실측) rmdir, 아니면 unlink 다.
-    let left: string | undefined
-    try {
-      const st = fs.lstat(found)
-      if (st.isDirectory && !st.isSymbolicLink) fs.rmdir(found)
-      else fs.unlink(found)
-    } catch {
-      left = found
-    }
+  if (atKey !== undefined) {
     closeQuietly(fs, fd)
-    throw left === undefined
-      ? new SentinelError('PATH_PROTECTED', CEILING_CREATED_MSG, { stage: 'local' })
-      : new SentinelError('PATH_PROTECTED', CEILING_CREATED_LEFT_MSG, { stage: 'local', localLeft: left })
+    throw new SentinelError('PATH_PROTECTED', CEILING_CREATED_AT_KEY_MSG, { stage: 'local', localLeft: atKey })
   }
+  if (names !== undefined) throw settleFoundInCeiling(fs, fd, localResolved, names, created)
   if (!created.isFile) {
     closeQuietly(fs, fd)
     throw new SentinelError('TRANSFER_FAILED', NOT_CREATED_FILE_MSG, { stage: 'local', localLeft: localResolved })
