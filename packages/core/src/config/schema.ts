@@ -389,11 +389,113 @@ export const AllowRuleSchema = z
   .strict()
 
 /**
- * 전송 루트. **`remoteRoots` 는 `canonicalAbsPathIssue` 를 탄다** ([B-40]).
+ * **경로 문법의 플랫폼.** 로컬 경로 술어는 이것을 **인자로** 받는다 (설계 §4-3).
+ *
+ * 술어 안에서 `process.platform` 을 읽으면 분기를 호스트가 고른다 — 윈도우 개발기가 초록인 채로 리눅스 CI 가
+ * win32 분기를 한 번도 못 보고(또는 그 반대), 그 틈이 곧 "로컬이 초록인데 CI 가 빨갛다" 다. 인자로 받으면 두
+ * 분기가 어느 호스트에서나 시험된다.
+ */
+export type PathPlatform = 'posix' | 'win32'
+
+/**
+ * 이 프로세스의 플랫폼. **기본값으로만 쓴다** — `parseConfig(raw, platform = HOST_PLATFORM)` 이 부팅의 길이고,
+ * 술어 안에서는 읽지 않는다(위).
+ */
+export const HOST_PLATFORM: PathPlatform = process.platform === 'win32' ? 'win32' : 'posix'
+
+/**
+ * 전송 경로가 기만 코드포인트(제어문자 · BiDi · zero-width · 줄 구분자)를 담았을 때의 사유.
+ *
+ * 한 문장이 설정값(`remoteRoots` · `localRoot`)과 모델이 보낸 경로(원격 `remotePath` · 로컬 조각) **양쪽에서**
+ * 읽히므로 "경로" 라고만 말한다. 값을 되풀이하지 않는다 — 되풀이하면 사유가 그 문자를 사람이 읽는 표면으로
+ * 실어 나른다.
+ */
+export const DECEPTIVE_PATH_MSG =
+  '제어문자·BiDi·zero-width 를 담은 경로는 쓸 수 없다 — 사람이 읽는 경로와 실제 경로가 갈린다'
+
+/**
+ * **원격 경로의 단일 판정 — `remoteRoots` 부팅 판정과 모델이 보낸 `remotePath` 가 같이 부른다**
+ * (설계 §4-1 · 1-C 계획이 정한 것 4).
+ *
+ * 모양(`canonicalAbsPathIssue`) → 와이어 정의역(`wireEncodableIssue`) → 표시 정의역(기만 코드포인트) 순이다.
+ * 앞의 둘은 `pathUnderIssue` 도 부르는 공유 술어이고 **셋째 절이 전송 표면의 것**이다: 전송 경로는 이제 승인
+ * 화면에 가므로 사람이 읽는 경로와 실제 경로가 갈리면 안 된다([B-129] 가 사람이 읽는 표면으로 가는 설정에 세운
+ * 원칙). BiDi · zero-width 는 와이어를 **무사히 건너므로** 와이어 절이 대신 막아 주지 않는다.
+ *
+ * ⚠ **두 표면이 같은 함수를 호출한다.** 한쪽에 사본을 두면 같은 입력을 부팅은 받고 요청은 거부하는(또는 그
+ * 반대의) 틈이 생긴다. `config.test.ts` 의 B-40 블록이 비정규형 다섯 모양에서 부팅 사유와 요청 사유가 같은
+ * 문장인지 본다.
+ */
+export function remotePathIssue(p: string): string | undefined {
+  const shape = canonicalAbsPathIssue(p)
+  if (shape !== undefined) return shape
+  const wire = wireEncodableIssue(p)
+  if (wire !== undefined) return wire
+  return hasDeceptive(p) ? DECEPTIVE_PATH_MSG : undefined
+}
+
+const ROOT_TRAILING_SEPARATOR_MSG =
+  '끝에 구분자를 붙이지 않는다 — 정규형은 하나여야 한다 (예외는 루트 자체뿐이다)'
+const ROOT_NON_CANONICAL_MSG =
+  '정규형이 아니다 — ".." · "." · 연속된 구분자가 없는 정규형을 적어야 한다 (비정규형은 루트를 다른 곳으로 겨눌 수 있다)'
+const POSIX_ROOT_ABSOLUTE_MSG = '절대 경로여야 한다 — 이 플랫폼(posix)의 절대 경로는 "/" 로 시작한다'
+const WIN32_ROOT_UNC_MSG =
+  'UNC 경로와 장치 경로(역슬래시 둘로 시작하는 경로)는 쓸 수 없다 — 드라이브 절대 경로를 적으라 (예: C:/work)'
+const WIN32_ROOT_DRIVE_MSG =
+  '드라이브 절대 경로여야 한다 (예: C:/work) — 드라이브 없는 경로 · 드라이브 상대 경로 · 상대 경로는 쓸 수 없다'
+
+function posixRootShapeIssue(p: string): string | undefined {
+  if (!p.startsWith('/')) return POSIX_ROOT_ABSOLUTE_MSG
+  if (p !== '/' && p.endsWith('/')) return ROOT_TRAILING_SEPARATOR_MSG
+  if (path.posix.normalize(p) !== p) return ROOT_NON_CANONICAL_MSG
+  return undefined
+}
+
+function win32RootShapeIssue(p: string): string | undefined {
+  // 순서가 계약이다 — 정규화에 기대지 않는다. `path.win32.normalize` 는 끝 구분자(`C:\a\`)와 장치 경로(`\\?\C:\a` ·
+  // `\\.\C:\a`)를 **항등**으로 두고 셋 다 `isAbsolute` 가 참이며, `/srv/x` 는 `\srv\x` 로 바꿔 `isAbsolute` 를 참으로
+  // 만든다(루트 `\`). 그래서 정규화 항등만 보면 넷이 다 통과한다 — 앞의 세 검사가 그것들을 먼저 거른다.
+  if (p.startsWith('\\\\')) return WIN32_ROOT_UNC_MSG
+  if (!/^[A-Za-z]:[\\/]/.test(p)) return WIN32_ROOT_DRIVE_MSG
+  const isDriveRoot = p.length === 3
+  if (!isDriveRoot && /[\\/]$/.test(p)) return ROOT_TRAILING_SEPARATOR_MSG
+  const separatorNormalized = p.replaceAll('/', '\\')
+  if (path.win32.normalize(separatorNormalized) !== separatorNormalized) return ROOT_NON_CANONICAL_MSG
+  return undefined
+}
+
+/**
+ * **`transfer.localRoot` 의 부팅 판정 — 플랫폼별 정규 절대 경로만 받는다** (설계 §4-3 · [B-155] · 1-C 결정 3).
+ *
+ *     posix   `/` 로 시작 · `path.posix.normalize` 항등 · 끝 `/` 없음 (`/` 자체는 통과)
+ *     win32   드라이브 절대(`X:\` 또는 `X:/`) · 구분자를 `\` 로 바꾼 값이 `path.win32.normalize` 항등 ·
+ *             끝 구분자 없음(드라이브 루트는 통과) · UNC 와 장치 경로(`\\?\` · `\\.\`) 거부
+ *
+ * ⚠ **`canonicalAbsPathIssue` 를 부르지 않는다** (결정 3). 그것은 POSIX 술어라 Windows 경로(`C:/w`)를 거부한다.
+ * **`C:/w` 는 win32 에서 통과한다** — 운영자가 JSON 에 백슬래시를 이스케이프해 적게 만들지 않는다.
+ *
+ * ⚠ **넓이는 판정하지 않는다** — `/` 도 `C:\` 도 통과한다([B-40] 과 같은 원칙). 넓이와 무관하게 막는 것이 천장이다.
+ * 존재도 보지 않는다 — 디렉터리는 나중에 만들 수 있고, 링크를 거치는지는 전송 시점의 `realpath` 비교가 본다(설계 §4-3).
+ *
+ * 기만 코드포인트는 원격 경로와 같은 절·같은 문장으로 거부한다(`DECEPTIVE_PATH_MSG`). 사유는 값을 싣지 않는다.
+ *
+ * `platform` 은 **인자**다(`PathPlatform`). 기본값은 호출자가 `HOST_PLATFORM` 으로 준다 — 이 함수는 읽지 않는다.
+ */
+export function localRootIssue(p: string, platform: PathPlatform): string | undefined {
+  const shape = platform === 'win32' ? win32RootShapeIssue(p) : posixRootShapeIssue(p)
+  if (shape !== undefined) return shape
+  return hasDeceptive(p) ? DECEPTIVE_PATH_MSG : undefined
+}
+
+/**
+ * 전송 루트. **`remoteRoots` 는 `remotePathIssue` 를 탄다** — `canonicalAbsPathIssue` 에서 시작한다 ([B-40]).
  *
  * 여기 `startsWith('/')` 만 두면 `/srv/app/../..` 가 통과한다 — 정규화하면 `/` 가 되므로
  * **가두려던 루트가 파일시스템 전체**가 된다. 실제 판정은 아래 `superRefine` 이 하고,
  * 이 `startsWith` 는 타입 층의 1차 가드로 남는다.
+ *
+ * ⚠ **`localRoot` 는 여기서 판정하지 못한다** — 그 판정은 플랫폼을 인자로 받아야 하는데 이 스키마는 모듈
+ * 상수다. `parseConfig` 가 스키마를 통과한 뒤 · 동결 전에 `localRootIssue` 를 부른다([B-155]).
  */
 export const TransferSchema = z
   .object({ localRoot: z.string().min(1), remoteRoots: z.array(z.string().startsWith('/')).min(1) })
@@ -632,16 +734,17 @@ export const ConfigSchema = z
      * `/` 이므로 **가두려던 것이 파일시스템 전체**가 된다 — `pathUnder` 가 같은 이유로
      * 부팅에서 거부하는 값인데 이 표면만 통과하고 있었다.
      *
-     * ⚠ **여기서 거는 것은 경로 모양뿐이다** (소유자 결정 2026-09-19). `"/"` 금지와
-     * 자식 길이 상한은 allowlist 의미론이라 전송에 근거가 없다 — `canonicalAbsPathIssue`
-     * 가 그 경계다. 와이어 정의역은 `pathUnder` 와 같은 이유로 여기서도 막는다:
-     * 실어 나를 수 없는 경로는 **영원히 쓰이지 않는 설정**이고, 조용히 죽은 설정보다
-     * 부팅 오류가 낫다.
+     * ⚠ **여기서 거는 것은 경로 모양과 정의역뿐이고 넓이는 아니다** (소유자 결정 2026-09-19).
+     * `"/"` 금지와 자식 길이 상한은 allowlist 의미론이라 전송에 근거가 없다 —
+     * `canonicalAbsPathIssue` 가 그 경계다. 와이어 정의역은 `pathUnder` 와 같은 이유로 여기서도
+     * 막는다: 실어 나를 수 없는 경로는 **영원히 쓰이지 않는 설정**이고, 조용히 죽은 설정보다
+     * 부팅 오류가 낫다. 기만 코드포인트는 전송 루트가 이제 **승인 화면에 가기** 때문에 막는다
+     * (1-C 계획이 정한 것 4) — 셋은 모두 `remotePathIssue` 하나가 갖는다.
      *
      * ⚠ **배열 전체를 돈다.** 첫 원소만 보면 뒤에 숨긴 한 줄이 통과한다.
      */
     cfg.transfer?.remoteRoots.forEach((root, i) => {
-      const issue = canonicalAbsPathIssue(root) ?? wireEncodableIssue(root)
+      const issue = remotePathIssue(root)
       if (issue !== undefined) {
         ctx.addIssue({
           code: 'custom',

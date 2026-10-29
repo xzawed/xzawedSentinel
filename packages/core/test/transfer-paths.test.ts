@@ -1,0 +1,406 @@
+import { describe, expect, it } from 'vitest'
+import { canonicalAbsPathIssue, localRootIssue, type PathPlatform } from '../src/config/schema.js'
+import { MAX_TRANSFER_PATH_CHARS } from '../src/transfer/limits.js'
+import {
+  containingRemoteRoot,
+  isSameOrUnder,
+  localPathIssue,
+  localRootBootIssue,
+  remoteUnder,
+  requestedRemoteIssue,
+} from '../src/transfer/paths.js'
+
+/**
+ * **전송 경로 술어 (설계 §4-1 · §4-2 · §4-3 · B-155 · B-40).**
+ *
+ * 전부 순수 문자열 판정이다 — 파일시스템도 네트워크도 건드리지 않는다. 그래서 두 가지가 가능하다.
+ *
+ * 1. **플랫폼 분기는 인자로 받는다.** 호스트가 분기를 고르면 윈도우 개발기가 초록인 채로 리눅스 CI 가 win32
+ *    분기를 못 보고(또는 그 반대), 그 틈이 곧 "로컬이 초록인데 CI 가 빨갛다" 다. 아래 표는 어느 호스트에서나
+ *    두 분기를 다 돈다.
+ * 2. **보이지 않는 문자는 소스에 실물로 쓰지 않는다.** `String.fromCharCode` 로 만든다 — 소스는 ASCII 로 남는다.
+ *
+ * 거부 표는 **사유까지** 본다. `toBeDefined()` 만으로는 규칙 하나를 지워도 다른 규칙이 같은 입력을 받아 초록이다
+ * (`".."` 는 끝이 점이기도 하다). 입력마다 **그 규칙의 말**이 사유에 있는지 단언해 규칙을 하나씩 지울 수 있게 한다.
+ */
+
+const LF = String.fromCharCode(0x0a)
+const ESC = String.fromCharCode(0x1b)
+const NUL = String.fromCharCode(0x00)
+const RLO = String.fromCharCode(0x202e) // U+202E RIGHT-TO-LEFT OVERRIDE — BiDi
+const ZWSP = String.fromCharCode(0x200b) // U+200B ZERO WIDTH SPACE
+const LS = String.fromCharCode(0x2028) // U+2028 LINE SEPARATOR — Cf 가 아니라 Zl
+const SUP1 = String.fromCharCode(0xb9) // U+00B9 — Windows 가 COM 뒤의 위첨자 1 도 장치로 읽는다
+const LONE_SURROGATE = String.fromCharCode(0xd800)
+
+/** 기만 코드포인트 표본. 사람이 읽는 경로와 실제 경로가 갈리게 하는 것들이다. */
+const DECEPTIVE: [string, string][] = [
+  ['LF', LF],
+  ['ESC', ESC],
+  ['NUL', NUL],
+  ['RLO(BiDi)', RLO],
+  ['ZWSP(zero-width)', ZWSP],
+  ['U+2028(줄 구분자)', LS],
+]
+
+describe('localPathIssue — 조각마다 같은 규칙, 모든 플랫폼에서 (설계 §4-2)', () => {
+  // [이름, 입력, 사유에 들어 있어야 하는 말]
+  const REJECT: [string, string, string][] = [
+    ['빈 문자열', '', '비어 있는'],
+    ['절대 경로', '/a', '기준 상대 경로'],
+    ['연속 구분자', 'a//b', '비어 있는'],
+    ['끝 구분자', 'a/', '비어 있는'],
+    ['./ 로 시작', './a', '".."'],
+    ['가운데 ..', 'a/../b', '".."'],
+    ['..', '..', '".."'],
+    ['역슬래시', 'a\\b', '기준 상대 경로'],
+    ['드라이브 상대', 'C:x', '기준 상대 경로'],
+    ['대체 데이터 스트림', 'a:b', '기준 상대 경로'],
+    ['LF', `a${LF}b`, '제어문자'],
+    ['RLO(BiDi)', `a${RLO}b`, '제어문자'],
+    ['끝이 점', 'a.', '공백이나'],
+    ['끝이 공백', 'a ', '공백이나'],
+    ['장치 CON', 'CON', '장치 이름'],
+    ['장치 + 확장자', 'con.txt', '장치 이름'],
+    ['가운데 조각이 장치', 'sub/nul.txt', '장치 이름'],
+    ['장치 COM1', 'COM1', '장치 이름'],
+    ['장치 COM0', 'COM0', '장치 이름'],
+    ['장치 LPT9 + 확장자', 'LPT9.log', '장치 이름'],
+    ['장치 COM + 위첨자 1', `COM${SUP1}`, '장치 이름'],
+    ['길이 상한 + 1', 'a'.repeat(MAX_TRANSFER_PATH_CHARS + 1), String(MAX_TRANSFER_PATH_CHARS)],
+  ]
+
+  it.each(REJECT)('%s — 거부한다', (_name, rel, keyword) => {
+    const why = localPathIssue(rel)
+    expect(why).toBeDefined()
+    expect(why).toContain(keyword)
+  })
+
+  /**
+   * **오탐 가드 (검토 초점 2).** 거부를 넓히는 날 이 표가 먼저 빨개져야 한다 — 없으면 다음 사람이 정상 파일명을
+   * 하나씩 막아 가며 "더 안전하다" 고 믿는다. `COM10` · `CONSOLE.txt` 는 장치 이름의 **접두**일 뿐 장치가 아니다.
+   */
+  const PASS: [string, string][] = [
+    ['확장자', 'a.txt'],
+    ['한글 + 공백', 'reports/보고서 2026.pdf'],
+    ['점으로 시작', '.env'],
+    ['점이 여럿', 'a.b.c'],
+    ['COM10 은 장치가 아니다', 'COM10'],
+    ['CONSOLE.txt 는 장치가 아니다', 'CONSOLE.txt'],
+    ['장치 이름 접두 + 디렉터리', 'dir/nulls.txt'],
+    ['조각 안의 연속 점', 'a..b'],
+    ['점 셋으로 시작하지만 이름이다', '...x'],
+    ['조각 안의 공백', 'a b/c d'],
+    ['점 디렉터리', '.config/app.json'],
+    ['길이 상한 그대로', 'a'.repeat(MAX_TRANSFER_PATH_CHARS)],
+  ]
+
+  it.each(PASS)('%s — 통과한다 (오탐 가드)', (_name, rel) => {
+    expect(localPathIssue(rel)).toBeUndefined()
+  })
+
+  /** 검토 초점 5 — 사유가 **고칠 형태**를 말한다. 모델이 이 문장만 보고 다시 부른다. */
+  it.each(['C:\\work\\a.txt', '/home/u/a.txt', 'sub\\a.txt'])('%s — 문장이 고칠 형태를 말한다', (p) => {
+    const why = localPathIssue(p) ?? ''
+    expect(why).toContain('transfer.localRoot 기준 상대 경로')
+    expect(why).toContain('"/"')
+  })
+
+  it.each(DECEPTIVE)('기만 코드포인트 %s 를 조각 어디서든 거부하고 사유가 그 문자를 되풀이하지 않는다', (_name, c) => {
+    for (const rel of [`a${c}b`, `${c}a`, `a${c}`, `dir/a${c}b/c`]) {
+      const why = localPathIssue(rel)
+      expect(why).toBeDefined()
+      expect(why).toContain('제어문자')
+      expect(why).not.toContain(c)
+    }
+  })
+
+  it('사유는 입력 경로를 싣지 않는다 — 사람이 읽는 표면으로 간다', () => {
+    const rel = 'unique-segment-marker/..'
+    expect(localPathIssue(rel)).not.toContain('unique-segment-marker')
+  })
+})
+
+describe('원격 어휘 포함 (설계 §4-1)', () => {
+  describe('remoteUnder — 루트 + 구분자 접두, 루트 자체는 아니다', () => {
+    const CASES: [string, string, string, boolean][] = [
+      ['루트 아래', '/srv/app/x', '/srv/app', true],
+      ['깊은 아래', '/srv/app/a/b/c', '/srv/app', true],
+      ['루트 자체', '/srv/app', '/srv/app', false],
+      ['형제 접두 — /srv/app 은 /srv/application 을 담지 않는다', '/srv/application/x', '/srv/app', false],
+      ['부모', '/srv', '/srv/app', false],
+      ['루트 "/" 아래', '/etc/x', '/', true],
+      ['루트 "/" 자체', '/', '/', false],
+      ['상대 경로는 어느 루트 아래도 아니다 — "/" 라도', 'etc/x', '/', false],
+    ]
+
+    it.each(CASES)('%s', (_name, p, root, expected) => {
+      expect(remoteUnder(p, root)).toBe(expected)
+    })
+  })
+
+  describe('containingRemoteRoot — 가장 긴 루트', () => {
+    const ROOTS = ['/srv/app', '/srv/app/releases']
+
+    it('가장 긴 루트를 고른다 — 루트 순서와 무관하게', () => {
+      expect(containingRemoteRoot('/srv/app/releases/x', ROOTS)).toBe('/srv/app/releases')
+      expect(containingRemoteRoot('/srv/app/releases/x', [...ROOTS].reverse())).toBe('/srv/app/releases')
+    })
+
+    it('짧은 루트만 담는 경로는 그 루트다', () => {
+      expect(containingRemoteRoot('/srv/app/current/x', ROOTS)).toBe('/srv/app')
+    })
+
+    it('형제 접두는 담기지 않는다 — allowlist.test.ts 의 사례', () => {
+      expect(containingRemoteRoot('/srv/application/x', ROOTS)).toBeUndefined()
+    })
+
+    it('루트 자체는 담기지 않는다', () => {
+      expect(containingRemoteRoot('/srv/app', ROOTS)).toBeUndefined()
+      expect(containingRemoteRoot('/srv/app/releases', ROOTS)).toBe('/srv/app')
+    })
+
+    it('루트 "/" 는 루트 자체를 뺀 모든 경로를 담는다 — 넓이는 판정하지 않는다 (B-40)', () => {
+      expect(containingRemoteRoot('/etc/x', ['/'])).toBe('/')
+      expect(containingRemoteRoot('/', ['/'])).toBeUndefined()
+    })
+
+    it('"/" 와 더 좁은 루트가 같이 있으면 좁은 쪽이다', () => {
+      expect(containingRemoteRoot('/srv/app/x', ['/', '/srv/app'])).toBe('/srv/app')
+      expect(containingRemoteRoot('/etc/x', ['/', '/srv/app'])).toBe('/')
+    })
+
+    it('루트가 없으면 아무것도 담기지 않는다', () => {
+      expect(containingRemoteRoot('/srv/app/x', [])).toBeUndefined()
+    })
+  })
+
+  describe('requestedRemoteIssue — remoteRoots 와 같은 술어를 호출한다', () => {
+    // config.test.ts 의 SHAPE_BAD 다섯과 같은 값이다.
+    const SHAPE_BAD = ['/srv/app/../..', '/srv/app/..', '/srv//app', '/srv/app/.', '/srv/app/']
+
+    /**
+     * **술어는 복사하지 않고 호출한다.** 같은 모양 결함에 부팅 표면(`remoteRoots`)과 요청 표면(`remotePath`)이
+     * **같은 문장**을 내야 한다 — 한쪽에 사본을 만들면 여기서 죽는다.
+     */
+    it.each(SHAPE_BAD)('%s — canonicalAbsPathIssue 와 같은 문장', (bad) => {
+      expect(canonicalAbsPathIssue(bad)).toBeDefined()
+      expect(requestedRemoteIssue(bad)).toBe(canonicalAbsPathIssue(bad))
+    })
+
+    it('상대 경로를 거부한다', () => {
+      expect(requestedRemoteIssue('srv/app/x')).toBe(canonicalAbsPathIssue('srv/app/x'))
+      expect(requestedRemoteIssue('srv/app/x')).toBeDefined()
+    })
+
+    it('한글 · 공백 경로는 통과한다 (오탐 가드)', () => {
+      expect(requestedRemoteIssue('/srv/app/보고서 2026.pdf')).toBeUndefined()
+    })
+
+    it('길이 상한 그대로는 통과하고 하나 넘으면 거부한다', () => {
+      expect(requestedRemoteIssue(`/${'a'.repeat(MAX_TRANSFER_PATH_CHARS - 1)}`)).toBeUndefined()
+      const why = requestedRemoteIssue(`/${'a'.repeat(MAX_TRANSFER_PATH_CHARS)}`)
+      expect(why).toBeDefined()
+      expect(why).toContain(String(MAX_TRANSFER_PATH_CHARS))
+    })
+
+    it('길이를 먼저 본다 — 상한을 넘는 상대 경로도 길이 사유다', () => {
+      expect(requestedRemoteIssue('a'.repeat(MAX_TRANSFER_PATH_CHARS + 1))).toContain(
+        String(MAX_TRANSFER_PATH_CHARS),
+      )
+    })
+
+    it.each(DECEPTIVE)('기만 코드포인트 %s 를 거부하고 사유가 그 문자를 되풀이하지 않는다', (_name, c) => {
+      const why = requestedRemoteIssue(`/srv/app/a${c}b`)
+      expect(why).toBeDefined()
+      expect(why).not.toContain(c)
+    })
+
+    it('BiDi 사유는 제어문자 계열을 말한다 — 와이어 사유와 구분된다', () => {
+      expect(requestedRemoteIssue(`/srv/app/${RLO}x`)).toContain('제어문자')
+    })
+
+    it('와이어 정의역은 그대로 막는다 — NUL 과 고립 서로게이트', () => {
+      expect(requestedRemoteIssue(`/srv/app${NUL}x`)).toContain('NUL')
+      expect(requestedRemoteIssue(`/srv/app/${LONE_SURROGATE}`)).toContain('서로게이트')
+    })
+
+    it('"/" 는 모양으로는 통과한다 — 루트 밖이라는 판정은 포함 판정의 몫이다 (B-40)', () => {
+      expect(requestedRemoteIssue('/')).toBeUndefined()
+    })
+  })
+})
+
+describe('localRootIssue — 플랫폼별 정규 절대 경로 (설계 §4-3 · B-155)', () => {
+  const run = (platform: PathPlatform, p: string): string | undefined => localRootIssue(p, platform)
+
+  describe('posix', () => {
+    const BAD: [string, string, string][] = [
+      ['상대 경로', 'rel', '절대 경로여야'],
+      ['.. 가 있다', '/a/../b', '정규형이 아니다'],
+      ['. 가 있다', '/a/./b', '정규형이 아니다'],
+      ['끝 구분자', '/a/', '끝에 구분자'],
+      ['연속 구분자', '//a', '정규형이 아니다'],
+      ['윈도우 드라이브 경로', 'C:/w', '절대 경로여야'],
+    ]
+
+    it.each(BAD)('%s — 거부한다', (_name, p, keyword) => {
+      const why = run('posix', p)
+      expect(why).toBeDefined()
+      expect(why).toContain(keyword)
+    })
+
+    /** 오탐 가드 + [B-40] — 넓이는 판정하지 않는다: `/` 도 통과한다. */
+    const OK: [string, string][] = [
+      ['일반 절대 경로', '/srv/x'],
+      ['루트 "/"', '/'],
+      ['공백이 있는 이름', '/srv/x y/z'],
+      ['역슬래시는 posix 의 구분자가 아니다', '/srv/a\\b'],
+    ]
+
+    it.each(OK)('%s — 통과한다', (_name, p) => {
+      expect(run('posix', p)).toBeUndefined()
+    })
+  })
+
+  describe('win32', () => {
+    const BAD: [string, string, string][] = [
+      ['상대 경로', 'rel', '드라이브 절대 경로여야'],
+      ['드라이브만', 'C:', '드라이브 절대 경로여야'],
+      ['드라이브 상대', 'C:x', '드라이브 절대 경로여야'],
+      ['드라이브 없는 루트', '\\w', '드라이브 절대 경로여야'],
+      ['posix 절대 경로', '/srv/x', '드라이브 절대 경로여야'],
+      ['슬래시로 쓴 UNC 는 드라이브가 없다', '//server/share', '드라이브 절대 경로여야'],
+      ['.. 가 있다', 'C:\\a\\..\\b', '정규형이 아니다'],
+      ['슬래시로 쓴 ..', 'C:/a/../b', '정규형이 아니다'],
+      ['. 가 있다', 'C:\\a\\.', '정규형이 아니다'],
+      ['연속 구분자', 'C:\\a\\\\b', '정규형이 아니다'],
+      ['끝 구분자', 'C:\\a\\', '끝에 구분자'],
+      ['끝 슬래시', 'C:/a/', '끝에 구분자'],
+      ['UNC', '\\\\server\\share', 'UNC'],
+      ['장치 경로 \\\\?\\', '\\\\?\\C:\\a', 'UNC'],
+      ['장치 경로 \\\\.\\', '\\\\.\\C:\\a', 'UNC'],
+    ]
+
+    it.each(BAD)('%s — 거부한다', (_name, p, keyword) => {
+      const why = run('win32', p)
+      expect(why).toBeDefined()
+      expect(why).toContain(keyword)
+    })
+
+    /**
+     * 오탐 가드. **`C:/w` 는 통과한다** — JSON 에 백슬래시를 이스케이프해 적게 만들지 않는다 (B-155).
+     * 드라이브 루트(`C:\` · `D:/`)는 끝 구분자가 있는 유일한 정규형이고, 넓이는 판정하지 않는다 (B-40).
+     */
+    const OK: [string, string][] = [
+      ['역슬래시 경로', 'C:\\w'],
+      ['슬래시 경로', 'C:/w'],
+      ['드라이브 루트(역슬래시)', 'C:\\'],
+      ['드라이브 루트(슬래시)', 'D:/'],
+      ['소문자 드라이브 + 깊은 경로', 'c:/w/x'],
+      ['구분자가 섞인 정규형', 'C:\\a/b'],
+      ['공백이 있는 이름', 'C:\\Users\\me\\work dir'],
+    ]
+
+    it.each(OK)('%s — 통과한다', (_name, p) => {
+      expect(run('win32', p)).toBeUndefined()
+    })
+  })
+
+  describe('두 플랫폼 공통', () => {
+    it('기만 코드포인트는 둘 다 거부하고 사유가 그 문자를 되풀이하지 않는다 (계획이 정한 것 4)', () => {
+      for (const [, c] of DECEPTIVE) {
+        for (const [platform, p] of [
+          ['posix', `/srv/x${c}`],
+          ['win32', `C:/w${c}`],
+        ] as const) {
+          const why = run(platform, p)
+          expect(why, `${platform} ${JSON.stringify(p)}`).toBeDefined()
+          expect(why).toContain('제어문자')
+          expect(why).not.toContain(c)
+        }
+      }
+    })
+
+    it('한 플랫폼의 정상 값이 다른 플랫폼에서는 거부된다 — 분기가 정말로 갈린다', () => {
+      expect(run('posix', 'C:/w')).toBeDefined()
+      expect(run('win32', '/srv/x')).toBeDefined()
+      expect(run('posix', '/srv/x')).toBeUndefined()
+      expect(run('win32', 'C:/w')).toBeUndefined()
+    })
+  })
+})
+
+describe('isSameOrUnder — 같거나 그 아래 (설계 §4-3 · §4-4)', () => {
+  // [이름, child, parent, platform, how, 기대]
+  const CASES: [string, string, string, PathPlatform, 'exact' | 'fold', boolean][] = [
+    ['posix 아래', '/a/b', '/a', 'posix', 'exact', true],
+    ['posix 같음', '/a', '/a', 'posix', 'exact', true],
+    ['posix 루트 "/" 는 모든 절대 경로를 담는다', '/x', '/', 'posix', 'exact', true],
+    ['posix 루트 "/" 자체', '/', '/', 'posix', 'exact', true],
+    ['posix 형제 접두는 아래가 아니다', '/ab', '/a', 'posix', 'exact', false],
+    ['posix 부모는 자식 아래가 아니다', '/a', '/a/b', 'posix', 'exact', false],
+    ['posix exact 는 대소문자를 가른다', '/A/b', '/a', 'posix', 'exact', false],
+    ['posix fold 도 대소문자를 접지 않는다 — 접는 것은 win32 뿐이다', '/A/b', '/a', 'posix', 'fold', false],
+    ['posix 에서 역슬래시는 구분자가 아니다', '/a\\b', '/a', 'posix', 'exact', false],
+    ['win32 exact 아래', 'C:\\a\\b', 'C:\\a', 'win32', 'exact', true],
+    ['win32 exact 는 대소문자를 가른다', 'C:\\A\\b', 'C:\\a', 'win32', 'exact', false],
+    ['win32 fold 는 대소문자를 접는다', 'C:\\A\\b', 'C:\\a', 'win32', 'fold', true],
+    ['win32 슬래시는 구분자다', 'C:/a/b', 'C:\\a', 'win32', 'exact', true],
+    ['win32 fold + 슬래시', 'c:/A/B', 'C:\\a', 'win32', 'fold', true],
+    ['win32 드라이브 루트는 이미 구분자로 끝난다', 'C:\\a', 'C:\\', 'win32', 'exact', true],
+    ['win32 드라이브 루트(슬래시)', 'C:/a', 'C:/', 'win32', 'exact', true],
+    ['win32 같음', 'C:\\a', 'C:\\a', 'win32', 'exact', true],
+    ['win32 fold 같음', 'c:\\A', 'C:\\a', 'win32', 'fold', true],
+    ['win32 형제 접두는 아래가 아니다', 'C:\\ab', 'C:\\a', 'win32', 'fold', false],
+    ['win32 다른 드라이브', 'D:\\a', 'C:\\', 'win32', 'fold', false],
+  ]
+
+  it.each(CASES)('%s', (_name, child, parent, platform, how, expected) => {
+    expect(isSameOrUnder(child, parent, platform, how)).toBe(expected)
+  })
+})
+
+describe('localRootBootIssue — 루트가 설정 디렉터리와 같거나 그 안이면 죽은 설정이다 (설계 §4-3)', () => {
+  // [이름, localRoot, configDir, platform]
+  const DEAD: [string, string, string, PathPlatform][] = [
+    ['posix 안', '/cfg/out', '/cfg', 'posix'],
+    ['posix 같음', '/cfg', '/cfg', 'posix'],
+    ['posix — 설정 디렉터리 쪽의 끝 구분자', '/cfg/out', '/cfg/', 'posix'],
+    ['posix — 설정 디렉터리 쪽의 ..', '/cfg/out', '/cfg/sub/..', 'posix'],
+    ['win32 — 대소문자를 무시한다', 'C:\\CFG\\x', 'c:\\cfg', 'win32'],
+    ['win32 — 슬래시로 쓴 루트', 'C:/cfg/out', 'C:\\cfg', 'win32'],
+    ['win32 — 설정 디렉터리 쪽의 ..', 'C:\\cfg\\out', 'C:\\cfg\\sub\\..', 'win32'],
+    ['win32 — 드라이브 루트를 설정 디렉터리로 둔 경우', 'C:\\anything', 'C:\\', 'win32'],
+  ]
+
+  it.each(DEAD)('%s — 사유를 낸다', (_name, localRoot, configDir, platform) => {
+    const why = localRootBootIssue(localRoot, configDir, platform)
+    expect(why).toBeDefined()
+    expect(why).toContain('설정 디렉터리')
+  })
+
+  /**
+   * 정상. **반대(설정 디렉터리가 루트 안)는 정상이다** — 그때를 위해 천장이 있다 (설계 §4-3). 그리고 접두가
+   * 같을 뿐인 형제는 안이 아니다.
+   */
+  const FINE: [string, string, string, PathPlatform][] = [
+    ['posix 밖', '/out', '/cfg', 'posix'],
+    ['posix 형제 접두', '/cfgx', '/cfg', 'posix'],
+    ['posix — 루트가 설정 디렉터리의 부모다', '/', '/cfg', 'posix'],
+    ['posix — 대소문자는 가른다', '/CFG/x', '/cfg', 'posix'],
+    ['win32 밖', 'C:\\out', 'C:\\cfg', 'win32'],
+    ['win32 다른 드라이브', 'D:\\cfg', 'C:\\cfg', 'win32'],
+    ['win32 — 루트가 설정 디렉터리의 부모다', 'C:\\', 'C:\\cfg', 'win32'],
+  ]
+
+  it.each(FINE)('%s — 사유가 없다', (_name, localRoot, configDir, platform) => {
+    expect(localRootBootIssue(localRoot, configDir, platform)).toBeUndefined()
+  })
+
+  it('사유는 경로를 싣지 않는다', () => {
+    expect(localRootBootIssue('/unique-root-marker/out', '/unique-root-marker', 'posix')).not.toContain(
+      'unique-root-marker',
+    )
+  })
+})
