@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { remotePathIssue, DECEPTIVE_PATH_MSG, type PathPlatform } from '../config/schema.js'
 import { hasDeceptive } from '../text/deceptive.js'
+import { wireEncodableIssue } from '../wire/quote.js'
 import { MAX_TRANSFER_PATH_CHARS } from './limits.js'
 
 /**
@@ -38,6 +39,8 @@ const LOCAL_TRAILING_PART_MSG =
   '조각이 공백이나 "." 로 끝나면 안 된다 — Windows 는 끝의 공백·점을 떼어 다른 이름을 연다'
 const LOCAL_DEVICE_PART_MSG =
   'Windows 장치 이름(CON · PRN · AUX · NUL · COM0-9 · LPT0-9, 확장자가 붙어도)은 쓸 수 없다 — 파일이 아니라 장치가 열린다'
+/** 와이어 사유(`wireEncodableIssue`)에 덧붙이는 결과. 사유 자체는 그 함수의 문장 그대로다 — 문구도 사본을 두지 않는다. */
+const LOCAL_WIRE_CONSEQUENCE_MSG = '승인 화면에 보인 이름과 로컬에서 실제로 열리거나 만들어지는 이름이 갈린다'
 
 /**
  * Windows 장치 이름. 정규식 **리터럴**이다 — 문자열로 적으면 백슬래시가 한 겹 더 필요하고, 그것을 틀리면 클래스가
@@ -52,12 +55,18 @@ const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-
 /**
  * **모델이 준 `localPath` 의 조각 규칙 — `transfer.localRoot` 기준 상대 경로이고 구분자는 `/` 하나다** (설계 §4-2).
  *
- *     전체   길이 ≤ MAX_TRANSFER_PATH_CHARS · 절대 경로가 아니다 · "\" 와 ":" 가 없다 · 기만 코드포인트(제어문자 포함)가 없다
+ *     전체   길이 ≤ MAX_TRANSFER_PATH_CHARS · 절대 경로가 아니다 · "\" 와 ":" 가 없다 · 기만 코드포인트(제어문자 포함)가 없다 ·
+ *            와이어 정의역(NUL · 고립 서로게이트)이 아니다
  *     조각   비어 있지 않다 · "." / ".." 가 아니다 · 끝이 공백·점이 아니다 · Windows 장치 이름이 아니다
  *
  * **모든 플랫폼에서 같은 규칙이다** — 모델이 플랫폼 차이를 보지 않는다. 절대 경로를 받지 않는 이유는 그것이
  * **플랫폼 문법**이라서다: 드라이브 상대(`C:x`) · UNC · `\\?\` · 대체 데이터 스트림(`a:b`) · 끝 점 제거 · 장치 이름.
  * 이 규칙이 그 정의역을 표 하나로 셀 수 있게 줄인다.
+ *
+ * ⚠ **고립 서로게이트는 `hasDeceptive` 가 못 문다**(Cs 라서 Cc/Cf 가 아니다). 그것이 통과하면 승인 화면이 보여 준 이름과
+ * `fs` 가 만드는 이름(U+FFFD 로 바뀐다)이 다른 파일이 된다 — "화면 ≠ 실제". 이 정의역의 주인은 `wire/quote.ts` 의
+ * `wireEncodableIssue` 하나이고 원격 경로가 이미 그것을 부른다 — 여기서도 **부르고** 사본을 두지 않는다. NUL 은 위의
+ * `hasDeceptive` 가 먼저 문다(Cc, 더 알맞은 문장). 근거와 실측은 `transfer-paths.test.ts` 의 「근거: UTF-8 인코딩은 …」.
  *
  * 사유 문장은 **고칠 형태**를 말한다(검토 초점 5) — 모델은 이 문장만 보고 다시 부른다. 입력 경로를 싣지 않는다.
  */
@@ -67,6 +76,8 @@ export function localPathIssue(rel: string): string | undefined {
   if (rel.startsWith('/') || rel.includes('\\') || rel.includes(':')) return LOCAL_RELATIVE_FORM_MSG
   // 제어문자의 정의는 `text/deceptive.ts` 하나다 — 여기서 클래스를 다시 쓰지 않는다(`resolver-singleton` 게이트가 문다).
   if (hasDeceptive(rel)) return DECEPTIVE_PATH_MSG
+  const wire = wireEncodableIssue(rel)
+  if (wire !== undefined) return `${wire}. ${LOCAL_WIRE_CONSEQUENCE_MSG}`
   for (const part of rel.split('/')) {
     if (part === '') return LOCAL_EMPTY_PART_MSG
     if (part === '.' || part === '..') return LOCAL_DOT_PART_MSG

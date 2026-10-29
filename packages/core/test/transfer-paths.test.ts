@@ -31,7 +31,9 @@ const RLO = String.fromCharCode(0x202e) // U+202E RIGHT-TO-LEFT OVERRIDE — BiD
 const ZWSP = String.fromCharCode(0x200b) // U+200B ZERO WIDTH SPACE
 const LS = String.fromCharCode(0x2028) // U+2028 LINE SEPARATOR — Cf 가 아니라 Zl
 const SUP1 = String.fromCharCode(0xb9) // U+00B9 — Windows 가 COM 뒤의 위첨자 1 도 장치로 읽는다
-const LONE_SURROGATE = String.fromCharCode(0xd800)
+const LONE_HIGH = String.fromCharCode(0xd800) // 짝 없는 높은 서로게이트 — Cs, Cc/Cf 가 아니라서 hasDeceptive 가 못 문다
+const LONE_LOW = String.fromCharCode(0xdc00) // 짝 없는 낮은 서로게이트
+const EMOJI = String.fromCodePoint(0x1f600) // 짝이 맞는 서로게이트 한 쌍 — 고립이 아니다
 
 /** 기만 코드포인트 표본. 사람이 읽는 경로와 실제 경로가 갈리게 하는 것들이다. */
 const DECEPTIVE: [string, string][] = [
@@ -73,6 +75,14 @@ describe('localPathIssue — 조각마다 같은 규칙, 모든 플랫폼에서 
     ['장치 LPT9 + 확장자', 'LPT9.log', '장치 이름'],
     ['장치 COM + 위첨자 1', `COM${SUP1}`, '장치 이름'],
     ['길이 상한 + 1', 'a'.repeat(MAX_TRANSFER_PATH_CHARS + 1), String(MAX_TRANSFER_PATH_CHARS)],
+    // 와이어 정의역 — 짝 없는 서로게이트. 판정은 `wireEncodableIssue` 의 것이고(`hasDeceptive` 는 Cs 를 못 문다) 위치마다 본다.
+    ['고립 높은 서로게이트 — 첫 조각', `a${LONE_HIGH}b/c`, '서로게이트'],
+    ['고립 높은 서로게이트 — 가운데 조각', `x/a${LONE_HIGH}b/c`, '서로게이트'],
+    ['고립 높은 서로게이트 — 마지막 조각', `x/a${LONE_HIGH}b`, '서로게이트'],
+    ['고립 낮은 서로게이트 — 첫 조각', `${LONE_LOW}.txt/c`, '서로게이트'],
+    ['고립 낮은 서로게이트 — 가운데 조각', `x/${LONE_LOW}.txt/c`, '서로게이트'],
+    ['고립 낮은 서로게이트 — 마지막 조각', `x/${LONE_LOW}.txt`, '서로게이트'],
+    ['낮은 서로게이트가 높은 서로게이트 앞에 오면 쌍이 아니다', `a${LONE_LOW}${LONE_HIGH}b`, '서로게이트'],
   ]
 
   it.each(REJECT)('%s — 거부한다', (_name, rel, keyword) => {
@@ -99,6 +109,8 @@ describe('localPathIssue — 조각마다 같은 규칙, 모든 플랫폼에서 
     ['점 셋으로 시작하지만 이름이다', '...x'],
     ['조각 안의 공백', 'a b/c d'],
     ['점 디렉터리', '.config/app.json'],
+    ['짝이 맞는 서로게이트(이모지)는 고립이 아니다', `a${EMOJI}b.txt`],
+    ['이모지 디렉터리 + 이모지 파일', `${EMOJI}/${EMOJI}${EMOJI}.txt`],
     ['길이 상한 그대로', 'a'.repeat(MAX_TRANSFER_PATH_CHARS)],
   ]
 
@@ -120,6 +132,35 @@ describe('localPathIssue — 조각마다 같은 규칙, 모든 플랫폼에서 
       expect(why).toContain('제어문자')
       expect(why).not.toContain(c)
     }
+  })
+
+  it.each([
+    ['높은', LONE_HIGH],
+    ['낮은', LONE_LOW],
+  ])('고립 %s 서로게이트를 어느 위치에서든 거부하고 사유가 그 문자를 되풀이하지 않는다', (_name, c) => {
+    for (const rel of [`a${c}b`, `${c}a`, `a${c}`, `dir/a${c}b/c`, c]) {
+      const why = localPathIssue(rel)
+      expect(why, JSON.stringify(rel)).toBeDefined()
+      expect(why).toContain('서로게이트')
+      expect(why).not.toContain(c)
+    }
+  })
+
+  /**
+   * **왜 거부하는가 — 승인 화면의 이름과 실제로 만들어지는 이름이 갈린다 (특성화).** 고립 서로게이트는 UTF-8 로
+   * 인코딩할 수 없어 U+FFFD 로 바뀐다. Node 의 `fs` 는 경로 문자열을 그렇게 넘겨 이름을 만든다. 아직 없는 다운로드
+   * 대상의 마지막 조각은 `realpath` 가 풀어 주지도 않으므로 화면에 오른 이름이 그대로 `fs` 로 간다 —
+   * **"화면 ≠ 실제"**. 원격 경로는 같은 정의역을 `wireEncodableIssue` 로 이미 거부한다.
+   *
+   * 실측(같은 스크립트, node v22.18.0 win32 · node v22.23.3 linux 컨테이너): `writeFileSync(join(dir, 'a' + U+D800 + 'b'))`
+   * 뒤 `readdirSync(dir, { encoding: 'buffer' })` 의 이름은 두 호스트 모두 `61efbfbd62` 였고 `readdirSync(dir)[0]` 은 요청한
+   * 이름과 같지 않았다. 아래 단언은 그 메커니즘(인코딩)을 호스트와 무관하게 남긴다 — fs 를 건드리지 않는다.
+   */
+  it('근거: UTF-8 인코딩은 고립 서로게이트를 U+FFFD 로 바꾼다 — 그래서 이름이 갈린다', () => {
+    expect(Buffer.from(`a${LONE_HIGH}b`, 'utf8').toString('hex')).toBe('61efbfbd62')
+    expect(Buffer.from(`a${LONE_LOW}b`, 'utf8').toString('hex')).toBe('61efbfbd62')
+    // 짝이 맞는 쌍은 바뀌지 않는다 — 오탐 가드의 근거다.
+    expect(Buffer.from(`a${EMOJI}b`, 'utf8').toString('hex')).toBe('61f09f988062')
   })
 
   it('사유는 입력 경로를 싣지 않는다 — 사람이 읽는 표면으로 간다', () => {
@@ -242,7 +283,7 @@ describe('원격 어휘 포함 (설계 §4-1)', () => {
 
     it('와이어 정의역은 그대로 막는다 — NUL 과 고립 서로게이트', () => {
       expect(requestedRemoteIssue(`/srv/app${NUL}x`)).toContain('NUL')
-      expect(requestedRemoteIssue(`/srv/app/${LONE_SURROGATE}`)).toContain('서로게이트')
+      expect(requestedRemoteIssue(`/srv/app/${LONE_HIGH}`)).toContain('서로게이트')
     })
 
     it('"/" 는 모양으로는 통과한다 — 루트 밖이라는 판정은 포함 판정의 몫이다 (B-40)', () => {
