@@ -42,6 +42,22 @@ export type TunnelGrantRef =
   /** 이번 한 번만 허가했다. **남긴 창이 없다** — 다음 open 은 다시 묻는다. */
   | { readonly kind: 'once' }
 
+/**
+ * **전송이 어디서 끝났는가 — `transfer.end` 의 `stage` (설계 §7 · §9).**
+ *
+ * 값의 순서가 원격 전송의 순서다: 연결 → SFTP 시작 · 확장 확인 → `realpath` → 포함 판정 → 원격 열기 → 쓰기 →
+ * rename. `local` 은 원격 밖(다운로드의 로컬 파일 생성)에서 끝난 경우다.
+ */
+export type TransferStage =
+  | 'connect'
+  | 'sftp'
+  | 'realpath'
+  | 'contain'
+  | 'open'
+  | 'write'
+  | 'rename'
+  | 'local'
+
 export type AuditEvent =
   | {
       readonly type: 'begin'
@@ -186,6 +202,93 @@ export type AuditEvent =
       readonly incomplete?: boolean
       /** 만료·설정 강화로 **우리가** 닫았다(소유자 결정: 유예 후 끊기). */
       readonly reason?: 'expired' | 'policy' | 'requested'
+    }
+  /**
+   * **전송 시작 — `begin` 을 재사용하지 않는다 (설계 §7).**
+   *
+   * 전송에는 명령이 없다. `begin` 을 빈 `argvCanonical` · 가짜 `wireHash` 로 채우면 타입은 통과하고 증적이 가짜
+   * exec 를 말한다(`tunnel.open` 과 같은 이유). 그리고 이것은 `begin` 과 같은 fail-closed 다(불변조건 1) —
+   * **이 레코드의 append 가 실패하면 연결도 `sftp()` 도 `realpath` 도 없다.** 원격을 건드리는 모든 것이 이
+   * 레코드 뒤에 선다.
+   *
+   * ⚠ **`decision` 이 없다.** 전송은 언제나 사람이 승인한 것이고 grant 탑승이 없다 — 필드를 두면 `'allow'`
+   * 가 들어갈 자리가 생긴다. `audit.test.ts` 의 `@ts-expect-error` 가 이 부재를 컴파일 시점에 집행한다.
+   */
+  | {
+      readonly type: 'transfer.begin'
+      readonly principalId: string
+      readonly tenantId: string
+      readonly hostId: string
+      /** 무작위 16바이트의 hex 32자 — 한 전송의 이름이자 원격 임시 이름의 조각이다. `transfer.end` 가 같은 값을 싣는다. */
+      readonly transferId: string
+      readonly direction: 'upload' | 'download'
+      /** **풀어 본 실제 로컬 경로**다 — 모델이 준 루트 기준 상대 경로가 아니다. 승인 화면에 보인 값과 같다. */
+      readonly localPath: string
+      /**
+       * **요청한 그대로**(어휘 판정을 통과한 값)다. 풀린 원격 경로는 여기 없다 — `transfer.end` 의
+       * `remoteResolved` 만 받는다(설계 §3-1).
+       */
+      readonly remotePath: string
+      /** `remotePath` 를 담는 설정 루트(`transfer.remoteRoots` 의 하나). */
+      readonly remoteRoot: string
+      /**
+       * **업로드만** — 승인 화면에 보인 값이다. 다운로드는 승인 시점에 바이트 수도 해시도 모르므로 **없다**
+       * (`0` 이나 빈 문자열로 채우지 않는다).
+       */
+      readonly bytes?: number
+      readonly sha256?: string
+      readonly inventoryEpoch: string
+    }
+  /**
+   * **전송 결말.** 어느 `transfer.begin` 의 것인지는 `beginSeq` 가 가리킨다.
+   *
+   * ⚠ **`renamed` 는 "posix-rename 이 성공했다" 이다.** 그 이름 뒤의 바이트를 보증하지 않는다(GOVERNANCE
+   * §2-2 ②) — `written` · `uploaded` 같은 이름을 쓰지 않는 이유다. `created` 는 다운로드가 로컬에 **우리가 만든
+   * inode** 에 바이트를 썼다는 뜻이고, 그 바이트가 어느 원격 파일의 것인지는 같은 §2-2 의 ① ③ 창 안에 있다.
+   *
+   * 결말 기록이 실패하면 exec 와 같다 — 결과는 유효하고 `auditIncomplete: true` 와 운영자 경보가 따른다.
+   * 체인은 형태를 모른다(해시 연쇄다) — 이 형태는 기존 체인 · 앵커에 영향이 없다.
+   */
+  | {
+      readonly type: 'transfer.end'
+      /** R33-01. 없으면 이 레코드가 **아무 체인에나** 꽂힌다. */
+      readonly tenantId: string
+      readonly beginSeq: number
+      readonly transferId: string
+      readonly outcome: 'renamed' | 'created' | 'failed'
+      /**
+       * `realpath` 결과 — **얻었을 때만** 있다. 포함 판정이 거부한 전송도 이것을 받는다. 모델에게는 가지 않는다
+       * (설계 §3-1) — 링크가 어디를 가리키는지는 원격 파일시스템의 정보다.
+       */
+      readonly remoteResolved?: string
+      /** 업로드: `write` 에 넘긴 것 · 다운로드: 받은 것. */
+      readonly bytes?: number
+      readonly sha256?: string
+      /** `failed` 일 때 어디서 끝났는가. */
+      readonly stage?: TransferStage
+      /** `failed` 일 때의 오류 코드(`SentinelErrorCode`). */
+      readonly error?: string
+      /** 지우지 못한 **원격** 임시 이름(설계 §3-3). */
+      readonly tempLeft?: string
+      /**
+       * 다운로드가 실패한 뒤 로컬에 **남긴 것**의 이름 — 보통은 대상 이름이다. 만든 것이 천장 안에서 보였고 그것이 만든
+       * 것임을 확인했는데 지우지 못했으면 생성 뒤 스캔이 찾은 이름이고, 만든 것이 없는 identityFile 자리에 보였으면 그 자리다.
+       * 보통은 비어 있다(fd 로 0 바이트로 비운 파일 · 매달린 정션이 만든 빈 디렉터리). ⚠ 대상 이름이 매달린 정션이었으면 그
+       * 이름은 **정션**이고 빈 디렉터리는 정션이 가리키는 자리에 있다. ftruncate 나 close 가 실패했으면 바이트가 남았을 수
+       * 있다 — 오류 문장이 어느 쪽인지 말한다. 모델이 고른 이름으로는 지우지 않는다(설계 §3-4).
+       */
+      readonly localLeft?: string
+      /**
+       * **연결 실패의 유계 증적 — exec `end` 의 `detail` 과 같은 모양이다 (B-138).**
+       *
+       * 전송 연결도 중간자를 만날 수 있다. 코드(`error`)만 남기면 `HOST_KEY_MISMATCH` 에 어떤 키가 제시됐는지
+       * 복원할 수 없다 — B-138 이 exec 에서 닫은 구멍이 전송에서 다시 열린다.
+       *
+       * ⚠ **값은 문자열만이고 키는 화이트리스트다.** 키 집합은 exec `end` 의 것과 **같은 하나**여야 한다
+       * (`known` · `offered` · `fingerprint` · `keyType` · `why`) — 사본을 두면 한쪽만 넓어진다. 원격이 고른
+       * 바이트가 무한정 들어가면 꼬리 캐시 창(64KiB)을 넘으므로 값에는 상한이 걸리고, 빈 객체는 쓰지 않는다.
+       */
+      readonly detail?: Record<string, string>
     }
 
 export type AuditRecord = AuditEvent & {

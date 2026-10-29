@@ -7,9 +7,10 @@ import {
   epochOf,
   parseConfig,
 } from '../src/config/load.js'
-import { canonicalAbsPathIssue, pathUnderIssue } from '../src/config/schema.js'
+import { HOST_PLATFORM, canonicalAbsPathIssue, pathUnderIssue, type PathPlatform } from '../src/config/schema.js'
 import { matchAllowRule } from '../src/policy/allowlist.js'
 import { MAX_AUTO_ALLOW_ARG_BYTES } from '../src/policy/rules.js'
+import { requestedRemoteIssue } from '../src/transfer/paths.js'
 import { assertWireEncodable, wireEncodableIssue } from '../src/wire/quote.js'
 import { SentinelError } from '../src/errors.js'
 
@@ -27,9 +28,9 @@ const minimal = {
  * `pathUnder` 를 전부 거부하게 되어도 "절대 경로여야 한다" 테스트는 여전히 통과한다
  * (Grok 라운드10 m2). `issues` 경로를 단언해 그 스왑을 잡는다.
  */
-const issuesOf = (raw: unknown): string[] => {
+const issuesOf = (raw: unknown, platform?: PathPlatform): string[] => {
   try {
-    parseConfig(raw)
+    parseConfig(raw, platform)
     return []
   } catch (e) {
     const d = (e as SentinelError).detail as { issues?: string[] } | undefined
@@ -442,7 +443,11 @@ describe('parseConfig', () => {
   })
 
   it('transfer 가 있으면 그대로 보존한다', () => {
-    const c = parseConfig({ ...minimal, transfer: { localRoot: 'C:/w', remoteRoots: ['/srv'] } })
+    // `C:/w` 는 win32 의 정규 절대 경로다 — 플랫폼을 인자로 줘야 리눅스 CI 에서도 같은 답이 난다.
+    const c = parseConfig(
+      { ...minimal, transfer: { localRoot: 'C:/w', remoteRoots: ['/srv'] } },
+      'win32',
+    )
     expect(c.transfer?.remoteRoots).toEqual(['/srv'])
   })
 
@@ -1032,8 +1037,9 @@ describe('B-129 — 설정은 기만 코드포인트를 거부한다 (불변조�
  * 「같은 사유」 단언이 드리프트에서 죽는다.
  */
 describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
+  // `localRoot` 는 이 블록의 관심사가 아니다 — 플랫폼을 고정해 호스트와 무관하게 통과시킨다.
   const withRoots = (roots: string[]): unknown =>
-    parseConfig({ ...minimal, transfer: { localRoot: './out', remoteRoots: roots } })
+    parseConfig({ ...minimal, transfer: { localRoot: '/out', remoteRoots: roots } }, 'posix')
 
   const SHAPE_BAD = ['/srv/app/../..', '/srv/app/..', '/srv//app', '/srv/app/.', '/srv/app/']
 
@@ -1070,16 +1076,47 @@ describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
     expect(() => withRoots([`/srv/app/${String.fromCharCode(0xd800)}`])).toThrow(SentinelError)
   })
 
+  /**
+   * **기만 코드포인트도 부팅을 통과하지 못한다** (1-C 계획이 정한 것 4 · [B-129] 의 원칙).
+   *
+   * 전송 루트는 이제 **승인 화면에 간다** — 사람이 읽는 경로와 실제 경로가 갈리면 안 된다. 와이어 정의역(NUL ·
+   * 고립 서로게이트)과 별개의 절이다: BiDi · zero-width 는 와이어를 **무사히 건넌다.** 보이지 않는 문자는
+   * `String.fromCharCode` 로 만든다 — 그 줄은 ASCII 로 남는다.
+   */
+  it.each([
+    ['RLO(BiDi)', 0x202e],
+    ['ZWSP(zero-width)', 0x200b],
+    ['LF', 0x0a],
+    ['U+2028(줄 구분자)', 0x2028],
+  ])('기만 코드포인트 %s 를 담은 루트를 거부한다', (_name, code) => {
+    const bad = `/srv/app/a${String.fromCharCode(code)}b`
+    expect(() => withRoots(['/srv/app', bad])).toThrow(SentinelError)
+    const joined = issuesOf(
+      { ...minimal, transfer: { localRoot: '/out', remoteRoots: ['/srv/app', bad] } },
+      'posix',
+    ).join('\n')
+    expect(joined).toMatch(/transfer\.remoteRoots\.1: remoteRoots: .*제어문자/)
+    expect(joined).not.toContain(String.fromCharCode(code))
+  })
+
+  it('한글 · 공백이 있는 루트는 통과한다 — 기만 거부의 오탐 가드', () => {
+    const c = withRoots(['/srv/보고서 2026']) as { transfer?: { remoteRoots: string[] } }
+    expect(c.transfer?.remoteRoots).toEqual(['/srv/보고서 2026'])
+  })
+
   it('배열의 뒤쪽 원소도 본다 — 첫 원소만 보면 전수가 아니다', () => {
     expect(() => withRoots(['/srv/app', '/srv/app/../..'])).toThrow(SentinelError)
   })
 
   it('거부 사유가 그 원소를 가리킨다', () => {
     expect(
-      issuesOf({
-        ...minimal,
-        transfer: { localRoot: './out', remoteRoots: ['/srv/app', '/srv/../..'] },
-      }).join('\n'),
+      issuesOf(
+        {
+          ...minimal,
+          transfer: { localRoot: '/out', remoteRoots: ['/srv/app', '/srv/../..'] },
+        },
+        'posix',
+      ).join('\n'),
     ).toMatch(/transfer\.remoteRoots\.1/)
   })
 
@@ -1104,6 +1141,17 @@ describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
     expect(canonicalAbsPathIssue(bad)).toBeDefined()
   })
 
+  /**
+   * **부팅 표면(`remoteRoots`)과 요청 표면(`remotePath`)도 같은 문장을 낸다** — 둘이 `remotePathIssue` 하나를
+   * 호출하기 때문이다(1-C 계획이 정한 것 4). 부팅 쪽 사유에는 `경로: remoteRoots: ` 접두가 붙는다.
+   */
+  it.each(SHAPE_BAD)('%s — 부팅 사유와 요청 사유(requestedRemoteIssue)가 같은 문장이다', (bad) => {
+    expect(requestedRemoteIssue(bad)).toBeDefined()
+    expect(
+      issuesOf({ ...minimal, transfer: { localRoot: '/out', remoteRoots: [bad] } }, 'posix'),
+    ).toEqual([`transfer.remoteRoots.0: remoteRoots: ${requestedRemoteIssue(bad) ?? ''}`])
+  })
+
   it('공유 술어는 allowlist 전용 사유를 말하지 않는다', () => {
     expect(canonicalAbsPathIssue('/')).toBeUndefined()
     expect(canonicalAbsPathIssue(`/${'a'.repeat(5000)}`)).toBeUndefined()
@@ -1111,5 +1159,137 @@ describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
 
   it('pathUnder 계약은 그대로다 — "/" 는 여전히 anyOne 을 가리킨다', () => {
     expect(pathUnderIssue('/')).toMatch(/anyOne/)
+  })
+})
+
+/**
+ * **`transfer.localRoot` 는 부팅에서 플랫폼별 정규 절대 경로만 받는다** ([B-155] · 1-C 결정 3).
+ *
+ * `z.string().min(1)` 이면 `..` · 상대 경로가 전부 부팅을 통과한다 — 루트가 가리키는 곳이 프로세스를 띄운
+ * 디렉터리에 달려 있게 된다. 판정은 **스키마 뒤 · 동결 전**에 `parseConfig` 가 한다(스키마는 모듈 상수라 플랫폼을
+ * 못 받는다). 술어의 모양 시험은 `transfer-paths.test.ts` 가 갖고, 여기는 **배선**을 본다: 부팅이 실제로 이
+ * 술어를 부르는가 · 거부가 `CONFIG_INVALID` 로 나오는가 · 플랫폼 인자가 정말 분기를 고르는가.
+ */
+describe('transfer.localRoot 부팅 판정 (B-155)', () => {
+  const rawWith = (localRoot: string): unknown => ({
+    ...minimal,
+    transfer: { localRoot, remoteRoots: ['/srv'] },
+  })
+
+  it.each(['posix', 'win32'] as const)('%s — 상대 경로는 CONFIG_INVALID 이고 사유가 transfer.localRoot 를 가리킨다', (platform) => {
+    let thrown: unknown
+    try {
+      parseConfig(rawWith('rel/x'), platform)
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).toBeInstanceOf(SentinelError)
+    expect((thrown as SentinelError).code).toBe('CONFIG_INVALID')
+    const issues = ((thrown as SentinelError).detail as { issues?: string[] } | undefined)?.issues ?? []
+    // 스키마 사유와 같은 모양(`경로: 문장`) 한 줄이다 — 경로 값은 싣지 않는다.
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toMatch(/^transfer\.localRoot: .+/)
+    expect(issues[0]).not.toContain('rel/x')
+  })
+
+  it('플랫폼 인자가 분기를 고른다 — 한쪽의 정상 값은 다른 쪽에서 거부된다', () => {
+    expect(() => parseConfig(rawWith('C:/w'), 'win32')).not.toThrow()
+    expect(() => parseConfig(rawWith('C:/w'), 'posix')).toThrow(SentinelError)
+    expect(() => parseConfig(rawWith('/out'), 'posix')).not.toThrow()
+    expect(() => parseConfig(rawWith('/out'), 'win32')).toThrow(SentinelError)
+  })
+
+  it('넓이는 판정하지 않는다 — 루트 "/" 와 드라이브 루트는 통과한다 ([B-40] 과 같은 원칙)', () => {
+    expect(() => parseConfig(rawWith('/'), 'posix')).not.toThrow()
+    expect(() => parseConfig(rawWith('D:/'), 'win32')).not.toThrow()
+  })
+
+  it.each([
+    ['posix', '/a/../b'],
+    ['posix', '/a/'],
+    ['posix', '//a'],
+    ['win32', 'C:/a/../b'],
+    ['win32', 'C:/a/'],
+    ['win32', '//server/share'],
+  ] as const)('%s — 비정규형 %s 를 거부한다', (platform, bad) => {
+    expect(issuesOf(rawWith(bad), platform).join('\n')).toMatch(/^transfer\.localRoot: /)
+  })
+
+  /**
+   * **영원히 자기 자신으로 풀리지 않는 win32 루트는 부팅에서 죽는다** (최종 검토 m4 · 후속 판정 F2). 끝 점 · 끝 공백 · 스트림(`:`) ·
+   * 장치 이름 조각과 NTFS 가 금지하는 문자(`? * < > | "`)는 `realpathSync.native` 가 ENOENT 라(검토자 프로브 `probe-root-dead.mjs` ·
+   * 수정 구현자 프로브 `b1-scope-probe.mjs`) 그 루트는 모든 전송을 전송 시점의
+   * CONFIG_INVALID 로 실패시킨다 — 불변조건 9 가 말하는 조용히 죽은 설정이다. 술어의 표는 `transfer-paths.test.ts` 가 갖고
+   * 여기는 배선을 본다.
+   */
+  it.each(['C:/w.', 'C:/w ', 'C:/w:s', 'C:/CON', 'C:/a/nul.txt', 'C:/w?', 'C:/a|b/c'])(
+    'win32 — 풀리지 않는 루트 %j 는 부팅에서 CONFIG_INVALID',
+    (bad) => {
+      expect(issuesOf(rawWith(bad), 'win32').join('\n')).toMatch(/^transfer\.localRoot: /)
+    },
+  )
+
+  it('기만 코드포인트를 담은 루트를 거부한다 — 사람이 읽는 표면으로 가는 설정이다', () => {
+    const bidi = String.fromCharCode(0x202e)
+    expect(issuesOf(rawWith(`/srv/x${bidi}`), 'posix').join('\n')).toMatch(/^transfer\.localRoot: .*제어문자/)
+    expect(issuesOf(rawWith(`C:/w${bidi}`), 'win32').join('\n')).toMatch(/^transfer\.localRoot: .*제어문자/)
+  })
+
+  /**
+   * **와이어 정의역도 부팅에서 거부한다** — 고립 서로게이트가 든 루트는 `fs` 가 U+FFFD 이름으로 바꿔 열어 적은 이름과
+   * 갈린다(근거와 실측은 `transfer-paths.test.ts` 의 「근거: UTF-8 인코딩은 …」). 쓸 수 없는 루트는 죽은 설정이고
+   * (불변조건 9: 조용히 죽은 설정보다 부팅 오류가 낫다) `remoteRoots` 는 같은 정의역을 이미 거부한다. 서로게이트는
+   * `String.fromCharCode` 로 만든다.
+   */
+  it.each([
+    ['posix', '/srv/x'],
+    ['win32', 'C:/w'],
+  ] as const)('%s — 고립 서로게이트를 담은 루트는 CONFIG_INVALID 이고 사유가 transfer.localRoot 를 가리킨다', (platform, base) => {
+    for (const code of [0xd800, 0xdc00]) {
+      const c = String.fromCharCode(code)
+      let thrown: unknown
+      try {
+        parseConfig(rawWith(`${base}${c}`), platform)
+      } catch (e) {
+        thrown = e
+      }
+      expect(thrown, `${platform} U+${code.toString(16)}`).toBeInstanceOf(SentinelError)
+      expect((thrown as SentinelError).code).toBe('CONFIG_INVALID')
+      const issues = ((thrown as SentinelError).detail as { issues?: string[] } | undefined)?.issues ?? []
+      expect(issues).toHaveLength(1)
+      expect(issues[0]).toMatch(/^transfer\.localRoot: .*서로게이트/)
+      expect(issues[0]).not.toContain(c)
+    }
+  })
+
+  it('짝이 맞는 서로게이트(이모지)를 담은 루트는 통과한다 — 와이어 거부의 오탐 가드', () => {
+    const emoji = String.fromCodePoint(0x1f600)
+    expect(() => parseConfig(rawWith(`/srv/${emoji}`), 'posix')).not.toThrow()
+    expect(() => parseConfig(rawWith(`C:/${emoji}`), 'win32')).not.toThrow()
+  })
+
+  it('transfer 절이 없으면 판정할 것이 없다 — 어느 플랫폼에서도 통과한다', () => {
+    expect(() => parseConfig(minimal, 'posix')).not.toThrow()
+    expect(() => parseConfig(minimal, 'win32')).not.toThrow()
+  })
+
+  it('판정을 통과한 설정은 여전히 깊이 동결돼 돌아온다 — 판정이 동결 앞에서 끝난다', () => {
+    const c = parseConfig(rawWith('/out'), 'posix')
+    expect(Object.isFrozen(c)).toBe(true)
+    expect(Object.isFrozen(c.transfer)).toBe(true)
+    expect(Object.isFrozen(c.transfer?.remoteRoots)).toBe(true)
+  })
+
+  /**
+   * **platform 을 생략하면 호스트 플랫폼이다.** 서버 부팅(`server.ts`)은 한 인자로 `parseConfig` 를 부르므로 이 기본값이
+   * 운영의 길이다. 호스트의 정상 값은 통과하고 다른 플랫폼의 정상 값은 거부된다 — 기본값이 한쪽으로 굳으면
+   * 윈도우나 리눅스 한쪽에서 여기가 빨개진다.
+   */
+  it('platform 을 생략하면 호스트 플랫폼이다', () => {
+    expect(HOST_PLATFORM).toBe(process.platform === 'win32' ? 'win32' : 'posix')
+    const native = HOST_PLATFORM === 'win32' ? 'C:/w' : '/w'
+    const foreign = HOST_PLATFORM === 'win32' ? '/w' : 'C:/w'
+    expect(() => parseConfig(rawWith(native))).not.toThrow()
+    expect(() => parseConfig(rawWith(foreign))).toThrow(SentinelError)
   })
 })

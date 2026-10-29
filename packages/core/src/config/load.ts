@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { SentinelError } from '../errors.js'
-import { ConfigSchema, type SentinelConfig } from './schema.js'
+import {
+  ConfigSchema,
+  HOST_PLATFORM,
+  localRootIssue,
+  type PathPlatform,
+  type SentinelConfig,
+} from './schema.js'
 
 /** 설정 소스는 단 하나다. 폴백 체인을 추가하지 말 것 (스펙 §6-1). */
 export function configPath(env: NodeJS.ProcessEnv, home: string): string {
@@ -43,12 +49,31 @@ export function deepFreeze<T>(v: T, seen: WeakSet<object> = new WeakSet()): T {
   return v
 }
 
-export function parseConfig(raw: unknown): SentinelConfig {
+/**
+ * 설정 JSON 을 검증하고 동결해서 돌려준다. 거부는 전부 `CONFIG_INVALID` 이고 `detail.issues` 의 각 줄은
+ * `경로: 문장` 모양이다.
+ *
+ * **`platform` 은 `transfer.localRoot` 를 어느 문법으로 읽을지 정한다** ([B-155] · 설계 §4-3). 스키마(`ConfigSchema`)는
+ * 모듈 상수라 이 인자를 받을 수 없어서 `localRoot` 만 스키마 **뒤**에 판정한다. 기본값 `HOST_PLATFORM` 이 부팅의 길이고
+ * (서버는 한 인자로 부른다), 시험은 두 값을 어느 호스트에서나 준다 — 분기를 호스트가 고르면 한 호스트에서는 다른
+ * 분기가 영원히 시험되지 않는다.
+ */
+export function parseConfig(raw: unknown, platform: PathPlatform = HOST_PLATFORM): SentinelConfig {
   const r = ConfigSchema.safeParse(raw)
   if (!r.success) {
     throw new SentinelError('CONFIG_INVALID', '설정 검증 실패', {
       issues: r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
     })
+  }
+  // **스키마 뒤 · 동결 전.** 사유는 스키마 사유와 같은 모양(`경로: 문장`)이고 값을 싣지 않는다 — 불변조건 9: 위험한
+  // 설정은 검증에서 거부되고 그 거부는 프로세스 종료다.
+  if (r.data.transfer !== undefined) {
+    const rootIssue = localRootIssue(r.data.transfer.localRoot, platform)
+    if (rootIssue !== undefined) {
+      throw new SentinelError('CONFIG_INVALID', '설정 검증 실패', {
+        issues: [`transfer.localRoot: ${rootIssue}`],
+      })
+    }
   }
   // 설정은 **부팅 이후 불변**이다. 여기서 얼리지 않으면 검증을 통과한 값과 집행되는
   // 값이 갈릴 수 있다 — 불변조건 8이 와이어에 대해 막는 것과 같은 클래스다.

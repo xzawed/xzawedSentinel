@@ -19,6 +19,13 @@ import { createTaintSession } from '../src/taint/session.js'
 import { runPipeline, type PipelineDeps } from '../src/pipeline.js'
 import { resolveAllowedResource } from '../src/tunnel/resolve.js'
 import type { HostVerifier } from '../src/ssh/host-verifier.js'
+import {
+  planDownloadTarget,
+  readUploadSource,
+  resolveLocalRoot,
+  writeDownloadTarget,
+} from '../src/transfer/local.js'
+import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
 
 /**
  * **상황 → 오류 코드 매핑을 고정한다.**
@@ -123,6 +130,21 @@ const vetHost = (id = 'web1', extra?: unknown) =>
       hosts: extra === undefined ? TWO_HOSTS : [...TWO_HOSTS, extra],
     }),
   ).resolve(localPrincipal('local'), id)
+
+// ── 1-C Task 3 로컬 전송 픽스처 ── 메모리 위의 fs 다(디스크에 닿지 않는다 · `helpers/fake-local-fs.ts`).
+// 설정 디렉터리가 루트 안에 있다 — 정상 구성이고(설계 §4-3) 천장이 그때를 위해 있다.
+const localWorld = (): FakeLocalFs => {
+  const fs = createFakeLocalFs('posix')
+  fs.file('/w/root/a.txt', 'hello')
+  fs.file('/w/root/cfg/config.json', '{}')
+  fs.file('/w/outside/a.txt', 'outside')
+  fs.symlink('/w/root/out', '/w/outside')
+  fs.hardlink('/w/outside/a.txt', '/w/root/h.txt')
+  fs.file('/w/root/big.bin', 'x', { size: 67_108_865n })
+  fs.mkdir('/w/root/sub')
+  return fs
+}
+const LOCAL_CEILING = { configDir: '/w/root/cfg', identityFiles: [] }
 
 const freshOp = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
 const vetInput = () => ({
@@ -391,6 +413,60 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           { kind: 'exec', argv: ['rm', '-rf', '/'] },
           new AbortController().signal,
         ),
+    ],
+
+    /**
+     * 전송 로컬 — 1-C Task 3. 천장은 승인과 무관하다(설계 §4-4) · 한 번 읽은 버퍼(§3-2) · 새 파일만(§3-4).
+     * 다섯은 원격에 닿기 전(승인 전)의 거부이고 `TRANSFER_FAILED` 하나만 로컬 파일을 만든 뒤다.
+     */
+    [
+      '로컬 경로가 조각 규칙을 어긴다',
+      'PATH_INVALID',
+      () => readUploadSource(localWorld(), '/w/root', '../a.txt', LOCAL_CEILING),
+    ],
+    [
+      '다운로드할 로컬 디렉터리가 없다 (만들지 않는다)',
+      'PATH_INVALID',
+      () => planDownloadTarget(localWorld(), '/w/root', 'nope/new', LOCAL_CEILING),
+    ],
+    [
+      '로컬 링크가 루트 밖을 가리킨다',
+      'PATH_OUTSIDE_ROOT',
+      () => readUploadSource(localWorld(), '/w/root', 'out/a.txt', LOCAL_CEILING),
+    ],
+    [
+      '업로드 원본이 설정 디렉터리 안 (천장)',
+      'PATH_PROTECTED',
+      () => readUploadSource(localWorld(), '/w/root', 'cfg/config.json', LOCAL_CEILING),
+    ],
+    [
+      '업로드 원본이 하드 링크 (nlink 2)',
+      'TRANSFER_SOURCE_INVALID',
+      () => readUploadSource(localWorld(), '/w/root', 'h.txt', LOCAL_CEILING),
+    ],
+    [
+      '업로드 원본이 전송 상한을 넘는다',
+      'TRANSFER_TOO_LARGE',
+      () => readUploadSource(localWorld(), '/w/root', 'big.bin', LOCAL_CEILING),
+    ],
+    [
+      '다운로드할 로컬 이름이 이미 있다',
+      'TRANSFER_TARGET_EXISTS',
+      () => planDownloadTarget(localWorld(), '/w/root', 'a.txt', LOCAL_CEILING),
+    ],
+    [
+      '다운로드 파일을 만든 뒤 쓰기가 실패했다',
+      'TRANSFER_FAILED',
+      () => {
+        const fs = localWorld()
+        fs.hooks.fail = { write: 'EIO' }
+        writeDownloadTarget(fs, '/w/root/sub/new', Buffer.from('x'), LOCAL_CEILING)
+      },
+    ],
+    [
+      'localRoot 가 전송 시점에 링크를 거친다',
+      'CONFIG_INVALID',
+      () => resolveLocalRoot(localWorld(), '/w/root/out'),
     ],
 
     // 인벤토리 — 해석

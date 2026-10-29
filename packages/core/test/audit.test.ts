@@ -13,6 +13,7 @@ import {
   verifyChain,
   type AuditEvent,
   type AuditRecord,
+  type AuditSink,
 } from '../src/audit/chain.js'
 
 /**
@@ -1021,5 +1022,239 @@ describe('감사 쓰기 경로 — 부팅이 앵커까지 본다 (B-132)', () =>
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+/**
+ * **1-C — 전송 이벤트 둘은 체인에 그냥 얹힌다 (설계 §7).**
+ *
+ * 체인은 형태를 모른다(해시 연쇄다). 그래서 이 블록이 잠그는 것은 "새 형태가 체인을 깨지 않는다" 와
+ * "옛 레코드의 바이트가 그대로다" 둘이고, 거기에 형태 계약 하나를 **컴파일 시점에** 얹는다 —
+ * `transfer.begin` 에는 `decision` 이 없다. 전송은 언제나 사람이 승인한 것이고 grant 탑승이 없다.
+ * 필드가 있으면 `'allow'` 가 들어갈 자리가 생기고, 그것은 승인 없이 열린 전송이 감사에서 **정상처럼
+ * 읽히는** 길이다.
+ *
+ * ⚠ `decision` 시험의 본체는 `@ts-expect-error` 다. vitest 는 타입을 보지 않으므로 런타임 단언
+ * (`'decision' in …`)만으로는 **타입에 필드를 되살려도** 초록이다. `npm run typecheck` 가 그 줄을
+ * 집행한다 — 지시문이 더는 오류를 가리지 않으면 TS2578 로 빨갛다.
+ */
+describe('전송 이벤트 (1-C · 설계 §7)', () => {
+  type TransferBegin = Extract<AuditEvent, { type: 'transfer.begin' }>
+  type TransferEnd = Extract<AuditEvent, { type: 'transfer.end' }>
+
+  const UP_ID = '0123456789abcdef0123456789abcdef'
+  const DOWN_ID = 'fedcba9876543210fedcba9876543210'
+  const FAIL_ID = '00112233445566778899aabbccddeeff'
+  const SHA_A = 'a'.repeat(64)
+  const SHA_B = 'b'.repeat(64)
+  /** 감사 줄에 실리는 문자열일 뿐 파일시스템에서 열리지 않는다. 그래도 가짜 절대 경로는 쓰지 않는다. */
+  const LOCAL_FILE = path.join(os.tmpdir(), 'sentinel-xfer', 'release.tar')
+
+  const uploadBegin = (transferId = UP_ID): TransferBegin => ({
+    type: 'transfer.begin',
+    principalId: 'local',
+    tenantId: 'local',
+    hostId: 'web1',
+    transferId,
+    direction: 'upload',
+    localPath: LOCAL_FILE,
+    remotePath: '/srv/app/release.tar',
+    remoteRoot: '/srv/app',
+    bytes: 5,
+    sha256: SHA_A,
+    inventoryEpoch: 'ie',
+  })
+
+  /** 다운로드는 승인 시점에 바이트 수도 해시도 모른다 — 두 필드가 **없다**. */
+  const downloadBegin = (): TransferBegin => ({
+    type: 'transfer.begin',
+    principalId: 'local',
+    tenantId: 'local',
+    hostId: 'web1',
+    transferId: DOWN_ID,
+    direction: 'download',
+    localPath: LOCAL_FILE,
+    remotePath: '/srv/app/log.txt',
+    remoteRoot: '/srv/app',
+    inventoryEpoch: 'ie',
+  })
+
+  const renamedEnd = (): TransferEnd => ({
+    type: 'transfer.end',
+    tenantId: 'local',
+    beginSeq: 1,
+    transferId: UP_ID,
+    outcome: 'renamed',
+    remoteResolved: '/data/app/release.tar',
+    bytes: 5,
+    sha256: SHA_A,
+  })
+
+  const createdEnd = (): TransferEnd => ({
+    type: 'transfer.end',
+    tenantId: 'local',
+    beginSeq: 3,
+    transferId: DOWN_ID,
+    outcome: 'created',
+    remoteResolved: '/data/app/log.txt',
+    bytes: 9,
+    sha256: SHA_B,
+  })
+
+  /**
+   * 선택 필드 **전부**를 한 레코드에 싣는다. 실제 실패가 이 모두를 한꺼번에 갖지는 않는다 — 여기서 보는 것은
+   * 직렬화가 어느 키도 잃지 않는가다(`detail` 은 exec `end` 의 B-138 과 같은 모양의 문자열 맵이다).
+   */
+  const failedEnd = (): TransferEnd => ({
+    type: 'transfer.end',
+    tenantId: 'local',
+    beginSeq: 5,
+    transferId: FAIL_ID,
+    outcome: 'failed',
+    remoteResolved: '/data/app/release.tar',
+    bytes: 5,
+    sha256: SHA_A,
+    stage: 'rename',
+    error: 'TRANSFER_FAILED',
+    tempLeft: `.sentinel-${FAIL_ID}.tmp`,
+    localLeft: 'release.tar',
+    detail: { known: 'SHA256:aaaa', offered: 'SHA256:bbbb', fingerprint: 'SHA256:bbbb', keyType: 'ssh-ed25519', why: 'x' },
+  })
+
+  /** 실제 순서대로 — begin 이 먼저 있고 end 의 `beginSeq` 가 그것을 가리킨다. */
+  const appendAll = (sink: AuditSink): AuditRecord[] => [
+    sink.append('local', uploadBegin()),
+    sink.append('local', renamedEnd()),
+    sink.append('local', downloadBegin()),
+    sink.append('local', createdEnd()),
+    sink.append('local', uploadBegin(FAIL_ID)),
+    sink.append('local', failedEnd()),
+  ]
+
+  it('메모리 싱크에 얹히고 체인이 검증된다 — 모든 필드가 레코드까지 살아남는다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    const rows = appendAll(sink)
+    expect(verifyChain(sink.read('local'), undefined, 'local')).toEqual({ ok: true })
+    expect(rows.map((r) => r.type)).toEqual([
+      'transfer.begin',
+      'transfer.end',
+      'transfer.begin',
+      'transfer.end',
+      'transfer.begin',
+      'transfer.end',
+    ])
+    const failed = rows[5]
+    expect(failed).toMatchObject(failedEnd())
+    // 이벤트의 키 + 체인이 붙인 넷이 **전부**다 — 싱크가 없는 필드를 만들어 내지 않는다.
+    expect(Object.keys(failed ?? {}).sort()).toEqual(
+      [...Object.keys(failedEnd()), 'hash', 'prevHash', 'seq', 'ts'].sort(),
+    )
+  })
+
+  describe('파일 싱크', () => {
+    let dir: string
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-xfer-audit-'))
+    })
+    afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('JSONL 로 적고 다시 읽어도 같고, 부팅 검증(앵커 포함)을 통과한다', () => {
+      const sink = createFileAuditSink(dir, clockFrom())
+      const written = appendAll(sink)
+      // `read` 는 줄이 정규형 **바이트**인지까지 본다(라운드64 F1) — 새 형태도 그 검사를 지난다.
+      const reread = createFileAuditSink(dir, clockFrom()).read('local')
+      expect(reread).toEqual(written)
+      expect(verifyChain(reread, undefined, 'local')).toEqual({ ok: true })
+      expect(sink.verify('local')).toEqual({ ok: true })
+    })
+  })
+
+  describe('transfer.begin 에는 decision 이 없다', () => {
+    it.each([
+      ['업로드', uploadBegin()],
+      ['다운로드', downloadBegin()],
+    ])('%s begin 과 그 레코드에 decision 이 없다', (_label, event) => {
+      expect('decision' in event).toBe(false)
+      const rec = createMemoryAuditSink(clockFrom()).append('local', event)
+      expect('decision' in rec).toBe(false)
+    })
+
+    it('다운로드 begin 은 bytes 도 sha256 도 싣지 않는다 — 업로드만 승인 시점에 안다', () => {
+      const rec = createMemoryAuditSink(clockFrom()).append('local', downloadBegin())
+      expect('bytes' in rec).toBe(false)
+      expect('sha256' in rec).toBe(false)
+      const up = createMemoryAuditSink(clockFrom()).append('local', uploadBegin())
+      expect(up).toMatchObject({ bytes: 5, sha256: SHA_A })
+    })
+
+    it('begin 리터럴에 decision 을 넣으면 컴파일이 막힌다', () => {
+      const withDecision: TransferBegin = {
+        ...uploadBegin(),
+        // @ts-expect-error — transfer.begin 에는 decision 이 없다: 전송은 언제나 사람이 승인했고 grant 탑승이 없다
+        decision: 'allow',
+      }
+      expect(withDecision.type).toBe('transfer.begin')
+    })
+  })
+
+  /**
+   * **R33-01 이 새 형태에도 걸린다.** `end` 에 테넌트가 없던 초판은 레코드가 아무 체인에나 꽂혔다 —
+   * 두 이벤트가 `tenantId` 를 들고 오고, 싱크가 그것을 파티션 키와 대조한다.
+   */
+  it.each([
+    ['transfer.begin', uploadBegin()],
+    ['transfer.end', renamedEnd()],
+  ])('%s 는 다른 테넌트 체인에 꽂히지 않는다', (_type, event) => {
+    try {
+      createMemoryAuditSink(clockFrom()).append('other', event)
+      expect.unreachable('거부되지 않았다')
+    } catch (e) {
+      expect(e).toBeInstanceOf(SentinelError)
+      expect((e as SentinelError).code).toBe('AUDIT_WRITE_FAILED')
+    }
+  })
+
+  /**
+   * **새 형태가 옛 레코드의 바이트를 바꾸지 않는다.** 이미 디스크에 쌓인 체인은 업그레이드 뒤에도 같은
+   * 해시로 검증돼야 한다 — 직렬화 · 정제 · 해시 중 어느 하나가 이벤트 종류를 보기 시작하면 이 여섯이 갈린다.
+   *
+   * 값은 전송 이벤트를 넣기 **전**(`b684c4e`)의 `chain.ts` 로 같은 입력을 돌려 잡았다. 시계가 고정이라
+   * `ts` 가 결정적이다.
+   */
+  it('기존 이벤트만 담은 체인의 해시가 그대로다', () => {
+    const sink = createMemoryAuditSink(clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    sink.append('local', { type: 'security', principalId: 'local', tenantId: 'local', code: 'POLICY_DENIED' })
+    sink.append('local', {
+      type: 'tunnel.open',
+      principalId: 'local',
+      tenantId: 'local',
+      hostId: 'db1',
+      remoteHost: '127.0.0.1',
+      remotePort: 5432,
+      tunnelId: 't1',
+      grant: { kind: 'once' },
+    })
+    sink.append('local', { type: 'tunnel.bound', principalId: 'local', tenantId: 'local', tunnelId: 't1', localPort: 40001 })
+    sink.append('local', {
+      type: 'tunnel.close',
+      principalId: 'local',
+      tenantId: 'local',
+      tunnelId: 't1',
+      bytesUp: 10,
+      bytesDown: 20,
+      durationMs: 30,
+    })
+    expect(sink.read('local').map((r) => r.hash)).toEqual([
+      '231bea6a8968c40b26ade186b15d1f8abf609b18b177dfbf08efeb309b20da31', // begin
+      'ad5b26f381d661d1f65609362abcbd66f061bef6b2b23a7630e0583bac77b5a4', // end
+      '3510cce9def614d00e63638dff629b46467cce1f6210cfea490e8b86b862d4f9', // security
+      'de5c6a3b3b4bd51bb3557726c2e516bfcb589f15b28384776d7897f431d1f23e', // tunnel.open
+      'ad62926eabf2ce13da57dcfbfc2f2cd5ff8e68521a54178dfe7c8cd1e591ce1d', // tunnel.bound
+      '93d89af96d247d5e031498be0aec631ea0685a0bbdff9f8e17810780e2befba3', // tunnel.close
+    ])
   })
 })
