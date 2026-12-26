@@ -20,7 +20,7 @@ FROM alpine:3
 # **`AllowTcpForwarding yes` 가 필요하다 (1-T Task 9).** alpine 의 OpenSSH 빌드는
 # 기본이 **`no`** 다 — 실측:
 #
-#     $ docker run --rm alpine:3 sh -c "apk add openssh-server && sshd -T | grep tcpforward"
+#     $ docker run --rm alpine:3 sh -c "apk add openssh-server && sshd -T | grep -i tcpforward"
 #     allowtcpforwarding no
 #     permitopen any
 #
@@ -33,6 +33,10 @@ FROM alpine:3
 # 끝에 `yes` 를 덧붙이면 **그 줄이 죽는다** — 설정 파일에는 `yes` 가 보이는데 `sshd -T` 는
 # `no` 라고 답한다(실측으로 그 상태를 만들어 봤다). 초록으로 보이는 죽은 설정이고,
 # 이 저장소가 "죽은 규칙" 이라 부르는 것의 sshd 판본이다.
+# ⚠ **`sshd -T` 의 키워드는 대소문자를 가리지 않고 맞춘다**(`grep -i`). OpenSSH 10.3
+# (alpine 3.24)은 `allowtcpforwarding`, 10.6(3.25)은 `AllowTcpForwarding` 으로 낸다 — 실측.
+# `alpine:3` 이 넘어가자 설정은 멀쩡한데 빌드가 여기서 멈췄다.
+#
 # ⚠ 다만 PUE 는 `authorized_keys` 의 `environment=` 접두도 함께 켠다. 하네스는 접두
 # 없는 순수 pubkey 한 줄만 넣으므로 지금은 그 경로를 타지 않는다.
 RUN apk add --no-cache openssh-server dash bash \
@@ -45,7 +49,7 @@ RUN apk add --no-cache openssh-server dash bash \
  && printf 'PermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAcceptEnv *\nPermitUserEnvironment yes\n' \
       >> /etc/ssh/sshd_config \
  && ssh-keygen -A >/dev/null \
- && /usr/sbin/sshd -T | grep -qx 'allowtcpforwarding yes' \
+ && /usr/sbin/sshd -T | grep -qix 'allowtcpforwarding yes' \
  && rm -f /etc/ssh/ssh_host_* \
  && printf '#!/bin/sh\n[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null\nexec /usr/sbin/sshd -D -e\n' \
       > /usr/local/bin/start-sshd \
