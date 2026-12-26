@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 /**
  * **불변조건 10을 프로세스 수준에서 잰다** ([B-88] · [B-19] 잔여).
  *
- * 유닛은 `main` 에 페이크 io 를 주입해 잰다 — 그것으로는 `serveStdio` 배선과
+ * 유닛은 `main` 에 페이크 io 를 주입해 잰다 — 그것으로는 전송 배선과
  * **실제 파일 서술자 1번**을 못 본다. `installStdoutGuard` 는 `console.log`·`info`·
  * `debug` 만 stderr 로 돌리므로 `process.stdout.write`·`fs.writeSync(1,…)` 는 그대로
  * 샌다. 한 줄이면 stdio MCP 가 죽는다. **그것은 프로세스를 띄워야만 잴 수 있다.**
@@ -149,6 +149,61 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
       'ssh_tunnel_list',
       'ssh_tunnel_open',
     ])
+  })
+
+  /**
+   * **권장 클라이언트가 실제로 하는 순서다 (B-163).** 이 파일의 다른 시험은 전부 `initialize` 로 시작해서,
+   * 두 판을 함께 열던 진입점이 새 판에서 승인을 전부 거부하는 동안에도 초록이었다. 승인은 SSH 보다
+   * 먼저 묻기 때문에 원격이 없어도 잴 수 있다.
+   */
+  it('server/discover 를 먼저 보내는 클라이언트에게도 승인을 묻는다 (B-163)', async () => {
+    const p = spawn(process.execPath, [CLI], {
+      env: { ...process.env, SENTINEL_SSH_CONFIG: path.join(stage, 'config.json'), HOME: stage, USERPROFILE: stage },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    type Msg = { id?: unknown; method?: string; error?: { code?: number }; result?: Record<string, unknown> }
+    const seen: Msg[] = []
+    let buf = ''
+    p.stdout.on('data', (d: Buffer) => {
+      buf += d.toString('utf8')
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        seen.push(JSON.parse(buf.slice(0, i)) as Msg)
+        buf = buf.slice(i + 1)
+      }
+    })
+    const send = (m: unknown): void => void p.stdin.write(`${JSON.stringify(m)}\n`)
+    const until = async (what: string, pick: (m: Msg) => boolean): Promise<Msg> => {
+      for (let n = 0; n < 500; n++) {
+        const m = seen.find(pick)
+        if (m !== undefined) return m
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      throw new Error(`${what} 이 오지 않았다: ${JSON.stringify(seen)}`)
+    }
+    try {
+      const _meta = {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'smoke', version: '0' },
+        'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
+      }
+      send({ jsonrpc: '2.0', id: 'probe', method: 'server/discover', params: { _meta } })
+      expect((await until('discover 응답', (m) => m.id === 'probe')).error?.code).toBe(-32601)
+      send({ ...INIT, id: 'init', params: { ...INIT.params, capabilities: { elicitation: { form: {} } } } })
+      await until('initialize 응답', (m) => m.id === 'init')
+      send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      send({
+        jsonrpc: '2.0',
+        id: 'exec',
+        method: 'tools/call',
+        params: { name: 'ssh_exec', arguments: { host: 'web1', argv: ['id'] } },
+      })
+      const q = await until('승인 질문', (m) => m.method === 'elicitation/create')
+      send({ jsonrpc: '2.0', id: q.id, result: { action: 'decline' } })
+      const r = await until('exec 응답', (m) => m.id === 'exec')
+      expect((r.result?.['structuredContent'] as { code?: string }).code).toBe('APPROVAL_DENIED')
+    } finally {
+      p.kill()
+    }
   })
 
   it('알 수 없는 서브커맨드는 exit(2) 이고 stdout 은 0바이트다', async () => {

@@ -2,11 +2,11 @@
 import { readFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { createInterface } from 'node:readline'
-import { McpServer } from '@modelcontextprotocol/server'
-import { serveStdio } from '@modelcontextprotocol/server/stdio'
+import type { McpServer } from '@modelcontextprotocol/server'
 import { Client } from 'ssh2'
 import { createFileTrustStore, harvestHostKey } from '@sentinel-ssh/core'
 import { bootConfig, main, runCli, type BootIo } from './server.js'
+import { connectStdio } from './stdio.js'
 import { stateDirOf, stateFileWarnings } from './state-permissions.js'
 import { trustCommand } from './trust-cli.js'
 
@@ -14,8 +14,8 @@ import { trustCommand } from './trust-cli.js'
  * **실행 진입점.** 여기만 `process` 를 만진다 — `server.ts` 는 전부 주입으로 받으므로
  * 테스트가 종료·읽기·출력을 다 흔들 수 있다.
  *
- * **`serveStdio` 는 루트가 아니라 `/stdio` 서브패스에 있다**(실측: 루트 89개 export 중
- * 없다). 계획은 어디서 가져오는지 적지 않았다.
+ * **전송 연결은 `stdio.ts` 가 한다**(B-163). SDK 의 두 판 진입점을 여기서 직접 부르지 않는다 —
+ * 승인을 물을 수 없는 판이 함께 열린다.
  *
  * **`trust add`·`trust list` 는 착지했다**(B-89). `remove` 는 **만들지 않는다**(소유자 결정
  * 2026-09-15 · B-112) — 지우는 문은 재-TOFU 버튼이다. 키 교체의 정직한 경로는 따로 있다:
@@ -96,14 +96,6 @@ await runCli(process.argv.slice(2), io, {
   // 등록기는 `main` 이 만든다 — 여기서 미리 만들면 가드보다 먼저 생긴다.
   serve: () =>
     main(io, {
-      // **`serveStdio` 는 서버가 아니라 팩토리를 받는다**(실측: McpServerFactory =
-      // (ctx) => McpServer). 인스턴스를 그대로 넘기면 타입이 거부한다 — 계획 스니펫은
-      // '6. serveStdio' 한 줄이라 이 모양을 적지 않았다.
-      // 이 함수는 동기다(실측: await-thenable 이 잡았다). 연결은 여기서 끝나고 이후
-      // 프로세스는 전송이 살아 있는 동안 돈다.
-      connect: (registrar) => {
-        serveStdio(() => registrar as McpServer)
-        return Promise.resolve()
-      },
+      connect: (registrar) => connectStdio(registrar as McpServer),
     }),
 })
