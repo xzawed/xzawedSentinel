@@ -119,7 +119,7 @@ const setup = (
     connect?: () => Promise<never>
     addThrows?: boolean
     /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
-    auditThrowsOn?: 'tunnel.open' | 'tunnel.bound'
+    auditThrowsOn?: 'tunnel.open' | 'tunnel.bound' | 'tunnel.close'
     /**
      * grant 저장소의 시계를 런타임 시계와 **어긋나게** 둔다. 부팅에서는 둘 다
      * `Date.now()` 라 같은 값이고, 그래서 "창의 끝을 grant 에서 가져오는가" 와
@@ -439,6 +439,15 @@ describe('Task 7b — 터널 배선', () => {
     const ok = await s.invoke('ssh_tunnel_close', { tunnelId: id }, handlerCtx())
     expect(isError(ok)).toBe(false)
     expect(s.log).toContain('close')
+  })
+
+  /** exec 의 `auditIncomplete` 와 같은 사실이다 — 닫혔다는 답이 기록 실패를 가리지 않는다(B-165 · 라운드110). */
+  it('close 를 기록하지 못했으면 닫혔다고 답하면서 그 사실도 말한다', async () => {
+    const s = setup({ auditThrowsOn: 'tunnel.close' })
+    const id = structured(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once')))['tunnelId']
+    const r = await s.invoke('ssh_tunnel_close', { tunnelId: id }, handlerCtx())
+    expect(isError(r)).toBe(false)
+    expect(structured(r)).toEqual({ tunnelId: id, closed: true, auditIncomplete: true })
   })
 
   it('list 도 localPort 를 주지 않는다', async () => {
