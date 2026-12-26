@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { connectStdio } from '../src/stdio.js'
 
 /**
@@ -33,7 +33,12 @@ type Msg = {
 }
 
 type Wire = {
+  readonly server: McpServer
+  readonly aborted: string[]
+  readonly hangUp: () => void
+  readonly outEnded: () => boolean
   readonly calls: string[]
+  readonly raw: (s: string) => void
   readonly send: (m: Record<string, unknown>) => void
   readonly reply: (id: unknown) => Promise<Msg>
   readonly request: (method: string) => Promise<Msg>
@@ -47,9 +52,11 @@ afterEach(async () => {
 /** 승인을 묻는 툴 하나를 단 서버를 띄우고 줄 단위로 말을 건다. */
 const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wire> => {
   const calls: string[] = []
+  const aborted: string[] = []
   const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
   server.registerTool('ask', { description: 'x' }, async (ctx) => {
     calls.push('ask')
+    ctx.mcpReq.signal.addEventListener('abort', () => aborted.push('ask'))
     const r = await ctx.mcpReq.elicitInput({
       message: '승인?',
       requestedSchema: { type: 'object', properties: { ok: { type: 'string' } } },
@@ -81,7 +88,12 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
     throw new Error(`${what} 이 오지 않았다: ${JSON.stringify(seen)}`)
   }
   return {
+    server,
+    aborted,
+    hangUp: () => void stdin.end(),
+    outEnded: () => stdin.listenerCount('data') === 0,
     calls,
+    raw: (s) => void stdin.write(s),
     send: (m) => void stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`),
     reply: (id) => until(`${String(id)} 의 응답`, (m) => m.id === id && m.method === undefined),
     request: (method) => until(method, (m) => m.method === method),
@@ -168,6 +180,40 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     w.send(ask('call'))
     expect((await w.reply('call')).error?.code).toBe(-32600)
     expect(w.calls).toEqual([])
+  })
+
+  it('앞선 요청의 응답을 initialize 의 성공으로 읽지 않는다', async () => {
+    const w = await dial()
+    w.send({ id: 'p', method: 'ping' })
+    w.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    await w.reply('p')
+    await w.reply('init')
+    w.send(ask('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+  })
+
+  it('클라이언트가 떠나면 답을 기다리던 툴이 중단된다', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+    w.hangUp()
+    await vi.waitFor(() => expect(w.aborted).toEqual(['ask']))
+  })
+
+  it('서버를 닫으면 전송도 닫힌다', async () => {
+    const w = await dial()
+    await w.server.close()
+    expect(w.outEnded()).toBe(true)
+  })
+
+  it('전송의 오류가 서버까지 올라온다', async () => {
+    const w = await dial()
+    const errors: string[] = []
+    w.server.server.onerror = (e) => errors.push(e.message)
+    w.raw('{"jsonrpc":"1.0"}\n')
+    await vi.waitFor(() => expect(errors).toHaveLength(1))
   })
 
   it('initialize 바로 뒤에 붙여 보낸 요청을 막지 않는다 (오탐 가드)', async () => {
