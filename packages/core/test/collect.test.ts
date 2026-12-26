@@ -684,3 +684,19 @@ describe('B-117 — end 뒤에 오는 exit 을 잃지 않는다', () => {
     expect(Date.now() - started, '래치 경로가 느려졌다').toBeLessThan(500)
   })
 })
+
+/**
+ * **리스너 없는 `'error'` 는 프로세스를 죽인다 (B-165 F13).**
+ *
+ * ssh2 는 EOF 뒤에 온 확장 데이터를 닫힌 `stderr` 스트림에 밀어 넣고 Node 는 그것을 `'error'` 로 낸다.
+ * **어떤 원격이든** 패킷 둘로 이 서버와 다른 모든 호스트의 진행 중 작업을 끊을 수 있었다.
+ */
+describe('latchExit — 채널 오류로 죽지 않는다 (B-165)', () => {
+  it('채널과 stderr 의 error 를 둘 다 받아 낸다', () => {
+    const ch = fakeChannel()
+    latchExit(ch)
+    const raw = ch as unknown as EventEmitter & { stderr: EventEmitter }
+    expect(() => raw.emit('error', new Error('stream.push() after EOF'))).not.toThrow()
+    expect(() => raw.stderr.emit('error', new Error('stream.push() after EOF'))).not.toThrow()
+  })
+})

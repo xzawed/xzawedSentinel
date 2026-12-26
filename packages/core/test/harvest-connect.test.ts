@@ -116,3 +116,17 @@ describe('harvestHostKey — 연결은 실패해도 키는 얻는다 (B-89)', ()
     expect(connected).toBe(false)
   })
 })
+
+describe('수확 연결 — 압축을 제시하지 않는다 (B-165)', () => {
+  it('compress 는 none 하나다 — 실행 때와 같은 것을 제시해야 등록한 키가 그대로 맞는다', async () => {
+    const { client } = fakeClient({ offer: blobOf('ssh-ed25519') })
+    let seen: ConnectConfig | undefined
+    const connect = client.connect.bind(client)
+    client.connect = (c) => {
+      seen = c
+      return connect(c)
+    }
+    await run(client)
+    expect(seen?.algorithms).toEqual({ compress: ['none'] })
+  })
+})

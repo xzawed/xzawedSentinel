@@ -510,3 +510,15 @@ describe('연결 실패 문안 — 모델에게는 분류만 (B-139)', () => {
     expect(err?.code).toBe('HOST_KEY_MISMATCH')
   })
 })
+
+/**
+ * **압축을 협상하지 않는다 (B-165 F340).** ssh2 기본값은 zlib 을 받아들이는데, 압축이 켜진 채 연결이
+ * 끊기면 ssh2 가 이미 해제한 zlib 핸들에 채널 EOF 를 쓰다가 던지고 그것이 프로세스를 죽인다.
+ */
+describe('openChannel — 압축을 제시하지 않는다 (B-165)', () => {
+  it('compress 는 none 하나다', () => {
+    const c = fakeClient()
+    void open(c, verifierWith(undefined)).catch(() => undefined)
+    expect(c.cfg.current?.algorithms).toEqual({ compress: ['none'] })
+  })
+})

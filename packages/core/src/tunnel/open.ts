@@ -309,6 +309,9 @@ export async function openTunnel(
           }
           pair.channel = channel
           channel.on('error', () => undefined)
+          // ssh2 채널은 터널에서도 `stderr` 를 갖는다. 듣지 않으면 exec 과 같은 이유로 죽는다(B-165 · `latchExit`).
+          const { stderr } = channel as { stderr?: Duplex }
+          stderr?.on('error', () => undefined)
           channel.on('close', () => {
             socket.destroy()
           })

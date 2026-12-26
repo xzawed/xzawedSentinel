@@ -266,3 +266,85 @@ describe('B-119 — tunnelId 엔트로피', () => {
     expect(newTunnelId()).not.toBe(newTunnelId())
   })
 })
+
+/**
+ * **기록이 실패해도 프로세스와 나머지 터널은 산다 (B-165 F55 · ORD-1).**
+ *
+ * `sweep` 은 타이머가 부르므로 여기서 던지면 받을 사람이 없다 — 서버가 통째로 죽고 진행 중이던 다른
+ * 명령의 `end` 까지 사라졌다. 터널은 이미 닫혔으므로 남은 일은 **운영자에게 수치를 넘기는 것**이다:
+ * 바이트 수가 유일한 증적이라 여기서 말하지 않으면 어디에도 없다.
+ */
+describe('닫힘을 기록하지 못할 때 (B-165)', () => {
+  const failing = (graceMs = 0) => {
+    const log: string[] = []
+    const warns: string[] = []
+    let now = 1_000
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const reg = createTunnelRegistry({
+      audit: {
+        ...inner,
+        append: () => {
+          throw new Error('ENOSPC')
+        },
+      },
+      now: () => now,
+      graceMs,
+      warn: (s) => warns.push(s),
+    })
+    return { reg, log, warns, at: (t: number) => (now = t) }
+  }
+
+  it('sweep 은 던지지 않고, 나머지 터널도 닫고, 터널마다 id 와 바이트를 말한다', () => {
+    const s = failing()
+    s.reg.add(mkTunnel(s.log, 't1'))
+    s.reg.add(mkTunnel(s.log, 't2'))
+    s.at(10_001)
+    s.reg.sweep()
+    s.warns.length = 0
+    expect(() => s.reg.sweep()).not.toThrow()
+    expect(s.log).toEqual(['close t1', 'close t2'])
+    expect(s.warns).toHaveLength(2)
+    for (const [i, id] of ['t1', 't2'].entries()) {
+      expect(s.warns[i]).toContain(id)
+      expect(s.warns[i]).toContain('11')
+      expect(s.warns[i]).toContain('22')
+      expect(s.warns[i]).toContain('ENOSPC')
+    }
+    expect(s.reg.list(CALLER)).toEqual([])
+  })
+
+  it('사람이 닫을 때도 같다 — 닫혔으므로 true 이고 운영자가 안다', () => {
+    const s = failing()
+    s.reg.add(mkTunnel(s.log))
+    expect(s.reg.closeNow(CALLER, 't1')).toBe(true)
+    expect(s.log).toEqual(['close t1'])
+    expect(s.warns.join()).toMatch(/t1.*11.*22.*ENOSPC/)
+  })
+
+  it('운영자 통보까지 던져도 나머지 터널은 닫힌다', () => {
+    const log: string[] = []
+    let now = 1_000
+    let boom = false
+    const inner = createMemoryAuditSink(() => new Date(0))
+    const reg = createTunnelRegistry({
+      audit: {
+        ...inner,
+        append: () => {
+          throw new Error('ENOSPC')
+        },
+      },
+      now: () => now,
+      graceMs: 0,
+      warn: () => {
+        if (boom) throw new Error('EPIPE')
+      },
+    })
+    reg.add(mkTunnel(log, 't1'))
+    reg.add(mkTunnel(log, 't2'))
+    now = 10_001
+    reg.sweep()
+    boom = true
+    expect(() => reg.sweep()).not.toThrow()
+    expect(log).toEqual(['close t1', 'close t2'])
+  })
+})

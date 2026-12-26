@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { AuditSink } from '../audit/chain.js'
+import { forMessage } from '../inventory/file-inventory.js'
 
 /**
  * **`tunnelId` — grant id 와 같은 12바이트다 (라운드55).**
@@ -90,6 +91,10 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
   /**
    * 닫고 증적을 남긴다. **합계 수집이 던져도 닫는다** — 증적을 못 거둔 것이 터널을
    * 살려 둘 이유가 되면 안 된다. 그때는 `incomplete` 로 표시한다.
+   *
+   * **던지지 않는다 (B-165 F55 · ORD-1).** 여기 왔을 때 터널은 이미 닫혔으므로 기록 실패는 닫기의 실패가
+   * 아니다. `sweep` 은 타이머가 부르니 던지면 프로세스가 죽고, `closeNow` 가 던지면 닫힌 터널을 안 닫혔다고
+   * 답한다. 대신 운영자에게 **바이트까지** 말한다 — 그것이 유일한 증적이고 재시도는 없다([B-141]).
    */
   const finish = (e: Entry, reason: CloseReason): void => {
     if (!live.has(e.t.tunnelId)) return
@@ -113,17 +118,29 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       incomplete = true
     }
 
-    deps.audit.append(e.t.tenantId, {
-      type: 'tunnel.close',
-      principalId: e.t.principalId,
-      tenantId: e.t.tenantId,
-      tunnelId: e.t.tunnelId,
-      bytesUp: up,
-      bytesDown: down,
-      durationMs: 0,
-      reason,
-      ...(incomplete ? { incomplete: true } : {}),
-    })
+    try {
+      deps.audit.append(e.t.tenantId, {
+        type: 'tunnel.close',
+        principalId: e.t.principalId,
+        tenantId: e.t.tenantId,
+        tunnelId: e.t.tunnelId,
+        bytesUp: up,
+        bytesDown: down,
+        durationMs: 0,
+        reason,
+        ...(incomplete ? { incomplete: true } : {}),
+      })
+    } catch (err) {
+      try {
+        deps.warn(
+          `터널 ${e.t.tunnelId}(${e.t.hostId}) 는 닫혔지만 감사에 남기지 못했다 — 사유 ${reason} · ` +
+            `올림 ${String(up)} · 내림 ${String(down)} 바이트${incomplete ? '(불완전)' : ''}: ` +
+            forMessage(err instanceof Error ? err.message : String(err)),
+        )
+      } catch {
+        // 통보까지 막히면 할 수 있는 것이 없다. 남은 터널을 닫는 일을 막지는 않는다.
+      }
+    }
   }
 
   return {

@@ -158,9 +158,16 @@ export type ExitLatch = Readonly<MutableExitLatch>
  *
  * 그러므로 유예 시간을 늘리는 것으로는 못 고친다(실측: 250ms 로 늘려도 그대로 빨강).
  * 고칠 자리는 **부착 시점**이지 대기 시간이 아니다.
+ *
+ * **`'error'` 도 여기서 받는다 (B-165 F13).** ssh2 는 EOF 뒤에 온 확장 데이터를 닫힌 `stderr` 스트림에
+ * 밀어 넣고 Node 는 그것을 `'error'` 로 낸다. 듣는 이가 없으면 **프로세스가 죽는다** — 원격 하나가 다른
+ * 모든 호스트의 작업을 끊는다. `collectChannel` 에 걸면 위와 같은 이유로 늦다. 오류는 버려도 된다:
+ * 결말은 `close` 와 `timeoutMs` 가 정하고 이미 모은 출력은 그대로다.
  */
 export function latchExit(ch: ChannelLike): ExitLatch {
   const latch: MutableExitLatch = { seen: false, code: null, signal: null, coreDumped: false }
+  ch.on('error', () => undefined)
+  ch.stderr.on('error', () => undefined)
   ch.on('exit', ((code: unknown, signal: unknown, core: unknown) => {
     latch.seen = true
     latch.code = typeof code === 'number' ? code : null

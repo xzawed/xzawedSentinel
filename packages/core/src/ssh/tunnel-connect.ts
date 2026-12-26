@@ -1,6 +1,6 @@
 import { Client } from 'ssh2'
 import { SentinelError } from '../errors.js'
-import { resolveAuth, type ConnectConfig } from './exec.js'
+import { NO_COMPRESSION, resolveAuth, type ConnectConfig } from './exec.js'
 import { hostKeyErrorOf, makeHostVerifier } from './host-verifier.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { ForwardingClient } from '../tunnel/open.js'
@@ -137,6 +137,7 @@ export function createSsh2TunnelConnector(deps: {
           // hostHash 를 설정하지 않는다 — 그래야 key 가 원본 blob Buffer 다.
           hostVerifier: (key: Buffer) => verifier.verify(key),
           readyTimeout: opts.timeoutMs,
+          algorithms: NO_COMPRESSION,
           ...auth,
         })
       })

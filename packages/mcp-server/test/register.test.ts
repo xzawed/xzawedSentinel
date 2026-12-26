@@ -4,9 +4,11 @@ import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, SentinelError } from '@sentinel-ssh/cor
 import {
   ALL_TOOLS,
   PipelineOutputSchema,
+  createFailureNotifier,
   errorToMcpResult,
   toMcpResult,
 } from '../src/register.js'
+import { onceByReason, registerAll } from '../src/server.js'
 import { ExecArgs, execTool } from '../src/tools/exec.js'
 import { ExecShellArgs, execShellTool } from '../src/tools/exec-shell.js'
 import { listHostsTool, publicHostView } from '../src/tools/list-hosts.js'
@@ -445,5 +447,70 @@ describe('라운드65 F1 — 오류 텍스트 위생', () => {
     const r = errorToMcpResult(new SentinelError('POLICY_DENIED', '허용되지 않은 명령이다'))
     const text = r.content[0]?.type === 'text' ? r.content[0].text : ''
     expect(text).toContain('허용되지 않은 명령이다')
+  })
+})
+
+/**
+ * **운영자 통보의 억제 (B-165 F343 · F344).** 같은 이유를 되풀이하면 stderr 를 읽지 않는 클라이언트에서 파이프가
+ * 찬다. 그렇다고 **보내기 전에** 보냈다고 적으면 실패한 통보가 영영 사라진다.
+ */
+describe('운영자 통보는 한 번만, 보낸 뒤에 적는다 (B-165)', () => {
+  const flaky = () => {
+    const sent: string[] = []
+    let down = true
+    return {
+      sent,
+      sink: (m: string) => {
+        if (down) {
+          down = false
+          throw new Error('EPIPE')
+        }
+        sent.push(m)
+      },
+    }
+  }
+
+  it('onceByReason — 실패한 통보는 다시 나가고, 성공하면 멈춘다', () => {
+    const f = flaky()
+    const warn = onceByReason(f.sink)
+    expect(() => warn('a')).toThrow()
+    warn('a')
+    warn('a')
+    expect(f.sent).toEqual(['a'])
+  })
+
+  it('createFailureNotifier 도 같다', () => {
+    const f = flaky()
+    const notify = createFailureNotifier(f.sink)
+    const e = new SentinelError('SSH_CONNECT_FAILED', 'x')
+    expect(() => notify(e, 'web1')).toThrow()
+    notify(e, 'web1')
+    notify(e, 'web1')
+    expect(f.sent).toHaveLength(1)
+  })
+
+  it('승인을 묻지 못한 이유는 요청이 달라도 한 번만 나간다', async () => {
+    const warns: string[] = []
+    let call: ((a: unknown, c: unknown) => Promise<unknown>) | undefined
+    registerAll(
+      { registerTool: (_n: string, _c: unknown, cb: never) => (call = cb) },
+      {
+        tools: [execTool],
+        warn: (m: string) => warns.push(m),
+        deps: {},
+        runPipeline: async (deps: { approver: { request: (r: unknown) => Promise<unknown> } }) => {
+          await deps.approver.request({
+            hostId: 'web1', sourceKind: 'exec', argvCanonical: ['id'], cwd: null, envKeys: [],
+            wireHash: 'h', reason: 'r', recentTaints: [],
+          })
+          throw new Error('여기까지면 충분하다')
+        },
+      } as never,
+    )
+    const ctx = {
+      mcpReq: { signal: new AbortController().signal, elicitInput: () => Promise.reject(new Error('못 묻는다')) },
+    }
+    for (let i = 0; i < 3; i++) await call?.({ host: 'web1', argv: ['id'] }, ctx)
+    expect(warns).toEqual([expect.stringContaining('못 묻는다')])
   })
 })

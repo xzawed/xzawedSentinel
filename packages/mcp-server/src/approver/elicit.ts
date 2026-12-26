@@ -1,4 +1,4 @@
-import type { ApprovalAnswer, Approver } from '@sentinel-ssh/core'
+import { forMessage, type ApprovalAnswer, type Approver } from '@sentinel-ssh/core'
 import { forApprovalDisplay } from './display.js'
 import type { HandlerCtx } from '../server.js'
 
@@ -7,7 +7,11 @@ import type { HandlerCtx } from '../server.js'
  * 자기가 무엇을 줬는지 모른다(스펙 §6). 그리고 창 안에서는 taint 경고가 다시 뜨지
  * 않는다 — 그 사실 자체를 화면이 말한다.
  */
-export function createElicitApprover(ctx: HandlerCtx, ttlMs: number): Approver {
+export function createElicitApprover(
+  ctx: HandlerCtx,
+  ttlMs: number,
+  warn: (message: string) => void,
+): Approver {
   const minutes = Math.round(ttlMs / 60_000)
   return {
     async request(req) {
@@ -104,11 +108,11 @@ export function createElicitApprover(ctx: HandlerCtx, ttlMs: number): Approver {
          * 거치지 않고 새어 나가고, 아무것도 실행되지 않았는데도 **감사 기록이 남지
          * 않는다** — 다른 모든 거부 경로와 다르게 흔적이 없다.
          *
-         * 사유는 모델 컨텍스트로 나가지 않는다(의도적으로 숨김) — `console.error` 로만
-         * 남긴다. stdout 가드는 `console.error` 를 건드리지 않으므로(server.ts) 이
-         * 진단은 삼켜지지 않는다.
+         * 사유는 모델 컨텍스트로 나가지 않는다(의도적으로 숨김) — 운영자 통로로만
+         * 간다. **한 줄만** 낸다: 오류 객체를 통째로 찍으면 거부마다 스택이 쌓여, stderr 를 읽지
+         * 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다(B-165 F343).
          */
-        console.error('elicitInput 이 실패했다 — decline 으로 처리한다:', e)
+        warn(`승인을 묻지 못해 거부로 처리했다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
         return { kind: 'decline' }
       }
 

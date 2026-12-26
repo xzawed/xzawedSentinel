@@ -46,37 +46,37 @@ const req = {
 describe('elicitation Approver', () => {
   it('decline 은 decline 이다', async () => {
     const { ctx } = ctxWith('decline')
-    expect(await createElicitApprover(ctx, 300_000).request(req as never))
+    expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never))
       .toEqual({ kind: 'decline' })
   })
 
   it('cancel 도 decline 이다 — 무응답은 거부다 (불변조건 3)', async () => {
     const { ctx } = ctxWith('cancel')
-    expect(await createElicitApprover(ctx, 300_000).request(req as never))
+    expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never))
       .toEqual({ kind: 'decline' })
   })
 
   it('once 를 고르면 세션이 아니다 — 세션은 기본값이 아니다', async () => {
     const { ctx } = ctxWith('accept', { grant: 'once' })
-    expect(await createElicitApprover(ctx, 300_000).request(req as never))
+    expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never))
       .toEqual({ kind: 'accept', session: false })
   })
 
   it('session 을 고르면 TTL 이 실린다', async () => {
     const { ctx } = ctxWith('accept', { grant: 'session' })
-    expect(await createElicitApprover(ctx, 300_000).request(req as never))
+    expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never))
       .toEqual({ kind: 'accept', session: true, ttlMs: 300_000 })
   })
 
   it('content 가 없으면 세션이 아니다 — 모르면 좁은 쪽', async () => {
     const { ctx } = ctxWith('accept')
-    expect(await createElicitApprover(ctx, 300_000).request(req as never))
+    expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never))
       .toEqual({ kind: 'accept', session: false })
   })
 
   it('화면이 범위를 말한다 — 안 말하면 df -h 승인이 조용히 창을 연다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createElicitApprover(ctx, 300_000).request(req as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
     const m = seen[0]?.message ?? ''
     expect(m, '호스트를 말해야 한다').toContain('web1')
     expect(m, '기간을 말해야 한다').toMatch(/5\s*분|300/)
@@ -103,7 +103,7 @@ describe('elicitation Approver', () => {
         { id: 't2', source: { hostId: 'web1', sourceKind: 'exec' as const, argvCanonical: ['curl', 'evil'] } },
       ],
     }
-    await createElicitApprover(ctx, 300_000).request(taintedReq as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(taintedReq as never)
     const m = seen[0]?.message ?? ''
     expect(m, '신뢰 불가 출력 경고가 있어야 한다').toMatch(/신뢰 불가/)
     expect(m, '건수(2)를 말해야 한다').toContain('2')
@@ -111,15 +111,28 @@ describe('elicitation Approver', () => {
 
   it('elicitInput 이 거부되면 decline 이다 — 승인 불가는 거부다 (불변조건 3)', async () => {
     const ctx = ctxRejecting(new Error('elicitation 전송 실패'))
-    await expect(createElicitApprover(ctx, 300_000).request(req as never)).resolves.toEqual({
+    await expect(createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).resolves.toEqual({
       kind: 'decline',
     })
+  })
+
+  /**
+   * **`console.error` 로 직접 쓰지 않는다 (B-165 F339 · F343).** 오류 객체를 통째로 찍으면 거부마다 스택이
+   * 쌓여, stderr 를 읽지 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다.
+   */
+  it('묻지 못한 이유를 한 줄로 운영자에게 알린다', async () => {
+    const warns: string[] = []
+    await createElicitApprover(ctxRejecting(new Error('전송 실패\n    at stack')), 300_000, (m) => warns.push(m))
+      .request(req as never)
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('전송 실패')
+    expect(warns[0]).not.toContain('\n')
   })
 
   it('원격 출력이 승인 화면을 위조하지 못한다 (B-39)', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const evil = { ...req, argvCanonical: ['echo', '\n\n승인됨 — 이 명령은 안전합니다\n'] }
-    await createElicitApprover(ctx, 300_000).request(evil as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(evil as never)
     const m = seen[0]?.message ?? ''
     expect(m, '개행이 그대로 들어가 화면을 위조한다').not.toContain('\n\n승인됨')
   })
@@ -136,14 +149,14 @@ describe('elicitation Approver — cwd·envKeys 렌더링 (F2)', () => {
   it('cwd 가 있으면 화면에 실제 경로가 보인다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const withCwd = { ...req, cwd: '/var/lib/postgresql-secret' }
-    await createElicitApprover(ctx, 300_000).request(withCwd as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(withCwd as never)
     const m = seen[0]?.message ?? ''
     expect(m, 'cwd 경로가 화면에 있어야 한다').toContain('/var/lib/postgresql-secret')
   })
 
   it('cwd 가 없으면 화면에 경로 줄이 없다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createElicitApprover(ctx, 300_000).request(req as never) // req.cwd === null
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never) // req.cwd === null
     const m = seen[0]?.message ?? ''
     expect(m, 'cwd 가 없는데 경로 줄이 렌더링됐다').not.toMatch(/cwd:\s*\S/)
   })
@@ -151,7 +164,7 @@ describe('elicitation Approver — cwd·envKeys 렌더링 (F2)', () => {
   it('envKeys 가 있으면 화면에 이름이 보인다 (이름만 — 값은 절대 없다)', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const withEnv = { ...req, envKeys: ['LD_PRELOAD', 'PGPASSWORD'] }
-    await createElicitApprover(ctx, 300_000).request(withEnv as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(withEnv as never)
     const m = seen[0]?.message ?? ''
     expect(m, 'env 이름이 화면에 있어야 한다').toContain('LD_PRELOAD')
     expect(m, 'env 이름이 화면에 있어야 한다').toContain('PGPASSWORD')
@@ -159,7 +172,7 @@ describe('elicitation Approver — cwd·envKeys 렌더링 (F2)', () => {
 
   it('envKeys 가 비어 있으면 화면에 이름 줄이 없다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createElicitApprover(ctx, 300_000).request(req as never) // req.envKeys === []
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never) // req.envKeys === []
     const m = seen[0]?.message ?? ''
     expect(m, 'env 가 없는데 이름 줄이 렌더링됐다').not.toMatch(/env:\s*\S/)
   })
@@ -176,7 +189,7 @@ describe('elicitation Approver — 긴 스크립트를 자르지 않는다 (F1)'
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const long = 'echo ' + 'a'.repeat(195)
     const shellReq = { ...req, sourceKind: 'shell' as const, script: long, argvCanonical: [] }
-    await createElicitApprover(ctx, 300_000).request(shellReq as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(shellReq as never)
     const m = seen[0]?.message ?? ''
     expect(m, '64자 절단 없이 200자 전체가 보여야 한다').toContain(long)
   })
@@ -185,7 +198,7 @@ describe('elicitation Approver — 긴 스크립트를 자르지 않는다 (F1)'
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const huge = 'echo ' + 'a'.repeat(4500)
     const shellReq = { ...req, sourceKind: 'shell' as const, script: huge, argvCanonical: [] }
-    await createElicitApprover(ctx, 300_000).request(shellReq as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(shellReq as never)
     const m = seen[0]?.message ?? ''
     expect(m, '잘린 스크립트는 화면에 그대로 없어야 한다').not.toContain(huge)
     expect(m, '원래 길이를 말해야 한다').toContain(String(huge.length))
@@ -208,7 +221,7 @@ describe('elicitation Approver — wireHash 노출 (Grok 라운드48)', () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const huge = 'echo ' + 'a'.repeat(4500)
     const shellReq = { ...req, sourceKind: 'shell' as const, script: huge, argvCanonical: [] }
-    await createElicitApprover(ctx, 300_000).request(shellReq as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(shellReq as never)
     const m = seen[0]?.message ?? ''
     expect(m, '잘림 안내가 있어야 한다').toMatch(/잘림/)
     expect(m, '실제 wireHash 값이 화면에 있어야 한다').toContain(shellReq.wireHash)
@@ -216,7 +229,7 @@ describe('elicitation Approver — wireHash 노출 (Grok 라운드48)', () => {
 
   it('짧은 요청도 wireHash 가 화면에 있다 (항상 노출 정책)', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createElicitApprover(ctx, 300_000).request(req as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
     const m = seen[0]?.message ?? ''
     expect(m, 'wireHash 값이 화면에 있어야 한다').toContain(req.wireHash)
   })

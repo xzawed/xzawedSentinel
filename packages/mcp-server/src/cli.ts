@@ -68,6 +68,13 @@ async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
   )
 }
 
+/**
+ * **통보 하나가 서버를 죽이지 않는다 (B-165 F339).** stderr 가 닫힌 뒤 쓰면 EPIPE 가 `'error'` 이벤트로
+ * 온다 — 쓰는 쪽의 try/catch 는 못 잡는다. 듣는 이가 없으면 프로세스가 죽고 진행 중이던 명령의 `end` 와
+ * 터널 닫힘이 감사에서 사라진다. 읽을 사람이 없는 통보보다 그 기록이 중요하다.
+ */
+process.stderr.on('error', () => undefined)
+
 const io: BootIo = {
   env: process.env,
   homedir,
@@ -96,6 +103,13 @@ await runCli(process.argv.slice(2), io, {
   // 등록기는 `main` 이 만든다 — 여기서 미리 만들면 가드보다 먼저 생긴다.
   serve: () =>
     main(io, {
-      connect: (registrar) => connectStdio(registrar as McpServer),
+      connect: (registrar) =>
+        connectStdio(registrar as McpServer, {
+          warn: (m) => io.stderr(`[전송] ${m}\n`),
+          // **`exit` 이 아니라 종료코드만 정한다.** 바로 끝내면 진행 중이던 명령의 결말이 안 남는다.
+          broken: () => {
+            process.exitCode = 1
+          },
+        }),
     }),
 })

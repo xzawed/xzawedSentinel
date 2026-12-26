@@ -179,3 +179,14 @@ describe('R55-A1 — 터널 연결에 호스트키 검증이 붙는다', () => {
     expect(v1).not.toBe(v2)
   })
 })
+
+describe('터널 연결 — 압축을 제시하지 않는다 (B-165)', () => {
+  beforeEach(() => vi.stubEnv('SSH_AUTH_SOCK', 'agent.sock'))
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('compress 는 none 하나다', () => {
+    const s = setup()
+    void s.connect().catch(() => undefined)
+    expect(s.client.cfgs[0]?.algorithms).toEqual({ compress: ['none'] })
+  })
+})
