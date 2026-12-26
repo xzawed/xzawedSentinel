@@ -1051,7 +1051,7 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   고정 `newTransferId`) · `startSshd` · `inContainer`
 
 `Dockerfile.sshd` 에는 `AllowTcpForwarding` 줄과 같은 모양의 실효값 검사를 하나 더한다 —
-`&& /usr/sbin/sshd -T | grep -qx 'subsystem sftp internal-sftp'`. 빌드 때 죽은 설정이 초록으로 지나가지 않게(터널 주석의 교훈).
+`&& /usr/sbin/sshd -T | grep -qix 'subsystem sftp internal-sftp'`. 빌드 때 죽은 설정이 초록으로 지나가지 않게(터널 주석의 교훈).
 저자 실측(2026-10-29 · 이미지 `sentinel-sshd:test`):
 
     $ MSYS_NO_PATHCONV=1 docker run --rm sentinel-sshd:test sh -c 'ssh-keygen -A >/dev/null 2>&1; /usr/sbin/sshd -T | grep -i "^subsystem"'
