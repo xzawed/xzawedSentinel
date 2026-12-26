@@ -1,6 +1,7 @@
 import fs from 'node:fs'
-import { Client } from 'ssh2'
+import type { Algorithms } from 'ssh2'
 import { SentinelError } from '../errors.js'
+import { ALGORITHMS, createClient } from './client.js'
 import type { HostConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
@@ -26,15 +27,6 @@ export type ClientLike = {
   end(): void
 }
 
-/**
- * **압축을 제시하지 않는다 (B-165 F340).** 세 연결(exec · 터널 · 수확)이 같이 쓴다.
- *
- * ssh2 기본값은 zlib 을 받아들이므로 **켤지를 원격이 고른다.** 켜진 채 연결이 끊기면 ssh2 가 이미 해제한
- * 핸들에 채널 EOF 를 쓰다가 던지고, 그 자리는 우리 리스너가 닿지 않아 프로세스가 죽는다.
- * 대가: 압축만 허용하는 서버에는 붙지 못한다(`SSH_CONNECT_FAILED`).
- */
-export const NO_COMPRESSION: { compress: 'none'[] } = { compress: ['none'] }
-
 export type ConnectConfig = {
   readonly host: string
   readonly port: number
@@ -43,7 +35,7 @@ export type ConnectConfig = {
   readonly readyTimeout?: number
   readonly privateKey?: Buffer
   readonly agent?: string
-  readonly algorithms?: typeof NO_COMPRESSION
+  readonly algorithms?: Algorithms
 }
 
 /**
@@ -173,7 +165,7 @@ export function openChannel(
         fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
       .on('end', (() =>
         fail(hostKeyError('연결이 준비되기 전에 끝났다'))))
-      .connect({ ...cfg, algorithms: NO_COMPRESSION, readyTimeout: opts.timeoutMs })
+      .connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
   })
 }
 
@@ -250,7 +242,7 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
        */
       const auth = resolveAuth(host.config)
 
-      const client = new Client() as unknown as ClientLike
+      const client = createClient() as unknown as ClientLike
       const { channel, latch } = await openChannel(
         client,
         {

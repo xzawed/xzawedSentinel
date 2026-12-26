@@ -1,5 +1,6 @@
 import { SentinelError } from '../errors.js'
-import { NO_COMPRESSION, type ClientLike } from './exec.js'
+import { ALGORITHMS } from './client.js'
+import type { ClientLike } from './exec.js'
 import { parseKeyType, sha256Fingerprint } from './key-blob.js'
 
 /** 호스트가 제시한 키. `TrustEntry` 를 만들기에 충분한 만큼만 담는다. */
@@ -137,7 +138,7 @@ export function harvestHostKey(
         username: cfg.username,
         hostVerifier: (key: Buffer) => harvester.verify(key),
         readyTimeout: opts.timeoutMs,
-        algorithms: NO_COMPRESSION,
+        algorithms: ALGORITHMS,
       })
   })
 }

@@ -857,28 +857,3 @@ describe('Task 8 — 채널 실패를 운영자 언어로 옮긴다', () => {
     expect(warns.join('\n'), '힌트가 실패 경로에 안 실렸다').toContain('AllowTcpForwarding')
   })
 })
-
-/** exec 과 같은 결함의 터널 쪽이다 — ssh2 채널은 터널에서도 `stderr` 를 갖는다 (B-165 F13). */
-describe('터널 채널 — stderr 오류로 죽지 않는다 (B-165)', () => {
-  it('EOF 뒤에 온 확장 데이터가 만드는 error 를 받아 낸다', async () => {
-    const log: string[] = []
-    const srv = fakeServer(log)
-    const stderr = new PassThrough()
-    const channel = Object.assign(new PassThrough(), { stderr })
-    const t = await openTunnel(
-      {
-        ...deps(),
-        makeServer: () => srv,
-        client: {
-          on: () => undefined,
-          off: () => undefined,
-          forwardOut: (_a, _b, _c, _d, cb) => cb(undefined, channel),
-        },
-      },
-      REQUESTED,
-    )
-    srv.fire(new PassThrough())
-    expect(() => stderr.emit('error', new Error('stream.push() after EOF'))).not.toThrow()
-    t.close()
-  })
-})

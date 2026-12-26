@@ -230,7 +230,7 @@ describe('B-119 — 자기 것만 보고 자기 것만 닫는다', () => {
     const s = setup()
     s.reg.add(mkOwned(s.log, 't2', 'other'))
 
-    expect(s.reg.closeNow(ME, 't2'), '남의 터널을 닫았다').toBe(false)
+    expect(s.reg.closeNow(ME, 't2'), '남의 터널을 닫았다').toBeUndefined()
     expect(s.log, '남의 소켓을 끊었다').toEqual([])
     expect(s.audit.read('local'), '안 닫았는데 close 레코드가 남았다').toHaveLength(0)
   })
@@ -246,7 +246,7 @@ describe('B-119 — 자기 것만 보고 자기 것만 닫는다', () => {
     const s = setup()
     s.reg.add(mkOwned(s.log, 't1', 'op'))
 
-    expect(s.reg.closeNow(ME, 't1')).toBe(true)
+    expect(s.reg.closeNow(ME, 't1')).toEqual({ audited: true })
     expect(s.log).toEqual(['close t1'])
   })
 })
@@ -284,7 +284,7 @@ describe('닫힘을 기록하지 못할 때 (B-165)', () => {
       audit: {
         ...inner,
         append: () => {
-          throw new Error('ENOSPC')
+          throw new Error('ENOSPC\n')
         },
       },
       now: () => now,
@@ -313,18 +313,31 @@ describe('닫힘을 기록하지 못할 때 (B-165)', () => {
     expect(s.reg.list(CALLER)).toEqual([])
   })
 
-  it('사람이 닫을 때도 같다 — 닫혔으므로 true 이고 운영자가 안다', () => {
+  it('사람이 닫을 때도 같다 — 닫혔다고 답하되 기록하지 못한 것을 숨기지 않는다', () => {
     const s = failing()
     s.reg.add(mkTunnel(s.log))
-    expect(s.reg.closeNow(CALLER, 't1')).toBe(true)
+    expect(s.reg.closeNow(CALLER, 't1')).toEqual({ audited: false })
     expect(s.log).toEqual(['close t1'])
     expect(s.warns.join()).toMatch(/t1.*11.*22.*ENOSPC/)
   })
 
-  it('운영자 통보까지 던져도 나머지 터널은 닫힌다', () => {
+  it('바이트도 못 거뒀으면 그렇게 말한다 — 0 을 확정된 수로 읽히지 않는다', () => {
+    const s = failing()
+    s.reg.add({
+      ...mkTunnel(s.log),
+      bytes: () => {
+        throw new Error('x')
+      },
+    })
+    s.reg.closeNow(CALLER, 't1')
+    expect(s.warns.join()).toContain('불완전')
+    expect(s.warns.join()).toContain('requested')
+    expect(s.warns.join()).not.toContain('\n')
+  })
+
+  it('운영자 통보가 처음부터 던져도 만료된 터널은 전부 닫힌다', () => {
     const log: string[] = []
     let now = 1_000
-    let boom = false
     const inner = createMemoryAuditSink(() => new Date(0))
     const reg = createTunnelRegistry({
       audit: {
@@ -336,14 +349,14 @@ describe('닫힘을 기록하지 못할 때 (B-165)', () => {
       now: () => now,
       graceMs: 0,
       warn: () => {
-        if (boom) throw new Error('EPIPE')
+        throw new Error('EPIPE')
       },
     })
     reg.add(mkTunnel(log, 't1'))
     reg.add(mkTunnel(log, 't2'))
     now = 10_001
-    reg.sweep()
-    boom = true
+    // 첫 바퀴는 만료 예고, 둘째 바퀴가 닫기다 — 둘 다 타이머 안이라 던지면 프로세스가 죽는다.
+    expect(() => reg.sweep()).not.toThrow()
     expect(() => reg.sweep()).not.toThrow()
     expect(log).toEqual(['close t1', 'close t2'])
   })

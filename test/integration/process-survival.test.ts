@@ -17,15 +17,40 @@ import { afterEach, describe, expect, it } from 'vitest'
  */
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../packages/mcp-server/dist/cli.js')
-const HOST_KEY = ssh2.utils.generateKeyPairSync('ed25519')
-const USER_KEY = ssh2.utils.generateKeyPairSync('ed25519')
+/**
+ * ⚠ **ssh2 의 키 생성기는 약 300번에 한 번 자기가 못 읽는 ed25519 키를 낸다**(실측 68/20000 · 라운드110).
+ * 읽히는 것이 나올 때까지 다시 만든다 — 안 그러면 이 파일이 가끔 통째로 빨강이 된다.
+ */
+const keyPair = (): ReturnType<typeof ssh2.utils.generateKeyPairSync> => {
+  for (;;) {
+    const k = ssh2.utils.generateKeyPairSync('ed25519')
+    if (!(ssh2.utils.parseKey(k.private) instanceof Error)) return k
+  }
+}
+const HOST_KEY = keyPair()
+const USER_KEY = keyPair()
 
 type Msg = { id?: unknown; method?: string; result?: { structuredContent?: Record<string, unknown> }; error?: unknown }
 type Audit = { type: string; reason?: string }
 /** ssh2 공개 타입에 없는 안쪽. 정상 API 로는 만들 수 없는 순서를 보내려면 필요하다. */
 type Inner = {
   _sock: Socket
-  _protocol: { channelEOF(id: number): void; channelExtData(id: number, d: Buffer, type: number): void }
+  _protocol: {
+    channelEOF(id: number): void
+    channelExtData(id: number, d: Buffer, type: number): void
+    channelOpenConfirm(remote: number, local: number, window: number, packetSize: number): void
+  }
+}
+const innerOf = (c: Connection): Inner => c as unknown as Inner
+const idOf = (ch: ServerChannel): number => (ch as unknown as { outgoing: { id: number } }).outgoing.id
+/** EOF 뒤의 stderr. **한 번의 소켓 읽기로 묶는다** — 갈라지면 늦게 붙은 리스너가 결함을 숨긴다. */
+const eofThenStderr = (c: Connection, id: number, before?: () => void): void => {
+  const { _sock, _protocol } = innerOf(c)
+  _sock.cork()
+  before?.()
+  _protocol.channelEOF(id)
+  _protocol.channelExtData(id, Buffer.from('x'), 1)
+  _sock.uncork()
 }
 
 const cleanups: (() => void)[] = []
@@ -44,7 +69,13 @@ const until = async <T,>(what: string, f: () => T | undefined | false, ms = 10_0
 }
 
 const remote = async (
-  over: { exec?: (ch: ServerChannel, c: Connection) => void; config?: Partial<ServerConfig> } = {},
+  over: {
+    exec?: (ch: ServerChannel, c: Connection) => unknown
+    /** exec 요청을 **받아들이기 전에** 부른다. `true` 를 주면 답하지 않은 것으로 끝낸다. */
+    unanswered?: (c: Connection, id: number, refuse: () => void) => boolean
+    tcpip?: (accept: () => ServerChannel, c: Connection) => void
+    config?: Partial<ServerConfig>
+  } = {},
 ): Promise<{ port: number; clients: Connection[] }> => {
   const clients: Connection[] = []
   const s = new ssh2.Server({ hostKeys: [HOST_KEY.private], ...over.config }, (c) => {
@@ -53,7 +84,10 @@ const remote = async (
     c.on('authentication', (a) => a.accept())
     c.on('ready', () => {
       c.on('session', (accept) => {
-        accept().on('exec', (ok) => {
+        const session = accept()
+        session.on('exec', (ok, refuse) => {
+          const id = (session as unknown as { outgoing?: { id: number }; _chanInfo?: { outgoing: { id: number } } })._chanInfo?.outgoing.id ?? 0
+          if (over.unanswered?.(c, id, () => void refuse()) === true) return
           const ch = ok()
           if (over.exec !== undefined) {
             over.exec(ch, c)
@@ -64,7 +98,10 @@ const remote = async (
           ch.end()
         })
       })
-      c.on('tcpip', (ok) => void ok())
+      c.on('tcpip', (ok) => {
+        if (over.tcpip === undefined) ok()
+        else over.tcpip(ok, c)
+      })
     })
   })
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
@@ -186,13 +223,7 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
           return
         }
         first = false
-        const { _sock, _protocol } = c as unknown as Inner
-        const id = (ch as unknown as { outgoing: { id: number } }).outgoing.id
-        // **한 번의 소켓 읽기로 묶는다.** 갈라지면 `collectChannel` 의 리스너가 먼저 붙어 결함이 숨는다.
-        _sock.cork()
-        _protocol.channelEOF(id)
-        _protocol.channelExtData(id, Buffer.from('x'), 1)
-        _sock.uncork()
+        eofThenStderr(c, idOf(ch))
         setTimeout(() => ch.close(), 100)
       },
     })
@@ -202,6 +233,80 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
     s.start(2, 'ssh_exec', DF)
     expect((await s.reply(2))['exitCode']).toBe(0)
     expect(s.exit()).toBeUndefined()
+  })
+
+  /**
+   * **우리 콜백보다 먼저 온다 (라운드110).** ssh2 는 원격이 exec 에 **답한 뒤에야** 콜백을 부른다. 답하기 전에
+   * 같은 것을 보내면 콜백에서 거는 리스너는 영영 늦다 — 첫 고침이 이 절반을 놓쳤다.
+   */
+  it.each(['답하지 않고', '거절하면서'])('원격이 exec 을 %s EOF 뒤 stderr 를 보내도 산다', async (how) => {
+    let bad = true
+    const r = await remote({
+      unanswered: (c, id, refuse) => {
+        if (!bad) return false
+        bad = false
+        eofThenStderr(c, id, how === '거절하면서' ? refuse : undefined)
+        setTimeout(() => c.end(), 200)
+        return true
+      },
+    })
+    const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    await s.reply(1)
+    s.start(2, 'ssh_exec', DF)
+    expect((await s.reply(2))['exitCode']).toBe(0)
+    expect(s.audit().map((a) => a.type)).toEqual(['begin', 'end', 'begin', 'end'])
+  })
+
+  const openLocal = async (s: Awaited<ReturnType<typeof boot>>): Promise<Socket> => {
+    s.start(90, 'ssh_tunnel_open', TUNNEL)
+    await s.reply(90)
+    const port = await until('포트 통보', () => /127\.0\.0\.1:(\d+)/.exec(s.err())?.[1])
+    const k = connect(Number(port), '127.0.0.1')
+    k.on('error', () => undefined)
+    cleanups.push(() => void k.destroy())
+    await new Promise((ok) => k.once('connect', ok))
+    return k
+  }
+
+  it('로컬이 먼저 떠난 터널 채널에 EOF 뒤 stderr 가 와도 산다', async () => {
+    let confirm: (() => void) | undefined
+    const r = await remote({
+      tcpip: (accept, c) => {
+        confirm = () => {
+          const { _sock } = innerOf(c)
+          _sock.cork()
+          eofThenStderr(c, idOf(accept()))
+          _sock.uncork()
+        }
+      },
+    })
+    const s = await boot(r.port)
+    const k = await openLocal(s)
+    const answer = await until('채널 요청', () => confirm)
+    k.resetAndDestroy()
+    await new Promise((ok) => setTimeout(ok, 200))
+    answer()
+    await new Promise((ok) => setTimeout(ok, 200))
+    s.start(2, 'ssh_exec', DF)
+    expect((await s.reply(2))['exitCode']).toBe(0)
+  })
+
+  it('최대 패킷 0 으로 채널을 열어도 멈추지 않는다', async () => {
+    const r = await remote({
+      tcpip: (accept, c) => {
+        const { _protocol } = innerOf(c)
+        const real = _protocol.channelOpenConfirm.bind(_protocol)
+        _protocol.channelOpenConfirm = (remoteId, local, window) => real(remoteId, local, window, 0)
+        accept()
+      },
+    })
+    const s = await boot(r.port)
+    const k = await openLocal(s)
+    k.write('hello')
+    await until('로컬 연결 끊김', () => k.closed)
+    s.start(2, 'ssh_exec', DF)
+    expect((await s.reply(2))['exitCode']).toBe(0)
   })
 
   it('명령 도중 stderr 가 닫혀도 살고, 그 명령의 end 가 남는다', async () => {
@@ -245,16 +350,11 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
     expect(s.exit()).toBeUndefined()
   })
 
+  /** 압축이 없던 때에도 통과하던 일반 가드다 — 압축이 다시 켜지는 것은 위 시험과 `ssh-client.test.ts` 가 잡는다. */
   it('쓰던 터널의 연결이 갑자기 끊겨도 산다', async () => {
     const r = await remote()
     const s = await boot(r.port)
-    s.start(1, 'ssh_tunnel_open', TUNNEL)
-    await s.reply(1)
-    const port = await until('포트 통보', () => /127\.0\.0\.1:(\d+)/.exec(s.err())?.[1])
-    const k = connect(Number(port), '127.0.0.1')
-    k.on('error', () => undefined)
-    cleanups.push(() => void k.destroy())
-    await new Promise((ok) => k.once('connect', ok))
+    const k = await openLocal(s)
     k.write('hi')
     await new Promise((ok) => setTimeout(ok, 200))
     ;(r.clients[0] as unknown as Inner)._sock.destroy()
@@ -272,16 +372,20 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
     renameSync(s.auditFile, `${s.auditFile}.moved`)
     mkdirSync(s.auditFile)
     s.start(2, 'ssh_tunnel_close', { tunnelId: id })
-    expect(await s.reply(2)).toMatchObject({ tunnelId: id, closed: true })
+    expect(await s.reply(2)).toEqual({ tunnelId: id, closed: true, auditIncomplete: true })
     await until('운영자 통보', () => new RegExp(`${String(id)}.*닫혔지만 감사에 남기지 못했다`).test(s.err()))
     expect(s.exit()).toBeUndefined()
   })
 
-  it('상한을 넘는 요청 한 줄은 이유를 말하고 비정상 종료로 끝난다', async () => {
-    const r = await remote()
+  it('상한을 넘는 요청 한 줄은 이유를 말하고, 진행 중이던 명령의 end 를 남긴 뒤 비정상 종료한다', async () => {
+    let running = false
+    const r = await remote({ exec: () => (running = true) })
     const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    await until('원격 실행', () => running)
     s.p.stdin?.write('x'.repeat(11 * 1024 * 1024))
     expect(await until('종료', () => s.exit())).toBe(1)
     expect(s.err()).toContain('[전송]')
+    expect(s.audit().map((a) => a.type)).toEqual(['begin', 'end'])
   })
 })

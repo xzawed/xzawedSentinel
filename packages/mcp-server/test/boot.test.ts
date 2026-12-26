@@ -44,7 +44,7 @@ const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
     list: () => [],
     sweep: () => undefined,
     revoke: () => undefined,
-    closeNow: () => false,
+    closeNow: () => undefined,
   },
   connector: FAKE_CONNECTOR,
   makeServer: () => {

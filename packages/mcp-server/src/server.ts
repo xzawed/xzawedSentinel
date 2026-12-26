@@ -511,10 +511,11 @@ async function openTunnelOp(
  */
 function closeTunnelOp(ctx: RegisterContext, args: unknown): TunnelView {
   const id = (args as { tunnelId: string }).tunnelId
-  if (!ctx.tunnels.registry.closeNow(callerOf(ctx), id)) {
+  const done = ctx.tunnels.registry.closeNow(callerOf(ctx), id)
+  if (done === undefined) {
     throw new SentinelError('TUNNEL_NOT_FOUND', '그런 터널이 없다')
   }
-  return { tunnelId: id, closed: true }
+  return { tunnelId: id, closed: true, ...(done.audited ? {} : { auditIncomplete: true }) }
 }
 
 /** 목록. **`localPort` 는 없다**(설계 §5-1) — 모델에게 필요한 것은 닫을 `tunnelId` 뿐이다. */

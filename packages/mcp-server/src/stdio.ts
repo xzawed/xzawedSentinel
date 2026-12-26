@@ -81,7 +81,8 @@ function initializeFirst(wire: Transport, sinks: StdioSinks): Transport {
         gated.onclose?.()
       }
       wire.onerror = (e) => {
-        failing = true
+        // EPIPE 는 읽던 쪽이 떠났다는 뜻일 뿐이다 — 정상 이탈이 쓰는 도중에 겹친 것이다.
+        failing = (e as NodeJS.ErrnoException).code !== 'EPIPE'
         queueMicrotask(() => {
           failing = false
         })

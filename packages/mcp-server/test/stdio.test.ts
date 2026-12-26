@@ -33,6 +33,7 @@ type Msg = {
 }
 
 type Wire = {
+  readonly failOut: (code: string) => void
   readonly notes: string[]
   readonly broken: string[]
   readonly server: McpServer
@@ -96,6 +97,7 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
     throw new Error(`${what} 이 오지 않았다: ${JSON.stringify(seen)}`)
   }
   return {
+    failOut: (code) => void stdout.emit('error', Object.assign(new Error(code), { code })),
     notes,
     broken,
     server,
@@ -270,6 +272,19 @@ describe('전송이 오류로 닫힐 때 (B-165)', () => {
     await vi.waitFor(() => expect(w.outEnded()).toBe(true))
     expect(w.broken).toEqual([])
     expect(w.notes).toEqual([])
+  })
+
+  it('쓰는 중에 클라이언트가 떠난 EPIPE 도 비정상이 아니다', async () => {
+    const w = await dial()
+    w.failOut('EPIPE')
+    await vi.waitFor(() => expect(w.outEnded()).toBe(true))
+    expect(w.broken).toEqual([])
+  })
+
+  it('그 밖의 stdout 오류는 비정상이다', async () => {
+    const w = await dial()
+    w.failOut('EIO')
+    expect(w.broken).toEqual(['x'])
   })
 
   it('형식이 틀린 줄은 알리되 끝낸 것으로 보지 않고, 나중의 정상 종료에 묻히지 않는다', async () => {

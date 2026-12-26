@@ -51,9 +51,12 @@ export type TunnelRegistry = {
    * 사람이 닫는다 — 유예 없이 즉시. **소유자만.**
    *
    * ⚠ 남의 터널과 **없는 id 를 구별하지 않는다.** 구별하면 그 차이가 **열거 오라클**이
-   * 되어 "이 id 는 존재한다" 를 알려 준다. 둘 다 `false` 다.
+   * 되어 "이 id 는 존재한다" 를 알려 준다. 둘 다 `undefined` 다.
+   *
+   * `audited: false` 는 **닫혔지만 기록하지 못했다**는 뜻이다. exec 의 `auditIncomplete` 와 같은 사실이라
+   * 부른 쪽에게 숨기지 않는다.
    */
-  closeNow(by: TunnelCaller, tunnelId: string): boolean
+  closeNow(by: TunnelCaller, tunnelId: string): { readonly audited: boolean } | undefined
 }
 
 type Deps = {
@@ -88,6 +91,15 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
   type Entry = { t: RegisteredTunnel; deadlineMs?: number; reason?: CloseReason }
   const live = new Map<string, Entry>()
 
+  /** 통보가 막혀도 **닫는 일은 계속한다.** `sweep` 은 타이머 안이라 여기서 새면 프로세스가 죽는다. */
+  const tell = (message: string): void => {
+    try {
+      deps.warn(message)
+    } catch {
+      // 말할 곳이 없다. 할 수 있는 것은 터널을 제때 닫는 것뿐이다.
+    }
+  }
+
   /**
    * 닫고 증적을 남긴다. **합계 수집이 던져도 닫는다** — 증적을 못 거둔 것이 터널을
    * 살려 둘 이유가 되면 안 된다. 그때는 `incomplete` 로 표시한다.
@@ -96,8 +108,8 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
    * 아니다. `sweep` 은 타이머가 부르니 던지면 프로세스가 죽고, `closeNow` 가 던지면 닫힌 터널을 안 닫혔다고
    * 답한다. 대신 운영자에게 **바이트까지** 말한다 — 그것이 유일한 증적이고 재시도는 없다([B-141]).
    */
-  const finish = (e: Entry, reason: CloseReason): void => {
-    if (!live.has(e.t.tunnelId)) return
+  const finish = (e: Entry, reason: CloseReason): boolean => {
+    if (!live.has(e.t.tunnelId)) return true
     live.delete(e.t.tunnelId)
 
     let up = 0
@@ -130,16 +142,14 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
         reason,
         ...(incomplete ? { incomplete: true } : {}),
       })
+      return true
     } catch (err) {
-      try {
-        deps.warn(
-          `터널 ${e.t.tunnelId}(${e.t.hostId}) 는 닫혔지만 감사에 남기지 못했다 — 사유 ${reason} · ` +
-            `올림 ${String(up)} · 내림 ${String(down)} 바이트${incomplete ? '(불완전)' : ''}: ` +
-            forMessage(err instanceof Error ? err.message : String(err)),
-        )
-      } catch {
-        // 통보까지 막히면 할 수 있는 것이 없다. 남은 터널을 닫는 일을 막지는 않는다.
-      }
+      tell(
+        `터널 ${e.t.tunnelId}(${e.t.hostId}) 는 닫혔지만 감사에 남기지 못했다 — 사유 ${reason} · ` +
+          `올림 ${String(up)} · 내림 ${String(down)} 바이트${incomplete ? '(불완전)' : ''}: ` +
+          forMessage(err instanceof Error ? err.message : String(err)),
+      )
+      return false
     }
   }
 
@@ -164,7 +174,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
           // **경고가 먼저다.** 유예의 목적은 사람이 알아채고 마무리할 틈을 주는 것이다.
           e.deadlineMs = now + deps.graceMs
           e.reason = 'expired'
-          deps.warn(
+          tell(
             `터널 ${e.t.tunnelId}(${e.t.hostId}) 의 승인 창이 끝났다 — ` +
               `${String(deps.graceMs)}ms 뒤에 닫는다`,
           )
@@ -178,7 +188,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       // 강화도 유예를 준다 — 즉시 끊으면 진행 중인 작업이 죽는다.
       e.deadlineMs = deps.now() + deps.graceMs
       e.reason = reason
-      deps.warn(
+      tell(
         `터널 ${tunnelId}(${e.t.hostId}) 가 설정 변경으로 닫힌다 — ` +
           `${String(deps.graceMs)}ms 뒤`,
       )
@@ -188,11 +198,10 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       const e = live.get(tunnelId)
       // **한 술어로 판정한다.** 없는 id 와 남의 id 를 갈라 적으면 그 갈래가 곧 오라클이다.
       if (e === undefined || e.t.tenantId !== by.tenantId || e.t.principalId !== by.principalId) {
-        return false
+        return undefined
       }
       // 사람이 닫는 것은 유예가 필요 없다 — 본인이 끝냈다는 뜻이다.
-      finish(e, 'requested')
-      return true
+      return { audited: finish(e, 'requested') }
     },
   }
 }
