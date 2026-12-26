@@ -132,11 +132,14 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: 'accept' }])
   })
 
-  it('initialize 가 새 판을 요구해도 옛 판으로 답한다', async () => {
+  it('initialize 가 새 판을 요구해도 옛 판으로 답하고 질문이 간다', async () => {
     const w = await dial()
     w.send(init(MODERN))
     const v = (await w.reply('init')).result?.['protocolVersion']
     expect(v).toBe('2025-11-25')
+    // 답만 보면 부족하다 — 문이 이 클라이언트에게만 닫혀 있어도 답은 온다(라운드109).
+    w.send(ask('call'))
+    await w.request('elicitation/create')
   })
 
   it('initialize 없이 온 새 판 요청은 툴에 닿지 않고, 되는 판을 말하며 거절한다', async () => {
