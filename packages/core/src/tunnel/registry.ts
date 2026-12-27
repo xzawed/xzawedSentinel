@@ -28,7 +28,7 @@ export type RegisteredTunnel = {
   close(): void
 }
 
-export type CloseReason = 'expired' | 'policy' | 'requested' | 'disconnected'
+export type CloseReason = 'expired' | 'policy' | 'requested' | 'disconnected' | 'shutdown'
 
 /**
  * 누가 묻는가. **호출자가 자기 신원을 들고 온다** — 레지스트리가 추측하지 않는다
@@ -62,6 +62,8 @@ export type TunnelRegistry = {
    * 부른 쪽에게 숨기지 않는다.
    */
   closeNow(by: TunnelCaller, tunnelId: string): { readonly audited: boolean } | undefined
+  /** 서버가 끝난다 — 유예 없이 전부 닫고 적는다. 이 뒤에 등록되는 것도 바로 닫는다(열던 중이던 것이 있다). */
+  closeAll(): void
 }
 
 type Deps = {
@@ -95,6 +97,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
   /** `deadlineMs` 가 있으면 **유예 중**이다. */
   type Entry = { t: RegisteredTunnel; readonly sinceMs: number; deadlineMs?: number; reason?: CloseReason }
   const live = new Map<string, Entry>()
+  let ending = false
 
   /** 통보가 막혀도 **닫는 일은 계속한다.** `sweep` 은 타이머 안이라 여기서 새면 프로세스가 죽는다. */
   const tell = (message: string): void => {
@@ -173,7 +176,9 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
 
   return {
     add(t) {
-      live.set(t.tunnelId, { t, sinceMs: deps.now() })
+      const e: Entry = { t, sinceMs: deps.now() }
+      live.set(t.tunnelId, e)
+      if (ending) finish(e, 'shutdown')
     },
     list: (by) =>
       [...live.values()]
@@ -213,6 +218,11 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
     disconnected(tunnelId) {
       const e = live.get(tunnelId)
       if (e !== undefined) finish(e, 'disconnected')
+    },
+
+    closeAll() {
+      ending = true
+      for (const e of [...live.values()]) finish(e, 'shutdown')
     },
 
     closeNow(by, tunnelId) {

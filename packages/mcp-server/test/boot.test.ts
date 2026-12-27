@@ -49,6 +49,7 @@ const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
     revoke: () => undefined,
     disconnected: () => undefined,
     closeNow: () => undefined,
+    closeAll: () => undefined,
   },
   connector: FAKE_CONNECTOR,
   makeServer: () => {

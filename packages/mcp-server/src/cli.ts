@@ -79,12 +79,26 @@ process.stderr.on('error', () => undefined)
 
 /**
  * **멈추라는 신호는 이벤트 루프에서 받는다 (B-190).** 기본 처리는 그 자리에서 죽인다 — 감사가 줄을 붙이고
- * 앵커를 옮기기 전이면 다음 부팅부터 변조로 읽혀 영영 거부된다. 처리기가 있으면 신호는 동기 구간이 끝난 뒤에야
- * 오므로 그 둘이 갈라지지 않는다. 하던 명령의 `end` 까지 기다리지는 않는다 — 그것은 [B-174] 다.
+ * 앵커를 옮기기 전이면 줄과 앵커가 갈라진다. 처리기가 있으면 신호는 동기 구간이 끝난 뒤에야 온다.
+ *
+ * 그다음 전송과 터널을 닫는다 — 하던 명령이 중단되고 그 `end` 가 남는다(B-174). 할 일이 끝나면 저절로 끝나고,
+ * `SHUTDOWN_MS` 를 넘기면 끝낸다. 클라이언트 SDK 는 신호 뒤 2초면 강제로 죽인다. 두 번째 신호는 기다리지 않는다.
  * 종료코드는 셸 관례(128 + 신호 번호)다.
  */
+const SHUTDOWN_MS = 1_500
+let closeTunnels = (): void => undefined
+let hangUp: (() => void) | undefined
+let stopping = false
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]] as const) {
-  process.on(signal, () => process.exit(code))
+  process.on(signal, () => {
+    if (stopping || hangUp === undefined) process.exit(code)
+    stopping = true
+    process.exitCode = code
+    // 끊기가 먼저다 — 명령의 유예가 그때 돌기 시작한다. 시한은 터널을 다 적은 뒤에 잰다. 그 기록은 감사 잠금을 기다릴 수 있다.
+    hangUp()
+    closeTunnels()
+    setTimeout(() => process.exit(code), SHUTDOWN_MS).unref()
+  })
 }
 
 const io: BootIo = {
@@ -115,13 +129,23 @@ await runCli(process.argv.slice(2), io, {
   // 등록기는 `main` 이 만든다 — 여기서 미리 만들면 가드보다 먼저 생긴다.
   serve: () =>
     main(io, {
-      connect: (registrar) =>
-        connectStdio(registrar as McpServer, {
+      onShutdown: (f) => {
+        closeTunnels = f
+      },
+      connect: (registrar) => {
+        const server = registrar as McpServer
+        hangUp = () => void server.close()
+        return connectStdio(server, {
           warn: (m) => io.stderr(`[전송] ${m}\n`),
           // **`exit` 이 아니라 종료코드만 정한다.** 바로 끝내면 진행 중이던 명령의 결말이 안 남는다.
           broken: () => {
             process.exitCode = 1
           },
-        }),
+          // stdin 이 닫혀도 열린 리스너가 프로세스를 붙잡는다 — 닫을 사람이 없는 터널이 남는다(B-174).
+          closed: () => {
+            closeTunnels()
+          },
+        })
+      },
     }),
 })

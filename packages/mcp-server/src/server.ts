@@ -656,6 +656,8 @@ export type BootHooks = {
    * 실제로 걸리는지 못 본다**(라운드40 R40-07 과 같은 논거).
    */
   readonly scheduleSweep?: (registry: TunnelRegistry) => () => void
+  /** 터널을 전부 닫고 기록하는 함수를 받는다. 전송이 닫히거나 종료 신호가 왔을 때 부를 사람은 진입점이다(B-174). */
+  readonly onShutdown?: (closeTunnels: () => void) => void
   readonly registrar?: ToolRegistrar
   /**
    * 상태 파일 점검이 보는 파일시스템(B-152). 기본값이 진짜 `fs`·`process.platform` 이다 —
@@ -995,6 +997,9 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       },
     })
 
+    hooks.onShutdown?.(() => {
+      registry.closeAll()
+    })
     await hooks.connect(registrar)
   } catch (e) {
     reportBootFailure(io, e)

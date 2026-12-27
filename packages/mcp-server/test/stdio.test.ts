@@ -50,6 +50,7 @@ type Wire = {
   readonly failOut: (code: string) => void
   readonly notes: string[]
   readonly broken: string[]
+  readonly closed: string[]
   readonly server: McpServer
   readonly aborted: string[]
   readonly hangUp: () => void
@@ -107,9 +108,10 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
   })
   const notes: string[] = []
   const broken: string[] = []
+  const closed: string[] = []
   await connectStdio(
     server,
-    { warn: (m) => notes.push(m), broken: () => broken.push('x') },
+    { warn: (m) => notes.push(m), broken: () => broken.push('x'), closed: () => closed.push('x') },
     new StdioServerTransport(stdin, stdout, { maxBufferSize: 4096 }),
   )
 
@@ -125,6 +127,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     failOut: (code) => void stdout.emit('error', Object.assign(new Error(code), { code })),
     notes,
     broken,
+    closed,
     server,
     aborted,
     hangUp: () => void stdin.end(),
@@ -397,6 +400,7 @@ describe('전송이 오류로 닫힐 때 (B-165)', () => {
     const w = await dial()
     w.raw('x'.repeat(5000))
     await vi.waitFor(() => expect(w.broken).toEqual(['x']))
+    expect(w.closed).toEqual(['x'])
     expect(w.notes).toHaveLength(1)
     expect(w.notes[0]).not.toContain('\n')
   })
@@ -407,6 +411,7 @@ describe('전송이 오류로 닫힐 때 (B-165)', () => {
     await vi.waitFor(() => expect(w.outEnded()).toBe(true))
     expect(w.broken).toEqual([])
     expect(w.notes).toEqual([])
+    expect(w.closed, '닫혔다는 것은 언제나 알린다 (B-174)').toEqual(['x'])
   })
 
   it('쓰는 중에 클라이언트가 떠난 EPIPE 도 비정상이 아니다', async () => {
@@ -458,6 +463,6 @@ describe('배선 — 두 판을 함께 여는 진입점을 쓰지 않는다 (B-1
     // 듣는 이가 없으면 진행 중이던 명령의 `end` 와 터널 닫힘까지 함께 사라진다.
     expect(code('cli.ts')).toMatch(/process\.stderr\.on\('error', /)
     expect(files.filter((f) => /\bconsole\.(error|warn)\b/.test(code(f)))).toEqual([])
-    expect(code('cli.ts')).toMatch(/connect: \(registrar\) =>\s*connectStdio\(registrar as McpServer, \{/)
+    expect(code('cli.ts')).toMatch(/connect: \(registrar\) => \{\s*const server = registrar as McpServer[^}]*return connectStdio\(server, \{/)
   })
 })
