@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ssh2, { type Connection, type ServerChannel, type ServerConfig } from 'ssh2'
 import { afterEach, describe, expect, it } from 'vitest'
 import { dir, file, startLoopbackSshd } from '../../packages/core/test/helpers/loopback-sshd.js'
+import { YES, back, callLine, codeOf, envelope, textOf, type Reply } from '../../packages/mcp-server/test/helpers/modern-client.js'
 
 /**
  * **상대 하나의 잘못이 서버를 죽이지 않는다 (B-165).**
@@ -31,7 +32,7 @@ const keyPair = (): ReturnType<typeof ssh2.utils.generateKeyPairSync> => {
 const HOST_KEY = keyPair()
 const USER_KEY = keyPair()
 
-type Msg = { id?: unknown; method?: string; result?: { structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> }; error?: unknown }
+type Msg = Reply & { readonly result?: { readonly structuredContent?: Record<string, unknown> } }
 type Audit = { type: string; reason?: string; [k: string]: unknown }
 /** ssh2 공개 타입에 없는 안쪽. 정상 API 로는 만들 수 없는 순서를 보내려면 필요하다. */
 type Inner = {
@@ -71,7 +72,7 @@ const until = async <T,>(what: string, f: () => T | undefined | false, ms = 10_0
 
 const remote = async (
   over: {
-    exec?: (ch: ServerChannel, c: Connection) => unknown
+    exec?: (ch: ServerChannel, c: Connection, command: string) => unknown
     /** exec 요청을 **받아들이기 전에** 부른다. `true` 를 주면 답하지 않은 것으로 끝낸다. */
     unanswered?: (c: Connection, id: number, refuse: () => void) => boolean
     tcpip?: (accept: () => ServerChannel, c: Connection) => void
@@ -86,12 +87,12 @@ const remote = async (
     c.on('ready', () => {
       c.on('session', (accept) => {
         const session = accept()
-        session.on('exec', (ok, refuse) => {
+        session.on('exec', (ok, refuse, info) => {
           const id = (session as unknown as { outgoing?: { id: number }; _chanInfo?: { outgoing: { id: number } } })._chanInfo?.outgoing.id ?? 0
           if (over.unanswered?.(c, id, () => void refuse()) === true) return
           const ch = ok()
           if (over.exec !== undefined) {
-            over.exec(ch, c)
+            over.exec(ch, c, info.command)
             return
           }
           ch.write('OK\n')
@@ -115,8 +116,11 @@ const remote = async (
 
 const boot = async (
   port: number,
-  /** 앞 판의 상태 디렉터리로 다시 띄우거나, 제품보다 먼저 도는 모듈을 끼운다. */
-  over: { dir?: string; preload?: string; config?: object } = {},
+  /**
+   * 앞 판의 상태 디렉터리로 다시 띄우거나, 제품보다 먼저 도는 모듈을 끼운다. `hold` 는 질문에 답하지 않고, `modern` 은 `initialize` 하지
+   * 않는다 — 새 판의 요청은 부르는 쪽이 싣는다.
+   */
+  over: { dir?: string; preload?: string; config?: object; hold?: true; modern?: true } = {},
 ): Promise<{
   dir: string
   p: ChildProcess
@@ -125,6 +129,11 @@ const boot = async (
   audit: () => Audit[]
   auditFile: string
   send: (m: Record<string, unknown>) => void
+  /** 글자 그대로 보낸다. */
+  raw: (text: string) => void
+  /** 받은 응답 그대로. */
+  answer: (id: unknown) => Promise<Msg>
+  asked: () => number
   start: (id: number, name: string, args: Record<string, unknown>) => void
   reply: (id: number) => Promise<Record<string, unknown>>
 }> => {
@@ -176,7 +185,7 @@ const boot = async (
       const m = JSON.parse(buf.slice(0, i)) as Msg
       buf = buf.slice(i + 1)
       seen.push(m)
-      if (m.method === 'elicitation/create') {
+      if (m.method === 'elicitation/create' && over.hold !== true) {
         send({ id: m.id, result: { action: 'accept', content: { grant: 'once' } } })
       }
     }
@@ -195,17 +204,19 @@ const boot = async (
       if (exit !== undefined) throw new Error(`서버가 죽었다: exit=${String(exit)}\n${err}`)
       return seen.find((m) => m.id === id && m.method === undefined)
     })
-  send({
-    id: 'init',
-    method: 'initialize',
-    params: {
-      protocolVersion: '2025-11-25',
-      capabilities: { elicitation: { form: {} } },
-      clientInfo: { name: 'survival', version: '0' },
-    },
-  })
-  await find('init')
-  send({ method: 'notifications/initialized' })
+  if (over.modern !== true) {
+    send({
+      id: 'init',
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-11-25',
+        capabilities: { elicitation: { form: {} } },
+        clientInfo: { name: 'survival', version: '0' },
+      },
+    })
+    await find('init')
+    send({ method: 'notifications/initialized' })
+  }
   return {
     dir,
     p,
@@ -216,8 +227,12 @@ const boot = async (
       readFileSync(auditFile, 'utf8')
         .trim()
         .split('\n')
+        .filter((l) => l !== '')
         .map((l) => JSON.parse(l) as Audit),
     send,
+    raw: (text) => void p.stdin.write(text),
+    answer: find,
+    asked: () => seen.filter((m) => m.method === 'elicitation/create').length,
     start: (id, name, args) => send({ id, method: 'tools/call', params: { name, arguments: args } }),
     // 성공은 `structuredContent`, 오류는 `_meta` 다(B-187). 겹치는 이름이 없다.
     reply: async (id) => {
@@ -227,6 +242,20 @@ const boot = async (
   }
 }
 
+/**
+ * 파일이 생기면 자식 안에서 한 번 돌린다. Windows 에는 처리할 수 있는 종료 신호가 없고, 승인의 시한을 앞당기는 길은 제품에 없다. 받는 쪽에
+ * `import` 가 있어도 된다.
+ */
+const whenFile = (name: string, run: string): string => `
+  import { existsSync } from 'node:fs'
+  const asked = new URL('./${name}', import.meta.url)
+  const t = setInterval(() => {
+    if (!existsSync(asked)) return
+    clearInterval(t)
+    ${run}
+  }, 10)
+  t.unref()
+`
 const DF = { host: 'box', argv: ['df', '-h'] }
 const TUNNEL = { host: 'box', remoteHost: '127.0.0.1', remotePort: 5432 }
 
@@ -581,7 +610,6 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     const s = await boot(box.port, {
       config: { transfer: { localRoot: work, remoteRoots: ['/srv/app'] } },
       preload: `
-        import fs from 'node:fs'
         import { createRequire } from 'node:module'
         const { Client } = createRequire(${JSON.stringify(CLI)})('ssh2')
         const open = Client.prototype.sftp
@@ -591,13 +619,7 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
             cb(e, s)
           })
         }
-        const asked = new URL('./stop', import.meta.url)
-        const t = setInterval(() => {
-          if (!fs.existsSync(asked)) return
-          clearInterval(t)
-          process.emit('SIGTERM')
-        }, 10)
-        t.unref()
+        ${whenFile('stop', "process.emit('SIGTERM')")}
       `,
     })
     s.start(1, 'ssh_upload', { host: 'box', localPath: 'a.txt', remotePath: '/srv/app/a.txt' })
@@ -631,5 +653,163 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     expect(took).toBeGreaterThan(min)
     expect(took).toBeLessThan(max)
     expect(s.audit().map((a) => a.type)).toEqual(types)
+  })
+})
+
+/**
+ * **두 판의 승인 (B-164).** 유닛은 부팅이 조립한 서버를 프로세스 안에서 몬다. 여기서는 실물 CLI 가 표준 입력으로 받은 줄과 원격이 받은 명령,
+ * 디스크의 감사를 본다. 탐침 뒤에 옛 판을 고르는 순서는 `cli-smoke.test.ts` 가 잰다.
+ */
+describe('실물 CLI 에서 두 판의 승인 (B-164)', () => {
+  type Server = Awaited<ReturnType<typeof boot>>
+  const ID = { host: 'box', argv: ['id'] }
+  /** 물었어야 한다. 답을 실어 보낼 때 쓸 표를 준다. */
+  const ticketOf = async (s: Server, id: number): Promise<string> => {
+    const ticket = (await s.answer(id)).result?.requestState
+    if (ticket === undefined) throw new Error(`묻지 않았다: ${JSON.stringify(await s.answer(id))}`)
+    return ticket
+  }
+  /** 판마다 툴을 부르는 법과 물은 것을 아는 법. */
+  const ERAS = [
+    ['2025 판', { hold: true }, (s: Server, id: number, args: object) => s.start(id, 'ssh_exec', { ...args }), (s: Server) => until('질문', () => s.asked() === 1)],
+    ['새 판', { modern: true }, (s: Server, id: number, args: object) => s.raw(callLine(id, 'ssh_exec', args)), (s: Server) => ticketOf(s, 1)],
+  ] as const
+
+  it.each([
+    ['탐침 없이 바로', false],
+    ['discover 를 먼저 보내고', true],
+  ])('새 판 — %s 부른 명령을 묻고, 답을 받아 한 번만 돌린다', async (_n, probe) => {
+    const ran: string[] = []
+    const r = await remote({
+      exec: (ch, _c, command) => {
+        ran.push(command)
+        ch.exit(0)
+        ch.end()
+      },
+    })
+    const s = await boot(r.port, { modern: true })
+    if (probe) {
+      s.send({ id: 'probe', method: 'server/discover', params: { _meta: envelope() } })
+      expect((await s.answer('probe')).result).toMatchObject({ supportedVersions: ['2026-07-28'] })
+    }
+    s.raw(callLine(1, 'ssh_exec', ID))
+    const ticket = await ticketOf(s, 1)
+    expect((await s.answer(1)).result?.inputRequests?.approval?.params.message).toMatch(/까지 유효하다/)
+    expect([ran, s.audit()]).toEqual([[], []])
+
+    s.raw(callLine(2, 'ssh_exec', ID, { extra: back(ticket, YES) }))
+    expect((await s.reply(2))['exitCode']).toBe(0)
+    s.raw(callLine(3, 'ssh_exec', ID, { extra: back(ticket, YES) }))
+    expect((await s.reply(3))['sentinel-ssh/code']).toBe('APPROVAL_UNAVAILABLE')
+    expect(ran).toEqual(["'id'"])
+    expect(s.audit()).toMatchObject([{ type: 'begin' }, { type: 'end' }, { type: 'security', detail: { op: 'approval.answer', approval: 'used' } }])
+    expect(readFileSync(s.auditFile, 'utf8') + s.err(), '표는 어디에도 적지 않는다').not.toContain(ticket)
+    s.p.stdin?.end()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+  })
+
+  /** 새 판에서 기다리는 것은 요청이 아니라 전송을 닫는 것으로는 안 끊긴다. 옛 판에도 이 시험이 없었다. */
+  describe.each(ERAS)('%s — 하나는 승인을 기다리고 하나는 도는 중에 끝나도', (_n, over, call, asked) => {
+    it.each([
+      ['stdin 이 닫히면', (s: Server): void => void s.p.stdin?.end(), 0],
+      ['SIGTERM 이 오면', (s: Server): void => writeFileSync(path.join(s.dir, 'stop'), ''), 143],
+    ] as const)('%s 둘 다 ABORTED 로 남고 정해진 코드로 끝난다', async (_how, leave, code) => {
+      const ran: string[] = []
+      const r = await remote({ exec: (_ch, _c, command) => ran.push(command) })
+      const s = await boot(r.port, { ...over, preload: whenFile('stop', "process.emit('SIGTERM')") })
+      call(s, 1, ID)
+      await asked(s)
+      call(s, 2, DF)
+      await until('원격 실행', () => ran.length === 1)
+      leave(s)
+      expect(await until('종료', () => s.exit() ?? undefined)).toBe(code)
+      expect(ran).toEqual(["'df' '-h'"])
+      const audit = s.audit()
+      expect(audit.map((a) => a.type).sort()).toEqual(['begin', 'end', 'security'])
+      expect(audit).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'end', error: 'ABORTED' }),
+        expect.objectContaining({ type: 'security', code: 'ABORTED' }),
+      ]))
+    })
+  })
+
+  /** SDK 의 클라이언트는 판을 알아보는 탐침을 딴 프로세스로 띄운다. */
+  it('같은 상태 디렉터리로 두 프로세스가 두 판으로 동시에 돌아도 감사가 이어진다', async () => {
+    let ran = 0
+    const r = await remote({
+      exec: (ch) => {
+        ran += 1
+        ch.exit(0)
+        ch.end()
+      },
+    })
+    const a = await boot(r.port, { modern: true })
+    const b = await boot(r.port, { dir: a.dir })
+    const each = [0, 1, 2, 3]
+    await Promise.all(each.flatMap((n) => [
+      (async () => {
+        a.raw(callLine(10 + n, 'ssh_exec', ID))
+        a.raw(callLine(20 + n, 'ssh_exec', ID, { extra: back(await ticketOf(a, 10 + n), YES) }))
+        expect((await a.reply(20 + n))['exitCode']).toBe(0)
+      })(),
+      (async () => {
+        b.start(10 + n, 'ssh_exec', ID)
+        expect((await b.reply(10 + n))['exitCode']).toBe(0)
+      })(),
+    ]))
+    for (const s of [a, b]) {
+      s.p.stdin?.end()
+      expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    }
+    expect(ran).toBe(8)
+    expect(a.audit().map((x) => x.type).sort()).toEqual([...Array<string>(8).fill('begin'), ...Array<string>(8).fill('end')])
+    const verify = spawnSync(process.execPath, [CLI, 'audit', 'verify'], {
+      env: { ...process.env, SENTINEL_SSH_CONFIG: path.join(a.dir, 'config.json'), HOME: a.dir, USERPROFILE: a.dir }, encoding: 'utf8',
+    })
+    expect([verify.status, verify.stderr]).toEqual([0, expect.stringContaining('처음부터 앵커까지 이어진다')])
+  })
+
+  /** 이 판에는 화면을 버렸다고 알릴 의무가 없다. 자리를 비우는 것은 시한뿐이다. */
+  it('새 판 — 버려진 업로드 화면 둘이 전송을 막고, 시한이 지나면 다시 묻는다', async () => {
+    const r = await remote()
+    const work = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-abandoned-')))
+    cleanups.push(() => rmSync(work, { recursive: true, force: true }))
+    writeFileSync(path.join(work, 'a.txt'), 'new')
+    const s = await boot(r.port, {
+      modern: true,
+      config: { transfer: { localRoot: work, remoteRoots: ['/srv'] } },
+      preload: `
+        const kept = new Map()
+        const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout]
+        globalThis.setTimeout = (f, ms, ...rest) => {
+          const t = set(f, ms, ...rest)
+          if (ms === 5 * 60_000) kept.set(t, f)
+          return t
+        }
+        globalThis.clearTimeout = (t) => {
+          kept.delete(t)
+          clear(t)
+        }
+        ${whenFile('late', 'for (const [t, f] of [...kept]) { clearTimeout(t); f() }')}
+      `,
+    })
+    const upload = (id: number, o?: Parameters<typeof callLine>[3]): void =>
+      s.raw(callLine(id, 'ssh_upload', { host: 'box', localPath: 'a.txt', remotePath: '/srv/a.txt' }, o))
+    upload(1)
+    upload(2)
+    const ticket = await ticketOf(s, 1)
+    await ticketOf(s, 2)
+    upload(3)
+    expect(codeOf(await s.answer(3))).toBe('TOO_MANY_IN_FLIGHT')
+
+    writeFileSync(path.join(s.dir, 'late'), '')
+    const ends = (): Audit[] => s.audit().filter((a) => a['code'] === 'APPROVAL_UNAVAILABLE')
+    await until('만료의 기록', () => ends().length === 2)
+    upload(4)
+    await ticketOf(s, 4)
+    upload(5, { extra: back(ticket, YES) })
+    expect(textOf(await s.answer(5))).toMatch(/5분 안에 오지 않았다/)
+    expect(ends()).toMatchObject(Array(3).fill({ detail: { approval: 'timeout' } }))
+    expect(r.clients, '원격에는 아무것도 가지 않았다').toEqual([])
   })
 })
