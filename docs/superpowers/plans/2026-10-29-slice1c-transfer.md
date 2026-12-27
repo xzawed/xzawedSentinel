@@ -1674,6 +1674,11 @@ issueTicket 쓰임               정확히 ['core/src/transfer/run.ts import', '
   `sftp.ts` 에 `client.exec('uname', cb)` · `run.ts` 에 `import net from 'node:net'` · `connect.ts` 에 `require('node:tls')` —
   전부 `KILLED` · 원복 뒤 `git status --short` 가 빈 것.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/test/structure-gates.test.ts` 의 「전송은 정해진 문으로만 원격에 닿는다」 다. 위에 없던 줄 하나: `src` 에 `export *` 가
+없다 — 이름을 적지 않는 재수출은 `issueTicket` 의 셈을 비켜 간다.
+
 ## Task 9: 전송 전용 승인 화면
 
 **Files:**

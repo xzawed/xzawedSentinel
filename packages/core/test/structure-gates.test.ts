@@ -11,7 +11,7 @@ import { collect, PACKAGES, tsFilesUnder } from './helpers/source-walk.js'
  *
  * T4 여섯 줄 중 폐쇄 유니온(`register.test.ts`)과 stdout(린트 + `cli-smoke`)만 있었다.
  * 여기가 나머지 넷이다: 불변조건 7(core 의 MCP 의존) · `resolve()` 호출 사이트 ·
- * 어댑터 실행 사이트 · `Vetted` 위조 캐스트.
+ * 어댑터 실행 사이트 · `Vetted` 위조 캐스트. 1-C 가 **전송의 문**을 더했다(전송 설계 §11).
  *
  * **정규식이 아니라 TypeScript AST 를 걷는다.** 주석과 문자열이 저절로 빠지고,
  * `Promise<Vetted>` 같은 정상 제네릭과 `<Vetted>op` 단언을 가를 수 있다. `typescript` 는
@@ -438,6 +438,118 @@ describe('어댑터는 파이프라인만 꺼내 실행하고, 부팅만 만든�
   })
 })
 
+/** `export * from` · `export * as ns from` — 이름을 적지 않고 전부 내보낸다. */
+function starExports(s: Src): number[] {
+  const out: number[] = []
+  walk(s.sf, (n) => {
+    if (ts.isExportDeclaration(n) && (n.exportClause === undefined || ts.isNamespaceExport(n.exportClause))) out.push(lineOf(s, n))
+  })
+  return out
+}
+
+/** 지정자가 ssh2 를 가리키는가 — 깊은 경로(`ssh2/lib/…`)도 같은 문이다. */
+const isSsh2 = (spec: string): boolean => spec === 'ssh2' || spec.startsWith('ssh2/')
+/** 소켓을 직접 열 수 있는 내장 모듈인가. */
+const isNetwork = (spec: string): boolean => /^(?:node:)?(?:net|tls|dgram|http|https|http2)$/u.test(spec)
+const filesImporting = (files: readonly Src[], pred: (spec: string) => boolean): string[] =>
+  files.filter((f) => moduleSpecifiers(f).some((m) => pred(m.spec))).map((f) => f.rel)
+
+/**
+ * **전송의 문 (설계 §11 · 불변조건 1 · 8).**
+ *
+ * `.sftp` 만 세면 `client.subsys('sftp')` 가 같은 서브시스템을 연다. 그래서 ssh2 를 쓸 수 있는 파일을 먼저 가두고, 채널을 여는
+ * 다른 문과 경로로 읽고 쓰는 편의 메서드를 센다 — `fastPut` 은 승인한 버퍼 대신 로컬 파일을 다시 읽고, `writeFile` 은 임시 이름을
+ * 거치지 않는다. **순서는 여기서 보지 않는다** — `transfer-loopback.test.ts` 가 서버 쪽에서 센다.
+ */
+describe('전송은 정해진 문으로만 원격에 닿는다', () => {
+  const RUN = 'core/src/transfer/run.ts runTransfer'
+  const ONLY_RUN = new Set([RUN])
+  const SFTP = 'core/src/ssh/sftp.ts'
+  const SSH2_FILES = ['core/src/ssh/client.ts', 'core/src/ssh/exec.ts', 'mcp-server/src/cli.ts']
+  const inTransfer = (rel: string): boolean => rel.startsWith('core/src/transfer/')
+  /** ssh2 클라이언트를 손에 쥐는 파일들. 연결 배선은 ssh2 를 가리키지 않고도 클라이언트를 받는다. */
+  const HOLDS_CLIENT = new Set([...SSH2_FILES, 'core/src/ssh/connect.ts', 'core/src/ssh/tunnel-connect.ts', SFTP])
+  const at = (files: readonly Src[], prop: string): string[] => files.flatMap((f) => reads(f, prop).map(() => f.rel))
+
+  it('아래에서 이름으로 부르는 파일이 전부 있다 — 옮겨 가면 「0」 이 공허해진다', () => {
+    const rels = SRC.map((f) => f.rel)
+    expect(rels).toEqual(expect.arrayContaining([...HOLDS_CLIENT]))
+    expect(rels.filter(inTransfer).length).toBeGreaterThan(3)
+  })
+
+  it('ssh2 를 가리키는 파일은 셋이다', () => {
+    expect(filesImporting(SRC, isSsh2).sort()).toEqual(SSH2_FILES)
+  })
+
+  /** 원시 소켓은 `transfer.begin` 도 호스트키 검증도 지나지 않는다. `import type` 도 센다. */
+  it('네트워크 모듈을 가리키는 파일은 여섯이고 전송은 없다', () => {
+    expect(filesImporting(SRC, isNetwork).sort()).toEqual([
+      'core/src/config/schema.ts',
+      'core/src/ssh/client.ts',
+      'core/src/ssh/tunnel-connect.ts',
+      'core/src/tunnel/net-server.ts',
+      'core/src/tunnel/open.ts',
+      'mcp-server/src/trust-cli.ts',
+    ])
+  })
+
+  it('.sftp 를 꺼내는 자리는 어댑터에 하나다', () => {
+    expect(at(SRC, 'sftp')).toEqual([SFTP])
+  })
+
+  it.each([
+    'subsys',
+    'shell',
+    'forwardIn',
+    'openssh_forwardInStreamLocal',
+    'openssh_forwardOutStreamLocal',
+    'fastPut',
+    'fastGet',
+    'createReadStream',
+    'createWriteStream',
+    'appendFile',
+  ])('%s 는 src 어디에서도 꺼내지 않는다', (door) => {
+    expect(at(SRC, door)).toEqual([])
+  })
+
+  it.each(['readFile', 'writeFile'])('%s 는 클라이언트를 쥔 파일과 전송에서 꺼내지 않는다', (door) => {
+    expect(at(SRC.filter((f) => HOLDS_CLIENT.has(f.rel) || inTransfer(f.rel)), door)).toEqual([])
+  })
+
+  /** `takes(f, 'adapter', 'exec')` 는 `client.exec` 를 일부러 세지 않는다. 전송이 곁에 여는 명령 채널은 여기서 걸린다. */
+  it('클라이언트를 쥔 파일과 전송에서 .exec 를 꺼내는 자리는 exec.ts 에 하나다', () => {
+    expect(at(SRC.filter((f) => HOLDS_CLIENT.has(f.rel) || inTransfer(f.rel)), 'exec')).toEqual(['core/src/ssh/exec.ts'])
+  })
+
+  it('createSsh2TransferAdapter 는 정의와 재수출에만 나온다', () => {
+    expect(SRC.flatMap((f) => identifierUses(f, 'createSsh2TransferAdapter')).sort()).toEqual([
+      'core/src/index.ts export',
+      `${SFTP} def`,
+    ])
+  })
+
+  it('전송 어댑터는 runTransfer 가 한 번 꺼내고, 두 방향도 거기서 한 번씩이다', () => {
+    const sites = (find: (f: Src) => ts.Node[]): string[] => SRC.flatMap((f) => find(f).map((n) => siteOf(f.rel, n, ONLY_RUN)))
+    expect(sites((f) => reads(f, 'transferAdapter'))).toEqual([RUN])
+    expect(sites((f) => takes(f, 'transferAdapter', 'upload'))).toEqual([RUN])
+    expect(sites((f) => takes(f, 'transferAdapter', 'download'))).toEqual([RUN])
+  })
+
+  /** 이름을 적지 않는 재수출은 위아래의 식별자 셈을 전부 비켜 간다. */
+  it('src 에 export * 가 없다', () => {
+    expect(SRC.flatMap((f) => starExports(f).map((l) => `${f.rel}:${String(l)}`))).toEqual([])
+  })
+
+  /** 표가 하나 더 나오면 `transfer.begin` 하나에 원격 전송이 둘이 된다. 재수출하면 기록 없이도 표가 생긴다. */
+  it('issueTicket 은 정의 하나 · import 하나 · 호출 하나다', () => {
+    expect(SRC.flatMap((f) => identifierUses(f, 'issueTicket')).sort()).toEqual([
+      'core/src/transfer/run.ts import',
+      'core/src/transfer/run.ts use',
+      'core/src/transfer/ticket.ts def',
+    ])
+  })
+})
+
 /**
  * **`Vetted` 위조 캐스트 (T4 넷째 줄).**
  *
@@ -589,6 +701,66 @@ describe('탐지기가 실제로 문다 (자기 검사)', () => {
       ].join(';\n'),
     )
     expect(lines(reads(s, 'adapter'), s)).toEqual([1, 2, 3, 4])
+  })
+
+  it('ssh2 와 네트워크 모듈의 지정자를 형태와 무관하게 읽는다', () => {
+    const importing = (line: string, pred: (spec: string) => boolean): boolean => filesImporting([fake(line)], pred).length === 1
+    for (const line of [
+      "import { Client } from 'ssh2'",
+      "import type { SFTPWrapper } from 'ssh2'",
+      "import 'ssh2'",
+      "const { SFTP } = require('ssh2/lib/protocol/SFTP.js')",
+      "type C = import('ssh2').Client",
+    ]) {
+      expect(importing(line, isSsh2), line).toBe(true)
+      expect(importing(line, isNetwork), line).toBe(false)
+    }
+    for (const line of ["import net from 'node:net'", "const n = await import('net')", "require('tls')", "import type { Socket } from 'node:net'", "import 'node:http2'"]) {
+      expect(importing(line, isNetwork), line).toBe(true)
+    }
+    // 오탐 가드.
+    for (const line of ["import path from 'node:path'", "import x from './net.js'", "import y from './ssh2.js'", "import z from 'ssh2-streams'"]) {
+      expect([importing(line, isSsh2), importing(line, isNetwork)], line).toEqual([false, false])
+    }
+  })
+
+  it('문의 꺼냄이 직접 호출 · 대괄호 · 구조 분해를 물고, 이름이 다른 것은 안 문다', () => {
+    const s = fake(
+      [
+        "client.subsys('sftp', cb)",
+        "c['fastPut'](a, b, cb)",
+        'const { fastGet } = sftp',
+        'sftp.readFile(p, cb)',
+        'const { writeFile } = sftp',
+        "c.exec('id', cb)",
+        'client.sftp(cb)',
+        'fs.appendFileSync(p, b)',
+        'fs.readFileSync(p)',
+        "const stages = { sftp: true, shell: 'x' }",
+        '// client.shell(cb)',
+      ].join(';\n'),
+    )
+    const found = ['subsys', 'fastPut', 'fastGet', 'readFile', 'writeFile', 'exec', 'sftp', 'appendFile', 'shell'].map((p) => lines(reads(s, p), s))
+    expect(found).toEqual([[1], [2], [3], [4], [5], [6], [7], [], []])
+  })
+
+  it('이름을 적지 않는 재수출 둘만 문다', () => {
+    const s = fake(["export * from './a.js'", "export * as t from './b.js'", "export { c } from './c.js'", 'export const d = 1'].join(';\n'))
+    expect(starExports(s)).toEqual([1, 2])
+  })
+
+  it('전송 어댑터의 두 방향을 별칭과 구조 분해까지 문다', () => {
+    const s = fake(
+      [
+        'built.transferAdapter.upload(h, t)',
+        'const { transferAdapter } = deps',
+        'transferAdapter.upload(h, t)',
+        'const { upload } = deps.transferAdapter',
+        'other.upload(h, t)',
+      ].join(';\n'),
+    )
+    expect(lines(reads(s, 'transferAdapter'), s)).toEqual([1, 2, 4])
+    expect(lines(takes(s, 'transferAdapter', 'upload'), s)).toEqual([1, 3, 4])
   })
 
   it('식별자 쓰임이 네임스페이스 호출 · 괄호 · 별칭 import 를 가른다 (G2)', () => {
