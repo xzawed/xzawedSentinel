@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { createElicitApprover } from '../src/approver/elicit.js'
 
 type Captured = { message: string; grants: readonly string[] }
@@ -43,6 +44,47 @@ const req = {
     sourceKind: 'exec' as const, policyEpoch: 'p1', inventoryEpoch: 'i1',
   },
 }
+
+/**
+ * **떠난 요청의 승인 창은 거둔다 (B-168).** 시그널을 넘기지 않으면 SDK 가 클라이언트에 취소를 알리지 않아,
+ * 이미 죽은 요청의 화면이 남고 사람이 그것을 승인한다(실측: 공식 클라이언트).
+ */
+describe('취소된 요청의 승인 창', () => {
+  const asking = () => {
+    const ac = new AbortController()
+    const seen: unknown[] = []
+    const ctx = {
+      mcpReq: {
+        signal: ac.signal,
+        elicitInput: (_p: unknown, o?: { signal?: AbortSignal }) => {
+          seen.push(o?.signal)
+          return new Promise((_r, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('취소'))))
+        },
+      },
+    } as never
+    return { ac, ctx, seen }
+  }
+
+  it('exec 은 시그널을 넘기고, 취소를 「묻지 못했다」 고 운영자에게 알리지 않는다', async () => {
+    const { ac, ctx, seen } = asking()
+    const warns: string[] = []
+    const p = createElicitApprover(ctx, 300_000, (m) => warns.push(m)).request(req as never)
+    ac.abort()
+    expect(await p).toEqual({ kind: 'decline' })
+    expect(seen).toEqual([ac.signal])
+    expect(warns).toEqual([])
+  })
+
+  it('터널도 시그널을 넘긴다', async () => {
+    const { ac, ctx, seen } = asking()
+    const p = createTunnelApprover(ctx, 300_000).request({
+      hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
+    })
+    ac.abort()
+    expect(await p).toEqual({ kind: 'unavailable' })
+    expect(seen).toEqual([ac.signal])
+  })
+})
 
 describe('elicitation Approver', () => {
   it('decline 은 decline 이다', async () => {

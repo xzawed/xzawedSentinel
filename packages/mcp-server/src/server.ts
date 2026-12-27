@@ -118,7 +118,7 @@ export type HandlerCtx = {
         properties: Record<string, unknown>
         required?: string[]
       }
-    }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+    }, options: { readonly signal: AbortSignal }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
   }
 }
 
@@ -394,7 +394,7 @@ async function openTunnelOp(
 
   if (existing !== undefined) {
     grants.use(existing.id)
-    grant = { kind: 'session', id: existing.id }
+    grant = { kind: 'session', id: existing.id, minted: false }
     // **타고 온 창의 끝**이다. 새로 재지 않는다.
     windowEndsMs = existing.expMs
   } else {
@@ -410,6 +410,7 @@ async function openTunnelOp(
      * 고칠 곳이 다르다 — 전자는 사람, 후자는 클라이언트(elicitation 미지원)나 전송이다.
      * `errors.ts` 가 `TUNNEL_NOT_ALLOWED` 에 대해 적은 것과 같은 논거다.
      */
+    if (c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
     if (answer.kind === 'unavailable') {
       throw new SentinelError(
         'APPROVAL_UNAVAILABLE',
@@ -423,7 +424,7 @@ async function openTunnelOp(
     if (answer.session) session = { answeredMs: rt.now(), ttlMs: answer.ttlMs }
     // **B-121** — `once` 는 창을 남기지 않는다(`grant` 의 초깃값). 그래도 터널의 수명은
     // 유계여야 하므로 같은 길이를 준다. 세션이면 아래에서 창의 끝으로 바뀐다.
-    windowEndsMs = nowMs + rt.ttlMs
+    windowEndsMs = (session?.answeredMs ?? nowMs) + rt.ttlMs
   }
 
   /** 실패하면 **이번에 민트한 창**을 되돌린다 — 안 하면 다음 open 이 화면을 안 본다. */
@@ -437,6 +438,14 @@ async function openTunnelOp(
     timeoutMs: rt.connectTimeoutMs,
   })
 
+  // 연결하는 사이 떠났거나 창이 끝났으면 열지 않는다. 연결은 몇 초씩 걸리고 그동안 아무도 안 본다.
+  if (c.mcpReq.signal.aborted || rt.now() > windowEndsMs) {
+    conn.end()
+    throw c.mcpReq.signal.aborted
+      ? new SentinelError('ABORTED', '연결하는 사이 취소됐다')
+      : new SentinelError('APPROVAL_DENIED', '연결하는 사이 승인한 시간이 끝났다. 다시 열면 다시 묻는다')
+  }
+
   /**
    * **창은 연결이 선 뒤에 연다 (B-168).** 연결을 기다리는 동안 열려 있으면 다른 요청이 그것을 타고, 연결이
    * 실패하면 되돌린 — 감사가 모르는 — 창으로 열린 터널이 남는다. 바로 다음이 `tunnel.open` 기록이다.
@@ -445,7 +454,7 @@ async function openTunnelOp(
   if (session !== undefined) {
     const rec = grants.mint(scope, session.ttlMs - (rt.now() - session.answeredMs))
     mintedId = rec.id
-    grant = { kind: 'session', id: rec.id }
+    grant = { kind: 'session', id: rec.id, minted: true }
     windowEndsMs = rec.expMs
   }
 

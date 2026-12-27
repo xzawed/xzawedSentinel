@@ -67,6 +67,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
 
       let r: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
       try {
+        // 시그널을 넘겨야 SDK 가 클라이언트에 취소를 알린다 — 안 그러면 죽은 요청의 화면이 남는다(B-168).
         r = await ctx.mcpReq.elicitInput({
           message,
           requestedSchema: {
@@ -81,7 +82,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
             },
             required: ['grant'],
           },
-        })
+        }, { signal: ctx.mcpReq.signal })
       } catch {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).** 전송이 끊겼거나

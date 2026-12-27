@@ -376,6 +376,47 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.grants.find(tunnelScope(s.config), 1_000)).toBeDefined()
   })
 
+  /** 연결이 창보다 오래 걸리면 사람이 준 시간은 이미 끝났다. */
+  it.each(['once', 'session', '탄 창'])('연결하는 사이 창이 끝났으면 열지 않는다 — %s', async (kind) => {
+    const s = setup({ connectTakesMs: 300_001 })
+    if (kind === '탄 창') s.grants.mint(tunnelScope(s.config), 300_000)
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(kind === '탄 창' ? 'decline' : (kind as 'once')))
+    expect(codeOf(r)).toBe('APPROVAL_DENIED')
+    expect(s.log).toEqual([])
+    expect(s.ended(), 'SSH 연결이 남았다').toBe(1)
+  })
+
+  it('연결하는 사이 취소됐으면 열지 않는다', async () => {
+    const ac = new AbortController()
+    const s = setup({ whileConnecting: () => (ac.abort(), Promise.resolve()) })
+    const c = handlerCtx('session')
+    ;(c.mcpReq as { signal: AbortSignal }).signal = ac.signal
+    expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, c))).toBe('ABORTED')
+    expect(s.log).toEqual([])
+    expect(s.ended()).toBe(1)
+    expect(s.grants.find(tunnelScope(s.config), 1_000)).toBeUndefined()
+  })
+
+  it('승인하는 사이 취소됐으면 물을 수 없었다고 하지 않는다', async () => {
+    const ac = new AbortController()
+    const s = setup()
+    const c = handlerCtx(undefined)
+    ;(c.mcpReq as { signal: AbortSignal }).signal = ac.signal
+    ac.abort()
+    expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, c))).toBe('ABORTED')
+  })
+
+  it('감사가 창을 연 것과 탄 것을 가른다 — exec 의 viaGrant 와 같은 사실이다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx())
+    const id = s.grants.find(tunnelScope(s.config), 1_000)?.id
+    expect(s.audit.read('local').flatMap((r) => (r.type === 'tunnel.open' ? [r.grant] : []))).toEqual([
+      { kind: 'session', id, minted: true },
+      { kind: 'session', id, minted: false },
+    ])
+  })
+
   it('창은 승인한 때부터 센다 — 연결에 걸린 시간만큼 늘지 않는다', async () => {
     const s = setup({ connectTakesMs: 9_000 })
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))

@@ -1382,6 +1382,14 @@ describe('1-B — 세션 grant', () => {
     expect(calls.length, '취소된 요청이 창을 열어 두었다').toBe(2)
   })
 
+  /** 클라이언트가 떠나면 승인 창도 닫힌다. 사람이 거부한 것이 아니므로 감사도 그렇게 적지 않는다. */
+  it('승인하는 동안 취소되면 거부가 아니라 취소로 적힌다', async () => {
+    const ac = new AbortController()
+    const d = deps({ approver: { request: () => (ac.abort(), Promise.resolve({ kind: 'decline' as const })) } })
+    expect(await codeOf(runPipeline(d, P, 'web1', { kind: 'exec', argv: ['a1'] }, ac.signal))).toBe('ABORTED')
+    expect(d.audit.read('local').map((r) => (r as { code?: string }).code)).toEqual(['ABORTED'])
+  })
+
   it('begin 을 쓰지 못하면 창도 되돌린다', async () => {
     const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
     const inner = createMemoryAuditSink(() => new Date(0))

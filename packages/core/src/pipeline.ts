@@ -585,6 +585,8 @@ export async function runPipeline(
       } catch (e) {
         return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
       }
+      // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다.
+      abortCheck()
       if (answer.kind !== 'accept') {
         return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
       }

@@ -37,8 +37,11 @@ export type Clock = () => Date
  * 곧 전부이므로(설계 §2-1) 그 모호함을 살 수 없다.
  */
 export type TunnelGrantRef =
-  /** 세션 창이 허가했다. 이 창이 살아 있는 동안 같은 자원은 다시 묻지 않는다. */
-  | { readonly kind: 'session'; readonly id: string }
+  /**
+   * 세션 창이 허가했다. 이 창이 살아 있는 동안 같은 자원은 다시 묻지 않는다.
+   * `minted` 면 이 open 에서 사람이 창을 열었고, 아니면 묻지 않고 탔다.
+   */
+  | { readonly kind: 'session'; readonly id: string; readonly minted: boolean }
   /** 이번 한 번만 허가했다. **남긴 창이 없다** — 다음 open 은 다시 묻는다. */
   | { readonly kind: 'once' }
 
