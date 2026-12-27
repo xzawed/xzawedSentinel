@@ -56,7 +56,7 @@ import type { ToolDef } from './tool-types.js'
 import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
 
 /**
- * **스펙 G5 — 잠정값. B단계에서 실측 후 확정한다.**
+ * **스펙 G5 — 소유자가 정한 값이다. 바꾸려면 다시 묻는다.**
  *
  * 승인 화면에서 "session" 을 고르면 이 시간만큼 같은 범위(호스트·principal·정책
  * epoch·인벤토리 epoch)의 exec 승인을 다시 묻지 않는다. 여기 **한 곳에만** 둔다 —

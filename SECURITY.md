@@ -28,7 +28,8 @@ Any way to reach one of the ten security invariants in
 - Anything that produces a `Vetted` value without going through `vet`, or that reassembles
   an operation after it was vetted.
 - Execution with no `audit.begin`, or a tunnel opened when the append failed (invariant 1).
-- A host key that is unknown or mismatched and does not hard-fail (invariant 2).
+- A host key that is unknown, mismatched or impossible to verify (unreadable trust store,
+  malformed key) and does not hard-fail (invariant 2).
 - A configuration that should be rejected at boot but loads — dead rules, non-canonical
   paths, tenant escape (invariant 9).
 - Anything written to stdout outside the MCP protocol frame (invariant 10) — one line
