@@ -109,6 +109,7 @@ describe('sentinel-ssh trust add (B-89)', () => {
   /** 오타 난 `--replce` 가 조용히 빠지면 운영자는 교체를 시켰다고 믿는다(B-171 F78). */
   it.each([
     [['trust', 'add', 'web1', '--replce']],
+    [['trust', 'add', '--replce']],
     [['trust', 'add', 'web1', 'db1']],
     [['trust', 'list', 'web1']],
     [['trust', 'add', 'web1', '--replace', '--yes']],

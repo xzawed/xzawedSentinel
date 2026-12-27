@@ -54,6 +54,10 @@ describe('readConfigSource — 원문에서 사라지는 것', () => {
     expect(issuesFrom(() => readConfigSource('{"a":{"x":1},"b":{"x":1},"c":[{"x":1},{"x":1}]}'))).toEqual([])
   })
 
+  it('값이 키 이름과 같아도 겹친 것이 아니다', () => {
+    expect(issuesFrom(() => readConfigSource('{"id":"user","user":"id","x":["id","id"]}'))).toEqual([])
+  })
+
   it('UTF-8 이 아니면 거부한다 — 글자가 바뀐 채 뜨지 않는다', () => {
     const cp949 = Buffer.concat([Buffer.from('{"a":"'), Buffer.from([0xc7, 0xd1]), Buffer.from('"}')])
     expect(issuesFrom(() => readConfigSource(cp949)).join()).toContain('UTF-8')
