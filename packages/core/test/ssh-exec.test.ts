@@ -235,6 +235,24 @@ describe('openChannel — 명령을 보낸 뒤 (B-167 · B-184)', () => {
     })
   })
 
+  /** 설정이 틀리면 ssh2 는 이벤트가 아니라 **동기로** 던진다. 다른 실패와 같은 길로 정리돼야 한다. */
+  it('connect 가 동기로 던져도 코드를 갖고 실패하고 시계와 클라이언트를 남기지 않는다', async () => {
+    vi.useFakeTimers()
+    try {
+      const c = fakeClient()
+      c.connect = () => {
+        throw new Error('Invalid something /secret/path')
+      }
+      const e = await open(c, verifierWith(undefined)).catch((x: unknown) => x)
+      expect(e).toMatchObject({ code: 'SSH_CONNECT_FAILED', detail: { why: 'Invalid something /secret/path' } })
+      expect((e as Error).message).not.toContain('/secret/path')
+      expect(c.log).toEqual(['destroy'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('이미 포기한 연결이 뒤늦게 ready 가 돼도 보내지 않는다', async () => {
     const c = fakeClient()
     const ac = new AbortController()

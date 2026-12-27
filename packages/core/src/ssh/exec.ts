@@ -184,7 +184,12 @@ export function openChannel(
         fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 닫혔다' : '연결이 준비되기 전에 닫혔다'))))
       .on('end', (() =>
         fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 끝났다' : '연결이 준비되기 전에 끝났다'))))
-      .connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
+    try {
+      client.connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
+    } catch (e) {
+      // 설정 오류는 이벤트가 아니라 여기로 온다. 놓치면 시계와 취소 리스너가 시한까지 남고 코드도 없다.
+      fail(connectFailure(e as Error, 'SSH 연결을 시작하지 못했다'))
+    }
   })
 }
 

@@ -378,7 +378,7 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     }
   })
 
-  it('종료를 이미 봤으면 돌고 있을 수 있다고 하지 않는다 — 자식이 출력을 물고 있을 뿐이다', () => {
+  it('종료를 이미 봤으면 돌고 있을 수 있다고 하지 않는다 — 출력이 닫히지 않았을 뿐이다', () => {
     const text = toMcpResult(withStructured({ timedOut: true, exitCode: 0 })).content[0]?.text
     expect(text).toMatch(/명령은 끝났/)
     expect(text).not.toMatch(/계속 돌고/)

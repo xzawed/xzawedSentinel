@@ -75,10 +75,10 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
   const s = r.structured
   const notes: string[] = []
   if (s.timedOut) {
-    // 종료를 봤는데 시한에 걸렸다면 명령이 아니라 명령이 띄운 자식이 출력을 물고 있는 것이다.
+    // 종료를 봤는데 시한에 걸렸다면 출력이 안 닫힌 것이다. 대개 명령이 띄운 자식이 물고 있다.
     const over = s.exitCode !== null || s.exitSignal !== null
     notes.push(
-      `[불완전] 시간 상한에 걸려 기다리기를 멈췄다 — ${over ? '명령은 끝났고, 그것이 띄운 프로세스가 출력을 물고 있다' : '원격 명령은 계속 돌고 있을 수 있다'}.`,
+      `[불완전] 시간 상한에 걸려 기다리기를 멈췄다 — ${over ? '명령은 끝났지만 출력이 닫히지 않았다(그것이 띄운 프로세스가 물고 있을 수 있다)' : '원격 명령은 계속 돌고 있을 수 있다'}.`,
     )
   }
   if (s.noExitStatus) {
