@@ -55,8 +55,11 @@ export function fitsScreen(values: readonly string[], rendered: string): boolean
 /** 지난 요청의 것이라 이 요청을 나눠도 줄지 않는다. 상한에 세지 않는 대신 스스로 짧다. */
 function brief(value: string): string {
   const points = [...value]
-  if (points.length <= BRIEF_MAX) return forApprovalDisplay(value)
-  return `${forApprovalDisplay(points.slice(0, BRIEF_MAX).join(''))}…(뒤 ${String(points.length - BRIEF_MAX)}자 생략)`
+  // 그려진 길이로 센다 — 글자 하나가 이스케이프로 아홉 자까지 부푼다.
+  let n = Math.min(points.length, BRIEF_MAX)
+  let shown = forApprovalDisplay(points.slice(0, n).join(''))
+  while (length(shown) > BRIEF_MAX + 2) shown = forApprovalDisplay(points.slice(0, --n).join(''))
+  return n === points.length ? shown : `${shown}…(뒤 ${String(points.length - n)}자 생략)`
 }
 
 /** 인자마다 따옴표를 친다 — 이어 붙이면 `rm -rf /tmp/x` 라는 이름 하나와 그 명령이 같아 보인다. */
@@ -65,8 +68,9 @@ function briefArgv(argv: readonly string[]): string {
   const shown: string[] = []
   for (const arg of argv) {
     if (room <= 0) break
-    shown.push(brief(arg))
-    room -= length(arg) + 1
+    const one = brief(arg)
+    shown.push(one)
+    room -= length(one) + 1
   }
   const left = argv.length - shown.length
   return shown.join(' ') + (left === 0 ? '' : ` …(뒤 인자 ${String(left)}개 생략)`)

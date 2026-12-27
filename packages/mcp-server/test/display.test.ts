@@ -96,6 +96,16 @@ describe('직전의 신뢰 불가 출력', () => {
     expect(s).toMatch(/…\(뒤 인자 \d+개 생략\)/)
   })
 
+  it.each([
+    ['긴 이스케이프', { hostId: ch(0xe0100).repeat(200), argvCanonical: [ch(0xe0100).repeat(200), 'x'] }],
+    ['빈 인자 여럿', { argvCanonical: Array.from({ length: 500 }, () => '') }],
+    ['스크립트', { sourceKind: 'shell' as const, argvCanonical: [], script: ch(0x200b).repeat(500) }],
+  ])('이스케이프로 부풀어도 짧다 — %s', (_n, over) => {
+    const s = taintLines([ref('t1', over)])
+    expect(s).toContain('생략')
+    expect([...s].length).toBeLessThan(400)
+  })
+
   /** 지난 요청의 것이라 이 요청을 나눠도 줄지 않는다 — 그래서 상한에 세지 않고 스스로 짧다. */
   it('길면 앞만 보이고 잘렸다고 말한다', () => {
     const long = 'x'.repeat(5000)
