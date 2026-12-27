@@ -151,6 +151,10 @@ const setup = (
     raw?: object
     /** 동시에 열 수 있는 터널의 수. */
     maxTunnels?: number
+    /** SSH 연결을 닫는 호출이 던진다. */
+    endThrows?: boolean
+    /** 운영자에게 말하는 통로가 던진다. */
+    warnThrows?: boolean
   } = {},
 ): Setup => {
   const config = parseConfig({ ...RAW_CFG, ...over.raw })
@@ -228,6 +232,7 @@ const setup = (
               },
               end: () => {
                 ends += 1
+                if (over.endThrows === true) throw new Error('이미 죽은 소켓')
               },
             }
           }),
@@ -235,7 +240,10 @@ const setup = (
       makeServer: () => listener,
       slots: createSlots(over.maxTunnels ?? 100, '다 찼다'),
       now: () => now,
-      warn: (m) => warns.push(m),
+      warn: (m) => {
+        if (over.warnThrows === true) throw new Error('stderr 가 닫혔다')
+        warns.push(m)
+      },
       ttlMs: 300_000,
       connectTimeoutMs: 10_000,
     },
@@ -789,14 +797,34 @@ describe('Task 7b — 터널 배선', () => {
       expect(await tryOpen(s), '닫은 하나가 자리 둘을 비웠다').toBe(FULL)
     })
 
-    it.each<[string, (s: Setup) => void]>([
-      ['창이 끝나 유예 뒤에', (s) => { s.at(302_000); s.registry.sweep(); expect(s.registry.list({ tenantId: 'local', principalId: 'local' })).toHaveLength(1); s.at(303_000); s.registry.sweep() }],
-      ['SSH 가 끊겨', (s) => { s.sshDies() }],
-    ])('%s 닫힌 터널도 자리를 놓는다', async (_n, die) => {
+    it('유예 중인 터널은 자리를 쥐고 있고, 유예가 끝나 닫히면 놓는다', async () => {
       const s = setup({ maxTunnels: 1 })
       await tryOpen(s)
-      die(s)
+      s.at(302_000)
+      s.registry.sweep()
+      expect(await tryOpen(s), '아직 SSH 연결을 쥔 터널을 세지 않았다').toBe(FULL)
+      s.at(303_000)
+      s.registry.sweep()
       expect(await tryOpen(s)).toBeUndefined()
+    })
+
+    it.each([
+      ['SSH 가 끊겨 닫혀도', {}],
+      ['연결을 닫는 호출이 던져도', { endThrows: true }],
+    ])('%s 자리를 놓는다', async (_n, over) => {
+      const s = setup({ ...over, maxTunnels: 1 })
+      await tryOpen(s)
+      s.sshDies()
+      expect(await tryOpen(s)).toBeUndefined()
+    })
+
+    /** 오류로 답하면 자리는 놓이고 터널은 남아, 상한이 세지 않는 터널이 끝없이 쌓인다. */
+    it('운영자에게 포트를 알리지 못해도 연 터널은 열렸다고 답하고 자리를 쥔다', async () => {
+      const s = setup({ maxTunnels: 1, warnThrows: true })
+      const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+      const { tunnels } = structured(await s.invoke('ssh_tunnel_list', {}, handlerCtx())) as { tunnels: { tunnelId: string }[] }
+      expect(tunnels.map((t) => t.tunnelId)).toEqual([structured(r)['tunnelId']])
+      expect(await tryOpen(s)).toBe(FULL)
     })
 
     it.each<[string, Parameters<typeof setup>[0], 'once' | 'decline' | undefined, string]>([

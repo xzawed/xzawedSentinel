@@ -230,9 +230,13 @@ describe('exec 툴의 계약', () => {
     expect(execShellTool.description).toMatch(/CRLF/)
   })
 
-  it('한꺼번에 몇까지인지를 미리 말한다 (B-182)', () => {
-    for (const t of [execTool, execShellTool]) expect(t.description, t.name).toContain(`합쳐 ${String(MAX_COMMANDS_IN_FLIGHT)}개까지`)
+  it('한꺼번에 몇까지인지와 넘었을 때 할 일을 미리 말한다 (B-182)', () => {
+    for (const t of [execTool, execShellTool]) {
+      expect(t.description, t.name).toContain(`합쳐 ${String(MAX_COMMANDS_IN_FLIGHT)}개까지`)
+      expect(t.description, t.name).toMatch(/TOO_MANY_IN_FLIGHT.*끝난 뒤 다시/)
+    }
     expect(tunnelOpenTool.description).toContain(`합쳐 ${String(MAX_TUNNELS)}개까지`)
+    expect(tunnelOpenTool.description).toMatch(/TOO_MANY_IN_FLIGHT.*ssh_tunnel_close.*사람이 답하거나 화면이 만료/)
   })
 
   it('description 이 env 노출 경고를 담는다 — 모델이 읽는 유일한 계약 문서다', () => {

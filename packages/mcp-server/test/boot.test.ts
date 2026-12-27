@@ -1139,7 +1139,7 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     )
     expect(said).toMatch(/TOO_MANY_IN_FLIGHT.*명령 10개.*실행하지 않았다/)
     const tunnel = await overflow([['ssh_tunnel_open', { host: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }]], MAX_TUNNELS)
-    expect(tunnel).toMatch(/TOO_MANY_IN_FLIGHT.*터널 8개.*ssh_tunnel_close/)
+    expect(tunnel).toMatch(/TOO_MANY_IN_FLIGHT.*터널 8개.*ssh_tunnel_close.*사람이 답하거나 화면이 만료/)
   })
 
   /** 저장소와 파이프라인이 다른 시계를 쓰면 벽시계가 뒤로 간 뒤의 창이 태어나자마자 죽거나 끝없이 산다(B-202). */

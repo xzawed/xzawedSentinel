@@ -530,7 +530,7 @@ async function openTunnelOp(
       bytes: () => opened.bytes(),
       refuseNew: () => opened.refuseNew(),
       close: () => {
-        // 앞의 둘이 던져도 터널은 목록에서 이미 빠졌다.
+        // 먼저 놓는다 — 아래 둘이 던져도 터널은 목록에서 이미 빠졌다.
         releaseSlot()
         opened.close()
         conn.end()
@@ -553,10 +553,14 @@ async function openTunnelOp(
   })
 
   // 7. **포트는 사람에게만.** 모델에게 주면 `127.0.0.1:<port>` 에 붙어 세션을 그대로 읽는다.
-  rt.warn(
-    `터널 ${tunnelId} 가 127.0.0.1:${String(opened.localPort)} 에 열렸다 ` +
-      `(${frozen.hostId} → ${frozen.remoteHost}:${String(frozen.remotePort)})`,
-  )
+  try {
+    rt.warn(
+      `터널 ${tunnelId} 가 127.0.0.1:${String(opened.localPort)} 에 열렸다 ` +
+        `(${frozen.hostId} → ${frozen.remoteHost}:${String(frozen.remotePort)})`,
+    )
+  } catch {
+    // 터널은 이미 열렸다. 던지면 자리는 놓이고 터널은 남는다(B-182). 포트는 감사의 `tunnel.bound` 에도 있다.
+  }
 
   return {
     tunnelId,
@@ -1024,7 +1028,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
         makeServer: createNetTunnelServer,
         slots: createSlots(
           MAX_TUNNELS,
-          `터널 ${String(MAX_TUNNELS)}개가 이미 열려 있거나 승인을 기다리고 있어 열지 않았다. 안 쓰는 것을 ssh_tunnel_close 로 닫거나 닫히기를 기다렸다가 다시 보낸다`,
+          `터널 ${String(MAX_TUNNELS)}개가 이미 열려 있거나 승인을 기다리고 있어 열지 않았다. 안 쓰는 것을 ssh_tunnel_close 로 닫거나 닫히기를 기다렸다가 다시 보낸다. 승인 화면이 쥔 자리는 사람이 답하거나 화면이 만료되면 빈다`,
         ),
         now: lifetimeNow,
         // **`localPort` 는 여기로만 나간다**(설계 §5-1). stdout 은 불변조건 10 이 막는다.
