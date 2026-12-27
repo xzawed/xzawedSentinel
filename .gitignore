@@ -3,6 +3,7 @@ dist/
 *.tsbuildinfo
 .sentinel-ssh/
 *.log
+*.stackdump
 scratchpad/
 
 # 통합 테스트가 런타임에 만드는 픽스처 SSH 키쌍 (B-25 · B-71).

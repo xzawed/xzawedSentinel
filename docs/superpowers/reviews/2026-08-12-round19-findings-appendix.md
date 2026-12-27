@@ -398,7 +398,7 @@
 | P1-09 | U05 | 경미 | 34 | Task 3 Step 1 테스트 블록이 이 프로젝트의 개발 플랫폼(Windows)에서 실제로 FAIL 한다 — 정정 주석이 알고도 블록을 안 고쳤다 | docs/superpowers/plans/2026-08-10-sentinel-ssh-phase-a.md:95 | 신규 |
 | P1-10 | U05 | 경미 | 24 | Task 3 Step 4 블록이 `MAX_TIMEOUT_MS` 를 정의 없이 참조하고 `tenantId` 오류 메시지가 `'…'` 다 | docs/superpowers/plans/2026-08-10-sentinel-ssh-phase-a.md:10 | 신규 |
 | P1-11 | U05 | 경미 | 26 | Task 1 Step 1 `package.json` 블록의 lint 스크립트가 `--max-warnings 0` 을 빠뜨려 "경고는 에러다" 전역 제약을 강제하지 | docs/superpowers/plans/2026-08-10-sentinel-ssh-phase-a.md:18 | 신규 |
-| P1-12 | U05 | 정보 | 20 | 감사 도중 다른 유닛이 공유 워킹트리를 뮤테이트했다 — 이 저장소의 3축 검증 방법론 자체가 측정 오염 경로를 갖는다 | F:/DEVELOPMENT/SOURCE/CLAUDE/xzawedSentinel (working tree) · | 신규 |
+| P1-12 | U05 | 정보 | 20 | 감사 도중 다른 유닛이 공유 워킹트리를 뮤테이트했다 — 이 저장소의 3축 검증 방법론 자체가 측정 오염 경로를 갖는다 | <저장소> (working tree) · | 신규 |
 | P2-02 | U06 | 중대 | 70 | Task 5 의 B-6 완화 두 가지가 본문에 **전혀** 없고, 그 자리에 사실과 다른 안심 주석이 들어간다 — 31바이트 인자로 정규식이 9초 걸린다(실측) | docs/superpowers/plans/2026-08-10-sentinel-ssh-phase-a.md:18 | B-6 · B-42 |
 | P2-03 | U06 | 중대 | 66 | Task 7 신뢰저장소에 B-4(원자 교체)가 스니펫에 없고, `read()` 의 전방위 catch 가 `put()` 을 **전량 소실 연산**으로 만든다 | docs/superpowers/plans/2026-08-10-sentinel-ssh-phase-a.md:24 | B-4 (상태 |
 | P2-04 | U06 | 중대 | 60 | Task 7·9 의 B-27(상태 파일 경로 방어)이 스니펫에 없다 — `tenantId` 로 신뢰저장소 디렉터리 밖에 파일이 실제로 만들어진다 | docs/superpowers/plans/2026-08-10-sentinel-ssh-phase-a.md:24 | B-27 (상태 |

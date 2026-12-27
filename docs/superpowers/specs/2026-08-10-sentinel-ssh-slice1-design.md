@@ -592,7 +592,7 @@ SENTINEL_SSH_CONFIG 환경변수 → 없으면 ~/.sentinel-ssh/config.json
     "autoAllow": [
       { "argv0": "uptime",    "args": [] },
       { "argv0": "df",        "args": [{ "arg": "-h" }] },
-      { "argv0": "systemctl", "args": [{ "arg": "status" }, { "argPattern": "[a-z0-9@._-]+" }] },
+      { "argv0": "systemctl", "args": [{ "arg": "status" }, { "argPattern": "[a-z0-9][a-z0-9@._-]{0,63}" }] },
       { "argv0": "tail",      "args": [{ "arg": "-n" }, { "argPattern": "[0-9]{1,5}" },
                                        { "pathUnder": "/var/log" }] }
     ]

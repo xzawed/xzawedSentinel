@@ -442,12 +442,13 @@ describe('runPipeline — epoch 재확인 (R37-03)', () => {
 })
 
 /**
- * **B-33 — 승인 화면과 감사가 비밀을 보지 않는다.**
+ * **B-33 — 남는 싱크에는 env 값이 없다.**
  *
- * `wire.text` 는 `PGPASSWORD='hunter2' 'psql'` 을 담는다. 싱크가 셋이었다 —
- * 감사(Task 9) · 승인 화면(여기) · taint(Task 10). 앞의 둘은 닫혔고 여기가 마지막이다.
+ * `wire.text` 는 `PGPASSWORD='hunter2' 'psql'` 을 담는다. 감사 체인과 taint 는 남거나 모델에게 돌아가므로 이름만
+ * 받는다. 승인 화면은 갈라졌다([B-186]) — 사람이 값을 못 보면 무엇을 승인하는지 모른다. 그래도 `wire.text` 를
+ * 통째로 넘기지는 않는다.
  */
-describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
+describe('B-33 — 남는 싱크에 env 값이 없다', () => {
   const withEnv = { kind: 'exec', argv: ['df', '-h'], env: { PGPASSWORD: 'hunter2' } } as const
 
   it('감사 begin 에 env 값도 wireText 도 없다', async () => {
@@ -457,7 +458,7 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
     expect(JSON.stringify(d.audit.read('local'))).not.toContain('hunter2')
   })
 
-  it('승인 요청에 env 값도 wireText 도 없다', async () => {
+  it('승인 요청은 env 값을 싣되 wireText 는 싣지 않는다', async () => {
     const seen: unknown[] = []
     const d = deps({
       approver: {
@@ -469,9 +470,9 @@ describe('B-33 — 세 싱크 어디에도 env 값이 없다', () => {
     })
     await codeOf(run(d, withEnv))
     expect(seen).toHaveLength(1)
-    expect(JSON.stringify(seen[0])).not.toContain('hunter2')
     expect(JSON.stringify(seen[0])).not.toContain('PGPASSWORD=')
-    expect(seen[0]).toMatchObject({ hostId: 'web1' })
+    expect(seen[0]).toMatchObject({ hostId: 'web1', env: [['PGPASSWORD', 'hunter2']] })
+    expect(JSON.stringify(d.audit.read('local'))).not.toContain('hunter2')
   })
 
   it('승인 요청은 env 이름은 보여준다 — 무엇을 승인하는지 알아야 한다', async () => {
@@ -595,11 +596,12 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     // `describe()` 하나가 세 싱크의 집합을 정의한다 — 승인 화면도 같은 것을 본다.
     const q = first(seen)
     expect(q.cwd).toBe('/var/lib/postgresql')
-    expect(q.envKeys).toEqual(['PGPASSWORD', 'PGPORT', 'PGUSER'])
+    // **화면만 값을 본다 (B-186)** — 값이 곧 실행되는 명령일 수 있어(`GIT_SSH_COMMAND`) 이름만으로는 승인할 수 없다.
+    expect(q.env).toEqual([['PGPASSWORD', 'hunter2'], ['PGPORT', '5432'], ['PGUSER', 'deploy']])
     expect(q.argvCanonical).toEqual(['psql', '-c', 'select 1'])
     expect(q.wireHash).toBe(b.wireHash)
-    // 값은 어디에도 없다 (B-33).
-    expect(JSON.stringify(q)).not.toContain('hunter2')
+    // 남는 곳에는 값이 없다 (B-33) — 감사 체인과 모델에게 돌아가는 결과.
+    expect(JSON.stringify([b, endOf(d), r])).not.toContain('hunter2')
   })
 
   it('성공 end 가 종료·바이트·taint 를 그대로 싣고, 잘렸어도 남는다', async () => {
@@ -1273,6 +1275,20 @@ describe('1-B — 세션 grant', () => {
     }
   })
 
+  /** 라운드112 S1 — 창이 안 열리는 요청의 화면이 창을 제안하면 사람은 없는 것을 준다. */
+  it.each([
+    [{ kind: 'exec', argv: ['a1'] }, true, true],
+    [{ kind: 'exec', argv: ['a1'] }, false, false],
+    [{ kind: 'exec', argv: ['a1'], cwd: '/srv' }, true, false],
+    [{ kind: 'exec', argv: ['a1'], env: { A: 'b' } }, true, false],
+    [{ kind: 'shell', script: 'df -h' }, true, false],
+  ])('%o (창 저장소 %s) 은 세션을 고를 수 있다고 말한다: %s', async (intent, store, offered) => {
+    const seen: ApprovalRequest[] = []
+    const approver: Approver = { request: (q) => (seen.push(q), Promise.resolve({ kind: 'decline' })) }
+    await codeOf(run(deps({ approver, ...(store ? { grants: createGrantStore(() => 1_000) } : {}) }), intent))
+    expect(seen[0]?.sessionOffered).toBe(offered)
+  })
+
   it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
     const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
     const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
@@ -1722,6 +1738,30 @@ describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
         parseConfig({ ...cfgRaw(), policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] } }),
       ),
     })
+
+  /** 라운드112 E1 — 화면이 원본 intent 를 다시 읽으면 사람은 실행되지 않을 값을 승인한다. */
+  it('env getter 가 승인 화면과 와이어를 갈라놓지 못한다', async () => {
+    let n = 0
+    const intent = {
+      kind: 'exec',
+      argv: ['git', 'ls-remote'],
+      env: {
+        get GIT_SSH_COMMAND(): string {
+          return n++ === 0 ? 'FIRST' : 'SECOND'
+        },
+      },
+    }
+    const seen: ApprovalRequest[] = []
+    const wires: string[] = []
+    const inner = okAdapter()
+    const d = deps({
+      approver: { request: (q) => (seen.push(q), Promise.resolve({ kind: 'accept', session: false })) },
+      adapter: { exec: (...a) => (wires.push(a[1].wire.text), inner.exec(...a)) },
+    })
+    await run(d, intent)
+    expect(seen[0]?.env).toEqual([['GIT_SSH_COMMAND', 'FIRST']])
+    expect(wires[0]).toContain('FIRST')
+  })
 
   it('argv getter 가 와이어와 정책·감사를 갈라놓지 못한다', async () => {
     const sent: string[] = []

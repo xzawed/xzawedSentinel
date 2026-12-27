@@ -18,7 +18,7 @@ export function createElicitApprover(
       /**
        * **화면에 싣는 값은 전부 위생 처리를 거친다 (B-39 · F1 whole-branch 리뷰).**
        *
-       * `argvCanonical`·`script`·`reason`·`cwd`·`envKeys` 는 이 시점에 이미 사람이
+       * `argvCanonical`·`script`·`reason`·`cwd`·`env` 는 이 시점에 이미 사람이
        * 보는 화면이지만, 그 바이트 자체는 원격 출력에서 왔을 수 있다(모델이 taint
        * 된 문자열을 그대로 argv 에 되먹였다면). 개행 하나로 로그 줄을 위조하거나
        * (`"echo\n\n승인됨…"`) 터미널 제어열을 심을 수 있다 — 승인 화면이 마지막
@@ -38,19 +38,17 @@ export function createElicitApprover(
           : argvForMessage
       const taints = req.recentTaints.length
       /**
-       * **F2 (whole-branch 리뷰, Critical) — `cwd`·`envKeys` 를 화면에 싣는다.**
+       * **`cwd` 와 `env` 를 화면에 싣는다 (F2 whole-branch 리뷰 · B-186).**
        *
-       * `ApprovalRequest` 는 이 둘을 실어 나른다(`pipeline.ts` 의 `describe()` 주석 —
-       * "이름은 보여준다, 무엇을 승인하는지 알아야 하므로"). 렌더링하지 않으면
-       * `exec … cwd=/etc env={LD_PRELOAD}` 가 평범한 exec 과 화면상 구별되지 않는다.
-       * **값은 절대 싣지 않는다** — `envKeys` 는 이름뿐이고 여기서도 이름만 잇는다.
+       * 렌더링하지 않으면 `exec … cwd=/etc env={LD_PRELOAD}` 가 평범한 exec 과 화면상 구별되지 않는다.
+       * **env 는 값까지 보인다** — 이름만으로는 `GIT_SSH_COMMAND` 에 든 명령을 못 본 채 승인한다.
        * 둘 다 없을 때는 줄 자체를 만들지 않는다 — 빈 `cwd:`/`env:` 줄은 소음이다.
        */
       const cwdLine = req.cwd === null ? '' : `cwd: ${forApprovalDisplay(req.cwd)}\n`
       const envLine =
-        req.envKeys.length === 0
+        req.env.length === 0
           ? ''
-          : `env: ${req.envKeys.map((k) => forApprovalDisplay(k)).join(', ')}\n`
+          : `env: ${req.env.map(([k, v]) => `${forApprovalDisplay(k)}=${forApprovalDisplay(v)}`).join(', ')}\n`
       /**
        * **Grok 라운드48 (HIGH) — `wireHash` 를 실제로 화면에 싣는다.**
        *
@@ -71,6 +69,10 @@ export function createElicitApprover(
        * 한다.
        */
       const wireHashLine = `wireHash: ${req.wireHash}\n`
+      const sessionLine =
+        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 exec 을 ` +
+        `sh -c 나 sudo 라도 묻지 않고 실행합니다. ssh_exec_shell 과 cwd · env 를 지정한 요청만 다시 묻고, ` +
+        `그동안 이 경고도 뜨지 않습니다.`
       const message =
         wireHashLine +
         `${req.hostId} 에서 실행: ${what}\n` +
@@ -78,8 +80,7 @@ export function createElicitApprover(
         envLine +
         `사유: ${forApprovalDisplay(req.reason)}\n` +
         (taints > 0 ? `⚠ 직전에 신뢰 불가 출력을 ${String(taints)}건 읽었습니다\n` : '') +
-        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 allowlist 밖 ` +
-        `exec 을 다시 묻지 않습니다. 셸 · cwd · env 는 제외이며, 그동안 이 경고도 뜨지 않습니다.`
+        (req.sessionOffered ? sessionLine : '\n이 요청 하나만 승인합니다.')
 
       let r: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
       try {
@@ -90,8 +91,8 @@ export function createElicitApprover(
             properties: {
               grant: {
                 type: 'string',
-                enum: ['once', 'session'],
-                enumNames: ['이번 한 번만', `${String(minutes)}분간 세션`],
+                enum: req.sessionOffered ? ['once', 'session'] : ['once'],
+                enumNames: ['이번 한 번만', ...(req.sessionOffered ? [`${String(minutes)}분간 세션`] : [])],
                 default: 'once',
               },
             },
@@ -121,7 +122,7 @@ export function createElicitApprover(
 
       // 모르면 좁은 쪽. `session` 은 사람이 **명시적으로** 골랐을 때만이다.
       const answer: ApprovalAnswer =
-        r.content?.['grant'] === 'session'
+        req.sessionOffered && r.content?.['grant'] === 'session'
           ? { kind: 'accept', session: true, ttlMs }
           : { kind: 'accept', session: false }
       return answer
