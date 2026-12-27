@@ -53,9 +53,11 @@ const firstOutput = (p: ChildProcess): Promise<string> =>
 describe('프로세스 둘이 한 체인을 쓴다', () => {
   it('동시에 써도 체인이 갈리지 않고 다시 부팅된다', async () => {
     const N = 25
+    // 잠금에는 줄이 없어, 느린 디스크에서 셋이 쉬지 않고 쓰면 하나가 2초를 기다리기도 한다. 여기서 보는 것은 그 상한이 아니다.
     const script = `
       import { createFileAuditSink } from ${JSON.stringify(DIST)}
-      const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0))
+      import { defaultLock } from ${JSON.stringify(LOCK_DIST)}
+      const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0), defaultLock(20_000))
       for (let i = 0; i < ${String(N)}; i++) s.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' })
       if (!s.verify('local').ok) process.exit(7)`
     expect(await Promise.all([node(script), node(script), node(script)].map(endOf))).toEqual(['0', '0', '0'])

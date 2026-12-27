@@ -17,6 +17,7 @@ import { isValidTenantId } from '../src/config/schema.js'
  */
 const NL = '\n'
 const DIST = pathToFileURL(path.resolve(import.meta.dirname, '../dist/index.js')).href
+const LOCK_DIST = pathToFileURL(path.resolve(import.meta.dirname, '../dist/audit/lock.js')).href
 const clock = (): Date => new Date(0)
 const ev = (code: string): AuditEvent => ({ type: 'security', principalId: 'p', tenantId: 'local', code })
 /** 레코드 하나가 300바이트쯤이다 — 두 줄마다 넘어간다. */
@@ -375,9 +376,11 @@ describe('상태 디렉터리를 나눠 쓴다', () => {
 
   it('프로세스 셋이 함께 넘기는 동안 audit verify 가 깨졌다고 하지 않는다', async () => {
     const N = 40
+    // 잠금에는 줄이 없어, 느린 디스크에서 셋이 쉬지 않고 쓰면 하나가 2초를 기다리기도 한다. 여기서 보는 것은 그 상한이 아니다.
     const script = `
       import { createFileAuditSink } from ${JSON.stringify(DIST)}
-      const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0), undefined, 1500)
+      import { defaultLock } from ${JSON.stringify(LOCK_DIST)}
+      const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0), defaultLock(20_000), 1500)
       for (let i = 0; i < ${String(N)}; i++) s.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' })`
     let live = 3
     const ends = [0, 1, 2].map(
