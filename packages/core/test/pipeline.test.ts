@@ -13,6 +13,7 @@ import { createTaintSession } from '../src/taint/session.js'
 import { vetRecordOf } from '../src/policy/vet.js'
 import { createGrantStore } from '../src/approve/grant.js'
 import { lifetimeNow } from '../src/approve/lifetime-clock.js'
+import { createRepeatLog } from '../src/approve/repeats.js'
 import type { GrantStore } from '../src/approve/grant.js'
 import type { ApprovalAnswer } from '../src/approve/types.js'
 import type { RawResult } from '../src/ssh/collect.js'
@@ -514,6 +515,63 @@ describe('B-33 — 남는 싱크에 env 값이 없다', () => {
     expect(await codeOf(run(d, withEnv))).toBe('APPROVAL_DENIED')
     expect(called).toBe(false)
   })
+})
+
+describe('되풀이된 요청 (B-195)', () => {
+  const setup = (answer: ApprovalAnswer = { kind: 'accept', session: false }) => {
+    const asked: { repeat: ApprovalRequest['repeat']; reply: () => void }[] = []
+    const d = deps({
+      repeats: createRepeatLog(() => 0),
+      approver: { request: (q) => new Promise((r) => asked.push({ repeat: q.repeat, reply: () => r(answer) })) },
+    })
+    const send = (argv: string[], extra: object = {}) => run(d, { kind: 'exec', argv, ...extra })
+    return { asked, send }
+  }
+
+  it('같은 요청이 기다리는 동안의 둘째 화면은 그것을 안다 — 다른 명령은 아니다', async () => {
+    const { asked, send } = setup()
+    const all = [send(['a1']), send(['a1']), send(['a2']), send(['a1'], { cwd: '/x' })]
+    await Promise.resolve()
+    expect(asked.map((a) => a.repeat)).toEqual([undefined, 'waiting', undefined, undefined])
+    asked.forEach((a) => a.reply())
+    await Promise.all(all)
+  })
+
+  it('방금 돈 요청의 화면은 그것을 안다', async () => {
+    const { asked, send } = setup()
+    for (const want of [undefined, 'ran']) {
+      const p = send(['a1'])
+      expect(asked.at(-1)?.repeat).toBe(want)
+      asked.at(-1)?.reply()
+      await p
+    }
+  })
+
+  it('거부된 요청은 돌지 않았고 기다리지도 않는다', async () => {
+    const { asked, send } = setup({ kind: 'decline' })
+    for (let i = 0; i < 2; i += 1) {
+      const p = codeOf(send(['a1']))
+      asked.at(-1)?.reply()
+      expect(await p).toBe('APPROVAL_DENIED')
+    }
+    expect(asked.map((a) => a.repeat)).toEqual([undefined, undefined])
+  })
+})
+
+it.each([
+  [{ kind: 'unavailable' }, /물을 수 없었다/],
+  [{ kind: 'unavailable', why: 'form' }, /양식/],
+] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want) => {
+  let ran = false
+  const d = deps({
+    approver: { request: () => Promise.resolve(answer) },
+    adapter: { exec: () => ((ran = true), Promise.resolve(raw())) },
+  })
+  const e: unknown = await run(d, DENIED).catch((x: unknown) => x)
+  expect(e).toMatchObject({ code: 'APPROVAL_UNAVAILABLE', message: expect.stringMatching(want) as string })
+  expect((e as Error).message).toContain('거부하지 않았다')
+  expect(ran).toBe(false)
+  expect(types(d)).toEqual(['security'])
 })
 
 /**

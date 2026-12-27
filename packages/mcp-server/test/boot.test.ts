@@ -1049,6 +1049,8 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
         return r
       },
     })
+    expect(built[0]?.repeats?.ask('k').repeat).toBeUndefined()
+    expect(built[0]?.repeats?.ask('k').repeat, '되풀이를 아무도 세지 않는다').toBe('waiting')
     const grants = built[0]?.grants
     if (grants === undefined) throw new Error('grants 가 주입되지 않았다')
     // 조립된 저장소의 시계가 진짜여야 창이 끝난다 — 부품 시험은 시계를 넘겨 받아 이것을 못 본다(B-201).

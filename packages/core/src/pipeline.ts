@@ -2,7 +2,9 @@ import { isUtf8 } from 'node:buffer'
 import type { AuditSink } from './audit/chain.js'
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import { lifetimeNow } from './approve/lifetime-clock.js'
-import type { ApprovalAnswer } from './approve/types.js'
+import type { Repeat, RepeatLog } from './approve/repeats.js'
+import { unavailableMessage, type ApprovalAnswer } from './approve/types.js'
+import { canonicalJson } from './config/load.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
 import { forAuditDetail, forMessage } from './inventory/file-inventory.js'
@@ -43,6 +45,8 @@ export type ApprovalRequest = {
   readonly wireHash: string
   readonly reason: string
   readonly recentTaints: readonly TaintRef[]
+  /** 같은 호스트에 같은 바이트가 이미 기다리거나 방금 돌았다(B-195). */
+  readonly repeat?: Repeat
 }
 
 /**
@@ -113,6 +117,8 @@ export type PipelineDeps = {
   readonly approver?: Approver
   /** 없으면 세션 승인이 발급되지 않는다 — 매번 묻는다. */
   readonly grants?: GrantStore
+  /** 되풀이된 요청을 화면이 말하게 한다. 없으면 말하지 않을 뿐이다. */
+  readonly repeats?: RepeatLog
   /** 테스트 주입용. 기본은 `lifetimeNow` — grant 저장소와 같은 시계여야 한다. */
   readonly now?: () => number
   /** 테스트 주입용. 봉투 nonce 를 고정한다. */
@@ -506,6 +512,7 @@ export async function runPipeline(
       }
     | undefined
   /** 사람이 세션을 승인했다. 아직 열리지 않은 창이다. */
+  const repeatKey = canonicalJson([principal.tenantId, host.config.id, op.hash])
   let opening: { grants: GrantStore; scope: GrantScope; ttlMs: number; taintIds: readonly string[] } | undefined
 
   if (decision.kind === 'denied') {
@@ -596,6 +603,7 @@ export async function runPipeline(
       // 어긋나면 안 된다 — 사이에 다른 비동기 작업이 없으므로 같은 값이다.
       const recentTaints = deps.taint.recent(3)
       let answer: ApprovalAnswer
+      const asking = deps.repeats?.ask(repeatKey)
       try {
         answer = await deps.approver.request({
           principal,
@@ -609,13 +617,19 @@ export async function runPipeline(
           wireHash: op.hash,
           reason: decision.reason,
           recentTaints,
+          ...(asking?.repeat === undefined ? {} : { repeat: asking.repeat }),
           scope,
         })
       } catch (e) {
         return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+      } finally {
+        asking?.done()
       }
       // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다.
       abortCheck()
+      if (answer.kind === 'unavailable') {
+        return fail(new SentinelError('APPROVAL_UNAVAILABLE', unavailableMessage(answer)))
+      }
       if (answer.kind !== 'accept') {
         return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
       }
@@ -715,6 +729,7 @@ export async function runPipeline(
     if (via?.minted === true) opening?.grants.revoke(via.grantId)
     throw e
   }
+  deps.repeats?.ran(repeatKey)
 
   /**
    * **`begin` 이후는 통째로 try 안이다 (B-2 · R37-01).**

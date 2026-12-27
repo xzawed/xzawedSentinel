@@ -1,6 +1,7 @@
 import type { ApprovalAnswer } from '@sentinel-ssh/core'
 import { forApprovalDisplay } from './display.js'
 import type { HandlerCtx } from '../server.js'
+import { unavailable } from './unavailable.js'
 
 /** 사람이 승인하는 대상. **명령이 아니라 자원**이다(GOVERNANCE §5 · 불변조건 4 둘째 문장). */
 export type TunnelApprovalRequest = {
@@ -18,11 +19,8 @@ export type TunnelApprovalRequest = {
  * 전자는 사람이 거부한 것이고, 후자는 애초에 **물어볼 수 없었던 것**이다
  * (클라이언트가 elicitation 을 모르거나 전송이 끊겼다). 같은 코드로 내보내면
  * 운영자는 자기가 거부한 적 없는 거부를 본다 — 화면 ≠ 실제의 작은 판본이다.
- *
- * `ApprovalAnswer` 자체는 넓히지 않는다 — exec 은 이 구별을 아직 안 쓰고, 공용
- * 타입을 넓히면 `pipeline.ts` 의 폐쇄 유니온 처리까지 딸려 온다.
  */
-export type TunnelApprovalAnswer = ApprovalAnswer | { readonly kind: 'unavailable' }
+export type TunnelApprovalAnswer = ApprovalAnswer
 
 export type TunnelApprover = {
   request(req: TunnelApprovalRequest): Promise<TunnelApprovalAnswer>
@@ -83,7 +81,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
             required: ['grant'],
           },
         }, { signal: ctx.mcpReq.signal })
-      } catch {
+      } catch (e) {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).** 전송이 끊겼거나
          * 클라이언트가 이 기능을 모르면 사람이 답할 길이 없다 — 그때 여는 것은
@@ -93,7 +91,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
          * 이지만 운영자가 고칠 곳이 다르다 — 여기서 뭉뚱그리면 아무도 거부하지
          * 않았는데 "거부되었다" 를 읽는다.
          */
-        return { kind: 'unavailable' }
+        return unavailable(e)
       }
 
       if (r.action !== 'accept') return { kind: 'decline' }
