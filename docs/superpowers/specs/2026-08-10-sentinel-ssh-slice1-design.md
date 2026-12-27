@@ -871,11 +871,11 @@ fingerprint comparison*).
   timedOut: boolean
   noExitStatus: boolean            // 종료 코드도 신호도 없이 닫혔다 — 끝났는지 모른다
   auditIncomplete: boolean         // true 면 결과는 유효하나 증적이 불완전
-  text: string                     // `content[0].text` 와 글자까지 같다 — 결말의 문장과 봉투(§7-3)
+  text: string                     // `content[0].text` 와 같다 — 결말의 문장과 봉투(§7-3)
 }
 ```
 
-**`structuredContent` 와 본문은 같은 것을 말한다**([B-208]). 앞의 것이 있으면 본문을 버리는 클라이언트가 있고 본문만 읽는 클라이언트도 있다. 지금의
+**본문에 적은 말은 `structuredContent` 에도 있다**([B-208]). 그것이 있으면 본문을 버리는 클라이언트가 있고 본문만 읽는 클라이언트도 있다. 두 번 실으면 한 줄의 상한을 넘는 출력만 본문에 한 번 싣고, 그렇다고 말한다. 지금의
 필드 전부는 `register.ts` 의 `PipelineOutputSchema` 가 진실원이다.
 
 ---

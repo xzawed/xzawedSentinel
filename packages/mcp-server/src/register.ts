@@ -1,3 +1,4 @@
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { SentinelError, forAuditDetail, forMessage, type PipelineResult, type TransferResult } from '@sentinel-ssh/core'
 import type { ToolDef } from './tool-types.js'
@@ -46,8 +47,8 @@ export const ERROR_CODE_META = 'sentinel-ssh/code'
 
 type Text = readonly { readonly type: 'text'; readonly text: string }[]
 /**
- * **두 칸은 같은 것을 말한다 (B-208).** `structuredContent` 가 있으면 본문을 버리는 클라이언트가 있고(Claude Code 2.1.358 실측), 본문만 읽는
- * 클라이언트도 있다. 한쪽에만 적은 말은 어느 한쪽의 모델에게 가지 않는다 — 명령의 출력과 봉투가 그렇게 사라졌다.
+ * **본문에 적은 말은 `structuredContent` 에도 있어야 한다 (B-208).** 그것이 있으면 본문을 버리는 클라이언트가 있다(Claude Code 2.1.358
+ * 실측) — 명령의 출력과 봉투가 그렇게 사라졌다. 본문만 읽는 클라이언트도 있어 본문도 남긴다. 예외는 `ROOM` 에 있다.
  */
 export type McpToolResult = {
   readonly structuredContent: Record<string, unknown>
@@ -70,6 +71,13 @@ const MAX_ERROR_TEXT = 500
 const SENTENCE_MAX = 300
 /** 운영자가 찾아가 치울 이름. 자르면 찾을 수 없다. */
 const LEFT_MAX = 4096
+/**
+ * 출력에 쓸 수 있는 한 줄의 크기. SDK 의 클라이언트는 이 상한을 넘는 줄에 **연결을 끊는다** — 명령은 이미 돌았고 그 뒤의 호출도 전부
+ * 실패한다. 뺀 것은 나머지 필드와 결말의 문장의 자리다. 기본 상한(`maxOutputBytes`)의 출력은 두 번 실어도 여기 닿지 않는다.
+ */
+const ROOM = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024
+const ONLY_IN_BODY = '[알림] 출력이 커서 두 번 싣지 못했다 — content 에만 있다. 여기서 못 보면 출력을 줄여 다시 요청한다.'
+const NO_ROOM = '[불완전] 출력이 한 번에 보낼 수 있는 크기를 넘어 버렸다. 명령은 돌았다. 출력을 줄이거나 원격의 파일로 돌린다.'
 const NO_ENDING = '[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.'
 
 /**
@@ -85,6 +93,7 @@ const NO_ENDING = '[불완전] 이 실행의 증적이 온전하지 않다 — �
  * | `timedOut` | **true** | 결과가 불완전하다 |
  * | `noExitStatus` | **true** | 도중에 끊겼다 — 끝났는지 모른다 (B-167) |
  * | `outputCut` | **true** | 출력이 오는 도중 끊겼다 — 종료 코드가 0 이어도 뒤가 없다 (B-191) |
+ * | 출력이 한 줄에 안 실림 | **true** | 결과에 출력이 없다 (B-208) |
  * | `auditIncomplete` | **true** | **결말 없는 `begin` 이 남았다** |
  *
  * 마지막 줄이 계획과 다르다. 계획은 `auditIncomplete → false · 구조화 필드로만 알린다`
@@ -123,11 +132,14 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
    */
   if (s.exitSignal !== null) notes.push(`[종료] 신호 ${s.exitSignal}${s.coreDumped ? ' · 코어 덤프' : ''}`)
   else if (s.exitCode !== null && s.exitCode !== 0) notes.push(`[종료] 종료 코드 ${String(s.exitCode)}`)
-  const text = notes.length === 0 ? r.text : `${notes.join('\n')}\n${r.text}`
+  const size = Buffer.byteLength(JSON.stringify(r.text))
+  const lost = size > ROOM
+  const say = (body: string): string => [...notes, body].join('\n')
+  const text = say(lost ? NO_ROOM : r.text)
   return {
-    structuredContent: { ...s, text },
+    structuredContent: { ...s, text: !lost && size * 2 > ROOM ? say(ONLY_IN_BODY) : text },
     content: [{ type: 'text', text }],
-    isError: s.timedOut || s.noExitStatus || s.outputCut || s.auditIncomplete,
+    isError: s.timedOut || s.noExitStatus || s.outputCut || s.auditIncomplete || lost,
   }
 }
 
