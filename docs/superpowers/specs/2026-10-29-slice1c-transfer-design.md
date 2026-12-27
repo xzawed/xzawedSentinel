@@ -22,7 +22,7 @@
 감사 · 봉투 · taint 가 **전부 그대로 작동한다.** 다운로드한 바이트는 로컬 파일로 가고 봉투가 그것을 보지
 못한다([B-159]). 1-T 의 「exec 으로 되는 일을 터널로 하지 않는다」와 같은 문장이다.
 
-**하지 않는 것**: 디렉터리 · 재귀 · glob · 이어받기 · 모드·소유자 보존 · 상한(§10)을 넘는 파일 · 커넥션 풀
+**하지 않는 것**: 디렉터리 · 재귀 · glob · 이어받기 · 소유자·그룹·ACL 보존 · 상한(§10)을 넘는 파일 · 커넥션 풀
 ([B-158] — 전송도 exec 처럼 호출마다 `Client` 다) · 전송 allowlist(스펙 §6-2 — 항상 승인).
 
 ## 2. exec 과 무엇이 다른가
@@ -46,9 +46,9 @@
     업로드면 여기서 한 번 읽는다(§3-2)
  4  승인 — 전송 전용 화면(§6)              APPROVAL_DENIED · _UNAVAILABLE       원격 0
  5  append(transfer.begin)                 AUDIT_WRITE_FAILED                   원격 0   ← 불변조건 1
- 6  연결(호스트키) → sftp() → 확장 확인 → realpath(루트) · realpath(대상) → 포함 판정
- 7  업로드: lstat → open(임시,'wx') → write(버퍼) → close → sha256 재확인 → posix-rename
-    다운로드: open(대상,'r') → fstat → read(≤ 상한) → 로컬 새 파일(§3-4)
+ 6  연결(호스트키) → sftp() → 확장 확인(업로드) → realpath(루트) · realpath(대상 — 업로드는 부모까지만) → 포함 판정
+ 7  업로드: lstat → 모드 정하기 → open(임시,'wx',0600) → write(버퍼) → fsetstat(모드) → close → sha256 재확인 → posix-rename
+    다운로드: lstat → open(대상,'r') → fstat → read(≤ 상한) → 로컬 새 파일(§3-4)
  8  append(transfer.end)                   실패하면 auditIncomplete + 운영자 경보
 ```
 
@@ -110,9 +110,10 @@ lstat(로컬): 일반 파일도 디렉터리도 아니면(FIFO 등) 열지 않�
 
 ```
 sftp() → posix-rename@openssh.com 지원 확인 — 없으면 SFTP_UNSUPPORTED (아무것도 만들지 않았다)
-→ realpath(루트) = R' · realpath(대상) = P' → P' 가 R' 아래(§4-1)
-→ lstat(P'): 없음 → 새 파일 / 일반 파일 → 덮어쓰기 / 그 밖(디렉터리·링크·장치) → 거부
-→ open(dirname(P') + "/.sentinel-<transferId>.tmp", 'wx') → write(버퍼) → close(오류 확인)
+→ realpath(루트) = R' · realpath(부모) = D' · P' = D' + "/" + 마지막 이름 → P' 가 R' 아래(§4-1)
+→ lstat(P'): 없음 → 새 파일 / 일반 파일 → 덮어쓰기 / 그 밖(링크·디렉터리·장치) → 거부
+→ 모드 M: 덮어쓰기면 원래 rwx 비트 · 새 파일이면 서버 기본값(아래)
+→ open(D' + "/.sentinel-<transferId>.tmp", 'wx', 0600) → write(버퍼) → fsetstat(M) → close(오류 확인)
 → sha256 재확인 → ext_openssh_rename(임시, P')
 ```
 
@@ -124,9 +125,24 @@ sftp() → posix-rename@openssh.com 지원 확인 — 없으면 SFTP_UNSUPPORTED
 - **임시 파일은 대상과 같은 디렉터리다** — 같은 파일시스템이라 rename 이 원자적이다.
 - **대상의 종류 판정을 쓰기 전에 한다.** rename 실패는 코드 `4`(Failure) 하나로 뭉뚱그려진다 — 쓴 뒤에 알면
   원인을 말할 수 없고 임시 파일만 남는다.
-- **모드·소유자는 보존하지 않는다** — 결정 2 의 대가다(`600` → umask 기본값). 화면이 그것을 말한다.
-- 임시 파일을 쓴 뒤의 실패 · 취소는 임시 파일을 **best-effort 로 지운다.** 못 지우면 `transfer.end` 의
-  `tempLeft` 에 이름을 남긴다.
+- **마지막 이름은 풀지 않는다**(2026-12-27 소유자 결정 6). 대상 전체를 `realpath` 에 넘기면 링크가 먼저 풀려 `lstat` 이
+  볼 링크가 남지 않고, 승인한 이름이 아니라 링크가 가리키는 파일이 바뀐다. 부모만 풀면 `lstat` 이 요청한 이름 자체를
+  본다. 중간 디렉터리의 링크(`current → v42`)는 그대로 풀리고 포함 판정을 받는다.
+- **모드**(2026-12-27 소유자 결정 7) — 임시 파일은 언제나 `0600` 으로 열고, 바이트를 다 쓴 뒤 이름을 놓기 **전에** M 으로
+  바꾼다. 먼저 바꾸면 쓰는 동안 남이 읽고, 나중에 바꾸면 `0600` 인 파일이 잠깐 서비스된다. 못 바꾸면 이름을 놓지 않는다.
+  - **덮어쓰기** — 원래 `rwx` 아홉 비트를 지킨다. **소유자·그룹·ACL 은 지키지 못하므로** 그룹 비트는 새 그룹에게 적용된다.
+    `setuid`·`setgid`·`sticky` 는 옮기지 않는다 — 주인이 SSH 사용자로 바뀐 파일의 `setuid` 는 다른 뜻이다.
+  - **새 파일** — SFTP v3 에는 umask 를 묻는 요청이 없고, `0600` 으로 연 파일에서는 거꾸로 알아낼 수도 없다. 그래서 같은
+    임시 이름으로 **모드를 말하지 않고** 빈 파일을 만들어 `fstat` 으로 읽고 지운 뒤, 진짜 임시 파일을 `0600` 으로 새로 연다.
+    umask 뿐 아니라 디렉터리의 기본 ACL 까지 서버가 실제로 준 값이다. 바이트는 그 파일에 들어가지 않는다.
+    **대가**: 왕복 넷이 늘고, 그 디렉터리를 감시하는 프로그램은 빈 파일이 생겼다 사라지는 것을 한 번 본다. 고르지 않은
+    둘 — `0644` 고정은 umask 가 `077` 인 서버에서 권한을 넓히고, `0600` 그대로는 결정과 다르다.
+- **실패하면 끊기 전에 임시 파일을 지운다** — 끊은 뒤의 `unlink` 는 나가지 않는다. 답하지 않는 원격을 끝없이 기다리지
+  않도록 시간 상한과 별개로 5초를 준다(§10). 이미 끊겼거나, 답이 없거나, 거절되면 `transfer.end` 의 `tempLeft` 에 이름을
+  남긴다. 임시 이름은 `open` 을 보내기 **전에** 적어 둔다 — 답을 못 받아도 파일은 생겼을 수 있다.
+- **rename 의 답을 못 받으면 결말을 모른다.** 서버는 요청을 차례로 처리하므로 뒤이은 `unlink(임시)` 가 성공하면 rename 은
+  없었던 것이다(`failed`). 그 밖에는 `outcome: 'unknown'` 이고 문장이 "이름이 이미 바뀌었을 수 있다" 고 말한다 — 실패라고
+  적으면 모델이 바뀐 파일 위에 다시 올린다.
 - **rename 의 성공은 "승인된 바이트가 그 경로에 있다" 가 아니다** — §2-2 ② 다. `transfer.end` 는
   `outcome: 'renamed'` 라고만 적는다(§7). **다시 읽어 확인하지 않는다** — 그 확인도 같은 창 안에 있어서
   확인한 척이 된다.
@@ -139,7 +155,8 @@ sftp() → posix-rename@openssh.com 지원 확인 — 없으면 SFTP_UNSUPPORTED
 
 ```
 (승인 전)   로컬 대상 디렉터리를 풀어 루트 안 · 천장 밖 · 대상 이름이 없음
-(append 뒤) realpath → 포함 판정 → open(P','r') → fstat: 일반 파일 · size ≤ 상한
+(append 뒤) realpath → 포함 판정 → lstat(P'): 일반 파일이 아니면 열지 않는다
+            → open(P','r') → fstat: 일반 파일 · size ≤ 상한
             → EOF 까지 읽되 상한 + 1 에서 멈춘다 → sha256 → close
 (로컬)      천장을 푼다 → open(대상,'wx') → 만든 inode 가 없는 identityFile 자리 · 천장 디렉터리 안에 없는지 본다
             → write → close
@@ -177,6 +194,11 @@ OS 내부 순서에 달렸고 **재지 않았다**(라운드102 가 그 점을 �
 닫는다 — 이름에는 빈 파일이 남고 `transfer.end` 의 `localLeft` 가 그 이름을 적는다. 다시 받으려면 모델이 새 이름을
 고르거나 사람이 지운다. 반쯤 쓴 파일보다 빈 파일이 낫다 — 그럴듯한 앞부분이 성공처럼 읽히지 않는다.
 
+**열기 전에 종류를 본다.** 원격 FIFO 를 열면 `sftp-server` 가 거기서 멈추고 연결을 끊어도 프로세스가 남는다. `lstat` 과
+`open` 사이에 바꿔치기한 것은 `fstat` 이 거부하지만 그때 FIFO 면 멈춤은 막지 못한다 — §2-2 의 창 안이다.
+
+**내려받은 파일은 `0600` 으로 만든다** — 원격에서 `0600` 이던 것이 로컬의 umask 로 남에게 읽히면 안 된다.
+
 **다운로드에는 임시 이름이 없다** — 포함 판정과 `open(P','r')` 사이에 **마지막 조각**을 링크로 바꾸면 루트 밖을
 읽는다. SFTP v3 의 `open` 은 링크를 따르고 속성에 inode 가 없어 사후에도 알아볼 수 없다. 업로드의 마지막 조각은
 임시 이름 + rename 이 닫지만 읽기에는 그 수단이 없다. §2-2 ① 과 같은 클래스(검사한 이름을 다시 연다)라 ① 의
@@ -196,9 +218,13 @@ OS 내부 순서에 달렸고 **재지 않았다**(라운드102 가 그 점을 �
   **거부이지 에스컬레이션이 아니다** — 승인으로도 열 수 없으므로 화면을 띄우지 않는다(불변조건 4 의 터널
   문장과 같은 천장). `root + 구분자` 는 `allowlist.test.ts` 의 형제 접두 사례를 옮긴다 — `/srv/app` 은
   `/srv/application` 을 담지 않는다.
-- **풀어 본 포함 (append 뒤)**: `realpath(R)` = `R'` 과 `realpath(p)` = `P'` 를 같은 규칙으로 본다. 루트 자체가
-  링크여도(`/srv/app` → `/data/app`) 풀린 쪽끼리 비교하므로 맞는다. 없는 **마지막** 조각은 받고 없는 **중간**
-  디렉터리는 실패한다(라운드96 S1) — 실패면 거부다.
+- **풀어 본 포함 (append 뒤)**: `realpath(R)` = `R'` 과 `P'` 를 같은 규칙으로 본다 — 다운로드의 `P'` 는 `realpath(p)`,
+  업로드의 `P'` 는 부모만 푼 것이다(§3-3). 루트 자체가 링크여도(`/srv/app` → `/data/app`) 풀린 쪽끼리 비교하므로 맞는다.
+- **`realpath` 의 답은 원격이 고른 글자다.** 문자열이고 정규형 절대 경로일 때만 포함 판정에 넣는다 — `remoteUnder` 는
+  정규화하지 않아 `/srv/app/../x` 를 안이라고 답한다. 아니면 `TRANSFER_FAILED` 다.
+- **없는 부모는 두 자리에서 드러난다.** `realpath` 는 마지막 조각이 없어도 답하므로, 부모가 없으면 `realpath` 가 아니라 임시
+  파일의 `open` 이 실패하기도 한다. 그리고 상태 2 하나가 없음 · 폴더 자리의 파일 · 끊긴 링크 · 도는 링크를 다 뜻한다.
+  두 자리가 같은 문장으로 네 까닭을 다 말한다.
 - `ChrootDirectory` 를 쓰는 서버에서 SFTP 경로는 **chroot 안의 경로**다 — `remoteRoots` 도 그 시야로 적어야
   한다. 운영자 가이드가 받는다.
 
@@ -295,7 +321,7 @@ LC-2 가 그것을 깼다 — 천장은 트리 전체인데 정체 집합이 직
 ⚠ **`(dev, ino)` 는 반드시 bigint 로 비교한다** — number 로 비교하면 다른 두 파일이 같다고, 같은 파일이 다르다고
 나올 수 있다(위 실측). 정체 규칙이 조용히 죽는 가장 싼 길이다.
 
-### 4-5. 로컬에 남는 창 — ⚠ 소유자 결정 대상
+### 4-5. 로컬에 남는 창 — 선언했다
 
 미리 깔린 링크는 닫힌다(경로 · `nlink` · 정체). 천장도 경주에 닫힌다 — 업로드는 fd 로, 다운로드는 만든 자리로
 판정하고, 정체 집합이 **천장 트리 전체**이기 때문이다(직속 항목만 보던 판은 라운드102 가 깼다 — §4-4). 없는
@@ -356,8 +382,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 
 - 방향 · 호스트 · **로컬 경로(풀어 본 실제 경로)** · 원격 경로(요청한 것)와 그것을 담는 루트
 - 업로드: **크기와 sha256 전체**(64 hex) · "승인하면 이 바이트를 임시 이름으로 쓴 뒤 이 이름으로 바꿔 놓는다
-  (posix-rename) — 같은 이름이 있으면 대체되고 모드·소유자는 유지되지 않는다. 바꿔 놓은 뒤 그 이름의 바이트는 다시
-  확인하지 않는다"(라운드101 R1 — 화면도 rename 을 "바이트가 거기 있다" 로 말하지 않는다)
+  (posix-rename) — 같은 이름이 있으면 대체된다. 권한 비트(rwx)는 지키고 소유자·그룹은 SSH 사용자의 것이 된다. 새
+  파일의 권한은 서버 기본값이다. 이름이 링크면 거부한다. 바꿔 놓은 뒤 그 이름의 바이트는 다시 확인하지 않는다"(라운드101 R1 — 화면도 rename 을 "바이트가 거기 있다" 로 말하지 않는다)
 - 다운로드: 상한 · "로컬에 같은 이름이 있으면 거부한다"
 - "원격 경로는 **승인 뒤에** 원격에서 풀어 루트 안인지 다시 본다 — 밖이면 보내지 않는다"
 - 직전 taint 건수(exec 화면과 같은 문장)
@@ -377,7 +403,7 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
     bytes?: number; sha256?: string // 업로드만 — 화면에 보인 값
     inventoryEpoch: string }
 | { type: 'transfer.end'; tenantId; beginSeq; transferId
-    outcome: 'renamed' | 'created' | 'failed'
+    outcome: 'renamed' | 'created' | 'failed' | 'unknown'
     remoteResolved?: string         // realpath 결과. 얻었을 때만
     bytes?: number; sha256?: string // 업로드: write 에 넘긴 것 · 다운로드: 받은 것
     stage?: 'connect' | 'sftp' | 'realpath' | 'contain' | 'open' | 'write' | 'rename' | 'local'
@@ -389,6 +415,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 - **`renamed` 는 "posix-rename 이 성공했다" 이다** — 그 이름 뒤의 바이트를 보증하지 않는다(§2-2 ②). `written` ·
   `uploaded` 같은 이름을 쓰지 않는다. `created` 는 다운로드가 로컬에 **우리가 만든 inode** 에 바이트를 썼다는
   뜻이고, 그 바이트가 어느 원격 파일의 것인지는 §2-2 ③ 의 창 안에 있다.
+- **`unknown` 은 rename 을 보냈는데 답을 못 받은 업로드다**(§3-3). 모델에게 가는 것은 오류이고, 문장이 다시 올리기 전에
+  원격을 확인하라고 말한다.
 - `begin` 에 `decision` 이 없다 — 전송은 언제나 사람이 승인한 것이고 grant 탑승이 없다. 필드를 두면 `'allow'`
   가 들어갈 자리가 생긴다.
 - 결말 기록 실패는 exec 과 같다 — 결과는 유효하고 `auditIncomplete: true` · 운영자 경보([B-140] 의 통로).
@@ -426,6 +454,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 | 6 포함 판정 | `end(failed, contain, remoteResolved)` | `PATH_OUTSIDE_ROOT` — 풀린 경로 없이 |
 | 7 쓰기 · rename · 로컬 생성 | `end(failed, stage, tempLeft?)` | `TRANSFER_FAILED` · `PATH_PROTECTED` |
 | 취소 · 시간 초과 | `end(failed, …, tempLeft?)` | `ABORTED` · `TIMEOUT` |
+| 7 rename 의 답을 못 받음 | `end(unknown, rename, tempLeft?)` | 원인 코드 + "이미 바뀌었을 수 있다" |
+| 키 재협상에서 호스트키 거절 | `end(failed, stage)` | `HOST_KEY_*` — 끊김으로 접지 않는다 |
 | 8 `end` 실패 | 운영자 경보 | 결과 + `auditIncomplete: true` |
 
 - **시간 상한은 호스트의 `defaultTimeoutMs`** 하나가 원격 단계 전체(연결 → rename)를 덮는다. 툴 인자로 받지 않는다.
@@ -443,18 +473,21 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 | 임시 이름 | `.sentinel-<transferId>.tmp` · `transferId` = 무작위 16바이트 hex | 대상과 같은 디렉터리 · 충돌하면 `wx` 가 실패한다(폴백 없음) |
 | 천장 트리 항목 상한 | **4,096** — 넘으면 그 전송을 `PATH_PROTECTED` 로 거부 | 정체 판정이 트리 전체를 걷는다(§4-4). 넓은 설정 디렉터리가 조용히 느려지지 않고 크게 실패한다 |
 | 시간 상한 | 호스트 `defaultTimeoutMs` | 새 노브를 만들지 않는다 |
+| 조각 크기 | **260,096 바이트** — 하나씩 차례로 | 왕복 수가 속도를 정한다. ssh2 1.17.0 은 상대가 OpenSSH 면 이 값까지 한 요청으로 보내고, `limits@openssh.com` 을 광고하면 261,120 까지다. 둘 다 안 나뉘는 큰 값이 이것이다. OpenSSH 로 보이지 않는 서버에는 ssh2 가 31,952 로 나눈다 |
+| 정리 상한 | **5초** — 시간 상한과 별개 | 끊기 전에 임시 파일을 지우는 시간(§3-3) |
+| 동시 전송 | **2** — 프로세스 전체 | 업로드는 승인을 기다리는 동안에도 버퍼를 쥔다. 로컬 파일을 읽기 **전에** 센다 |
 
 ## 11. 구조 게이트 확장 (T4)
 
 `structure-gates.test.ts` 에 더한다 — 셈법(꺼냄 · 식별자 쓰임 · 함수 단위 · 지정자 일곱 형태)은 그대로다.
 
-    ssh2 를 가리키는 src 파일        정확히 {core ssh/exec.ts · ssh/tunnel-connect.ts · ssh/connect.ts · ssh/sftp.ts ·
-                                    mcp-server cli.ts} — 지정자의 모든 형태 · ssh2/lib/… 깊은 경로 포함
+    ssh2 를 가리키는 src 파일        정확히 {core ssh/client.ts · ssh/exec.ts · mcp-server cli.ts} — 지정자의 모든 형태 ·
+                                    ssh2/lib/… 깊은 경로 포함. 클라이언트는 `createClient` 만 만든다
     .sftp 꺼냄                       정확히 하나 — core/src/ssh/sftp.ts (연결 배선 ssh/connect.ts 에는 0)
     다른 문 (src 전체 0)              subsys · shell · forwardIn · openssh_forwardInStreamLocal ·
                                     openssh_forwardOutStreamLocal · fastPut · fastGet · createReadStream ·
                                     createWriteStream · appendFile
-    writeFile · readFile             ssh2 를 가리키는 파일과 transfer/ 에서 0 (server.ts 의 io.readFile 은 SFTP 가 아니다)
+    writeFile · readFile             ssh2 를 가리키는 파일 · connect.ts · sftp.ts · transfer/ 에서 0 (server.ts 의 io.readFile 은 SFTP 가 아니다)
     createSsh2TransferAdapter 식별자   core index 재수출 · sftp.ts 정의 · server.ts import · 쓰임
     deps.transferAdapter 꺼냄         정확히 하나 — transfer/run.ts runTransfer
     .upload / .download 꺼냄 (그 어댑터) 각각 정확히 하나 — transfer/run.ts runTransfer
@@ -510,7 +543,7 @@ v22.18.0 · ssh2 1.17.0 · 같은 프로세스의 루프백 ssh2 서버, 클라�
 11. 구조 게이트 §11 각 줄 + 그것을 지운 mutant.
 12. `PolicyMeta` 폐쇄 유니온에 `transfer` — `register.test.ts` 가 망라성을 본다.
 13. **exec 의미론을 타지 않는다** — 전송 경로에서 `grants.find` · `mint` · `use`, `runPipeline`, exec 승인자가 한 번도
-    불리지 않는다(던지는 페이크로 단언). 라운드101 이 「무너지지 않은 것」에 적은 빈칸이다 — 문장은 금지하는데
+    불리지 않는다(**세는** 페이크로 0 을 단언한다 — 던지는 페이크는 핸들러가 삼키면 초록이다 · 라운드103 F3). 라운드101 이 「무너지지 않은 것」에 적은 빈칸이다 — 문장은 금지하는데
     시험이 없었다.
 14. `ssh_list_hosts` 의 `transfer` 절 — 설정이 있으면 `{ localRoot, remoteRoots }` 정확히 두 키 · 없으면 `null` ·
     호스트 항목의 여섯 필드는 그대로([B-38] 화이트리스트 시험). 전송 결과의 `localResolved` 가 실제 경로다.
@@ -519,8 +552,8 @@ v22.18.0 · ssh2 1.17.0 · 같은 프로세스의 루프백 ssh2 서버, 클라�
 
 - **원격의 창**(§2-2 ①②③ — ① 은 다운로드의 마지막 조각을 포함한다) — 선언됐다. 운영자는 `remoteRoots` 아래를 SSH
   사용자만 쓰게 둔다.
-- **로컬 경주**(§4-5) — 천장 밖의 일반 범위. 선언 여부는 소유자 결정이다.
-- **덮어쓴 원격 파일의 모드·소유자** — 결정 2 의 대가.
+- **로컬 경주**(§4-5) — 천장 밖의 일반 범위. 선언됐다.
+- **덮어쓴 원격 파일의 소유자·그룹·ACL · 특수 비트** — 결정 2 의 대가. `rwx` 비트는 지킨다(§3-3).
 - **다운로드한 바이트의 봉투** — 모델은 그 파일을 클라이언트 자기 툴로 읽는다. 봉투는 거기 닿지 않고 taint 집합에도
   들지 않는다([B-159] 기각). 출처는 결과의 `{ transferId, remotePath, sha256 }` 다.
 - **사람이 sha256 으로 파일을 알아보는 것** — 해시는 사람의 인식이 아니라 **기록의 결합**이다. 사람이 판단할
@@ -565,6 +598,10 @@ v22.18.0 · ssh2 1.17.0 · 같은 프로세스의 루프백 ssh2 서버, 클라�
 1. §4-5 — 로컬 경주 창은 **선언한다**(GOVERNANCE §2-2 의 로컬 문단 · 모든 플랫폼에 같은 문장)
 2. §3-1 — 원격 경로는 **요청 경로만** 보이고 승인 뒤에 푼다(저자 안 · Grok 의 탐침 안은 채택하지 않았다)
 3. §5 — 모델은 `ssh_list_hosts` 의 최상위 `transfer` 절로 루트를 알고, 전송 결과의 `localResolved` 로 파일을 연다
+
+**소유자 결정 (2026-12-27)** — [후속 계획](../plans/2026-12-26-audit-followup.md)의 결정 6(링크 이름은 거부)과 7(모드)이 §3-3 을
+고쳤다. 계약을 어떻게 지키는지는 저자가 정했다: 새 파일의 기본 모드를 빈 파일로 재는 것 · 특수 비트를 옮기지 않는 것 ·
+`outcome: 'unknown'` · §10 의 아래 셋.
 
 **결정이 아니라 문장의 범위를 고친 것** — GOVERNANCE §2-2 ① 에 "다운로드는 마지막 조각까지" 를 더했다(§3-4 ·
 빌더 점검 1). 결정 2 의 선언 그대로이고, 빠져 있던 같은 클래스의 한 경우다.
