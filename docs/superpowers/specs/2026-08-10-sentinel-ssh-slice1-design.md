@@ -729,7 +729,7 @@ match(argv, rule):
 **부팅 경고 (차단이 아님)**
 
 `autoAllow`의 `argv0`가 `RISKY_ARGV0`(`packages/core/src/policy/rules.ts`)에 해당하면 stderr 경고를 남긴다 —
-다른 프로그램을 실행하는 래퍼·인터프리터이므로 allowlist의 의미를 무력화하기 쉽다. 목록은 그 상수가 갖는다.
+인자를 다시 프로그램으로 실행하는 래퍼·인터프리터·셸 내장이므로 allowlist의 의미를 무력화하기 쉽다. 목록은 그 상수가 갖는다.
 같은 목록이 세션 창도 못 타게 한다([1-B 설계](2026-09-10-slice1b-approval-design.md) §3-2).
 
 차단이 아니라 경고인 이유: 이건 denylist가 아니라 **운영자에게 보내는 신호**다. 정당한

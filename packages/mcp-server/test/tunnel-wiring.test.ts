@@ -401,6 +401,14 @@ describe('Task 7b — 터널 배선', () => {
     expect(c.screens[0]).toContain(`${id} · "web9": "cat /var/log/x"`)
   })
 
+  it('넷을 읽었으면 최신 셋을 보인다', async () => {
+    const s = setup()
+    for (const c of ['a', 'b', 'c', 'd']) s.taint.next({ hostId: 'web9', sourceKind: 'exec', argvCanonical: [c] })
+    const c = handlerCtx('once')
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    expect(c.screens[0]?.match(/^ {2}t\d/gm)).toEqual(['  t4', '  t3', '  t2'])
+  })
+
   /** 연결이 실패하면 되돌릴 창이다. 그사이 다른 요청이 타면 감사가 모르는 창으로 터널이 열린다(B-168). */
   it('연결하는 동안에는 창이 없다', async () => {
     let during: unknown = '안 불렸다'

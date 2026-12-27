@@ -21,7 +21,7 @@ the wire.
 >
 > - A session window covers every other `exec` on that host. Known wrappers such as `sh`
 >   and `sudo` still ask, but they are recognised by name — a script that calls a shell
->   itself does not ask.
+>   itself, or a runner the list does not know, does not ask.
 > - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
 >   survives a newline or `!` there, so what runs can differ from what you approved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.

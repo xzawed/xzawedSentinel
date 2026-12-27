@@ -138,12 +138,12 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
   }
 }
 
-const init = (protocolVersion: string): Record<string, unknown> => ({
+const init = (protocolVersion: string, capabilities: object = { elicitation: { form: {} } }): Record<string, unknown> => ({
   id: 'init',
   method: 'initialize',
   params: {
     protocolVersion,
-    capabilities: { elicitation: { form: {} } },
+    capabilities,
     clientInfo: { name: 't', version: '0' },
   },
 })
@@ -183,6 +183,17 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const q = await w.request('elicitation/create')
     w.send({ id: q.id, ...answer })
     expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: JSON.stringify(want) }])
+  })
+
+  /** 이것도 SDK 자신의 오류로 온다 — 만료로 읽으면 자리에 없던 사람을 찾게 된다. */
+  it('물을 줄 모르는 클라이언트를 시한 만료로 읽지 않는다', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25', {}))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+    w.send(ask('call', { name: 'grant' }))
+    const want = [{ type: 'text', text: JSON.stringify({ kind: 'unavailable' }) }]
+    expect((await w.reply('call')).result?.['content']).toEqual(want)
   })
 
   /** 거두지 않으면 죽은 화면이 남고, 사람이 그것을 승인한다(B-168 · B-170). */

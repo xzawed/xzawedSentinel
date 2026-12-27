@@ -13,6 +13,12 @@ const DECEPTIVE = deceptiveMatcher()
 /** 보통 공백이 아닌 공백 — U+00A0 · U+3000. 설정에서는 받지만 화면에서는 보통 공백과 구별되지 않는다. */
 const ODD_SPACE = /[^\S ]/gu
 
+/**
+ * 빈칸으로 그려지거나 글꼴에 따라 아무것도 안 그려지는 글자 — 빈 음표 머리 · 거란 문자 채움 · 상형문자 빈칸, 사용자 정의
+ * 영역, 배정되지 않은 자리. 공용 술어에 넣지 않는 까닭은 설정이다: 거기서는 이스케이프가 아니라 부팅 거부가 된다.
+ */
+const BLANK = /[\p{Co}\p{Cn}\u{1d159}\u{16fe4}\u{13441}\u{13442}]/gu
+
 /** 네 칸 들여쓰기 네 단까지는 그대로 둔다. 그보다 길면 뒤의 명령을 화면 밖으로 미는 데 쓰인다. */
 const LONG_SPACES = / {17,}/g
 
@@ -34,6 +40,7 @@ export function forApprovalDisplay(value: string): string {
   return JSON.stringify(value)
     .replace(DECEPTIVE, escapeCodePoint)
     .replace(ODD_SPACE, escapeCodePoint)
+    .replace(BLANK, escapeCodePoint)
     .replace(LONG_SPACES, (s) => `"[공백 ${String(s.length)}개]"`)
 }
 

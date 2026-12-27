@@ -1493,6 +1493,14 @@ describe('1-B — 세션 grant', () => {
     expect(seen[0]?.sessionOffered).toBe(offered)
   })
 
+  it('화면은 직전의 신뢰 불가 출력을 최신부터 셋 받는다', async () => {
+    const seen: ApprovalRequest[] = []
+    const d = deps({ approver: { request: (q) => (seen.push(q), Promise.resolve({ kind: 'decline' })) } })
+    for (const c of ['a', 'b', 'c', 'd']) d.taint.next({ hostId: 'web1', sourceKind: 'exec', argvCanonical: [c] })
+    await codeOf(run(d, DENIED))
+    expect(seen[0]?.recentTaints.map((t) => t.id)).toEqual(['t4', 't3', 't2'])
+  })
+
   it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
     const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
     const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
@@ -1522,6 +1530,9 @@ describe('1-B — 세션 grant', () => {
     [['env', '-C', '/', 'id']],
     [['.', '/tmp/x']],
     [['python3.12', '-c', '0']],
+    [['/bin/SH', '-c', 'id']],
+    [['printf', '-v', 'a[$(id)]', 'x']],
+    [['[', '-v', 'a[$(id)]', ']']],
   ])('위험 argv0 %j 는 창 안에서도 다시 묻고, 세션으로 답해도 창을 열지 않는다', async (argv) => {
     const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
     const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })

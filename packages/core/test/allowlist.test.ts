@@ -533,12 +533,13 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
   it('목록을 손으로 적은 이름과 맞춘다 — 자기 자신과 비교하면 빠져도 초록이다 (B-201)', () => {
     expect([...RISKY_ARGV0].sort()).toEqual(
       (
-        '. Rscript ash awk bash builtin bun busybox chroot chrt command compgen csh dash deno doas docker entr env eval ' +
-        'exec expect find fish flock gawk gdb git ionice ipython ksh kubectl ltrace lua luajit m4 make mawk mksh nawk ' +
-        'nerdctl nice node nodejs nohup npm npx nsenter parallel perl php pkexec podman prlimit pwsh pypy python python3 ' +
-        'rbash rsync ruby run-parts runcon runuser scp script sed setarch setpriv setsid sh source ssh sshpass ' +
-        'start-stop-daemon stdbuf strace su sudo systemd-run tar taskset tclsh tcsh time timeout toybox trap unshare vi ' +
-        'vim watch xargs zip zsh'
+        '. [ ash awk bash builtin bun busybox chroot chrt command compgen csh dash declare deno doas docker emacs emulate ' +
+        'entr env eval ex exec expect find fish flock gawk gdb git gosu ionice ipython jobs ksh kubectl ld let ltrace lua luajit m4 ' +
+        'make mapfile mawk mksh nawk nerdctl nice nocorrect node nodejs noglob nohup npm npx nsenter nvim parallel perl php pkexec pnpm podman ' +
+        'printf prlimit pwsh pypy python python3 rbash read readarray rscript rsync ruby run-parts runcon runuser scp screen ' +
+        'script sed setarch setpriv setsid sg sh source ssh sshpass start-stop-daemon stdbuf strace su su-exec sudo ' +
+        'systemd-run tar taskset tclsh tcsh test time timeout tmux toybox trap typeset unset unshare uv vi vim watch xargs ' +
+        'yarn zip zsh'
       ).split(' '),
     )
   })
@@ -564,6 +565,12 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
     ['python3.12', '버전 접미'],
     ['python3.11', '버전 접미'],
     ['/usr/bin/time', '절대 경로 + 래퍼'],
+    // 대소문자를 안 가리는 파일시스템에서는 같은 프로그램이다. 목록은 소문자라 원래 이름도 걸려야 한다.
+    ['/bin/SH', '대문자'],
+    ['Bash', '대문자'],
+    ['Rscript', '원래 대문자가 든 이름'],
+    ['Python3.12', '대문자 + 버전 접미'],
+    ['/lib64/ld-linux-x86-64.so.2', '동적 로더 — 뒤따르는 프로그램을 띄운다'],
   ])('%s 도 경고한다 (%s)', (argv0) => {
     expect(riskyArgv0Warnings([{ argv0, args: [] }])).toHaveLength(1)
   })
@@ -616,6 +623,9 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
   it.each([
     'cmake3', 'bzip2', 'base64', 'gzip', 'unzip', 'findmnt', 'envsubst', 'sshd', 'zipinfo', 'makeinfo',
     // 나중에 더한 이름(`time` · `command` · `exec` · `script` · `watch` · `vi` · `source`)의 이웃
+    'exiftool', 'expr', 'ldd', 'ldconfig', 'screenfetch', 'uvcdynctrl', 'readlink', 'letsencrypt', 'testdisk',
+    // 배포본 변종이 없는 이름(셸 내장 · `sg`)은 뒤에 붙은 것까지 의심하지 않는다
+    'test-db.sh', 'read-log', 'exec-report.sh', 'source.sh', 'sg_scan',
     'timedatectl', 'times', 'commander', 'execstack', 'scriptreplay', 'watchdog', 'view', 'sourcekit', 'trapd',
     'systemctl', 'df', 'uptime', 'cat', 'ls', '..', '...', './',
   ])(
