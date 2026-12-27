@@ -1,4 +1,4 @@
-import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type TaintRef } from '@sentinel-ssh/core'
+import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type Refuse, type TaintRef } from '@sentinel-ssh/core'
 import { forApprovalDisplay, orderLine, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
 import { toldUnavailable } from './unavailable.js'
@@ -10,6 +10,8 @@ export type TunnelApprovalRequest = {
   readonly remotePort: number
   readonly reason: string
   readonly recentTaints: readonly TaintRef[]
+  /** 사람의 거부. 명령 · 전송의 요청과 같은 필드다. */
+  readonly refuse: Refuse
 }
 
 /**
@@ -83,7 +85,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number, warn: (mess
             },
             required: ['grant'],
           },
-        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS })
+        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse })
       } catch (e) {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).** 전송이 끊겼거나

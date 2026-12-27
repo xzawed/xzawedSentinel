@@ -95,7 +95,7 @@ export function createElicitApprover(
             },
             required: ['grant'],
           },
-        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS })
+        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse })
       } catch (e) {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).**

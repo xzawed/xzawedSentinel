@@ -42,6 +42,7 @@ import {
   type GrantScope,
   type GrantStore,
   type PipelineDeps,
+  type Refuse,
   type PipelineResult,
   type Principal,
   type HostConfig,
@@ -129,6 +130,8 @@ export type ToolRegistrar = {
  * `elicitInput` 은 SDK 의 `ServerContext['mcpReq']` 에 실제로 있는 필드다(컴파일러로
  * 확인) — Task 4 의 elicitation `Approver`(`approver/elicit.ts`)가 이것으로 사람에게
  * 승인을 묻는다.
+ *
+ * `refuse` 는 물을 때 묶은 거부다. SDK 는 읽지 않는다 — 답이 이 호출이 끝난 뒤에 오는 판에서 `parking.ts` 가 쓴다(B-164).
  */
 export type HandlerCtx = {
   readonly mcpReq: {
@@ -140,7 +143,7 @@ export type HandlerCtx = {
         properties: Record<string, unknown>
         required?: string[]
       }
-    }, options: { readonly signal: AbortSignal; readonly timeout: number }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+    }, options: { readonly signal: AbortSignal; readonly timeout: number; readonly refuse: Refuse }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
   }
 }
 
@@ -470,6 +473,7 @@ async function openTunnelOp(
       remotePort: frozen.remotePort,
       reason: `${a.host} 의 등재된 자원으로 터널을 엽니다`,
       recentTaints: ctx.deps.taint.recent(3),
+      refuse,
     })
     /**
      * **거부와 물어볼 수 없었던 것을 가른다 (Task 8).** 둘 다 DENY 이지만 운영자가

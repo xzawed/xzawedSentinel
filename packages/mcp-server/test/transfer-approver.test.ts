@@ -24,7 +24,7 @@ const UP: TransferApprovalRequest = { ...COMMON, direction: 'upload', bytes: 123
 const DOWN: TransferApprovalRequest = { ...COMMON, direction: 'download' }
 const BOTH = [['upload', UP], ['download', DOWN]] as const
 
-type Seen = { message: string; schema: unknown; options: { signal: AbortSignal; timeout: number } }
+type Seen = { message: string; schema: unknown; options: { signal: AbortSignal; timeout: number; refuse?: unknown } }
 const ask = async (req: TransferApprovalRequest, reply: { action: string; content?: object } | Error = { action: 'accept' }, signal = new AbortController().signal) => {
   const seen: Seen[] = []
   const warns: string[] = []
@@ -177,5 +177,6 @@ describe('답', () => {
     const { seen } = await ask(UP, { action: 'accept' }, signal)
     expect(seen[0]?.options.signal).toBe(signal)
     expect(seen[0]?.options.timeout).toBe(APPROVAL_TIMEOUT_MS)
+    expect(seen[0]?.options.refuse, '늦게 온 거부가 부를 것이다(B-164)').toBe(UP.refuse)
   })
 })
