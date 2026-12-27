@@ -802,7 +802,7 @@ describe('Task 7b — 터널 배선', () => {
 describe('R55-A4 — 부팅이 sweep 을 건다', () => {
   it.each([
     ['시계가 제대로 갈 때', 0],
-    ['연 뒤에 벽시계를 하루 되돌렸을 때 (B-202)', 86_400_000],
+    ['열기 전과 뒤에 벽시계를 하루씩 되돌렸을 때 (B-202)', 86_400_000],
   ])('테스트가 sweep() 을 부르지 않아도 만료된 터널이 닫힌다 — %s', async (_n, back) => {
     vi.useFakeTimers({ now: 2_000_000_000_000 })
     try {
@@ -848,11 +848,14 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
         },
       )
 
+      vi.setSystemTime(Date.now() - back)
       const r = await invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
       const id = structured(r)['tunnelId']
       expect(typeof id, JSON.stringify(structured(r))).toBe('string')
 
       vi.setSystemTime(Date.now() - back)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(audit.read('local').filter((x) => x.type === 'tunnel.close'), '창이 남았는데 닫혔다').toEqual([])
       // ⚠ 여기서 `sweep()` 을 **부르지 않는다.** 시계만 넘긴다.
       //    TTL(5분) + 유예(5초) + 여유. 부팅 타이머가 없으면 아무 일도 일어나지 않는다.
       await vi.advanceTimersByTimeAsync(GRANT_TTL_MS + 5_000 + 3_000)
