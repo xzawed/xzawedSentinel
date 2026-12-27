@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import type { Algorithms } from 'ssh2'
+import ssh2, { type Algorithms } from 'ssh2'
 import { SentinelError } from '../errors.js'
 import { ALGORITHMS, createClient } from './client.js'
 import type { HostConfig } from '../config/schema.js'
@@ -74,6 +74,19 @@ export function openChannel(
 ): Promise<Opened> {
   return new Promise<Opened>((resolve, reject) => {
     let settled = false
+    /**
+     * **명령을 보냈는가 (B-167).** 보낸 뒤의 실패는 「연결하지 못했다」 가 아니다 — 답만 못 받았을 뿐 원격은
+     * 이미 돌고 있을 수 있다. 모델이 안 돌았다고 믿고 다시 보내면 두 번 돈다.
+     */
+    let sent = false
+    /**
+     * **자체 시한 (B-167).** ssh2 의 `readyTimeout` 은 `ready` 에서 풀리고 수집기의 시한은 채널을 얻은 뒤에
+     * 돈다. 그 사이 — 채널 열기와 exec 의 답 — 에는 시계가 없어, 인증만 해 주고 침묵하는 원격이 호출을 끝없이 붙들었다.
+     */
+    const deadline = setTimeout(
+      () => fail(hostKeyError(sent ? '시한 안에 원격이 답하지 않았다' : '시한 안에 연결하지 못했다')),
+      opts.timeoutMs,
+    )
 
     /**
      * **P2-08 — 연결이 실패해도 Client 를 반드시 정리한다.**
@@ -91,23 +104,26 @@ export function openChannel(
     const fail = (e: SentinelError): void => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       opts.signal.removeEventListener('abort', onAbort)
       try {
         client.destroy()
       } catch {
         // 이미 죽은 소켓을 destroy 하는 것은 무해하다. 원래 오류를 가리지 않는다.
       }
-      reject(e)
+      // 코드가 무엇이든 붙인다 — 호스트키 실패도 보낸 뒤에 날 수 있다(라운드114).
+      reject(sent ? new SentinelError(e.code, `${e.message} — 명령은 이미 보냈으므로 실행됐을 수 있다`, e.detail) : e)
     }
 
     const succeed = (opened: Opened): void => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       opts.signal.removeEventListener('abort', onAbort)
       resolve(opened)
     }
 
-    const onAbort = (): void => fail(new SentinelError('ABORTED', '연결 중 취소됐다'))
+    const onAbort = (): void => fail(new SentinelError('ABORTED', sent ? '원격의 답을 기다리다 취소됐다' : '연결 중 취소됐다'))
 
     /**
      * 호스트키 판정을 오류 코드로 옮긴다. 판정은 이미 `verifier` 안에서 끝났다.
@@ -143,6 +159,9 @@ export function openChannel(
 
     client
       .on('ready', (() => {
+        // 원격이 인증 성공을 되풀이하면 `ready` 도 되풀이된다. 승인 한 번에 실행도 한 번이다(B-184).
+        if (settled || sent) return
+        sent = true
         // 어댑터는 **재조립하지 않는다.** `vetted.wire.text` 를 그대로 보낸다(불변조건 8).
         client.exec(wireText, (err, ch) => {
           if (err) {
@@ -162,10 +181,15 @@ export function openChannel(
       .on('error', ((err: Error) => fail(connectFailure(err, 'SSH 연결이 실패했다'))))
       // **R31-03.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
       .on('close', (() =>
-        fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
+        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 닫혔다' : '연결이 준비되기 전에 닫혔다'))))
       .on('end', (() =>
-        fail(hostKeyError('연결이 준비되기 전에 끝났다'))))
-      .connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
+        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 끝났다' : '연결이 준비되기 전에 끝났다'))))
+    try {
+      client.connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
+    } catch (e) {
+      // 설정 오류는 이벤트가 아니라 여기로 온다. 놓치면 시계와 취소 리스너가 시한까지 남고 코드도 없다.
+      fail(connectFailure(e as Error, 'SSH 연결을 시작하지 못했다'))
+    }
   })
 }
 
@@ -182,8 +206,9 @@ export function openChannel(
 export function resolveAuth(config: HostConfig): { privateKey: Buffer } | { agent: string } {
   if (config.auth.kind === 'key') {
     const file = config.auth.identityFile
+    let privateKey: Buffer
     try {
-      return { privateKey: fs.readFileSync(file) }
+      privateKey = fs.readFileSync(file)
     } catch (e) {
       /**
        * **경로를 되싣지 않는다** (라운드44 S44-04).
@@ -200,6 +225,17 @@ export function resolveAuth(config: HostConfig): { privateKey: Buffer } | { agen
         `identityFile 을 읽을 수 없다 (${why}) — 설정의 auth.identityFile 을 확인하라`,
       )
     }
+    // 못 쓰는 키면 ssh2 의 `connect` 가 **동기로** 던져 코드 없는 오류가 된다. 여기서 먼저 판정한다.
+    // 한 파일에 키가 여럿이면 배열로 온다(타입에는 없다) — ssh2 처럼 첫째를 본다.
+    const [parsed] = [ssh2.utils.parseKey(privateKey)].flat()
+    if (parsed === undefined || parsed instanceof Error || !parsed.isPrivateKey()) {
+      throw new SentinelError(
+        'SSH_CONNECT_FAILED',
+        'identityFile 이 쓸 수 있는 개인키가 아니다 — 암호가 걸린 키는 에이전트에 넣고 auth 를 agent 로 바꾸라',
+        { why: parsed instanceof Error ? parsed.message : '개인키가 아니다' },
+      )
+    }
+    return { privateKey }
   }
   // ssh2 는 `agent` 가 문자열이 아니면 **조용히 버리고** 인증 방법을 'none' 으로
   // 낮춘다(`client.js`). 그러면 운영자는 "All configured authentication methods
@@ -242,6 +278,8 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
        */
       const auth = resolveAuth(host.config)
 
+      // **시한은 호출 하나에 하나다 (B-167).** 연결과 수집이 각자 `timeoutMs` 를 들면 실제 상한이 두 배가 된다.
+      const until = performance.now() + opts.timeoutMs
       const client = createClient() as unknown as ClientLike
       const { channel, latch } = await openChannel(
         client,
@@ -259,15 +297,26 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
       )
 
       try {
-        return await collectChannel(
+        const result = await collectChannel(
           channel,
           {
             maxBytes: host.config.maxOutputBytes,
-            timeoutMs: opts.timeoutMs,
+            timeoutMs: Math.max(1, until - performance.now()),
             signal,
           },
           latch,
         )
+        /**
+         * **도는 동안 키가 바뀌었으면 결과를 믿지 않는다 (B-184 · 불변조건 2).** 원격은 재키에서 다른 키를 낼 수
+         * 있다. 연결은 끊기지만, 여기서 안 보면 그 사건이 「종료 정보 없음」 으로만 남는다. **던지지 않고 단다** —
+         * 던지면 이미 아는 종료 코드와 바이트가 감사에서 0 이 된다(라운드114).
+         */
+        if (verifier.outcome()?.kind !== 'ok') {
+          const e = hostKeyErrorOf(verifier.outcome(), '호스트 키를 다시 확인하지 못했다')
+          const failure = new SentinelError(e.code, `실행 도중에 드러났다 — 명령은 이미 돌았을 수 있다. ${e.message}`, e.detail)
+          return { ...result, failure }
+        }
+        return result
       } finally {
         client.end()
       }

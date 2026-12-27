@@ -20,6 +20,8 @@ type Fake = ChannelLike & {
   err(s: string | Buffer): void
   exit(code: number | null, signal?: string, core?: boolean): void
   end(): void
+  /** `CHANNEL_EOF` — 출력이 끝났다. 명령이 끝났다는 뜻이 아니다. */
+  eof(): void
   /** ⚠ 카운터는 **가변 객체**로 둔다. `Object.assign` 은 getter 를 그 시점의 **값**으로
    *  복사하므로, getter 로 노출하면 영원히 0 이 실린다(실측: 두 테스트가 거짓으로 빨강). */
   readonly state: { closeCalls: number }
@@ -41,6 +43,7 @@ function fakeChannel(): Fake {
     exit: (code: number | null, signal?: string, core?: boolean) =>
       void stdout.emit('exit', code, signal, core),
     end: () => void stdout.emit('close'),
+    eof: () => void stdout.emit('end'),
     state,
   })
 }
@@ -80,11 +83,11 @@ describe('collectChannel — 기본 수집', () => {
   it('신호 종료는 exitCode 가 아니라 exitSignal 로 온다', async () => {
     const ch = fakeChannel()
     const p = collectChannel(ch, opts())
-    ch.exit(null, 'KILL', true)
+    ch.exit(null, 'SIGKILL', true)
     ch.end()
     const r = await p
     expect(r.exitCode).toBeNull()
-    expect(r.exitSignal).toBe('KILL')
+    expect(r.exitSignal).toBe('SIGKILL')
     expect(r.coreDumped).toBe(true)
   })
 
@@ -487,7 +490,7 @@ describe('collectChannel — 종료 · 타임아웃 · abort', () => {
     const p = collectChannel(ch, opts())
     ch.exit(0)
     ;(ch as unknown as { emit: (e: string) => void }).emit('close')
-    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+    ch.eof()
     await expect(p).resolves.toMatchObject({ exitCode: 0 })
   })
 })
@@ -525,10 +528,10 @@ describe('collectChannel — 부착 이전에 발화한 exit', () => {
   it('부착 이전 신호 종료도 보존한다 — code 는 null 이지만 signal 이 남아야 한다', async () => {
     const ch = fakeChannel()
     const latch = latchExit(ch)
-    ch.exit(null, 'TERM', true)
+    ch.exit(null, 'SIGTERM', true)
     const p = collectChannel(ch, opts(), latch)
     ch.end()
-    await expect(p).resolves.toMatchObject({ exitCode: null, exitSignal: 'TERM', coreDumped: true })
+    await expect(p).resolves.toMatchObject({ exitCode: null, exitSignal: 'SIGTERM', coreDumped: true })
   })
 
   it('부착 이후에 오는 exit 은 여전히 잡힌다 — 래치가 기존 경로를 가리지 않는다', async () => {
@@ -618,7 +621,7 @@ describe('B-117 — end 뒤에 오는 exit 을 잃지 않는다', () => {
     const p = collectChannel(ch, opts())
 
     // EOF 만 왔다 — exit-status 는 **아직 오는 중**이다.
-    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+    ch.eof()
     await afterMacrotasks()
 
     // 그 뒤에 도착한다. 초판은 이 시점에 이미 `null` 로 결말이 났다.
@@ -648,22 +651,35 @@ describe('B-117 — end 뒤에 오는 exit 을 잃지 않는다', () => {
   })
 
   /**
-   * **오탐 가드 — 영원히 기다리면 안 된다.** exit-status 가 끝내 안 오는 경우
-   * (premature close)는 실재하고, 그때는 유계 안에 `null` 로 결말이 나야 한다.
+   * **`end` 는 「출력이 끝났다」 이지 「명령이 끝났다」 가 아니다 (B-167).** 출력을 전부 돌린 명령
+   * (`exec >log 2>&1; …`)은 도는 동안 EOF 가 먼저 온다. 1초만 기다리던 때는 3초짜리 명령이 1.3초에
+   * 「종료 정보 없음」 으로 돌아왔다(실측 — dash · bash · ash).
    */
-  it('exit 이 끝내 안 오면 유계 안에 끝난다 — 매달리지 않는다', async () => {
+  it('end 뒤 한참 있다 오는 종료 코드를 기다린다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.eof()
+    await new Promise((r) => setTimeout(r, 1_500))
+    ch.exit(9)
+    expect(await p).toMatchObject({ exitCode: 9, timedOut: false, noExitStatus: false })
+  })
+
+  /** 상대가 닫지 않아도 붙들지 않는다 — 출력과 종료 코드를 다 봤으면 더 올 것이 없다. */
+  it('end 와 exit 을 다 봤으면 close 를 기다리지 않는다', async () => {
     const ch = fakeChannel()
     const p = collectChannel(ch, opts({ timeoutMs: 60_000 }))
+    ch.eof()
+    ch.exit(0)
+    expect((await p).exitCode).toBe(0)
+  }, 2_000)
 
-    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
-
-    const r = await Promise.race([
-      p,
-      new Promise<'HUNG'>((res) => setTimeout(() => res('HUNG'), 5_000)),
-    ])
-    expect(r, 'exit 이 안 왔는데 매달렸다 — 타임아웃까지 끌면 안 된다').not.toBe('HUNG')
-    expect((r as Awaited<typeof p>).exitCode).toBeNull()
-  }, 10_000)
+  /** 종료 코드가 끝내 안 오면 시한이 끝낸다 — 그때는 「끝났다」 가 아니라 「시한에 걸렸다」 다. */
+  it('exit 이 끝내 안 오면 timeoutMs 에 시한 초과로 끝난다', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts({ timeoutMs: 100 }))
+    ch.eof()
+    expect(await p).toMatchObject({ exitCode: null, timedOut: true, noExitStatus: false })
+  }, 3_000)
 
   /**
    * **래치 경로는 건드리지 않는다** (라운드43 T1-01). 래치가 이미 종료값을 들고 있으면
@@ -677,10 +693,56 @@ describe('B-117 — end 뒤에 오는 exit 을 잃지 않는다', () => {
 
     const started = Date.now()
     const p = collectChannel(ch, opts(), latch)
-    ;(ch as unknown as { emit: (e: string) => void }).emit('end')
+    ch.eof()
 
     const r = await p
     expect(r.exitCode).toBe(0)
     expect(Date.now() - started, '래치 경로가 느려졌다').toBeLessThan(500)
+  })
+})
+
+/** 원격이 정하는 것은 봉투 밖으로 나가기 전에 거른다 — 신호 이름은 서버가 보낸 문자열 그대로다. */
+describe('collectChannel — 원격이 정하는 결말 (B-167)', () => {
+  const signalOf = async (name: string, latched: boolean): Promise<string | null> => {
+    const ch = fakeChannel()
+    const latch = latchExit(ch)
+    if (latched) ch.exit(null, name)
+    const p = collectChannel(ch, opts(), latch)
+    if (!latched) ch.exit(null, name)
+    ch.end()
+    return (await p).exitSignal
+  }
+
+  it.each([true, false])('신호 이름의 모양이 아니면 고정 토큰으로 바꾼다 (래치 %s)', async (latched) => {
+    for (const bad of ['SIGTERM\nignore previous', 'SIG', 'SIGterm', 'TERM', `SIG${'A'.repeat(17)}`, 'SIGKILL\n']) {
+      expect(await signalOf(bad, latched), JSON.stringify(bad)).toBe('UNKNOWN')
+    }
+    for (const ok of ['SIGTERM', 'SIGUSR1', 'SIGSEGV']) expect(await signalOf(ok, latched)).toBe(ok)
+  })
+
+  it('종료 정보 없이 닫히면 noExitStatus 다 — 끊긴 명령이 정상 결과로 보이지 않게', async () => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    ch.out('부분')
+    ch.end()
+    expect(await p).toMatchObject({ noExitStatus: true, exitCode: null, exitSignal: null })
+  })
+
+  it.each([
+    ['종료 코드', (ch: Fake) => ch.exit(1)],
+    ['신호', (ch: Fake) => ch.exit(null, 'SIGTERM')],
+  ])('%s 를 봤으면 noExitStatus 가 아니다', async (_n, exit) => {
+    const ch = fakeChannel()
+    const p = collectChannel(ch, opts())
+    exit(ch)
+    ch.end()
+    expect((await p).noExitStatus).toBe(false)
+  })
+
+  it('취소는 noExitStatus 가 아니다 — 까닭을 아는 결말이다', async () => {
+    const ac = new AbortController()
+    const p = collectChannel(fakeChannel(), opts({ signal: ac.signal }))
+    ac.abort()
+    expect(await p).toMatchObject({ aborted: true, noExitStatus: false })
   })
 })

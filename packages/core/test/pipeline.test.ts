@@ -55,6 +55,7 @@ const raw = (over: Partial<RawResult> = {}): RawResult => ({
   exitSignal: null,
   coreDumped: false,
   timedOut: false,
+  noExitStatus: false,
   aborted: false,
   ...over,
 })
@@ -168,7 +169,7 @@ describe('runPipeline — 정상 경로', () => {
     expect(types(d)).toEqual(['begin', 'end'])
   })
 
-  it('structuredContent 가 스펙 §6-5 의 12필드다', async () => {
+  it('structuredContent 가 스펙 §6-5 의 필드 집합이다', async () => {
     // §7-1 흐름도의 5필드는 축약이다 — §11 이 §6-5 를 고정 지점으로 지목한다.
     const r = await run(deps({ adapter: okAdapter({ truncated: true, bytesRawStdout: 100 }) }))
     expect(Object.keys(r.structured).sort()).toEqual([
@@ -180,6 +181,7 @@ describe('runPipeline — 정상 경로', () => {
       'exitCode',
       'exitSignal',
       'hostId',
+      'noExitStatus',
       'taintId',
       'timedOut',
       'truncated',
@@ -625,7 +627,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(e.error).toBeUndefined()
   })
 
-  it('structured 의 12필드가 값까지 맞다', async () => {
+  it('structured 의 필드가 값까지 맞다', async () => {
     const d = deps({ adapter: okAdapter(VARIED) })
     const s = (await run(d)).structured
     expect(s.hostId).toBe('web1')
@@ -642,6 +644,32 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(s.auditIncomplete).toBe(false)
     expect(s.wireHash).toMatch(/^sha256:[0-9a-f]{64}$/)
     expect(s.taintId).toMatch(/./)
+  })
+
+  it('종료 정보 없이 끊긴 것이 structured 까지 간다', async () => {
+    const d = deps({ adapter: okAdapter({ exitCode: null, noExitStatus: true }) })
+    expect((await run(d)).structured.noExitStatus).toBe(true)
+    // 감사도 말한다 — 없으면 이 레코드가 평범한 결말로 읽힌다(라운드114).
+    expect(endOf(d).noExitStatus).toBe(true)
+    // 정상 결말에는 열쇠 자체가 없다 — 해시가 이유 없이 바뀌지 않게.
+    const ok = deps()
+    await run(ok)
+    expect(endOf(ok)).not.toHaveProperty('noExitStatus')
+  })
+
+  it('실행 뒤에 드러난 실패도 아는 결과를 감사에 싣는다 — 도는 중에 바뀐 호스트키 (라운드114)', async () => {
+    const failure = new SentinelError('HOST_KEY_MISMATCH', '바뀌었다', { offered: 'SHA256:x' })
+    const d = deps({ adapter: okAdapter({ exitCode: 3, bytesRawStdout: 30, failure }) })
+    await expect(run(d)).rejects.toBe(failure)
+    expect(endOf(d)).toMatchObject({ exitCode: 3, bytesRaw: 30, error: 'HOST_KEY_MISMATCH', auditIncomplete: true })
+  })
+
+  it('취소 문장은 끝난 명령을 돌고 있다고 하지 않는다', async () => {
+    const said = async (over: Partial<RawResult>): Promise<string> =>
+      run(deps({ adapter: okAdapter({ aborted: true, ...over }) })).then(() => '', (e: Error) => e.message)
+    expect(await said({ exitCode: null })).toMatch(/계속 돌고 있을 수 있다/)
+    expect(await said({ exitCode: 0 })).toMatch(/명령은 끝났다/)
+    expect(await said({ exitCode: null, exitSignal: 'SIGTERM' })).toMatch(/명령은 끝났다/)
   })
 
   it('봉투 속성이 잘림·바이트·해시·taint 를 정직하게 싣는다', async () => {

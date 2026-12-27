@@ -1,3 +1,5 @@
+import type { SentinelError } from '../errors.js'
+
 export type RawResult = {
   readonly stdout: Buffer
   readonly stderr: Buffer
@@ -21,6 +23,13 @@ export type RawResult = {
    * 경로가 되살아난다. 판정은 파이프라인이 한다.
    */
   readonly aborted: boolean
+  /**
+   * **종료 정보 없이 닫혔다 (B-167).** 시한도 취소도 아닌데 종료 코드도 신호도 못 봤다 — 보통 도중에 연결이
+   * 끊긴 것이다. 명령이 끝났는지, 아직 도는지 우리는 모른다. 이 필드가 없던 때는 끊긴 명령이 정상 결과로 나갔다.
+   */
+  readonly noExitStatus: boolean
+  /** 실행 뒤에 드러난 실패. 결과는 감사에 싣고, 모델에게는 이 오류가 간다(판정은 파이프라인). */
+  readonly failure?: SentinelError
 }
 
 /** ssh2 `ClientChannel` 중 우리가 쓰는 표면만. 테스트에서 페이크로 대체 가능하게 좁혔다. */
@@ -131,6 +140,14 @@ function utf8BoundaryBefore(buf: Buffer, end: number): number {
   return i - 1 + need <= end ? end : i - 1
 }
 
+/**
+ * **신호 이름은 원격이 보낸 문자열 그대로다 (B-167).** ssh2 는 앞에 `SIG` 만 붙인다. 이 값은 봉투 **밖**
+ * (구조화 결과 · 감사)으로 나가므로, 이름 모양이 아니면 고정 토큰으로 바꾼다 — 안 그러면 악성 호스트가
+ * 개행이나 지시문을 봉투 없이 내보낸다.
+ */
+const signalName = (signal: unknown): string | null =>
+  typeof signal !== 'string' ? null : /^SIG[A-Z0-9]{1,16}$/.test(signal) ? signal : 'UNKNOWN'
+
 type MutableExitLatch = {
   seen: boolean
   code: number | null
@@ -164,7 +181,7 @@ export function latchExit(ch: ChannelLike): ExitLatch {
   ch.on('exit', ((code: unknown, signal: unknown, core: unknown) => {
     latch.seen = true
     latch.code = typeof code === 'number' ? code : null
-    latch.signal = typeof signal === 'string' ? signal : null
+    latch.signal = signalName(signal)
     latch.coreDumped = core === true
   }))
   return latch
@@ -251,6 +268,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
         coreDumped,
         timedOut,
         aborted,
+        noExitStatus: !timedOut && !aborted && !sawExit && latch?.seen !== true,
       })
     }
 
@@ -269,6 +287,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
      * 바꾸는 것은 "종료값을 잃지 않는다" 하나여야 하고, 타이밍은 건드리지 않는다.
      */
     let sawExit = false
+    let ended = false
 
     // 결말 뒤에 도착한 청크는 버린다. 결과 버퍼는 이미 스냅샷이지만, 계속 담으면
     // 채널이 안 닫힌 경우 메모리가 무한정 는다.
@@ -281,8 +300,10 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
     ch.on('exit', ((code: unknown, signal: unknown, core: unknown) => {
       sawExit = true
       exitCode = typeof code === 'number' ? code : null
-      exitSignal = typeof signal === 'string' ? signal : null
+      exitSignal = signalName(signal)
       coreDumped = core === true
+      // 출력은 이미 끝났고 이제 종료 정보도 왔다. 상대가 닫아 주기를 기다릴 까닭이 없다.
+      if (ended) later(finishNow, 0)
     }))
 
     /**
@@ -304,18 +325,18 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
      * 에서 온다 — 타이머가 패킷을 앞지른다. CI 가 dash 상자에서 그것을 재현했고(B-117),
      * 로컬 150회는 전부 초록이었다.
      *
-     * ⚠ **세 갈래를 갈라 둔다. 하나로 합치면 하나가 반드시 망가진다:**
+     * ⚠ **기다리는 유예를 두지 않는다 (B-167).** 한때 1초만 기다렸는데, 그것은 `end` 를 「명령이 끝났다」 로
+     * 읽은 것이다. 출력을 전부 돌린 명령(`exec >log 2>&1; …`)은 **도는 동안** EOF 가 먼저 온다 — 3초짜리
+     * 명령이 1.3초에 「종료 정보 없음」 으로 돌아왔다(실측). 이제 종료 정보나 `close` 가 올 때까지 기다리고,
+     * 둘 다 안 오면 `timeoutMs` 가 끝낸다.
      *
-     * - `sawExit` — 이미 봤다. 기다릴 것이 없다.
-     * - 래치가 봤다 — 값은 이미 손에 있다. **한 틱**만 줘서 남은 stdout 을 배출한다
-     *   (라운드43 T1-01: 즉시 끝내면 `bytes=0`, 한 틱 주면 `bytes=5`). 여기에 긴 유예를
-     *   주면 이 경로가 매번 느려진다 — 계측상 로컬 실행의 13%다.
-     * - 아무도 못 봤다 — **오는 중일 수 있다.** 유계로 기다린다.
+     * 이미 종료 정보를 본 경우는 갈린다. `sawExit` 면 바로 끝내고, 래치만 봤으면 **한 틱**을 줘서 남은
+     * stdout 을 배출한다(라운드43 T1-01: 즉시 끝내면 `bytes=0`, 한 틱 주면 `bytes=5`).
      */
     const onEnd = (terminal: boolean): void => {
+      ended = true
       if (sawExit) finishNow()
       else if (terminal || latch?.seen === true) later(finishNow, 0)
-      else later(finishNow, GRACE_MS)
     }
     /**
      * ⚠ **`close` 와 `end` 는 다른 패킷에서 온다 (실측).**
@@ -326,8 +347,8 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
      * `end` 는 `CHANNEL_EOF` 에서도 난다(`client.js:697-698` 의 `push(null)`). 그 패킷은
      * **exit-status 앞**이므로 `end` 뒤에 exit 이 올 수 있다 — 거기만 유예가 필요하다.
      *
-     * 둘을 같은 핸들러로 묶어 두면 둘 중 하나가 반드시 틀린다: `close` 에 유예를 주면
-     * premature close 마다 1초씩 늦고, `end` 에 유예를 안 주면 B-117 이 되살아난다.
+     * 둘을 같은 핸들러로 묶어 두면 둘 중 하나가 반드시 틀린다: `close` 에서 기다리면
+     * premature close 가 시한까지 붙들리고, `end` 에서 안 기다리면 B-117 이 되살아난다.
      */
     ch.on('close', (() => onEnd(true)))
     ch.on('end', (() => onEnd(false)))

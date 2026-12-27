@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SentinelError } from '../src/errors.js'
 import path from 'node:path'
 import { ALGORITHMS } from '../src/ssh/client.js'
@@ -196,6 +196,93 @@ describe('openChannel — R31-03: 소켓이 조용히 닫혀도 끝난다', () =
     c.fire('error', new Error('late'))
     c.fire('end')
     expect(c.log.filter((l) => l === 'destroy').length).toBe(before)
+  })
+})
+
+describe('openChannel — 명령을 보낸 뒤 (B-167 · B-184)', () => {
+  it('ready 가 되풀이돼도 exec 은 한 번이다 — 승인 한 번에 실행도 한 번', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    for (let i = 0; i < 3; i += 1) c.fire('ready')
+    await p
+    expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
+  })
+
+  it('답을 못 받은 채 되풀이된 ready 도 다시 보내지 않는다', async () => {
+    const c = fakeClient({ execNeverCalls: true })
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    c.fire('ready')
+    c.fire('close')
+    const e = await p.catch((x: unknown) => x as Error)
+    expect(e).toMatchObject({ message: expect.stringContaining('실행됐을 수 있다') as string })
+    expect((e as Error).message, '준비는 끝나 있었다').not.toContain('준비되기 전')
+    expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
+  })
+
+  it('보낸 뒤 호스트키가 바뀌어 실패해도 실행됐을 수 있다고 말한다', async () => {
+    const c = fakeClient({ execNeverCalls: true })
+    const v = { kind: 'ok' } as VerifyOutcome
+    let now: VerifyOutcome = v
+    const p = open(c, { verify: () => true, outcome: () => now })
+    c.fire('ready')
+    now = { kind: 'mismatch', keyType: 't', fingerprint: 'new', knownFingerprint: 'old' }
+    c.fire('close')
+    await expect(p).rejects.toMatchObject({
+      code: 'HOST_KEY_MISMATCH',
+      detail: { offered: 'new' },
+      message: expect.stringContaining('실행됐을 수 있다') as string,
+    })
+  })
+
+  /** 설정이 틀리면 ssh2 는 이벤트가 아니라 **동기로** 던진다. 다른 실패와 같은 길로 정리돼야 한다. */
+  it('connect 가 동기로 던져도 코드를 갖고 실패하고 시계와 클라이언트를 남기지 않는다', async () => {
+    vi.useFakeTimers()
+    try {
+      const c = fakeClient()
+      c.connect = () => {
+        throw new Error('Invalid something /secret/path')
+      }
+      const e = await open(c, verifierWith(undefined)).catch((x: unknown) => x)
+      expect(e).toMatchObject({ code: 'SSH_CONNECT_FAILED', detail: { why: 'Invalid something /secret/path' } })
+      expect((e as Error).message).not.toContain('/secret/path')
+      expect(c.log).toEqual(['destroy'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('이미 포기한 연결이 뒤늦게 ready 가 돼도 보내지 않는다', async () => {
+    const c = fakeClient()
+    const ac = new AbortController()
+    const p = open(c, verifierWith({ kind: 'ok' }), { signal: ac.signal })
+    ac.abort()
+    await expect(p).rejects.toMatchObject({ code: 'ABORTED' })
+    c.fire('ready')
+    expect(c.log.filter((l) => l.startsWith('exec:'))).toEqual([])
+  })
+
+  /** 안 풀면 끝난 호출이 `timeoutMs`(최대 10분) 동안 프로세스를 붙잡는다. */
+  it.each(['ready', 'close'])('%s 로 결말이 나면 시한 타이머를 푼다', async (ev) => {
+    vi.useFakeTimers()
+    try {
+      const c = fakeClient()
+      const p = open(c, verifierWith({ kind: 'ok' })).catch(() => undefined)
+      expect(vi.getTimerCount()).toBe(1)
+      c.fire(ev)
+      await p
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('보내기 전의 실패는 실행을 말하지 않는다', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('close')
+    await expect(p).rejects.toMatchObject({ message: expect.not.stringContaining('실행됐을') as string })
   })
 })
 

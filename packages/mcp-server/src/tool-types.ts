@@ -50,7 +50,7 @@ export type PolicyMeta =
  * **4필드다.** `handler` 도 `outputSchema` 도 없다.
  *
  * `handler` 를 툴이 직접 들면 게이트를 우회할 자리가 생긴다 — 등록기가 `policy` 로부터
- * 만든다. `outputSchema` 를 툴별로 두면 스펙 §6-5(12필드)와 §7-1 예시(5필드)가 갈렸던
+ * 만든다. `outputSchema` 를 툴별로 두면 스펙 §6-5 와 §7-1 예시가 갈렸던
  * 이원화가 다시 생긴다 — 파이프라인 툴의 출력 모양은 전부 같으므로 하나에서 파생한다.
  */
 export type ToolDef = {
