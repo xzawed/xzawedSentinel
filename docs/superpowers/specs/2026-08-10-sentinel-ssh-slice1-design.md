@@ -923,7 +923,7 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
               ← 기한은 요청이 아니라 상수(`APPROVAL_TIMEOUT_MS`)다. 화면에 다 못 싣는 요청은 묻지 않는다
            │
            └─ MCP elicitation 표시:
-                web1 에서 실행:  rm -rf /tmp/build
+                호스트 web1 에서 실행:  rm -rf /tmp/build
                 ⚠ 직전에 신뢰 불가 출력을 읽었습니다 (t7):
                   web1$ 'cat' '/var/log/nginx/access.log'
            │

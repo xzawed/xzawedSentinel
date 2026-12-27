@@ -22,6 +22,7 @@ import {
   type LocalFs,
 } from './local.js'
 import { containingRemoteRoot, requestedRemoteIssue } from './paths.js'
+import { recordTransferRefusal } from './refusal.js'
 import { issueTicket } from './ticket.js'
 
 /** 승인 화면이 그리는 것 전부. `bytes` 와 `sha256` 은 **읽은 바이트의 것**이고 업로드에만 있다. */
@@ -88,9 +89,6 @@ export type TransferResult = {
   readonly auditIncomplete: boolean
 }
 
-/** 원격 전의 거부가 `security` 에 싣는 키. 사유 문장은 싣지 않는다 — 모델이 준 글자를 되풀이한다. */
-const REFUSAL_DETAIL_KEYS: ReadonlySet<string> = new Set(['windowsClosed', 'approval'])
-
 /** `Record` 라서 `TransferStage` 에 값이 늘면 여기가 컴파일되지 않는다. */
 const STAGES: Readonly<Record<TransferStage, true>> = {
   connect: true, sftp: true, realpath: true, contain: true, open: true, write: true, rename: true, local: true,
@@ -108,7 +106,14 @@ const pathsOf = (from: Readonly<Record<string, unknown>>): Record<string, string
   return out
 }
 
-const coded = (e: unknown): SentinelError => (e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+/** 던지지 않는다. 거부를 적는 길에서 부르므로, 여기서 새면 까닭도 흔적도 없이 나간다. */
+const coded = (e: unknown): SentinelError => {
+  try {
+    return e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e))
+  } catch {
+    return new SentinelError('INTERNAL', '글자로 바꿀 수 없는 것이 던져졌다')
+  }
+}
 
 /**
  * **전송 하나의 순서를 소유한다 (설계 §3).** 부르는 쪽은 순서를 모른다.
@@ -133,21 +138,23 @@ export async function runTransfer(
   const live = (): void => {
     if (signal.aborted) throw new SentinelError('ABORTED', '요청이 취소됐다')
   }
-  /** 원격에 닿지 않은 거부의 흔적. 못 적어도 거부의 까닭을 가리지 않는다. */
+  /**
+   * 호출자의 객체다. 두 번 읽으면 화면과 원격이 다른 경로를 볼 수 있어 여기서 한 번만 읽는다. 맨 앞인 까닭은 어느 거부든 무엇을
+   * 요청했는지 남겨야 해서다. 읽다가 던진 것은 판정의 제 차례에 낸다 — 먼저 걸릴 까닭을 가로채지 않는다.
+   */
+  const read: { host?: string; localPath?: string; remotePath?: string } = {}
+  let unread: SentinelError | undefined
+  try {
+    read.host = args.host
+    read.localPath = args.localPath
+    read.remotePath = args.remotePath
+  } catch (e) {
+    unread = coded(e)
+  }
+  /** 원격에 닿지 않은 거부. */
   const refused = (e: unknown): SentinelError => {
     const err = coded(e)
-    const detail = whitelistDetail(err.detail, REFUSAL_DETAIL_KEYS)
-    try {
-      deps.audit.append(tenantId, {
-        type: 'security',
-        principalId: principal.id,
-        tenantId,
-        code: err.code,
-        ...(detail === undefined ? {} : { detail }),
-      })
-    } catch {
-      // 최선 노력이다. 게이트는 `transfer.begin` 이다.
-    }
+    recordTransferRefusal(deps.audit, { tenantId, principalId: principal.id, direction, asked: read }, err)
     return err
   }
 
@@ -157,8 +164,9 @@ export async function runTransfer(
     if (transfer === undefined) {
       throw new SentinelError('TRANSFER_DISABLED', '파일 전송이 꺼져 있다 — 켜려면 운영자가 설정에 transfer 절을 적어야 한다')
     }
-    // 호출자의 객체다. 두 번 읽으면 화면과 원격이 다른 경로를 볼 수 있다.
-    const asked = Object.freeze({ host: args.host, localPath: args.localPath, remotePath: args.remotePath })
+    if (unread !== undefined) throw unread
+    // 던지지 않았으면 셋 다 읽었다.
+    const asked = Object.freeze({ ...read }) as TransferArgs
     const host = deps.inventory.resolve(principal, asked.host)
     const issue = requestedRemoteIssue(asked.remotePath)
     if (issue !== undefined) throw new SentinelError('PATH_INVALID', issue)

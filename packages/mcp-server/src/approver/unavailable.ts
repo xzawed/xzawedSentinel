@@ -10,7 +10,7 @@ type Unavailable = ApprovalAnswer & { readonly kind: 'unavailable' }
  *   - 양식과 맞지 않는 승인과, 질문 자체를 거절한 클라이언트가 같은 코드다 — 문장이 가른다.
  *   - 시한 만료와 취소가 같은 코드(`REQUEST_TIMEOUT`)다 — 시그널이 가른다.
  */
-export const unavailable = (e: unknown, signal: AbortSignal): Unavailable => {
+const unavailable = (e: unknown, signal: AbortSignal): Unavailable => {
   if (e instanceof ProtocolError && e.message.includes('Elicitation response content')) return { kind: 'unavailable', why: 'form' }
   if (e instanceof SdkError && e.code === SdkErrorCode.RequestTimeout && !signal.aborted) return { kind: 'unavailable', why: 'timeout' }
   return { kind: 'unavailable' }
@@ -24,12 +24,12 @@ export const toldUnavailable = (
   e: unknown,
   signal: AbortSignal,
   warn: (message: string) => void,
-  what: '실행' | '전송',
+  what: '실행하지' | '전송하지' | '터널을 열지',
 ): Unavailable => {
   const answer = unavailable(e, signal)
   if (!signal.aborted) {
     const why = answer.why === 'timeout' ? unavailableError(answer).message : forMessage(e instanceof Error ? e.message : String(e))
-    warn(`승인을 받을 수 없어 ${what}하지 않았다: ${why}`)
+    warn(`승인을 받을 수 없어 ${what} 않았다: ${why}`)
   }
   return answer
 }

@@ -87,9 +87,9 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
    겸하는 것에 대한 유일한 완화다. 사전 Grok 은 Task 7·9·11 에서 필수.
 4. **`npm run check` 없이 커밋하지 않고, `main` 에 직접 커밋하지 않는다** —
    모든 작업은 **브랜치 → PR → 병합**으로 끝난다. 예외 없다.
-   ⚠ **병합 전에 CI 초록을 눈으로 본다.** 로컬 `check` 는 **Windows 한 벌**이고 CI 는
-   우분투 × Node 3종이다. 실측: 로컬이 초록인 PR 둘을 그대로 병합했고 **둘 다 CI 에서
-   빨갰다** — `main` 이 두 커밋 동안 빨간 채로 있었다. `gh pr checks <n> --watch`.
+   ⚠ **빨간 CI 는 저장소 규칙이 병합을 막는다**(검사의 이름은 `repo-hygiene.test.ts` 가 센다). 로컬 `check` 는
+   **Windows 한 벌**이라 초록이어도 CI 는 빨갈 수 있다 — `gh pr checks <n> --watch`. **PR 에 달린 지적은
+   규칙이 보지 않는다** — 병합 전에 사람이 읽는다.
    ⚠ **파이프와 `;` 가 `check` 의 종료코드를 삼킨다** — `check | tail` 은 `tail` 의
    0 을, `check; git commit` 은 `commit` 의 것을 준다. **둘 다 실제로 빨간 채로
    커밋을 들여보냈다**(2026-09-15, 2회). `&&` 로 잇고 종료코드를 눈으로 본다 —
@@ -145,7 +145,7 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
       게이트 4  승인 대기 중 바뀐 파일           transfer-loopback.test.ts · transfer-run.test.ts
 
   ⚠ **"고칠 것" 이 아니라 결정이다**([메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md)) — 원격 경로의 재해석 창과 천장 밖의 로컬
-  경주는 **닫지 않고 선언했다**(GOVERNANCE §2-2). 설정 디렉터리 전체와 모든 `identityFile` 은 **승인으로도 못 여는 천장**이다.
+  경주와 로컬 천장의 한계 다섯은 **닫지 않고 선언했다**(GOVERNANCE §2-2). 설정 디렉터리 전체와 모든 `identityFile` 은 **승인으로도 못 여는 천장**이다.
 
 ⚠ **미해결 목록을 여기 손으로 적지 않는다** — 낡는다(실측: 이 줄이 한 번 그렇게 됐다).
 `backlog.md` 에서 `### B-` **헤더에** `DONE`·`DONE-PARTIAL`·`DEFERRED` 표기가 없는 것이

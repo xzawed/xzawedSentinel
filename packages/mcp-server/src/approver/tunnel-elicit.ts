@@ -1,7 +1,7 @@
 import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type TaintRef } from '@sentinel-ssh/core'
-import { forApprovalDisplay, taintLines } from './display.js'
+import { forApprovalDisplay, orderLine, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
-import { unavailable } from './unavailable.js'
+import { toldUnavailable } from './unavailable.js'
 
 /** 사람이 승인하는 대상. **명령이 아니라 자원**이다(GOVERNANCE §5 · 불변조건 4 둘째 문장). */
 export type TunnelApprovalRequest = {
@@ -44,17 +44,21 @@ export type TunnelApprover = {
  * 값은 전부 `forApprovalDisplay` 를 거친다. `remoteHost` 가 설정에서 왔더라도
  * **화면은 화면**이다 — 제어열 하나로 사람의 눈을 속일 수 있으면 마지막 게이트가 뚫린다.
  */
-export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelApprover {
+export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number, warn: (message: string) => void): TunnelApprover {
   const minutes = Math.round(ttlMs / 60_000)
   return {
     async request(req) {
       const resource =
         `${forApprovalDisplay(req.hostId)} → ` +
         `${forApprovalDisplay(req.remoteHost)}:${String(req.remotePort)}`
+      const reason = forApprovalDisplay(req.reason)
 
       const message =
         `터널을 엽니다 (원격 자원): ${resource}\n` +
-        `사유: ${forApprovalDisplay(req.reason)}\n` +
+        // 셋을 한 줄로 적는다 — 따로 적으면 뒤집힌 화면에서 포트와 호스트의 차례를 말하지 못한다.
+        orderLine('자원', resource) +
+        `사유: ${reason}\n` +
+        orderLine('사유', reason) +
         taintLines(req.recentTaints) +
         '\n⚠ 터널 안에서 오가는 것은 정책도 감사도 보지 못합니다 — ' +
         '수명주기(열림·닫힘·바이트 수)만 기록됩니다.\n' +
@@ -90,7 +94,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
          * 이지만 운영자가 고칠 곳이 다르다 — 여기서 뭉뚱그리면 아무도 거부하지
          * 않았는데 "거부되었다" 를 읽는다.
          */
-        return unavailable(e, ctx.mcpReq.signal)
+        return toldUnavailable(e, ctx.mcpReq.signal, warn, '터널을 열지')
       }
 
       if (r.action !== 'accept') return { kind: 'decline' }

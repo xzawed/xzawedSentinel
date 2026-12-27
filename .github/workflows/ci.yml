@@ -35,6 +35,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# 잡의 이름과 매트릭스 값은 저장소 규칙(ruleset)이 필수 검사로 요구한다. 바꾸면 규칙도 같이 바꾼다 — 안 그러면 병합이 전부 막힌다(B-179).
 jobs:
   # ── 유닛 · 타입 · lint ────────────────────────────────────────────────
   # Node 축을 **경계에서** 고정한다. `engines` 가 `^20.19.0 || >=22.12.0` 이므로 두 가지의

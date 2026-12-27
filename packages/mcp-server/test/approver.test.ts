@@ -79,7 +79,7 @@ describe('취소된 요청의 승인 창', () => {
 
   it('터널도 시그널을 넘긴다', async () => {
     const { ac, ctx, seen } = asking()
-    const p = createTunnelApprover(ctx, 300_000).request({
+    const p = createTunnelApprover(ctx, 300_000, () => undefined).request({
       hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
     })
     ac.abort()
@@ -179,7 +179,7 @@ describe('elicitation Approver', () => {
     const ctx = ctxRejecting(new ProtocolError(ProtocolErrorCode.InvalidParams, 'Elicitation response content does not match requested schema: x'))
     const want = { kind: 'unavailable', why: 'form' }
     expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).toEqual(want)
-    expect(await createTunnelApprover(ctx, 300_000).request({
+    expect(await createTunnelApprover(ctx, 300_000, () => undefined).request({
       hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
     })).toEqual(want)
   })
@@ -279,17 +279,17 @@ describe('승인 화면의 줄', () => {
   }
   const tunnelScreenOf = async (over: object): Promise<string> => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createTunnelApprover(ctx, 300_000).request({
+    await createTunnelApprover(ctx, 300_000, () => undefined).request({
       hostId: 'db1', remoteHost: 'pg', remotePort: 1, reason: 'r', recentTaints: [], ...over,
     })
     return seen[0]?.message ?? ''
   }
   const lines = (s: string): number => s.split('\n').length
-  const EVIL = 'a\n"web1" 에서 실행: "uptime"'
+  const EVIL = 'a\n호스트 "web1" 에서 실행: "uptime"'
 
   it('호스트와 인자의 경계가 보인다', async () => {
     const screen = await screenOf({ argvCanonical: ['ls', 'a b'] })
-    expect(screen.split('\n')).toContain('"web1" 에서 실행: "ls" "a b"')
+    expect(screen.split('\n')).toContain('호스트 "web1" 에서 실행: "ls" "a b"')
   })
 
   it('호스트 이름의 안 보이는 글자도 드러난다', async () => {
@@ -384,8 +384,8 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
   const ASK = {
     exec: (c: never, reason: string, warn: (m: string) => void) =>
       createElicitApprover(c, 300_000, warn).request({ ...req, argvCanonical: ['ls', reason], reason } as never),
-    tunnel: (c: never, reason: string) =>
-      createTunnelApprover(c, 300_000).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [] }),
+    tunnel: (c: never, reason: string, warn: (m: string) => void) =>
+      createTunnelApprover(c, 300_000, warn).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [] }),
   }
   const ask = async (kind: keyof typeof ASK, o: Over = {}) => {
     const seen: Seen[] = []
@@ -425,8 +425,140 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
     })
   })
 
-  it('만료를 운영자에게 우리말로 알린다', async () => {
-    const { warns } = await ask('exec', { fail: new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out') })
-    expect(warns).toEqual([expect.stringMatching(/^승인을 받을 수 없어 실행하지 않았다: .*5분 안에/)])
+  /** 무엇을 하지 않았는지가 다르다. 명령과 터널은 그 말로 가른다. */
+  it.each([
+    ['exec', '실행하지'],
+    ['tunnel', '터널을 열지'],
+  ] as const)('%s — 묻지 못한 까닭을 운영자에게 한 줄로 알린다', async (kind, did) => {
+    const late = new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out')
+    expect((await ask(kind, { fail: late })).warns).toEqual([expect.stringMatching(new RegExp(`^승인을 받을 수 없어 ${did} 않았다: .*5분 안에`))])
+    expect((await ask(kind, { fail: new Error('양식을 못\n띄운다') })).warns).toEqual([expect.stringMatching(new RegExp(`^승인을 받을 수 없어 ${did} 않았다: "양식을 못.*띄운다"$`))])
+    expect((await ask(kind)).warns, '사람이 거부한 것은 묻지 못한 것이 아니다').toEqual([])
+  })
+})
+
+/**
+ * **오른쪽에서 왼쪽으로 쓰는 글자는 순서를 한 줄 더 적는다 (B-205).** 클라이언트는 그런 글자 뒤의 숫자 · 문장부호 · 따옴표를 뒤집어
+ * 그린다 — 그런 인자 뒤의 `9 8` 이 그 왼쪽에 `8 9` 로 보인다. 글자를 읽을 사람을 위해 윗줄은 그대로 두고, 뒤집히지 않는 표기를 덧붙인다.
+ */
+describe('저장된 순서 (B-205)', () => {
+  const ALEF = String.fromCharCode(0x5d0)
+  const ARABIC = String.fromCharCode(0x627)
+  const TAIL = ' — 위에 그린 그 값은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다'
+  const ask = async (over: object): Promise<{ message: string; answer: unknown }> => {
+    const { ctx, seen } = ctxWith('decline')
+    const answer = await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
+    return { message: seen[0]?.message ?? '', answer }
+  }
+  const askTunnel = async (over: object): Promise<string> => {
+    const { ctx, seen } = ctxWith('decline')
+    await createTunnelApprover(ctx, 300_000, () => undefined).request({ hostId: 'db1', remoteHost: 'pg', remotePort: 5432, reason: 'r', recentTaints: [], ...over })
+    return seen[0]?.message ?? ''
+  }
+  const shell = (script: string) => ({ sourceKind: 'shell', script, argvCanonical: [] })
+
+  it.each<[string, object, string]>([
+    ['호스트', { hostId: `${ALEF}1` }, '  호스트의 저장된 순서: "\\u05d01"'],
+    // 뒤집힘은 인자의 경계를 넘는다. 그래서 그런 인자 하나가 아니라 명령 전체의 순서를 적는다.
+    ['인자', { argvCanonical: ['cp', ALEF, '9', '8'] }, '  명령의 저장된 순서: "cp" "\\u05d0" "9" "8"'],
+    ['cwd', { cwd: `/srv/${ARABIC}/1/2` }, '  cwd의 저장된 순서: "/srv/\\u0627/1/2"'],
+    ['env', { env: [['A', `${ALEF}1`], ['_', '2']] }, '  env의 저장된 순서: "A"="\\u05d01", "_"="2"'],
+    ['사유', { reason: `${ALEF} 1` }, '  사유의 저장된 순서: "\\u05d0 1"'],
+  ])('exec — %s', async (_n, over, line) => {
+    const { message } = await ask(over)
+    expect(message.split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([line + TAIL])
+    expect(message, '글자 그대로도 보인다').toMatch(/[\u05d0\u0627]/)
+  })
+
+  const LISTED = '의 저장된 순서(그런 글자가 있는 줄만 — [번호] 는 몇째 줄, … 은 값이 앞뒤 줄로 이어진다는 뜻): '
+
+  it('셸 — 그런 글자가 있는 줄만 번호와 함께, 화면의 한 줄에 적는다', async () => {
+    const { message } = await ask(shell(`cd /srv\necho ${ALEF}/1/2\nls\nrm ${ALEF} 9`))
+    expect(message.split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([
+      `  스크립트${LISTED}[2] …"echo \\u05d0/1/2\\n"… · [4] …"rm \\u05d0 9"${TAIL}`,
+    ])
+  })
+
+  /** 뒤집힘은 인자의 경계를 넘는다. 여러 줄인 인자 뒤에 붙는 `"9" "8"` 도 같은 줄에 있어야 바뀐 차례가 보인다. */
+  it('여러 줄인 인자 — 뒤의 인자까지 한 토막에 적는다', async () => {
+    const { message } = await ask({ argvCanonical: ['python', '-c', `x\ny ${ALEF}`, '9', '8'] })
+    expect(message.split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([`  명령${LISTED}[2] …"y \\u05d0" "9" "8"${TAIL}`])
+  })
+
+  /** 이 줄로 확인하라고 가이드가 말한다. 잘린 인자가 온전한 인자와 같아 보이면 모델이 자를 자리를 고른다. */
+  it('잘린 인자는 온전한 인자와 다르게 보인다', async () => {
+    const order = async (...argvCanonical: string[]): Promise<string> =>
+      (await ask({ argvCanonical })).message.split('\n').find((l) => l.includes('저장된 순서')) ?? ''
+    const tail = await order('rm', '-rf', `/srv/${ALEF}`, '/srv/tmp\n/../data')
+    expect(tail).toContain('[1] "rm" "-rf" "/srv/\\u05d0" "/srv/tmp\\n"… — ')
+    expect(await order('rm', '-rf', `/srv/${ALEF}`, '/srv/tmp')).toContain('"/srv/\\u05d0" "/srv/tmp" — ')
+    expect(await order(`a\n${ALEF}`, 'b')).toContain('[2] …"\\u05d0" "b" — ')
+    // 값은 이 표시를 흉내 내지 못한다. 값 안의 따옴표는 이스케이프된다.
+    expect(await order('x\n', `${ALEF}"… · [3] …"ls`)).toContain('[2] …"" "\\u05d0\\"… · [3] …\\"ls" — ')
+  })
+
+  /** 줄 수는 모델이 고른다. 줄마다 화면의 줄을 내주면 짧은 줄 수백 개가 `cwd` · `env` · 경고를 화면 밖으로 민다. */
+  it('짧은 줄이 아무리 많아도 cwd · env 와 경고가 밀리지 않는다', async () => {
+    const over = { cwd: '/etc', env: [['LD_PRELOAD', '/tmp/x.so']] }
+    const lines = async (script: string): Promise<string[]> => (await ask({ ...shell(script), ...over })).message.split('\n')
+    const plain = await lines('#a\n'.repeat(200))
+    const many = await lines(`#${ALEF}\n`.repeat(200))
+    expect(many.length).toBe(plain.length + 1)
+    for (const label of ['cwd: ', 'env: ']) {
+      const at = (ls: string[]): number => ls.findIndex((l) => l.startsWith(label))
+      expect(at(many)).toBe(at(plain))
+    }
+    expect(many.filter((l) => l.includes('저장된 순서'))).toEqual([expect.stringContaining('[200] …')])
+  })
+
+  it.each<[string, object, string]>([
+    ['호스트', { hostId: ALEF, remoteHost: '10.0.0.1' }, '  자원의 저장된 순서: "\\u05d0" → "10.0.0.1":5432'],
+    ['원격 호스트', { remoteHost: `db.${ALEF}` }, '  자원의 저장된 순서: "db1" → "db.\\u05d0":5432'],
+    ['사유', { reason: `${ALEF} 1` }, '  사유의 저장된 순서: "\\u05d0 1"'],
+  ])('터널 — %s', async (_n, over, line) => {
+    expect((await askTunnel(over)).split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([line + TAIL])
+  })
+
+  it('방향이 바뀌지 않는 글자에는 그 줄이 없다 (오탐 가드)', async () => {
+    const s = '보고서 é 漢字 😀 ไทย/1/2'
+    const all = { hostId: s, argvCanonical: [s], cwd: s, env: [['A', s]], reason: s }
+    expect((await ask(all)).message).not.toContain('저장된 순서')
+    expect((await ask(shell(`${s}\n${s}`))).message).not.toContain('저장된 순서')
+    expect(await askTunnel({ hostId: s, remoteHost: s, reason: s })).not.toContain('저장된 순서')
+  })
+
+  /** 첫 글자가 줄 전체의 방향을 정하는 클라이언트가 있다. 값으로 시작하는 줄은 값이 줄을 통째로 뒤집는다. */
+  it('어느 줄도 값으로 시작하지 않는다', async () => {
+    const message = (await ask({ hostId: ALEF, argvCanonical: [ALEF], cwd: ALEF, env: [['A', ALEF]], reason: ALEF })).message
+    for (const screen of [message, await askTunnel({ hostId: ALEF, remoteHost: ALEF, reason: ALEF })]) {
+      expect(screen.split('\n').map((l) => /\p{L}/u.exec(l)?.[0])).not.toContain(ALEF)
+    }
+  })
+
+  /** 덧붙는 줄도 사람이 읽는 글자다. 넘치면 줄이지 않고 묻지 않는다. */
+  it('덧붙인 줄까지 상한에 센다', async () => {
+    const long = shell(`${ALEF.repeat(60)}\n`.repeat(30))
+    expect(await ask(long)).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
+    expect((await ask(shell('a'.repeat(1830)))).answer).toEqual({ kind: 'decline' })
+    expect(await ask({ argvCanonical: ['echo', ALEF + 'x'.repeat(3500)] })).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
+  })
+
+  /** 값은 그대로도 이스케이프한 줄만으로도 실린다. 넘치는 것은 둘을 더했을 때다. */
+  it.each<[string, (wide: string) => object]>([
+    ['호스트', (hostId) => ({ hostId })],
+    ['cwd', (cwd) => ({ cwd })],
+    ['env 이름', (k) => ({ env: [[k, '1']] })],
+    ['env 값', (v) => ({ env: [['A', v]] })],
+  ])('%s 의 덧붙인 줄도 상한에 센다', async (_n, over) => {
+    expect((await ask(over('a'.repeat(3900)))).answer).toEqual({ kind: 'decline' })
+    expect((await ask(over(ALEF.repeat(700)))).answer).toEqual({ kind: 'decline' })
+    expect(await ask(over(ALEF.repeat(900)))).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
+  })
+
+  it('그런 줄 몇 개가 든 긴 스크립트는 그대로 물을 수 있다', async () => {
+    const script = `${'x'.repeat(59)}\n`.repeat(55) + `echo "${(ALEF.repeat(4) + ' ').repeat(5)}"\n`.repeat(8)
+    expect([...script].length).toBeGreaterThan(3500)
+    const { message } = await ask(shell(script))
+    expect(message.match(/\[\d+\] …"echo/g)).toHaveLength(8)
   })
 })

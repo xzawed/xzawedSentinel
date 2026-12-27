@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { configPath, parseConfig } from '../src/config/load.js'
 import { readConfigSource } from '../src/config/source.js'
@@ -112,6 +115,45 @@ describe('identityFile 은 절대 경로다', () => {
     expect(at('//server/share/id', 'win32')).toBe('')
     expect(at('C:\\keys\\id', 'posix')).not.toBe('')
   })
+
+  /** 천장은 `..` 를 글자로 접어 지킬 자리를 정하고 키는 쓴 그대로 읽는다. 앞의 조각이 링크면 둘이 다른 파일이다(B-162). */
+  it.each<[string, readonly ('posix' | 'win32')[]]>([
+    ['/keys/link/../id', ['posix']],
+    ['/keys/..', ['posix']],
+    ['/../keys/id', ['posix']],
+    ['C:/keys/../id', ['win32']],
+    ['C:\\keys\\..\\id', ['win32']],
+    ['C:/keys\\../id', ['win32']],
+    ['C:\\..', ['win32']],
+    ['//server/share/a/../id', ['posix', 'win32']],
+  ])('`..` 조각이 있는 %s 를 거부하고 까닭을 말한다', (f, platforms) => {
+    for (const p of platforms) expect(at(f, p)).toMatch(/^hosts\.0\.auth\.identityFile: "\.\."/)
+  })
+  it('이름의 일부인 점은 받는다 (오탐 가드)', () => {
+    for (const f of ['/keys/a..b', '/..keys/id', '/keys../id..', '/keys/...', '/k/a\\..\\b']) expect(at(f, 'posix'), f).toBe('')
+    for (const f of ['C:\\keys\\a..b', 'C:\\..keys\\id', 'C:/keys/...']) expect(at(f, 'win32'), f).toBe('')
+  })
+  it('뒤의 호스트도 보고, 호스트마다 자리를 말한다', () => {
+    const key = (id: string, identityFile: string) => ({ ...(host({ id }) as { hosts: object[] }).hosts[0], auth: { kind: 'key', identityFile } })
+    const issues = parsed({ hosts: [key('a', '/k/../id'), key('b', '/k/id'), key('c', 'k/id'), key('d', '/k/..')] }, 'posix')
+    expect(issues.map((i) => i.slice(0, 7))).toEqual(['hosts.0', 'hosts.2', 'hosts.3'])
+  })
+})
+
+/** 위 규칙의 근거다. 커널은 링크를 따른 뒤에 `..` 를 풀고 `path.resolve` 는 글자로 접는다. Windows 는 둘 다 글자로 접는다. */
+it('근거: 링크 뒤의 `..` 는 POSIX 에서 쓴 그대로 읽는 파일과 접은 파일이 다르다', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-dotdot-'))
+  try {
+    mkdirSync(path.join(dir, 'far', 'inner'), { recursive: true })
+    mkdirSync(path.join(dir, 'near'))
+    for (const d of ['far', 'near']) writeFileSync(path.join(dir, d, 'id'), d)
+    symlinkSync(path.join(dir, 'far', 'inner'), path.join(dir, 'near', 'link'), 'junction')
+    const written = `${dir}/near/link/../id`
+    expect(readFileSync(path.resolve(written), 'utf8')).toBe('near')
+    expect(readFileSync(written, 'utf8')).toBe(process.platform === 'win32' ? 'near' : 'far')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 /** 드라이브가 없는 Windows 경로는 서버를 띄운 드라이브에 따라 다른 파일이다(라운드121). */

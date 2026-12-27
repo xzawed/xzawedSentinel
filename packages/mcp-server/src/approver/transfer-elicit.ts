@@ -1,20 +1,12 @@
 import { APPROVAL_TIMEOUT_MS, SentinelError, type TransferApprovalRequest, type TransferApprover } from '@sentinel-ssh/core'
 import type { HandlerCtx } from '../server.js'
-import { fitsScreen, forApprovalDisplay, inStoredOrder, taintLines } from './display.js'
+import { fitsScreen, forApprovalDisplay, orderLine, taintLines } from './display.js'
 import { toldUnavailable } from './unavailable.js'
 
 /** 읽은 바이트가 화면에 없으면 사람은 무엇이 올라가는지 모른 채 승인한다. 그래서 묻지 않는다. */
 function sizeLine({ bytes, sha256 }: TransferApprovalRequest): string {
   if (bytes === undefined || sha256 === undefined) throw new SentinelError('INTERNAL', '업로드의 크기나 sha256 없이 승인을 물으려 했다')
   return `크기 ${String(bytes)} 바이트 · sha256 ${sha256}\n`
-}
-
-/** 전송 화면에는 경로를 달리 확인할 값이 없다 — 명령 화면의 `wireHash` 같은 것이 없으므로 순서를 여기서 말한다. */
-function orderLine(label: string, value: string): string {
-  const order = inStoredOrder(value)
-  return order === undefined
-    ? ''
-    : `  ${label}의 저장된 순서: ${order} — 윗줄은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다\n`
 }
 
 const UPLOAD_EFFECT =
@@ -35,13 +27,18 @@ export function createTransferApprover(ctx: HandlerCtx, warn: (message: string) 
   return {
     async request(req) {
       const upload = req.direction === 'upload'
+      const host = forApprovalDisplay(req.hostId)
+      const local = forApprovalDisplay(req.localResolved)
+      const remote = forApprovalDisplay(req.remotePath)
+      const root = forApprovalDisplay(req.remoteRoot)
       const shown =
-        `${upload ? '업로드' : '다운로드'}: ${forApprovalDisplay(req.hostId)}\n` +
-        `로컬: ${forApprovalDisplay(req.localResolved)}\n` +
-        orderLine('로컬', req.localResolved) +
-        `원격: ${forApprovalDisplay(req.remotePath)}  (루트 ${forApprovalDisplay(req.remoteRoot)})\n` +
-        orderLine('원격', req.remotePath) +
-        orderLine('루트', req.remoteRoot) +
+        `${upload ? '업로드' : '다운로드'}: ${host}\n` +
+        orderLine('호스트', host) +
+        `로컬: ${local}\n` +
+        orderLine('로컬', local) +
+        `원격: ${remote}  (루트 ${root})\n` +
+        orderLine('원격', remote) +
+        orderLine('루트', root) +
         (upload ? sizeLine(req) : '')
       if (!fitsScreen([req.localResolved, req.remotePath, req.remoteRoot], shown)) return { kind: 'unavailable', why: 'too-long' }
 
@@ -61,7 +58,7 @@ export function createTransferApprover(ctx: HandlerCtx, warn: (message: string) 
         // 모르는 답은 거부다.
         return r.action === 'accept' ? { kind: 'accept' } : { kind: 'decline' }
       } catch (e) {
-        return toldUnavailable(e, ctx.mcpReq.signal, warn, '전송')
+        return toldUnavailable(e, ctx.mcpReq.signal, warn, '전송하지')
       }
     },
   }

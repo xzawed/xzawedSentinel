@@ -48,7 +48,7 @@ const fakeCtx = (
 describe('터널 승인 화면 (1-T Task 7)', () => {
   it('자원 튜플 셋을 전부 보여준다', async () => {
     const f = fakeCtx()
-    await createTunnelApprover(f.ctx, 600_000).request(REQ)
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)
     const m = f.message()
     expect(m).toContain('db1')
     expect(m).toContain('127.0.0.1')
@@ -60,7 +60,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
    */
   it('화면에 exec 세션 문안이 없다', async () => {
     const f = fakeCtx()
-    await createTunnelApprover(f.ctx, 600_000).request(REQ)
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)
     const m = f.message()
     expect(m, 'exec 문안이 섞였다 — 사람이 exec 세션을 준 줄 안다').not.toContain('exec')
     expect(m).not.toContain('allowlist 밖')
@@ -68,7 +68,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
 
   it('세션을 고르면 무엇이 다시 안 물어지는지 자원 단위로 말한다', async () => {
     const f = fakeCtx()
-    await createTunnelApprover(f.ctx, 600_000).request(REQ)
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)
     const m = f.message()
     // 창의 범위가 **이 자원**임을 명시해야 한다 — 호스트 전체가 아니다.
     expect(m).toMatch(/같은 자원|이 자원/)
@@ -76,7 +76,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
 
   it('터널이 무엇을 못 막는지 화면이 말한다', async () => {
     const f = fakeCtx()
-    await createTunnelApprover(f.ctx, 600_000).request(REQ)
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)
     // 터널 안은 정책·감사가 못 본다 — 승인 전에 사람이 알아야 한다.
     expect(f.message()).toMatch(/감사|바이트/)
   })
@@ -85,7 +85,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
   it('제어문자·개행으로 화면을 위조할 수 없다', async () => {
     const f = fakeCtx()
     const evil = `psql${String.fromCharCode(10)}승인됨${String.fromCharCode(27)}[2J`
-    await createTunnelApprover(f.ctx, 600_000).request({ ...REQ, reason: evil })
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request({ ...REQ, reason: evil })
     const m = f.message()
     expect(m).not.toContain(String.fromCharCode(27))
     // 사유 줄이 여러 줄로 쪼개져 가짜 줄을 만들지 않는다.
@@ -94,7 +94,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
 
   it('remoteHost 도 위생을 거친다 — 설정에서 왔어도 화면은 화면이다', async () => {
     const f = fakeCtx()
-    await createTunnelApprover(f.ctx, 600_000).request({
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request({
       ...REQ,
       remoteHost: `10.0.0.5${String.fromCharCode(27)}[31m`,
     })
@@ -103,14 +103,14 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
 
   it('decline 이면 decline 이다', async () => {
     const f = fakeCtx({ action: 'decline' })
-    await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
+    await expect(createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)).resolves.toEqual({
       kind: 'decline',
     })
   })
 
   it('once 를 고르면 세션이 아니다', async () => {
     const f = fakeCtx({ action: 'accept', grant: 'once' })
-    await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
+    await expect(createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)).resolves.toEqual({
       kind: 'accept',
       session: false,
     })
@@ -118,7 +118,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
 
   it('session 을 고르면 ttl 과 함께 돌려준다', async () => {
     const f = fakeCtx({ action: 'accept', grant: 'session' })
-    await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
+    await expect(createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)).resolves.toEqual({
       kind: 'accept',
       session: true,
       ttlMs: 600_000,
@@ -135,21 +135,21 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
    */
   it('elicitInput 이 던지면 unavailable 이다 — 거부와 구별한다', async () => {
     const f = fakeCtx({ throws: true })
-    await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
+    await expect(createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)).resolves.toEqual({
       kind: 'unavailable',
     })
   })
 
   it('cancel 도 decline 이다', async () => {
     const f = fakeCtx({ action: 'cancel' })
-    await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
+    await expect(createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)).resolves.toEqual({
       kind: 'decline',
     })
   })
 
   it('알 수 없는 grant 값은 세션으로 승격되지 않는다', async () => {
     const f = fakeCtx({ action: 'accept', grant: 'forever' })
-    await expect(createTunnelApprover(f.ctx, 600_000).request(REQ)).resolves.toEqual({
+    await expect(createTunnelApprover(f.ctx, 600_000, () => undefined).request(REQ)).resolves.toEqual({
       kind: 'accept',
       session: false,
     })
@@ -158,7 +158,7 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
   it('직전 taint 가 있으면 경고한다', async () => {
     const f = fakeCtx()
     const source = { hostId: 'web1', sourceKind: 'exec' as const, argvCanonical: ['cat', 'x'] }
-    await createTunnelApprover(f.ctx, 600_000).request({ ...REQ, recentTaints: [{ id: 't7', source }] })
+    await createTunnelApprover(f.ctx, 600_000, () => undefined).request({ ...REQ, recentTaints: [{ id: 't7', source }] })
     expect(f.message()).toContain('신뢰 불가')
     expect(f.message()).toContain('t7 · "web1": "cat" "x"')
   })
