@@ -124,6 +124,8 @@ export type AuditEvent =
       readonly timedOut: boolean
       /** 종료 코드도 신호도 없이 닫혔다 — 끝났는지 모른다(B-167). 참일 때만 있다. */
       readonly noExitStatus?: true
+      /** 출력이 오는 도중 끊겼다 — 바이트 수는 받은 만큼이다(B-191). 참일 때만 있다. */
+      readonly outputCut?: true
       readonly taintId: string | null
       /**
        * 실행 이후 예외로 결말을 모른 채 닫힌 레코드 (B-2 · 라운드19 R19-01).

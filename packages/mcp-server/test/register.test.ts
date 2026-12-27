@@ -39,6 +39,7 @@ const RESULT = {
     taintId: 't1',
     timedOut: false,
     noExitStatus: false,
+    outputCut: false,
     auditIncomplete: false,
   },
   text: '<untrusted-output-abc123abc123 host="web1">hello</untrusted-output-abc123abc123>',
@@ -373,6 +374,7 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(toMcpResult(withStructured({ timedOut: true })).isError).toBe(true)
     expect(toMcpResult(withStructured({ auditIncomplete: true })).isError).toBe(true)
     expect(toMcpResult(withStructured({ noExitStatus: true })).isError).toBe(true)
+    expect(toMcpResult(withStructured({ outputCut: true })).isError).toBe(true)
   })
 
   it('불완전한 결과는 텍스트로도 말한다 — 구조화 필드만으로는 모델이 놓친다', () => {
@@ -385,6 +387,14 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     for (const over of [{ timedOut: true }, { noExitStatus: true }]) {
       expect(toMcpResult(withStructured({ ...over, exitCode: null })).content[0]?.text).toMatch(/계속 돌고 있을 수 있다/)
     }
+  })
+
+  it('출력이 잘렸으면 말하고, 같은 끊김을 두 번 말하지 않는다 (B-191)', () => {
+    const cut = toMcpResult(withStructured({ outputCut: true, exitCode: 0 })).content[0]?.text
+    expect(cut).toMatch(/출력이 오는 도중 연결이 끊겼다/)
+    expect(cut).not.toMatch(/계속 돌고/)
+    const both = toMcpResult(withStructured({ outputCut: true, noExitStatus: true, exitCode: null })).content[0]?.text
+    expect(both?.match(/\[불완전\]/g)).toHaveLength(1)
   })
 
   it('종료를 이미 봤으면 돌고 있을 수 있다고 하지 않는다 — 출력이 닫히지 않았을 뿐이다', () => {

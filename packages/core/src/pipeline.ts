@@ -75,6 +75,8 @@ export type StructuredResult = {
   readonly timedOut: boolean
   /** true 면 종료 코드도 신호도 없이 닫혔다 — 명령이 끝났는지 모른다(`RawResult` 의 같은 이름). */
   readonly noExitStatus: boolean
+  /** true 면 출력이 오는 도중 연결이 끊겼다 — 종료 코드가 있어도 뒤가 잘렸다(`RawResult` 의 같은 이름). */
+  readonly outputCut: boolean
   /** true 면 결과는 유효하나 증적이 불완전하다. */
   readonly auditIncomplete: boolean
 }
@@ -800,6 +802,7 @@ export async function runPipeline(
         truncated: rawResult.truncated,
         timedOut: rawResult.timedOut,
         ...(rawResult.noExitStatus ? { noExitStatus: true as const } : {}),
+        ...(rawResult.outputCut === true ? { outputCut: true as const } : {}),
         taintId: ref.id,
       })
     } catch (e) {
@@ -828,6 +831,7 @@ export async function runPipeline(
         taintId: ref.id,
         timedOut: rawResult.timedOut,
         noExitStatus: rawResult.noExitStatus,
+        outputCut: rawResult.outputCut === true,
         auditIncomplete,
       },
       text,
@@ -850,6 +854,7 @@ export async function runPipeline(
       truncated: executed?.truncated ?? false,
       timedOut: executed?.timedOut ?? false,
       ...(executed?.noExitStatus === true ? { noExitStatus: true as const } : {}),
+      ...(executed?.outputCut === true ? { outputCut: true as const } : {}),
       taintId: null,
       auditIncomplete: true,
       error: codeOf(e),
