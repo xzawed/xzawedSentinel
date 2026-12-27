@@ -13,6 +13,7 @@ import {
   type TunnelStream,
 } from '@sentinel-ssh/core'
 import { PassThrough } from 'node:stream'
+import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
 import { GRANT_TTL_MS, main, registerAll, type HandlerCtx, type RegisterContext } from '../src/server.js'
 
@@ -821,7 +822,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
       await main(
         {
           env: {},
-          homedir: () => '/home/op',
+          homedir: () => tmpdir(),
           readFile: () => JSON.stringify(RAW_CFG),
           stderr: () => undefined,
           exit: (() => undefined) as unknown as () => never,
@@ -910,7 +911,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
       await main(
         {
           env: {},
-          homedir: () => '/home/op',
+          homedir: () => tmpdir(),
           readFile: () => JSON.stringify(RAW_CFG),
           stderr: (s) => errs.push(s),
           exit: (() => undefined) as unknown as () => never,

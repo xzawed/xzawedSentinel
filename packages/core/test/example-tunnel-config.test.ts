@@ -25,7 +25,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '../../..')
 const PRESET = path.join(ROOT, 'examples/tunnel.config.json')
 
-const cfg = parseConfig(JSON.parse(readFileSync(PRESET, 'utf8')))
+const cfg = parseConfig(JSON.parse(readFileSync(PRESET, 'utf8')), 'posix')
 
 /** 자원 하나를 사람이 읽을 수 있는 서명으로. 잠금 실패 메시지가 읽혀야 한다. */
 const signature = (t: { hostId: string; remoteHost: string; remotePort: number }): string =>
@@ -120,7 +120,7 @@ describe('examples/tunnel.config.json — 운영자가 베끼는 것', () => {
   it('tunnels 절을 지우면 전부 거부한다 — 그것이 끄는 방법이다', () => {
     const raw = JSON.parse(readFileSync(PRESET, 'utf8')) as Record<string, unknown>
     delete raw['tunnels']
-    const off = parseConfig(raw)
+    const off = parseConfig(raw, 'posix')
     expect(off.tunnels).toBeUndefined()
     expect(codeOf(() => resolveAllowedResource(off, 'db1', { remoteHost: '127.0.0.1', remotePort: 5432 }))).toBe(
       'TUNNEL_NOT_ALLOWED',
@@ -136,6 +136,6 @@ describe('examples/tunnel.config.json — 운영자가 베끼는 것', () => {
       tunnels: { allowOpen: unknown[] }
     }
     raw.tunnels.allowOpen = raw.tunnels.allowOpen.slice(0, 1)
-    expect(tunnelEpochOf(parseConfig(raw))).not.toBe(tunnelEpochOf(cfg))
+    expect(tunnelEpochOf(parseConfig(raw, 'posix'))).not.toBe(tunnelEpochOf(cfg))
   })
 })

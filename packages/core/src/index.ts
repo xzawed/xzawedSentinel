@@ -31,6 +31,7 @@ export { SentinelError } from './errors.js'
 export type { SentinelErrorCode } from './errors.js'
 
 // ── 설정 · 부팅 배선 ────────────────────────────────────────────────
+export { readConfigSource } from './config/source.js'
 export { canonicalJson, configPath, deepFreeze, epochOf, parseConfig, argPatternRuleCount } from './config/load.js'
 export {
   MAX_TIMEOUT_MS,
@@ -45,7 +46,7 @@ export { deceptiveMatcher, hasDeceptive } from './text/deceptive.js'
 export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
 export { checkStatePermissions } from './config/permissions.js'
 
-export { createFileInventory, forMessage } from './inventory/file-inventory.js'
+export { createFileInventory, forAuditDetail, forMessage } from './inventory/file-inventory.js'
 export type { HostInventory, ResolvedHost } from './inventory/types.js'
 
 export { localPrincipal } from './principal.js'
@@ -55,7 +56,7 @@ export { createPolicyEngine } from './policy/engine.js'
 export type { Decision, PolicyEngine } from './policy/engine.js'
 export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
 // 부팅 경고의 **문안 단일 정의**(B-152) — 서버가 자기 문안을 따로 찍던 자리다.
-export { riskyArgv0Warnings } from './policy/allowlist.js'
+export { riskyArgv0Warnings, splitWordWarnings } from './policy/allowlist.js'
 
 // ── 승인 · 세션 grant ───────────────────────────────────────────────
 export { createGrantStore } from './approve/grant.js'

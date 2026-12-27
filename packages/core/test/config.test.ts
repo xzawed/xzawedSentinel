@@ -50,15 +50,15 @@ describe('configPath — 단일 소스', () => {
   const slash = (p: string): string => p.replaceAll('\\', '/')
 
   it('없으면 홈 아래 고정 경로', () => {
-    expect(slash(configPath({}, '/home/u'))).toBe('/home/u/.sentinel-ssh/config.json')
+    expect(slash(configPath({}, '/home/u', 'posix'))).toBe('/home/u/.sentinel-ssh/config.json')
   })
 
   it('Windows 홈에서도 같은 구조', () => {
-    expect(slash(configPath({}, 'C:/Users/x'))).toBe('C:/Users/x/.sentinel-ssh/config.json')
+    expect(slash(configPath({}, 'C:/Users/x', 'win32'))).toBe('C:/Users/x/.sentinel-ssh/config.json')
   })
 
   it('빈 문자열 환경변수는 미설정으로 본다 — 폴백이 아니라 오설정 방지', () => {
-    expect(slash(configPath({ SENTINEL_SSH_CONFIG: '' }, '/home/u'))).toBe(
+    expect(slash(configPath({ SENTINEL_SSH_CONFIG: '' }, '/home/u', 'posix'))).toBe(
       '/home/u/.sentinel-ssh/config.json',
     )
   })

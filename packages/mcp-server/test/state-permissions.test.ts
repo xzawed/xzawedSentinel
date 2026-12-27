@@ -76,7 +76,7 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
    */
   it('Windows — 홈과 파일을 같은 방식으로 푼다: 한쪽만 풀면 가짜 경고가 난다', () => {
     const resolve = (p: string): string => p.replace(/^[\\/]home[\\/]me/, '/real/me')
-    expect(stateFileWarnings({}, '/home/me', 'local', fakeFs({ platform: 'win32', resolve }))).toEqual([])
+    expect(stateFileWarnings({}, path.resolve('/home/me'), 'local', fakeFs({ platform: 'win32', resolve }))).toEqual([])
   })
 })
 

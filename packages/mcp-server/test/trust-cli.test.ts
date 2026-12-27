@@ -106,6 +106,27 @@ describe('sentinel-ssh trust add (B-89)', () => {
     expect(screen).toContain(KEY.fingerprint)
   })
 
+  /** 오타 난 `--replce` 가 조용히 빠지면 운영자는 교체를 시켰다고 믿는다(B-171 F78). */
+  it.each([
+    [['trust', 'add', 'web1', '--replce']],
+    [['trust', 'add', '--replce']],
+    [['trust', 'add', 'web1', 'db1']],
+    [['trust', 'list', 'web1']],
+    [['trust', 'add', 'web1', '--replace', '--yes']],
+  ])('모르는 인자가 있으면 아무것도 하지 않는다 — %j', async (args) => {
+    const t = setup()
+    expect(await t.run(args)).toBe(2)
+    expect(t.harvests).toEqual([])
+    expect(t.store.list('local')).toEqual([])
+    expect(t.err()).toContain('trust add <hostId>')
+  })
+
+  it('답하기 전에 입력이 끝나면 등록하지 않는다 (F162)', async () => {
+    const t = setup({ answer: '' })
+    expect(await t.run(['trust', 'add', 'web1'])).toBe(1)
+    expect(t.err()).toContain('등록하지 않았다')
+  })
+
   it('설정의 port 를 그대로 쓴다 — 22 로 박지 않는다', async () => {
     const t = setup()
     expect(await t.run(['trust', 'add', 'db1'])).toBe(0)

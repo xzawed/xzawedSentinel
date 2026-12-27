@@ -30,7 +30,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '../../..')
 const PRESET = path.join(ROOT, 'examples/monitoring.config.json')
 
-const cfg = parseConfig(JSON.parse(readFileSync(PRESET, 'utf8')))
+const cfg = parseConfig(JSON.parse(readFileSync(PRESET, 'utf8')), 'posix')
 const engine = createPolicyEngine(cfg)
 const principal = localPrincipal(cfg.tenantId)
 const host = createFileInventory(cfg).resolve(principal, 'web1')

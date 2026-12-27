@@ -1398,11 +1398,11 @@ describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityF
       tenantId: 'local',
       hosts: [
         { id: 'a', hostname: 'h1', user: 'u', auth: { kind: 'agent' } },
-        { id: 'b', hostname: 'h2', user: 'u', auth: { kind: 'key', identityFile: 'keys/b' } },
-        { id: 'c', hostname: 'h3', user: 'u', auth: { kind: 'key', identityFile: 'keys/c' } },
+        { id: 'b', hostname: 'h2', user: 'u', auth: { kind: 'key', identityFile: path.resolve('/keys/b') } },
+        { id: 'c', hostname: 'h3', user: 'u', auth: { kind: 'key', identityFile: path.resolve('/keys/c') } },
       ],
       policy: { autoAllow: [] },
     })
-    expect(ceilingOf(config, 'cfgdir')).toEqual({ configDir: 'cfgdir', identityFiles: ['keys/b', 'keys/c'] })
+    expect(ceilingOf(config, 'cfgdir')).toEqual({ configDir: 'cfgdir', identityFiles: [path.resolve('/keys/b'), path.resolve('/keys/c')] })
   })
 })
