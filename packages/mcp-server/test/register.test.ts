@@ -507,7 +507,8 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     const line = (m: unknown): number => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 'x'.repeat(100), result: m }))
     const MiB = 1024 * 1024
 
-    it.each([10, 0.8 * MiB, 0.9 * MiB, 1.7 * MiB, 1.8 * MiB, 10 * MiB])('제어문자 %d 개 — 줄이 상한 안이고 스키마를 지킨다', (n) => {
+    // 넷째와 여섯째는 출력만 세면 상한에 딱 드는 크기다 — 나머지 필드의 자리를 빼야 한다.
+    it.each([10, 0.8 * MiB, 0.9 * MiB, (10 * MiB) / 12 - 3, 1.6 * MiB, (10 * MiB) / 6 - 3, 1.8 * MiB, 10 * MiB])('제어문자 %d 개 — 줄이 상한 안이고 스키마를 지킨다', (n) => {
       const m = big(Math.round(n), { exitCode: 7 })
       expect(line(m)).toBeLessThan(STDIO_DEFAULT_MAX_BUFFER_SIZE)
       expect(PipelineOutputSchema.strict().safeParse(m.structuredContent).success).toBe(true)
