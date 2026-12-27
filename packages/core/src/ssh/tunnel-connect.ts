@@ -35,19 +35,29 @@ export type TunnelConnector = {
 }
 
 /**
- * SSH 의 TCP 소켓이 줄에 세워 둔 바이트. ssh2 는 채널의 완료 콜백을 **줄에 세운 순간** 부르므로 원격이
- * 읽기를 멈춘 것이 여기서만 보인다(B-183). 공개 표면이 없어 안쪽 소켓을 본다 — `tunnel-real.test.ts` 가 잠근다.
+ * ssh2 가 받았지만 아직 커널에 못 넘긴 바이트. ssh2 는 채널의 완료 콜백을 **줄에 세운 순간** 부르므로 원격이
+ * 읽기를 멈춘 것이 여기서만 보인다(B-183). 줄은 둘이다 — TCP 소켓의 것과, 키 재협상 동안 쓰는 ssh2 안쪽의 것.
+ * 뒤의 것은 원격이 재협상을 멈추면 끝없이 자라고 닫으면 버려진다(라운드118). 공개 표면이 없어 안쪽을 본다 —
+ * `tunnel-real.test.ts` 가 잠근다.
  */
 function uplinkOf(client: TunnelClientLike): Uplink {
-  const sock = (client as { _sock?: Socket })._sock
-  const waiting = new Set<() => void>()
-  // 리스너는 하나만 건다. 연결마다 걸면 EventEmitter 가 누수로 보고 stderr 에 경고한다.
-  sock?.on('drain', () => {
-    const now = [...waiting]
-    waiting.clear()
-    for (const f of now) f()
-  })
-  return { pending: () => sock?.writableLength ?? 0, onceDrained: (f) => void waiting.add(f) }
+  const inner = client as { _sock?: Socket; _protocol?: { _queue?: readonly Uint8Array[] } }
+  // 안쪽 줄은 뒤로만 자라다가 통째로 비워진다. 매번 처음부터 더하면 작은 조각이 많을 때 제곱으로 느려진다.
+  let seen: readonly Uint8Array[] | undefined
+  let counted = 0
+  let queued = 0
+  return {
+    pending: () => {
+      const q = inner._protocol?._queue
+      if (q !== seen) {
+        seen = q
+        counted = 0
+        queued = 0
+      }
+      for (; q !== undefined && counted < q.length; counted += 1) queued += q[counted]?.length ?? 0
+      return (inner._sock?.writableLength ?? 0) + queued
+    },
+  }
 }
 
 /**

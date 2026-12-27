@@ -89,7 +89,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
   const log: string[] = []
   const base: TunnelDeps = {
     client: fakeClient(calls),
-    uplink: { pending: () => 0, onceDrained: () => undefined },
+    uplink: { pending: () => 0 },
     audit: createMemoryAuditSink(() => new Date(0)),
     makeServer: () => fakeServer(log),
     frozen: FROZEN,
@@ -692,9 +692,7 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
     it('채널과 SSH 소켓이 둘 다 풀려야 다시 흐른다', async () => {
       const client = holdingClient()
       let queued = 0
-      const freed: (() => void)[] = []
-      const uplink = { pending: () => queued, onceDrained: (f: () => void) => void freed.push(f) }
-      const t = await openTunnel(deps({ client, uplink }), REQUESTED)
+      const t = await openTunnel(deps({ client, uplink: { pending: () => queued } }), REQUESTED)
       const sock = new PassThrough()
       fireOn(t, sock)
       const pending: (() => void)[] = []
@@ -707,10 +705,9 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       pending.shift()?.()
       await tick()
       expect(sock.isPaused(), '채널만 비었는데 다시 틀었다').toBe(true)
-      queued = 0
-      for (const f of freed.splice(0)) f()
-      await tick()
-      expect(sock.isPaused(), '둘 다 풀렸는데 멈춰 있다').toBe(false)
+      // 0 이 아니어도 풀린다. 같은 SSH 를 쓰는 다른 연결이 줄을 비우지 않으면 `drain` 은 영영 안 온다(라운드118).
+      queued = 1_000
+      await vi.waitFor(() => expect(sock.isPaused(), '둘 다 풀렸는데 멈춰 있다').toBe(false))
       t.close()
     })
 

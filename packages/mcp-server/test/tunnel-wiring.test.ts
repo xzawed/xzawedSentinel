@@ -210,7 +210,7 @@ const setup = (
             return {
               hostKeyRefusal: () =>
                 over.rekeyRefused === true ? new SentinelError('HOST_KEY_MISMATCH', '다르다', { known: 'A', offered: 'B' }) : undefined,
-              uplink: { pending: () => 0, onceDrained: () => undefined },
+              uplink: { pending: () => 0 },
               client: {
                 forwardOut: () => undefined,
                 on: (_e: string, cb: () => void) => void deaths.push(cb),
@@ -801,7 +801,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0 }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },
@@ -890,7 +890,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0 }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },

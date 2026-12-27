@@ -51,8 +51,6 @@ export type ForwardingClient = {
 /** SSH 연결 하나가 아직 원격에 넘기지 못한 바이트 (B-183). */
 export type Uplink = {
   pending(): number
-  /** 줄이 비면 한 번 부른다. */
-  onceDrained(cb: () => void): void
 }
 
 /** 원격이 채널 요청에 답할 때까지 기다리는 시간. 목적지가 답 없는 주소면 sshd 는 TCP 의 기한까지 붙든다. */
@@ -60,6 +58,12 @@ const CHANNEL_ANSWER_MS = 30_000
 
 /** 이만큼 밀리면 로컬을 멈춘다. 넘치는 양은 연결마다 한 청크다. */
 const MAX_PENDING = 1024 * 1024
+
+/**
+ * 밀린 줄을 다시 보는 간격. 소켓의 `drain` 을 듣지 않는다 — 그것은 줄이 **다 비어야** 와서 같은 SSH 를 쓰는
+ * 다른 연결이 채우고 있으면 굶고, 키 재협상 동안의 줄에는 아예 없다(라운드118).
+ */
+const RECHECK_MS = 5
 
 /** **설정에서 온 동결 튜플.** 이 셋이 `allowOpen` 항목 그대로다. */
 export type FrozenResource = {
@@ -387,10 +391,17 @@ export async function openTunnel(
               if (holds === 0) socket.resume()
             })
           }
+          const whenUplinkFree = (free: () => void): void => {
+            const again = setInterval(() => {
+              if (!socket.destroyed && deps.uplink.pending() > MAX_PENDING / 2) return
+              clearInterval(again)
+              free()
+            }, RECHECK_MS)
+          }
           socket.on('data', (c: unknown) => {
             const n = lenOf(c)
             if (!channel.write(c, () => (up += n))) hold((free) => channel.once('drain', free))
-            if (deps.uplink.pending() > MAX_PENDING) hold((free) => deps.uplink.onceDrained(free))
+            if (deps.uplink.pending() > MAX_PENDING) hold(whenUplinkFree)
           })
           // EOF 도 `pipe` 가 해 주던 것이다 — 안 넘기면 원격이 반쯤 닫힌 채로 기다린다.
           socket.on('end', () => {
