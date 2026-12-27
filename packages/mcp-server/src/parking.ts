@@ -78,13 +78,20 @@ const follow = (from: AbortSignal, to: AbortController): void => {
   else from.addEventListener('abort', () => to.abort(from.reason), { once: true })
 }
 
+const own = (from: unknown, key: string): unknown =>
+  typeof from === 'object' && from !== null && Object.hasOwn(from, key) ? (from as Readonly<Record<string, unknown>>)[key] : undefined
+
 /**
  * 실어 온 답. **자기 프로퍼티만 읽는다** — SDK 는 `__proto__` 로 온 것을 프로토타입으로 만든다. 이 판의 SDK 는 답의 모양을 보지 않고
  * 넘기므로 여기서 본다.
+ *
+ * **승인만 모양을 본다.** 거부와 닫음에 딸린 값은 뜻이 없다. 그것이 틀렸다고 버리면 사람의 거부가 창을 안 닫는다.
  */
 const answerIn = (c: ServerContext): Answer | undefined => {
-  const sent = c.mcpReq.inputResponses
-  const read = specTypeSchemas.ElicitResult['~standard'].validate(sent !== undefined && Object.hasOwn(sent, KEY) ? sent[KEY] : undefined)
+  const sent = own(c.mcpReq.inputResponses, KEY)
+  const action = own(sent, 'action')
+  if (action === 'decline' || action === 'cancel') return { action }
+  const read = specTypeSchemas.ElicitResult['~standard'].validate(sent)
   return read.issues === undefined ? (read.value as Answer) : undefined
 }
 
@@ -146,11 +153,10 @@ export function createParking(deps: ParkingDeps): Parking {
     return fits
   }
 
-  /** 표를 기다리는 목록에서 뺀다. `as` 를 주면 끝난 표로 기억한다 — 끊겨서 떠난 것은 답이 올 연결이 없다. */
-  const settle = (ticket: string, as?: Settled): void => {
+  /** 표를 기다리는 목록에서 빼고 끝난 표로 기억한다. */
+  const settle = (ticket: string, as: Settled): void => {
     clearTimeout(waiting.get(ticket)?.timer)
     waiting.delete(ticket)
-    if (as === undefined) return
     settled.set(ticket, as)
     for (const oldest of settled.keys()) {
       if (settled.size <= SETTLED_MAX) break
@@ -201,7 +207,8 @@ export function createParking(deps: ParkingDeps): Parking {
         }, timeout)
         timer.unref()
         signal.addEventListener('abort', () => {
-          settle(ticket)
+          // 화면이 이미 나간 뒤일 수 있다 — 취소와 엇갈린 질문이다. 답을 받은 뒤의 취소면 표는 그때 끝났고 여기서 고쳐 적지 않는다.
+          if (waiting.has(ticket)) settle(ticket, { why: 'unasked', refuse })
           reject(signal.reason as Error)
         }, { once: true })
         waiting.set(ticket, {
@@ -241,10 +248,9 @@ export function createParking(deps: ParkingDeps): Parking {
     return past.refuse(past.why)
   }
 
-  /** 답 하나의 뜻. **위에서부터 본다** — 거부는 늦었든 인자가 바뀌었든 거부다(설계 §3-2). */
-  const judge = (w: Waiting, tool: string, args: unknown, answer: Answer | undefined, late: boolean): Answer | UnansweredWhy => {
-    if (refuses(answer, late)) return { action: 'decline' }
-    if (late) return 'timeout'
+  /** 시한 안에 온 답 하나의 뜻. **위에서부터 본다** — 인자가 바뀌었어도 거부는 거부다(설계 §3-2). */
+  const judge = (w: Waiting, tool: string, args: unknown, answer: Answer | undefined): Answer | UnansweredWhy => {
+    if (refuses(answer, false)) return { action: 'decline' }
     if (w.call !== callOf(tool, args)) return 'changed'
     // `content` 가 아예 없는 승인은 2025 판과 같이 이번 한 번이다.
     return answer === undefined || (answer.content !== undefined && !w.fits(answer.content)) ? 'form' : answer
@@ -257,17 +263,22 @@ export function createParking(deps: ParkingDeps): Parking {
   const resume = (tool: string, args: unknown, c: ServerContext): unknown => {
     const answer = answerIn(c)
     const ticket = c.mcpReq.requestState<string>()
-    const w = ticket === undefined ? undefined : waiting.get(ticket)
+    let w = ticket === undefined ? undefined : waiting.get(ticket)
+    // 타이머가 늦었다. 제때 울린 것과 똑같이 끝내고, 이 답은 끝난 화면의 답으로 본다.
+    if (ticket !== undefined && w !== undefined && deps.now() > w.deadline) {
+      settle(ticket, { why: 'timeout', refuse: w.refuse })
+      w.reject(new Unanswered('timeout'))
+      w = undefined
+    }
     if (ticket === undefined || w === undefined) {
       const e = stray(ticket, answer)
       record(tool, args, e)
       if (e.code !== 'APPROVAL_DENIED') deps.warn(`승인 답을 받지 않았다: ${e.message}`)
       return errorToMcpResult(e)
     }
-    const late = deps.now() > w.deadline
-    const verdict = judge(w, tool, args, answer, late)
+    const verdict = judge(w, tool, args, answer)
     // 거부가 아닌 것으로 끝난 표는 뒤에 올 거부를 아직 듣는다.
-    settle(ticket, refuses(answer, late) ? { why: 'used' } : { why: late ? 'timeout' : 'used', refuse: w.refuse })
+    settle(ticket, refuses(answer, false) ? { why: 'used' } : { why: 'used', refuse: w.refuse })
     // 파이프라인은 물었던 것만 적는다. 실려 온 것은 여기서만 보인다.
     if (verdict === 'changed') record(tool, args, unavailableError({ why: verdict }))
     if (typeof verdict === 'string') w.reject(new Unanswered(verdict))

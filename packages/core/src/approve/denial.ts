@@ -7,9 +7,10 @@ import type { GrantHolder, GrantPerson, GrantStore } from './grant.js'
  * 곳이 없다(B-164).
  *
  * 질문이 끝난 뒤에 온 거부면 어떻게 끝났는지를 준다. 창은 똑같이 닫고, 물었던 호스트의 이름을 말한다 — 그 답은 다른 호스트를 부르는
- * 요청에 실려 올 수 있다. `'used'` 면 앞의 것이 돌았을 수 있다는 말을 더한다.
+ * 요청에 실려 올 수 있다. `'used'` 면 앞의 것이 돌았을 수 있다는 말을 더한다. `'timeout'`(만료)과 `'unasked'`(답 없이 중단)는 아무것도
+ * 돌지 않은 것이다.
  */
-export type Refuse = (after?: 'timeout' | 'used') => SentinelError
+export type Refuse = (after?: 'timeout' | 'used' | 'unasked') => SentinelError
 
 const closedOn = (host: string): string => ` — ${host}에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다`
 const EVERY_HOST = ' — 모든 호스트에 열려 있던 세션 창을 닫았다. 다음 명령부터 다시 묻는다'

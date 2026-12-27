@@ -369,6 +369,18 @@ describe('취소와 끝', () => {
     expect([w.busy(), w.remote]).toEqual([{ live: 0, waiting: 0 }, []])
   })
 
+  /** 질문이 나가는 것과 취소가 엇갈리면 클라이언트는 화면을 받았는데 서버는 끝난 뒤다. */
+  it('기다리다 중단된 표의 거부도 물었던 호스트의 거부로 듣는다', async () => {
+    const w = dial()
+    const { ticket } = await w.ask(...run('reboot'))
+    // 엇갈림 자체는 SDK 의 차례에 달려 있어 시험이 정할 수 없다. 호출만 중단하고 같은 연결로 답을 보낸다.
+    w.parking.hangUp()
+    await w.settledDown()
+    const r = await w.call('ssh_exec', { host: 'web2', argv: ['reboot'] }, { extra: back(ticket, NO) })
+    expect(securityOf(w).at(-1)).toEqual({ code: 'APPROVAL_DENIED', op: 'approval.answer', tool: 'ssh_exec', host: 'web2', askedHost: 'web1' })
+    expect(textOf(r)).not.toMatch(/어느 질문의 답인지 모른다|돌았거나/)
+  })
+
   it('도는 중의 취소가 그 명령에 닿는다', async () => {
     const w = dial({ exec: (signal) => new Promise((r) => signal.addEventListener('abort', () => r({ ...raw(), exitCode: null, aborted: true }))) })
     const m = w.line('ssh_exec', { host: 'web1', argv: ['df'] })
@@ -652,7 +664,7 @@ describe('시한이 지난 화면', () => {
       const { w, ticket } = await expired(how)
       expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, answer) }))).toBe('APPROVAL_UNAVAILABLE')
       const said = securityOf(w)
-      expect(said).toHaveLength(how === '타이머가 끝냈다' ? 2 : 1)
+      expect(said).toHaveLength(2)
       for (const s of said) expect(s).toMatchObject({ code: 'APPROVAL_UNAVAILABLE', approval: 'timeout' })
       expect(await rides(w, ['id']), '거부하지 않았는데 창이 닫혔다').toBe(true)
       expect(w.remote).toEqual(["'uptime'", "'id'"])
@@ -673,17 +685,17 @@ describe('시한이 지난 화면', () => {
   it('늦은 승인은 인자가 달라도 timeout 이다 — 늦은 것을 먼저 본다', async () => {
     const { w, ticket } = await expired('타이머가 늦었다')
     await w.call(...run('ls'), { extra: back(ticket, YES) })
-    expect(securityOf(w)).toMatchObject([{ approval: 'timeout' }])
+    expect(securityOf(w)).toMatchObject([{ approval: 'timeout' }, { approval: 'timeout' }])
   })
 
   /** `host` 는 실어 온 요청이 말한 것이다. 그것만 적으면 `web1` 의 창을 닫고 `web2` 의 것을 닫았다고 읽힌다. */
-  it('다른 호스트를 부르는 요청에 실려 온 거부는 물었던 호스트를 말하고 적는다', async () => {
-    const { w, ticket } = await expired('타이머가 끝냈다')
+  it.each(lateness)('%s · 다른 호스트를 부르는 요청에 실려 온 거부는 물었던 호스트를 말하고 적는다', async (how) => {
+    const { w, ticket } = await expired(how)
     await openWindow(w, 'web2')
     const r = await w.call('ssh_exec', { host: 'web2', argv: ['reboot'] }, { extra: back(ticket, NO) })
     expect(textOf(r)).toMatch(/물었던 호스트 .+web1.+ 에 열려 있던 세션 창도 닫았다/)
     expect(textOf(r)).not.toContain('이 호스트')
-    expect(securityOf(w).at(-1)).toEqual({
+    expect(securityOf(w).find((s) => (s as { code: string }).code === 'APPROVAL_DENIED')).toEqual({
       code: 'APPROVAL_DENIED', op: 'approval.answer', tool: 'ssh_exec', host: 'web2', askedHost: 'web1', windowsClosed: 1,
     })
     expect([await rides(w, ['id']), await rides(w, ['id'], 'web2')]).toEqual([false, true])
@@ -697,18 +709,18 @@ describe('시한이 지난 화면', () => {
   })
 
   it.each(lateness.flatMap((how): [typeof how, string, Tool][] => [[how, '명령', run('reboot')], [how, '터널', TOOL.tunnel], [how, '전송', TOOL.upload]]))(
-    '%s · %s 의 거부 — 그 호스트의 창을 닫고 운영자에게는 알리지 않는다', async (how, _n, tool) => {
+    '%s · %s 의 거부 — 그 호스트의 창을 닫고 운영자에게는 만료만 알린다', async (how, _n, tool) => {
       const { w, ticket } = await expired(how, tool)
-      const warned = w.warns.length
       const r = await w.call(...tool, { extra: back(ticket, NO) })
       expect(codeOf(r)).toBe('APPROVAL_DENIED')
       expect(textOf(r)).toMatch(/거부.*창도 닫았다/)
       expect(textOf(r), '아무것도 돌지 않은 화면이다').not.toContain('돌았거나')
-      expect(securityOf(w).at(-1)).toMatchObject({
-        code: 'APPROVAL_DENIED', windowsClosed: 1,
-        ...(how === '타이머가 끝냈다' ? { op: 'approval.answer', tool: tool[0], host: 'web1' } : {}),
+      expect(securityOf(w)).toContainEqual({
+        code: 'APPROVAL_DENIED', op: 'approval.answer', tool: tool[0], host: 'web1', askedHost: 'web1', windowsClosed: 1,
       })
-      expect([await rides(w, ['id']), w.warns.length - warned]).toEqual([false, 0])
+      // 물었던 요청 쪽은 만료로 끝난다. 거부가 그 자리에서 두 번 적히지 않는다.
+      expect(securityOf(w)).toHaveLength(2)
+      expect([await rides(w, ['id']), w.warns]).toEqual([false, [expect.stringContaining('5분 안에 오지 않았다')]])
     })
 
   it('늦게 거부한 명령은 그 뒤에 연 창을 못 타고, 다른 호스트의 창은 그대로다', async () => {
@@ -829,6 +841,86 @@ describe('이미 쓴 표의 거부', () => {
     expect(w.remote).toEqual(["'uptime'", "'reboot'"])
     expect(securityOf(w)).toMatchObject([{ code: 'APPROVAL_DENIED', approval: 'used', windowsClosed: 1 }])
     expect(await rides(w, ['id'])).toBe(false)
+  })
+})
+
+/**
+ * 창은 승인의 답이 파이프라인을 깨운 뒤에 열린다. 그 사이에 뒤의 거부가 먼저 처리되면 거부한 뒤에 창이 열리고 거부의 기억도 지워진다.
+ * 지금은 SDK 가 다음 메시지를 넘기기 전에 창이 열린다. 승인자에 `await` 하나가 늘어도 깨지므로 진짜 SDK 로 잰다.
+ */
+describe('승인 바로 뒤에 한 덩이로 온 거부', () => {
+  const both = async (w: World, ...two: (readonly [Tool, string])[]): Promise<void> => {
+    const sent = two.map(([tool, extra]) => w.line(...tool, { extra }))
+    w.send(sent.map((m) => m.text).join(''))
+    await Promise.all(sent.map((m) => w.reply(m.id)))
+  }
+
+  it('같은 표 — 그 승인이 연 창을 닫고, 거부한 명령을 다시 묻는다', async () => {
+    const w = dial()
+    const { ticket } = await w.ask(...run('reboot'))
+    await both(w, [run('reboot'), back(ticket, SESSION)], [run('reboot'), back(ticket, NO)])
+    expect(securityOf(w)).toMatchObject([{ code: 'APPROVAL_DENIED', approval: 'used', windowsClosed: 1 }])
+    expect([await rides(w, ['id']), await rides(w, ['reboot'])]).toEqual([false, false])
+  })
+
+  it('같은 표의 한 번 승인 — 거부의 기억이 지워지지 않는다', async () => {
+    const w = dial()
+    const { ticket } = await w.ask(...run('reboot'))
+    await both(w, [run('reboot'), back(ticket, YES)], [run('reboot'), back(ticket, NO)])
+    await openWindow(w)
+    expect([await rides(w, ['id']), await rides(w, ['reboot'])]).toEqual([true, false])
+  })
+
+  it('다른 표와 모르는 표 — 그 승인이 연 창을 닫는다', async () => {
+    for (const other of ['asked', 'unknown']) {
+      const w = dial()
+      const { ticket } = await w.ask(...run('reboot'))
+      const second = other === 'asked' ? (await w.ask(...run('halt'))).ticket : 'nope'
+      await both(w, [run('reboot'), back(ticket, SESSION)], [run('halt'), back(second, NO)])
+      expect(await rides(w, ['id']), other).toBe(false)
+    }
+  })
+})
+
+/** 거부에는 딸린 값이 뜻을 갖지 않는다. 그것이 틀렸다고 버리면 "사람은 거부하지 않았다" 고 답하고 그 명령이 창을 탄다. */
+describe('거부에 틀린 값이 딸려 와도 거부다', () => {
+  const BROKEN = ['{"grant":null}', '"x"', '[]', '{"a":{"b":1}}'].map((c) => `{"action":"decline","content":${c}}`)
+
+  it.each([...BROKEN, '{"action":"decline","_meta":null}'])('제때 — %s', async (answer) => {
+    const w = dial()
+    const { ticket } = await w.ask(...run('reboot'))
+    await openWindow(w)
+    expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, answer) }))).toBe('APPROVAL_DENIED')
+    await openWindow(w)
+    expect(await rides(w, ['reboot'])).toBe(false)
+  })
+
+  it.each<readonly [string, (w: World, t: string) => Promise<unknown>]>([
+    ['만료된 표', (w) => LATE['타이머가 끝냈다'](w)],
+    ['쓴 표', (w, t) => w.call(...run('reboot'), { extra: back(t, YES) })],
+  ])('%s', async (_n, end) => {
+    const w = dial()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { ticket } = await w.ask(...run('reboot'))
+    await end(w, ticket)
+    await openWindow(w)
+    expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, BROKEN[0]) }))).toBe('APPROVAL_DENIED')
+    expect(await rides(w, ['id'])).toBe(false)
+  })
+
+  it('모르는 표', async () => {
+    const w = dial()
+    await openWindow(w)
+    expect(codeOf(await w.call(...run('reboot'), { extra: back('nope', BROKEN[0]) }))).toBe('APPROVAL_DENIED')
+    expect(await rides(w, ['id'])).toBe(false)
+  })
+
+  it('프로토타입으로 실은 거부는 거부가 아니다 — 답은 자기 프로퍼티로만 읽는다', async () => {
+    const w = dial()
+    const { ticket } = await w.ask(...run('reboot'))
+    await openWindow(w)
+    await w.call(...run('reboot'), { extra: `,"inputResponses":{"__proto__":{"approval":${NO}}},"requestState":"${ticket}"` })
+    expect([securityOf(w).at(-1), await rides(w, ['id'])]).toMatchObject([{ approval: 'form' }, true])
   })
 })
 

@@ -29,7 +29,7 @@ describe('묻기 전에 묶는 거부', () => {
   })
 
   /** 늦은 거부는 다른 호스트를 부르는 요청에 실려 올 수 있다. 거기서 「이 호스트」 는 엉뚱한 곳을 가리킨다. */
-  it.each(['timeout', 'used'] as const)('제때 오지 않은 거부(%s)는 물었던 호스트의 이름을 말하고 적는다', (after) => {
+  it.each(['timeout', 'used', 'unasked'] as const)('제때 오지 않은 거부(%s)는 물었던 호스트의 이름을 말하고 적는다', (after) => {
     const e = refuse(() => 1)(after)
     expect(e.message).toContain('물었던 호스트 "web1" 에 열려 있던 세션 창도 닫았다')
     expect(e.message).not.toContain('이 호스트')
