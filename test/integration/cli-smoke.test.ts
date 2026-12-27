@@ -153,16 +153,16 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
   })
 
   /**
-   * **권장 클라이언트가 실제로 하는 순서다 (B-163).** 이 파일의 다른 시험은 전부 `initialize` 로 시작해서,
+   * **탐침을 보내고 옛 판을 고르는 클라이언트다 (B-163 · B-164).** 이 파일의 다른 시험은 전부 `initialize` 로 시작해서,
    * 두 판을 함께 열던 진입점이 새 판에서 승인을 전부 거부하는 동안에도 초록이었다. 승인은 SSH 보다
-   * 먼저 묻기 때문에 원격이 없어도 잴 수 있다.
+   * 먼저 묻기 때문에 원격이 없어도 잴 수 있다. 새 판을 고른 클라이언트는 `process-survival.test.ts` 가 잰다.
    */
-  it('server/discover 를 먼저 보내는 클라이언트에게도 승인을 묻는다 (B-163)', async () => {
+  it('server/discover 뒤에 initialize 하는 클라이언트에게도 승인을 묻는다', async () => {
     const p = spawn(process.execPath, [CLI], {
       env: { ...process.env, SENTINEL_SSH_CONFIG: path.join(stage, 'config.json'), HOME: stage, USERPROFILE: stage },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
-    type Msg = { id?: unknown; method?: string; error?: { code?: number }; result?: Record<string, unknown> }
+    type Msg = { id?: unknown; method?: string; result?: Record<string, unknown> }
     const seen: Msg[] = []
     let buf = ''
     p.stdout.on('data', (d: Buffer) => {
@@ -188,7 +188,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
         'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
       }
       send({ jsonrpc: '2.0', id: 'probe', method: 'server/discover', params: { _meta } })
-      expect((await until('discover 응답', (m) => m.id === 'probe')).error?.code).toBe(-32601)
+      expect((await until('discover 응답', (m) => m.id === 'probe')).result?.['supportedVersions']).toEqual(['2026-07-28'])
       send({ ...INIT, id: 'init', params: { ...INIT.params, capabilities: { elicitation: { form: {} } } } })
       await until('initialize 응답', (m) => m.id === 'init')
       send({ jsonrpc: '2.0', method: 'notifications/initialized' })

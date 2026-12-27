@@ -40,22 +40,13 @@ const dial = () => {
   return { calls, notes, out, line }
 }
 const CALL = { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'run', arguments: {} } } as const
-const ENVELOPE = {
-  _meta: {
-    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-    'io.modelcontextprotocol/clientCapabilities': {},
-  },
-}
 
-describe('문이 열지 않은 판의 서버는 주지 않는다 (B-164)', () => {
-  it.each([
-    ['봉투 없는 요청(옛 판으로 굳는다)', CALL],
-    ['새 판의 요청', { ...CALL, params: { ...CALL.params, ...ENVELOPE } }],
-  ])('%s 이 문을 지나지 않고 SDK 에 닿으면 툴은 돌지 않고, 운영자에게 한 번 말한다', async (_n, m) => {
+describe('initialize 를 넘기지 않았으면 옛 판의 서버는 주지 않는다 (B-164)', () => {
+  it('봉투 없는 요청이 문을 지나지 않고 SDK 에 닿으면 툴은 돌지 않고, 운영자에게 한 번 말한다', async () => {
     entry.mockImplementationOnce((factory, options) => {
       const handle = (real as typeof sdk.serveStdio)(factory, options)
-      options?.transport?.onmessage?.(m)
-      options?.transport?.onmessage?.(m)
+      options?.transport?.onmessage?.(CALL)
+      options?.transport?.onmessage?.(CALL)
       return handle
     })
     const w = dial()

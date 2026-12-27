@@ -11,7 +11,7 @@ import { NO, SESSION, YES, back, codeOf, modernClient, textOf, wire, type Reply 
 
 /**
  * **부팅이 만드는 서버 둘 (B-164).** 옛 판의 서버와 새 판의 서버는 창 · 자리 · 터널 · 감사를 나눠 갖는다. 하나라도 따로 만들면 한쪽의 거부가
- * 다른 쪽의 창을 못 닫는다. 제품이 조립한 것을 그대로 쓰고 원격만 바꾼다. 옛 판은 제품의 문을 지나고, 새 판은 문이 거절하므로 바로 붙인다.
+ * 다른 쪽의 창을 못 닫는다. 제품이 조립한 것을 그대로 쓰고 원격만 바꾼다. 두 판 모두 제품의 문을 지난다.
  */
 
 const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-eras-')))
@@ -120,17 +120,16 @@ const boot = async (over: Over = {}) => {
 }
 type Booted = Awaited<ReturnType<typeof boot>>
 
-const modernOf = (b: Booted) => {
-  const { modern } = b.both()
-  cleanups.push(() => modern.close())
-  return modernClient(modern, b.records)
+/** 판마다 연결을 따로 연다 — 연결 하나는 한 판만 말한다. */
+const attach = (b: Pick<Booted, 'both'>, transport: Parameters<typeof connectStdio>[2]) => {
+  const line = connectStdio(b.both(), { warn: () => undefined, broken: () => undefined, closed: () => undefined }, transport)
+  cleanups.push(() => line.hangUp())
+  return line.started
 }
-/** 제품의 문을 지나 옛 판으로 붙는다. */
+const modernOf = (b: Booted) => modernClient((transport) => void attach(b, transport), b.records)
 const legacyOf = async (b: Booted) => {
   const w = wire(b.records)
-  const line = connectStdio(b.both(), { warn: () => undefined, broken: () => undefined, closed: () => undefined }, w.transport)
-  cleanups.push(() => line.hangUp())
-  await line.started
+  await attach(b, w.transport)
   const send = (m: object): void => w.send(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`)
   send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: { elicitation: { form: {} } }, clientInfo: { name: 't', version: '0' } } })
   await w.reply('init')

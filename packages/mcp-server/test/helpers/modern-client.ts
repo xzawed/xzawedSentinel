@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio'
 
-/** 진짜 SDK 와 stdio 바이트로 말하는 시험이 나눠 쓴다. `parking.test.ts` 와 `boot-modern.test.ts` 다. */
+/** 진짜 SDK 와 stdio 바이트로 말하는 시험이 나눠 쓴다. `parking.test.ts` · `boot-modern.test.ts` 와, 실물 CLI 를 띄우는 통합 시험이다. */
 
 type Result = {
   readonly resultType?: string
@@ -63,25 +63,27 @@ export const wire = (why: () => unknown = () => '') => {
 
 export const MODERN = '2026-07-28'
 
-/** `2026-07-28` 판으로 말을 거는 클라이언트. 제품의 문을 지나지 않고 서버에 바로 붙는다 — 문은 아직 이 판을 거절한다. */
-export const modernClient = (server: McpServer, why?: () => unknown) => {
+type Extra = { readonly extra?: string; readonly caps?: object }
+/** 요청마다 싣는 봉투. */
+export const envelope = (caps: object = { elicitation: { form: {} } }) => ({
+  'io.modelcontextprotocol/protocolVersion': MODERN,
+  'io.modelcontextprotocol/clientCapabilities': caps,
+})
+/** 툴을 부르는 한 줄. `extra` 는 `params` 에 덧붙는 글자 그대로의 JSON 이다 — `__proto__` 는 객체 리터럴로 적을 수 없다. */
+export const callLine = (id: number, name: string, args: unknown, { extra = '', caps }: Extra = {}): string =>
+  `{"jsonrpc":"2.0","id":${String(id)},"method":"tools/call","params":{"name":"${name}","arguments":${JSON.stringify(args)},"_meta":${JSON.stringify(envelope(caps))}${extra}}}\n`
+
+/** `2026-07-28` 판으로 말을 거는 클라이언트. 서버를 주면 바로 붙고, 붙이는 함수를 주면 그 길로 붙는다. */
+export const modernClient = (to: McpServer | ((transport: StdioServerTransport) => void), why?: () => unknown) => {
   const w = wire(why)
-  serveStdio(() => server, { transport: w.transport })
+  if (typeof to === 'function') to(w.transport)
+  else serveStdio(() => to, { transport: w.transport })
   let n = 0
-  /** `extra` 는 `params` 에 덧붙는 글자 그대로의 JSON 이다 — `__proto__` 는 객체 리터럴로 적을 수 없다. */
-  const line = (
-    name: string,
-    args: unknown,
-    { extra = '', caps = { elicitation: { form: {} } } }: { extra?: string; caps?: object } = {},
-  ): { readonly id: number; readonly text: string } => {
+  const line = (name: string, args: unknown, o?: Extra): { readonly id: number; readonly text: string } => {
     n += 1
-    const meta = JSON.stringify({ 'io.modelcontextprotocol/protocolVersion': MODERN, 'io.modelcontextprotocol/clientCapabilities': caps })
-    return {
-      id: n,
-      text: `{"jsonrpc":"2.0","id":${String(n)},"method":"tools/call","params":{"name":"${name}","arguments":${JSON.stringify(args)},"_meta":${meta}${extra}}}\n`,
-    }
+    return { id: n, text: callLine(n, name, args, o) }
   }
-  const call = (name: string, args: unknown, o?: Parameters<typeof line>[2]): Promise<Reply> => {
+  const call = (name: string, args: unknown, o?: Extra): Promise<Reply> => {
     const m = line(name, args, o)
     w.send(m.text)
     return w.reply(m.id)
@@ -91,7 +93,7 @@ export const modernClient = (server: McpServer, why?: () => unknown) => {
     line,
     call,
     /** 물었어야 한다. 표와 화면을 준다. */
-    ask: async (name: string, args: unknown, o?: Parameters<typeof line>[2]) => {
+    ask: async (name: string, args: unknown, o?: Extra) => {
       const { result, error } = await call(name, args, o)
       const params = result?.inputRequests?.approval?.params
       if (result?.requestState === undefined || params === undefined) throw new Error(`묻지 않았다: ${JSON.stringify(result ?? error)}`)
