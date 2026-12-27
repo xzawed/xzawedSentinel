@@ -265,7 +265,8 @@ describe('createSsh2Adapter — 상한 · 시한 · 취소', () => {
     const ac = new AbortController()
     const s = await silent(() => ac.abort())
     const { host } = hostsAt(s.port)
-    expect(await codeOf(adapterFor(s.port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 3_000 }))).toBe('ABORTED')
+    // 시한을 길게 둔다 — 짧으면 ssh2 의 readyTimeout 이 대신 닫아, 정리를 지워도 초록이 된다(실측).
+    expect(await codeOf(adapterFor(s.port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 60_000 }))).toBe('ABORTED')
     await until('소켓 닫힘', () => s.closed() === 1)
   }, 4_000)
 })
