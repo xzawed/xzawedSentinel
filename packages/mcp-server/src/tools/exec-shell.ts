@@ -18,7 +18,7 @@ export const ExecShellArgs = z
       .string()
       .min(1)
       .describe('원격에서 그대로 실행될 셸 스크립트 원문. 인용되지 않는다'),
-    cwd: z.string().min(1).optional().describe('작업 디렉터리'),
+    cwd: z.string().min(1).optional().describe('작업 디렉터리. `~` 와 변수는 펴지지 않고, 상대 경로는 로그인 디렉터리에서 시작한다'),
     /**
      * **상한을 리터럴로 다시 적지 않는다 (B-24).** `tools/exec.ts` 와 같은 상수를 쓴다 —
      * 이유는 그 파일의 주석과 같다.

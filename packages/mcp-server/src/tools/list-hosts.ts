@@ -50,7 +50,7 @@ export const listHostsTool: ToolDef = {
   description:
     '설정에 등재된 호스트 목록을 돌려준다. 원격 연결을 하지 않는 로컬 메타 조회다. ' +
     'trust 가 missing 인 호스트는 호스트키가 등록되지 않아 실행이 하드 실패한다 — ' +
-    '운영자가 CLI 로 `sentinel-ssh trust add` 를 해야 하며 모델은 그것을 할 수 없다.',
+    '운영자가 터미널에서 서버 CLI 의 `trust add` 를 해야 하며 모델은 그것을 할 수 없다.',
   inputSchema: z.object({}).strict(),
   policy: { mode: 'local-only' },
 }

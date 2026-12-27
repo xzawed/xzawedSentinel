@@ -25,6 +25,8 @@ the wire.
 >   long runs of spaces or every invisible character. If you cannot see it all, refuse.
 > - Two servers sharing a state directory, or a kill at the wrong moment, can leave an
 >   audit chain that refuses every later boot.
+> - Accounts whose login shell is `fish`, `csh`, or `tcsh` are not safe to register: our
+>   quoting breaks there, and one allowlisted rule can run any command unapproved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
 
 ## Status — it runs, and anything off the allowlist needs a human's approval
@@ -64,7 +66,8 @@ it is not yet a finished evidentiary log: there is no file lock, so it assumes a
 single writer, and there is no signature or external timestamp.
 
 It is not published to npm and is not meant to be yet: this is a personal project
-under active development.
+under active development. Do not run `npx sentinel-ssh` — npx would fetch whatever
+package someone else publishes under that name.
 
 The single source of truth for progress is the **「지금」 ("Now")** section of
 [CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one
@@ -102,7 +105,7 @@ are the load-bearing ones.
 - **Dangerous config is rejected at validation time.** Non-canonical `pathUnder`,
   nested quantifiers, dead rules, a `tenantId` that would escape the state
   directory, an `argPattern` that will not compile, duplicate host ids, a dead
-  `allowOpen`, control or invisible characters in host fields and allowlist
+  `allowOpen`, control characters and most invisible ones in host fields and allowlist
   literals. Invariant 9 requires that refusal to terminate the process, and it does:
   a bad config exits(1) with **nothing** on stdout, and stderr lists the failing
   checks as `path: message` — the first ten, each clipped for length, then a count
