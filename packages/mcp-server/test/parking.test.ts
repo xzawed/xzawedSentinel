@@ -373,7 +373,7 @@ describe('취소와 끝', () => {
   it('기다리다 중단된 표의 거부도 물었던 호스트의 거부로 듣는다', async () => {
     const w = dial()
     const { ticket } = await w.ask(...run('reboot'))
-    // 엇갈림 자체는 SDK 의 차례에 달려 있어 시험이 정할 수 없다. 호출만 중단하고 같은 연결로 답을 보낸다.
+    // 진짜 엇갈림은 한 덩이에 낀 메시지의 수로 나는데 그 수는 SDK 안의 차례가 정한다. 거기에 기대지 않고 호출만 중단한다.
     w.parking.hangUp()
     await w.settledDown()
     const r = await w.call('ssh_exec', { host: 'web2', argv: ['reboot'] }, { extra: back(ticket, NO) })
@@ -886,7 +886,7 @@ describe('승인 바로 뒤에 한 덩이로 온 거부', () => {
 describe('거부에 틀린 값이 딸려 와도 거부다', () => {
   const BROKEN = ['{"grant":null}', '"x"', '[]', '{"a":{"b":1}}'].map((c) => `{"action":"decline","content":${c}}`)
 
-  it.each([...BROKEN, '{"action":"decline","_meta":null}'])('제때 — %s', async (answer) => {
+  it.each([...BROKEN, '{"action":"decline","_meta":null}', '{"action":"cancel","content":[]}'])('제때 — %s', async (answer) => {
     const w = dial()
     const { ticket } = await w.ask(...run('reboot'))
     await openWindow(w)
