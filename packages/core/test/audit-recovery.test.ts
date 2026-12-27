@@ -35,36 +35,37 @@ const seed = (n: number): void => {
 }
 const last = () => sink().read('local').at(-1)
 
+/** 진짜 프로세스를 그 자리에서 죽인다. `n` 은 체인에 쓰기 시작했는가다 — 그 앞에도 앵커를 쓰는 일이 있다. */
+const killed = (body: string): void => {
+  const r = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import fs from 'node:fs'
+     import { createFileAuditSink } from ${JSON.stringify(DIST)}
+     const die = () => process.kill(process.pid, 'SIGKILL')
+     const real = { ...fs }
+     const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0))
+     ${body}
+     s.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'KILLED' })
+     console.log('살았다')`,
+  ])
+  expect(r.stdout.toString()).toBe('')
+}
+const STAGES: readonly [string, string][] = [
+  ['줄을 쓰기 전', `fs.writeSync = die`],
+  ['줄을 반만 쓰고', `fs.writeSync = (fd, b) => { real.writeSync(fd, b, 0, 20); die() }`],
+  ['줄을 쓴 뒤 fsync 전', `fs.writeSync = (...a) => { real.writeSync(...a); die() }`],
+  ['체인 fsync 뒤', `let n = 0; fs.writeSync = (...a) => { n = 1; return real.writeSync(...a) }; fs.fsyncSync = (fd) => { real.fsyncSync(fd); if (n) die() }`],
+  ['앵커를 바꾸기 직전', `let n = 0; fs.writeSync = (...a) => { n = 1; return real.writeSync(...a) }; fs.renameSync = (a, b) => { if (n) die(); real.renameSync(a, b) }`],
+  ['앵커를 바꾼 직후', `let n = 0; fs.writeSync = (...a) => { n = 1; return real.writeSync(...a) }; fs.renameSync = (a, b) => { real.renameSync(a, b); if (n) die() }`],
+]
+
 describe('쓰기 단계마다 죽인 뒤 다시 뜬다', () => {
-  /** 진짜 프로세스를 그 자리에서 죽인다. `rename` 은 첫 줄 앞의 0번 앵커 때문에 두 번 불린다. */
-  const killAt = (seeded: number, body: string): void => {
-    seed(seeded)
-    const r = spawnSync(process.execPath, [
-      '--input-type=module',
-      '-e',
-      `import fs from 'node:fs'
-       import { createFileAuditSink } from ${JSON.stringify(DIST)}
-       const die = () => process.kill(process.pid, 'SIGKILL')
-       const real = { ...fs }
-       const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0))
-       ${body}
-       s.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'KILLED' })
-       console.log('살았다')`,
-    ])
-    expect(r.stdout.toString()).toBe('')
-  }
-  const STAGES: readonly [string, string][] = [
-    ['줄을 쓰기 전', `fs.writeSync = die`],
-    ['줄을 반만 쓰고', `fs.writeSync = (fd, b) => { real.writeSync(fd, b, 0, 20); die() }`],
-    ['줄을 쓴 뒤 fsync 전', `fs.writeSync = (...a) => { real.writeSync(...a); die() }`],
-    ['체인 fsync 뒤', `let n = 0; fs.writeSync = (...a) => { n = 1; return real.writeSync(...a) }; fs.fsyncSync = (fd) => { real.fsyncSync(fd); if (n) die() }`],
-    ['앵커를 바꾸기 직전', `let n = 0; fs.writeSync = (...a) => { n = 1; return real.writeSync(...a) }; fs.renameSync = (a, b) => { if (n) die(); real.renameSync(a, b) }`],
-    ['앵커를 바꾼 직후', `let n = 0; fs.writeSync = (...a) => { n = 1; return real.writeSync(...a) }; fs.renameSync = (a, b) => { real.renameSync(a, b); if (n) die() }`],
-  ]
   it.each([0, 3].flatMap((n) => STAGES.map(([name, body]) => [name, n, body] as const)))(
     '%s (앞선 줄 %i)',
     (_name, n, body) => {
-      killAt(n, body)
+      seed(n)
+      killed(body)
       const s = sink()
       expect(s.verify('local')).toMatchObject({ ok: true })
       expect(s.probeWritable('local')).toMatchObject({ ok: true })
@@ -73,6 +74,33 @@ describe('쓰기 단계마다 죽인 뒤 다시 뜬다', () => {
       expect(sink().read('local').slice(0, n).map((r) => (r as { code?: string }).code)).toEqual(
         Array.from({ length: n }, (_, i) => `E${String(i)}`),
       )
+    },
+    30_000,
+  )
+})
+
+describe('잇는 도중에 또 죽어도 다시 뜬다', () => {
+  const SHAPES: readonly [string, () => void][] = [
+    ['한 줄 뒤', () => {
+      seed(2)
+      const behind = anchor()
+      seed(1)
+      fs.writeFileSync(files().anchor, behind)
+    }],
+    ['끝나지 않은 줄', () => {
+      seed(3)
+      fs.appendFileSync(files().chain, '{"half')
+    }],
+  ]
+  it.each(SHAPES.flatMap(([shape, make]) => STAGES.map(([stage, body]) => [shape, stage, make, body] as const)))(
+    '%s · %s',
+    (_shape, _stage, make, body) => {
+      make()
+      killed(body)
+      expect(sink().verify('local')).toMatchObject({ ok: true })
+      expect(sink().read('local').length).toBeGreaterThanOrEqual(3)
+      sink().append('local', ev('NEXT'))
+      expect(sink().verify('local')).toEqual({ ok: true })
     },
     30_000,
   )
