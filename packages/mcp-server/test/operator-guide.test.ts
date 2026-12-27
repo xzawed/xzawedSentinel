@@ -1,9 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { createFileAuditSink, createPolicyEngine, parseConfig } from '@sentinel-ssh/core'
+import { createPolicyEngine, parseConfig } from '@sentinel-ssh/core'
 import { ALL_TOOLS } from '../src/register.js'
 
 /**
@@ -110,38 +109,9 @@ describe('운영자 가이드 — "좋다" 고 적은 패턴은 옵션을 자동
   })
 })
 
-/**
- * **§7-1 의 절차가 실제로 통하는가 (B-173).** 부팅이 영영 거부된 운영자가 따라 하는 글이라, 앵커의 모양이 바뀌면
- * 글도 같이 틀린다. 가이드에 적힌 모양 그대로 앵커를 만들어 본다.
- */
-describe('운영자 가이드 — 뒤처진 앵커를 손으로 잇는다', () => {
-  it('적힌 세 조건이 맞고, 적힌 대로 고치면 다시 뜬다', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-guide-'))
-    try {
-      const anchor = path.join(dir, 'local.anchor.json')
-      const sink = () => createFileAuditSink(dir, () => new Date(0))
-      const put = (code: string) =>
-        sink().append('local', { type: 'security', principalId: 'p', tenantId: 'local', code })
-      put('A')
-      const behind = readFileSync(anchor, 'utf8')
-      put('B')
-      writeFileSync(anchor, behind) // 체인을 쓴 뒤 앵커를 쓰기 전에 죽은 모양이다
-      expect(sink().verify('local')).toMatchObject({ ok: false, reason: 'anchor' })
-
-      const last = JSON.parse(
-        readFileSync(path.join(dir, 'local.jsonl'), 'utf8').trim().split('\n').at(-1) ?? '',
-      ) as Record<string, unknown>
-      const old = JSON.parse(behind) as Record<string, unknown>
-      expect([last['prevHash'], last['seq']]).toEqual([old['hash'], Number(old['seq']) + 1])
-
-      const example = /```json\s*(\{"seq": 128[^\n]*\})/.exec(body())?.[1] ?? ''
-      const written = Object.keys(JSON.parse(example) as object).map((k) => [k, last[k]] as const)
-      writeFileSync(anchor, JSON.stringify(Object.fromEntries(written)))
-      expect(sink().verify('local').ok).toBe(true)
-      put('C')
-      expect(sink().verify('local').ok).toBe(true)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
+/** 강제 종료 뒤 운영자가 찾아볼 줄이다. 서버의 문안이 바뀌면 가이드의 표도 같이 틀린다. */
+it('운영자 가이드 — 이은 흔적을 알리는 줄이 서버의 문안 그대로다 (B-173)', () => {
+  const said = /`\[경고\] (앞선 서버가[^`]*?) …`/.exec(body())?.[1] ?? '없음'
+  const server = readFileSync(path.join(import.meta.dirname, '../src/server.ts'), 'utf8')
+  expect(server).toContain(said)
 })

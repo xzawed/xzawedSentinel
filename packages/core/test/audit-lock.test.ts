@@ -243,8 +243,8 @@ describe('판독', () => {
     seed(1)
     fs.rmSync(files().anchor)
     const s = createFileAuditSink(dir, clock)
-    expect(s.verify('local')).toMatchObject({ ok: true })
-    expect(s.append('local', EV).seq).toBe(2)
+    expect(s.verify('local')).toMatchObject({ ok: true, recovered: 'anchor-behind' })
+    expect(s.append('local', EV).seq).toBe(3)
   })
 
   it('첫 줄보다 앵커가 먼저 놓인다', () => {
@@ -276,6 +276,15 @@ describe('판독', () => {
     expect(at).toBeGreaterThan(0)
     fs.writeFileSync(files().chain, Buffer.concat([b.subarray(0, at), Buffer.from([0xff]), b.subarray(at + 3)]))
     expect(verdict().ok).toBe(false)
+  })
+
+  it('이미 쓰던 싱크의 verify 도 처음부터 센다 — 캐시를 태우면 가운데 줄의 변조를 못 본다', () => {
+    const s = createFileAuditSink(dir, clock)
+    for (let i = 0; i < 3; i += 1) s.append('local', EV)
+    const l = lines()
+    l[0] = (l[0] ?? '').replace('"OK"', '"NO"')
+    put(l)
+    expect(s.verify('local')).toMatchObject({ ok: false, reason: 'hash', brokenAt: 1 })
   })
 
   it('남이 덧붙인 만큼만 다시 센다', () => {

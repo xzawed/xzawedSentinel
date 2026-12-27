@@ -927,6 +927,12 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       )
     }
 
+    if (chain.recovered !== undefined) {
+      io.stderr(
+        `[경고] 앞선 서버가 감사를 적다가 강제로 죽었다 — 흔적을 잇고 체인에 audit.recovered 로 남겼다 (${chain.recovered})\n`,
+      )
+    }
+
     /**
      * **라운드67 S3-1 — `verify` 는 읽기다. 쓸 수 있는지도 여기서 묻는다.**
      *

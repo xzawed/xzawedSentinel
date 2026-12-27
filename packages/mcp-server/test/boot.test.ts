@@ -407,6 +407,25 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     expect(i.errs.join('')).not.toContain('깨져')
   })
 
+  it('강제 종료의 흔적을 이었으면 알리고 뜬다 (B-173)', async () => {
+    const i = io()
+    let connected = false
+    await main(i, {
+      connect: () => {
+        connected = true
+        return Promise.resolve()
+      },
+      buildDeps: () => ({
+        deps: { audit: { ...okAudit.audit, verify: () => ({ ok: true, recovered: 'torn-tail' }) } } as unknown as PipelineDeps,
+        trust: () => 'ok' as const,
+        tunnelConnector: FAKE_CONNECTOR,
+      }),
+    })
+    expect(i.exits).toEqual([])
+    expect(connected).toBe(true)
+    expect(i.errs.join('')).toMatch(/앞선 서버가 감사를 적다가 강제로 죽었다.*torn-tail/)
+  })
+
   it('감사 체인이 온전하면 부팅이 계속된다 — 오탐 가드 (B-83)', async () => {
     const i = io()
     let connected = false
