@@ -1,5 +1,7 @@
 import {
+  HOST_PLATFORM,
   MAX_COMMANDS_IN_FLIGHT,
+  MAX_CONCURRENT_TRANSFERS,
   MAX_TUNNELS,
   SentinelError,
   auditDirOf,
@@ -13,6 +15,7 @@ import {
   argPatternRuleCount,
   createPolicyEngine,
   createSsh2Adapter,
+  createSsh2TransferAdapter,
   createTaintSession,
   createNetTunnelServer,
   createSsh2TunnelConnector,
@@ -21,9 +24,11 @@ import {
   forMessage,
   lifetimeNow,
   localPrincipal,
+  localRootBootIssue,
   newTunnelId,
   openTunnel,
   parseConfig,
+  realLocalFs,
   recordTunnelRefusal,
   resolveAllowedResource,
   readConfigSource,
@@ -32,6 +37,7 @@ import {
   deniedByHuman,
   unavailableError,
   runPipeline,
+  runTransfer,
   tunnelEpochOf,
   type GrantScope,
   type GrantStore,
@@ -41,6 +47,8 @@ import {
   type HostConfig,
   type SentinelConfig,
   type Slots,
+  type TransferArgs,
+  type TransferDeps,
   type TunnelCaller,
   type TunnelConnector,
   type TunnelGrantRef,
@@ -48,6 +56,7 @@ import {
   type TunnelServer,
 } from '@sentinel-ssh/core'
 import { createElicitApprover } from './approver/elicit.js'
+import { createTransferApprover } from './approver/transfer-elicit.js'
 import { createTunnelApprover } from './approver/tunnel-elicit.js'
 import {
   ALL_TOOLS,
@@ -55,10 +64,11 @@ import {
   createFailureNotifier,
   errorToMcpResult,
   toMcpResult,
+  toTransferResult,
 } from './register.js'
-import { stateDirOf, stateFileWarnings, type StateFs } from './state-permissions.js'
+import { configDirOf, stateDirOf, stateFileWarnings, type StateFs } from './state-permissions.js'
 import type { ToolDef } from './tool-types.js'
-import { publicHostView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
+import { publicHostView, publicTransferView, type PublicHostView, type TrustState } from './tools/list-hosts.js'
 
 /**
  * **스펙 G5 — 소유자가 정한 값이다. 바꾸려면 다시 묻는다.**
@@ -156,10 +166,16 @@ export type TunnelRuntime = {
   readonly connectTimeoutMs: number
 }
 
+/** 전송 런타임 — 부팅이 조립한다. 승인자만 없다: 화면은 요청마다의 문맥에 매인다. */
+export type TransferRuntime = Omit<TransferDeps, 'approver'>
+
 export type RegisterContext = {
   readonly config: SentinelConfig
   readonly principal: Principal
   readonly tunnels: TunnelRuntime
+  readonly transfer: TransferRuntime
+  /** 전송의 유일한 문. 핸들러는 어댑터를 꺼내지 않고 이것만 부른다. */
+  readonly runTransfer: typeof runTransfer
   /** 주입으로 받는다 — 핸들러가 `SshAdapter` 를 직접 볼 수 없게 하는 DI 경계다. */
   readonly runPipeline: (
     deps: PipelineDeps,
@@ -231,10 +247,10 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
     } else if (policy.mode === 'local-only') {
       cb = () => {
         try {
-          const hosts = ctx.listHosts()
+          const view = { hosts: ctx.listHosts(), transfer: publicTransferView(ctx.config.transfer) }
           return Promise.resolve({
-            structuredContent: { hosts },
-            content: [{ type: 'text' as const, text: JSON.stringify({ hosts }, null, 2) }],
+            structuredContent: view,
+            content: [{ type: 'text' as const, text: JSON.stringify(view, null, 2) }],
             isError: false,
           })
         } catch (e) {
@@ -264,6 +280,18 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
             recordTunnelRefusal(ctx.deps.audit, { ...callerOf(ctx), ...a }, e)
           }
           // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
+          notify(e, hostIdOf(args))
+          return errorToMcpResult(e)
+        }
+      }
+    } else if (policy.mode === 'transfer') {
+      const { direction } = policy
+      cb = async (args, c) => {
+        try {
+          const deps: TransferDeps = { ...ctx.transfer, approver: createTransferApprover(c, warnUnasked) }
+          return toTransferResult(await ctx.runTransfer(deps, ctx.principal, direction, args as TransferArgs, c.mcpReq.signal))
+        } catch (e) {
+          // 거부는 `runTransfer` 가 이미 감사에 적었다.
           notify(e, hostIdOf(args))
           return errorToMcpResult(e)
         }
@@ -669,6 +697,14 @@ export function installStdoutGuard(sink?: {
 }
 /* eslint-enable no-console */
 
+/** 부팅이 조립한 것. 전송이 따로 만들지 않고 `deps` 와 나눠 쓴다 — 싱크가 둘이면 체인이 갈린다. */
+export type BuiltDeps = {
+  readonly deps: PipelineDeps
+  readonly trust: (host: HostConfig) => TrustState
+  readonly tunnelConnector: TunnelConnector
+  readonly transfer: TransferRuntime
+}
+
 export type BootHooks = {
   readonly connect: (registrar: ToolRegistrar) => Promise<void>
   /**
@@ -676,10 +712,7 @@ export type BootHooks = {
    * 걸리는지 못 본다**(라운드40 R40-07) — 부팅의 일부여야 잰다.
    */
   readonly installGuard?: () => () => void
-  readonly buildDeps?: (
-    cfg: SentinelConfig,
-    io: BootIo,
-  ) => { deps: PipelineDeps; trust: (host: HostConfig) => TrustState; tunnelConnector: TunnelConnector }
+  readonly buildDeps?: (cfg: SentinelConfig, io: BootIo) => BuiltDeps
   /**
    * `sweep()` 스케줄러. 기본값이 진짜 타이머다 — 진입점에 두면 **아무 테스트도 그것이
    * 실제로 걸리는지 못 본다**(라운드40 R40-07 과 같은 논거).
@@ -716,13 +749,11 @@ export function onceByReason(sink: (message: string) => void): (message: string)
   }
 }
 
-export function defaultBuildDeps(
-  cfg: SentinelConfig,
-  io: BootIo,
-): { deps: PipelineDeps; trust: (host: HostConfig) => TrustState; tunnelConnector: TunnelConnector } {
+export function defaultBuildDeps(cfg: SentinelConfig, io: BootIo): BuiltDeps {
   const stateDir = stateDirOf(io.env, io.homedir())
   const store = createFileTrustStore(stateDir)
   const inventory = createFileInventory(cfg)
+  const warn = onceByReason((m) => io.stderr(`[감사] ${m}\n`))
   const deps: PipelineDeps = {
     inventory,
     policy: createPolicyEngine(cfg),
@@ -743,8 +774,7 @@ export function defaultBuildDeps(
      * 앞선 `begin` 실패가 나중 `end` 실패를 **가린다**(라운드76 E3). 앞은 "아무것도
      * 안 돌았다" 이고 뒤는 "돌았는데 증적이 열려 있다" 라 합치면 안 된다.
      */
-    warn: onceByReason((m) => io.stderr(`[감사] ${m}
-`)),
+    warn,
     // **프로세스 수명이다.** 여기서 한 번만 만든다 — 요청마다 만들면 한 요청이 딴
     // 세션 grant 가 다음 요청에 절대 보이지 않아 기능이 조용히 죽는다. 재시작이
     // 미결 grant 를 전부 무효화하는 것은 의도된 동작이다(스펙 §3-1).
@@ -772,6 +802,23 @@ export function defaultBuildDeps(
      * 읽는다(라운드56 A1).
      */
     tunnelConnector: createSsh2TunnelConnector({ store, tenantId: cfg.tenantId }),
+    transfer: {
+      config: cfg,
+      inventory,
+      audit: deps.audit,
+      taint: deps.taint,
+      grants: deps.grants,
+      warn,
+      transferAdapter: createSsh2TransferAdapter({ store, tenantId: cfg.tenantId }),
+      local: realLocalFs,
+      // 천장의 재료다. 위에서 저장소와 감사가 쓴 바로 그 값이어야 한다.
+      configPath: configPath(io.env, io.homedir()),
+      stateDir,
+      slots: createSlots(
+        MAX_CONCURRENT_TRANSFERS,
+        `파일 전송 ${String(MAX_CONCURRENT_TRANSFERS)}개가 이미 돌거나 승인을 기다리고 있어 이 전송은 시작하지 않았다. 하나가 끝난 뒤 다시 보낸다. 승인 화면이 쥔 자리는 사람이 답하거나 화면이 만료되면 빈다`,
+      ),
+    },
   }
 }
 
@@ -900,6 +947,13 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
 
     const cfg = bootConfig(io)
 
+    // 설정이 어디 있는지는 스키마가 모른다. 그대로 뜨면 모든 전송이 천장에 걸린다 — 켰는데 죽은 기능이다(불변조건 9).
+    const deadRoot =
+      cfg.transfer === undefined
+        ? undefined
+        : localRootBootIssue(cfg.transfer.localRoot, configDirOf(io.env, io.homedir()), HOST_PLATFORM)
+    if (deadRoot !== undefined) throw new SentinelError('CONFIG_INVALID', deadRoot)
+
     /**
      * **문안은 시험된 함수의 것이다 (B-152).** 전에는 여기가 `isRiskyArgv0` 로 자기 짧은 문안을
      * 찍었고, 인자 슬롯까지 설명하는 `riskyArgv0Warnings` 는 `src` 호출자가 0 이었다 — 운영자
@@ -1018,6 +1072,8 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       principal: localPrincipal(cfg.tenantId),
       runPipeline,
       deps: built.deps,
+      runTransfer,
+      transfer: built.transfer,
       listHosts: () => cfg.hosts.map((h) => publicHostView(h, built.trust(h))),
       // **모델만 아는 실패를 없앤다 (B-137).** 터널의 `warn` 과 같은 통로다.
       warn: (m) => io.stderr(`[실패] ${m}

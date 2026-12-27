@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,17 +6,19 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import {
   MAX_COMMANDS_IN_FLIGHT,
+  MAX_CONCURRENT_TRANSFERS,
   MAX_TUNNELS,
   SentinelError,
   checkStatePermissions,
   parseConfig,
+  realLocalFs,
   riskyArgv0Warnings,
   type PipelineDeps,
   lifetimeNow,
   type PipelineResult,
 } from '@sentinel-ssh/core'
 import { ALL_TOOLS, ERROR_CODE_META, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
-import { stateDirOf } from '../src/state-permissions.js'
+import { configDirOf, stateDirOf } from '../src/state-permissions.js'
 import { execTool } from '../src/tools/exec.js'
 import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
 import {
@@ -34,6 +36,7 @@ import {
   type HandlerCtx,
   type RegisterContext,
   type ToolRegistrar,
+  type TransferRuntime,
   type TunnelRuntime,
 } from '../src/server.js'
 
@@ -44,6 +47,9 @@ import {
 const FAKE_CONNECTOR = {
   connect: () => Promise.reject(new Error('이 파일은 터널을 열지 않는다')),
 }
+/** 전송 배선은 `transfer-wiring.test.ts` 가 잰다. */
+const FAKE_TRANSFER = {} as unknown as TransferRuntime
+const noTransfer = (): Promise<never> => Promise.reject(new Error('이 파일은 전송하지 않는다'))
 const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
   registry: {
     add: () => undefined,
@@ -196,6 +202,8 @@ const io = (over: Partial<BootIo> = {}): BootIo & { errs: string[]; exits: numbe
 const wired = (over: Record<string, unknown> = {}) => ({
   config: parseConfig(RAW_CFG),
   tunnels: FAKE_TUNNEL_RUNTIME,
+  transfer: FAKE_TRANSFER,
+  runTransfer: noTransfer,
   principal: { tenantId: 'local', id: 'op-7', source: 'stdio-local' as const },
   runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
   deps: {
@@ -217,6 +225,8 @@ describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
   const ctxOf = (over: Record<string, unknown> = {}) => ({
     config: parseConfig(RAW_CFG),
     tunnels: FAKE_TUNNEL_RUNTIME,
+    transfer: FAKE_TRANSFER,
+    runTransfer: noTransfer,
     principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
     runPipeline: vi.fn<RegisterContext['runPipeline']>(() => Promise.resolve(RESULT)),
     // 핸들러는 이것을 **보지 못한다** — 그대로 파이프라인에 넘길 뿐이다(DI 경계).
@@ -391,6 +401,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
         deps: { audit: { verify: () => ({ ok: false, reason: 'hash', brokenAt: 2 }) } } as unknown as PipelineDeps,
         trust: () => 'ok' as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
     })
     expect(i.exits).toEqual([1])
@@ -405,6 +416,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
         deps: { audit: { verify: () => ({ ok: false, reason: '다른 서버', unreadable: true }) } } as unknown as PipelineDeps,
         trust: () => 'ok' as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
     })
     expect(i.exits).toEqual([1])
@@ -424,6 +436,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
         deps: { audit: { ...okAudit.audit, verify: () => ({ ok: true, recovered: 'torn-tail' }) } } as unknown as PipelineDeps,
         trust: () => 'ok' as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
     })
     expect(i.exits).toEqual([])
@@ -443,6 +456,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
         deps: okAudit as unknown as PipelineDeps,
         trust: () => 'ok' as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
     })
     expect(i.exits).toEqual([])
@@ -818,7 +832,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
     await main(i, {
       registrar,
       installGuard: () => () => undefined,
-      buildDeps: () => ({ deps, trust: () => trust, tunnelConnector: FAKE_CONNECTOR }),
+      buildDeps: () => ({ deps, trust: () => trust, tunnelConnector: FAKE_CONNECTOR, transfer: FAKE_TRANSFER }),
       connect: (r) => {
         // 연결 시점에 툴이 이미 등록돼 있어야 한다. **매 호출을 기록한다** —
         // 마지막 값만 보면 연결을 두 번 부르는 mutant 가 눈감는다(실측).
@@ -895,7 +909,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
         installed += 1
         return () => undefined
       },
-      buildDeps: () => ({ deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' as const, tunnelConnector: FAKE_CONNECTOR }),
+      buildDeps: () => ({ deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' as const, tunnelConnector: FAKE_CONNECTOR, transfer: FAKE_TRANSFER }),
       connect: () => Promise.resolve(),
     })
     expect(installed).toBe(1)
@@ -912,7 +926,7 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
       },
       buildDeps: () => {
         order.push('buildDeps')
-        return { deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' as const, tunnelConnector: FAKE_CONNECTOR }
+        return { deps: okAudit as unknown as PipelineDeps, trust: () => 'ok' as const, tunnelConnector: FAKE_CONNECTOR, transfer: FAKE_TRANSFER }
       },
       connect: () => Promise.resolve(),
     })
@@ -1054,6 +1068,59 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
  * 딴 세션 grant 가 다음 요청에서 절대 안 보이고, `approver` 를 부팅에서 만들면
  * (애초에 그때는 `ctx` 가 없어 타입이 막지만) 첫 요청의 화면에 고정된다.
  */
+describe('전송의 부팅 (1-C)', () => {
+  const boot = async (localRootOf: ((cfgDir: string) => string) | undefined) => {
+    const cfgDir = path.join(realpathSync.native(tempHome()), 'cfg')
+    mkdirSync(cfgDir)
+    const cfg = { ...RAW_CFG, ...(localRootOf === undefined ? {} : { transfer: { localRoot: localRootOf(cfgDir), remoteRoots: ['/srv', '/data'] } }) }
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io({ env: { SENTINEL_SSH_CONFIG: path.join(cfgDir, 'config.json') }, readFile: () => JSON.stringify(cfg) })
+    let connected = false
+    await main(i, { registrar, installGuard: () => () => undefined, connect: () => Promise.resolve(void (connected = true)) })
+    return { i, invoke, cfgDir, connected }
+  }
+
+  /** 그 구성은 전송을 켰는데 전부 거부된다 — 조용히 죽은 설정보다 부팅 오류가 낫다(불변조건 9). */
+  it.each<[string, (cfgDir: string) => string]>([
+    ['그 자체', (d) => d],
+    ['그 아래', (d) => path.join(d, 'files')],
+  ])('localRoot 가 설정 디렉터리 %s 면 부팅이 끝난다', async (_n, rootOf) => {
+    const { i, connected } = await boot(rootOf)
+    expect([i.exits, connected]).toEqual([[1], false])
+    expect(i.errs.join('')).toMatch(/\[CONFIG_INVALID\].*localRoot/)
+  })
+
+  it('설정 디렉터리를 품은 localRoot 는 뜬다 — 천장이 그 안을 지킨다 (오탐 가드)', async () => {
+    const { i, connected } = await boot((d) => path.dirname(d))
+    expect([i.exits, connected]).toEqual([[], true])
+  })
+
+  it.each([true, false])('ssh_list_hosts 가 전송할 자리를 말한다 — 절이 있으면 두 키, 없으면 null (%s)', async (on) => {
+    const { invoke, cfgDir } = await boot(on ? (d) => path.dirname(d) : undefined)
+    const r = (await invoke('ssh_list_hosts', {}, ctx())) as { structuredContent: { hosts: object[]; transfer: unknown }; content: { text: string }[] }
+    expect(r.structuredContent.transfer).toEqual(on ? { localRoot: path.dirname(cfgDir), remoteRoots: ['/srv', '/data'] } : null)
+    expect(Object.keys(r.structuredContent).sort()).toEqual(['hosts', 'transfer'])
+    // 호스트마다의 항목은 여섯 그대로다.
+    for (const h of r.structuredContent.hosts) expect(Object.keys(h)).toHaveLength(6)
+    expect(JSON.parse(r.content[0]?.text ?? '')).toEqual(r.structuredContent)
+  })
+
+  /** 싱크가 둘이면 체인이 갈리고, 창 저장소가 둘이면 거부가 창을 닫지 못한다. */
+  it('전송은 exec 이 쓰는 바로 그 객체와, 부팅이 쓰는 그 경로로 조립된다', () => {
+    const i = io()
+    const { deps, transfer } = defaultBuildDeps(bootConfig(i), i)
+    for (const k of ['inventory', 'audit', 'taint', 'grants', 'warn'] as const) {
+      expect(deps[k], k).toBeDefined()
+      expect(transfer[k], k).toBe(deps[k])
+    }
+    expect(transfer.local).toBe(realLocalFs)
+    expect(transfer.stateDir).toBe(stateDirOf(i.env, i.homedir()))
+    expect(path.dirname(transfer.configPath)).toBe(configDirOf(i.env, i.homedir()))
+    expect(transfer.stateDir).toBe(path.join(path.dirname(transfer.configPath), 'state'))
+    expect(transfer.stageHooks, '시험 손잡이가 제품에 섰다').toBeUndefined()
+  })
+})
+
 describe('grants·approver 수명 배선 (Task 5)', () => {
   const approvalReq = {
     principal: { tenantId: 'local', id: 'local', source: 'stdio-local' as const },
@@ -1101,14 +1168,17 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     expect(grants.find(approvalReq.scope, after + GRANT_TTL_MS + 1), '창이 끝나지 않는다').toBeUndefined()
   })
 
-  /** 요청마다 새로 만들면 아무것도 묶지 못한다. 명령 둘은 자리를 나눠 쓰고, 터널은 따로다(B-182). */
-  it('부팅이 만든 자리를 요청들이 나눠 쓴다 — 명령과 터널이 각각 상한에서 거절된다', async () => {
+  /** 요청마다 새로 만들면 아무것도 묶지 못한다. 명령 둘 · 전송 둘은 자리를 나눠 쓰고, 터널은 따로다(B-182). */
+  it('부팅이 만든 자리를 요청들이 나눠 쓴다 — 명령 · 터널 · 전송이 각각 상한에서 거절된다', async () => {
     const { registrar, invoke } = fakeRegistrar()
+    const localRoot = realpathSync.native(tempHome())
+    writeFileSync(path.join(localRoot, 'a.txt'), 'x')
     const cfg = {
       tenantId: 'local',
       hosts: [{ id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'agent' } }],
       policy: { autoAllow: [] },
       tunnels: { allowOpen: [{ hostId: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }] },
+      transfer: { localRoot, remoteRoots: ['/srv'] },
     }
     await main(io({ readFile: () => JSON.stringify(cfg) }), { registrar, connect: () => Promise.resolve() })
 
@@ -1140,6 +1210,14 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     expect(said).toMatch(/TOO_MANY_IN_FLIGHT.*명령 10개.*실행하지 않았다/)
     const tunnel = await overflow([['ssh_tunnel_open', { host: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }]], MAX_TUNNELS)
     expect(tunnel).toMatch(/TOO_MANY_IN_FLIGHT.*터널 8개.*ssh_tunnel_close.*사람이 답하거나 화면이 만료/)
+    const transfer = await overflow(
+      [
+        ['ssh_upload', { host: 'db1', localPath: 'a.txt', remotePath: '/srv/a.txt' }],
+        ['ssh_download', { host: 'db1', localPath: 'new.txt', remotePath: '/srv/a.txt' }],
+      ],
+      MAX_CONCURRENT_TRANSFERS,
+    )
+    expect(transfer).toMatch(/TOO_MANY_IN_FLIGHT.*전송 2개.*시작하지 않았다.*끝난 뒤 다시.*사람이 답하거나 화면이 만료/)
   })
 
   /** 저장소와 파이프라인이 다른 시계를 쓰면 벽시계가 뒤로 간 뒤의 창이 태어나자마자 죽거나 끝없이 산다(B-202). */
@@ -1295,6 +1373,7 @@ describe("부팅 그물 — 알리기 전에 죽는다 (라운드67)", () => {
         }) as unknown as PipelineDeps,
         trust: () => "ok" as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
       connect: () => {
         connected = true
@@ -1318,6 +1397,7 @@ describe("부팅 그물 — 알리기 전에 죽는다 (라운드67)", () => {
         deps: auditStub() as unknown as PipelineDeps,
         trust: () => "ok" as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
       connect: () => {
         connected = true
@@ -1353,6 +1433,7 @@ describe("부팅 그물 — 알리기 전에 죽는다 (라운드67)", () => {
         } as unknown as PipelineDeps,
         trust: () => "ok" as const,
         tunnelConnector: FAKE_CONNECTOR,
+        transfer: FAKE_TRANSFER,
       }),
       connect: () => Promise.resolve(),
     })

@@ -210,6 +210,8 @@ const setup = (
     config,
     principal: { tenantId: 'local', id: over.principalId ?? 'local', source: 'stdio-local' },
     runPipeline: () => Promise.reject(new Error('여기 오면 안 된다')),
+    transfer: {} as never,
+    runTransfer: () => Promise.reject(new Error('여기 오면 안 된다')),
     listHosts: () => [],
     warn: () => undefined,
     deps,
@@ -1043,6 +1045,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
           installGuard: () => () => undefined,
           buildDeps: () => ({
             deps,
+            transfer: {} as never,
             trust: () => 'ok' as const,
             tunnelConnector: {
               connect: () =>
@@ -1136,6 +1139,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
           installGuard: () => () => undefined,
           buildDeps: () => ({
             deps,
+            transfer: {} as never,
             trust: () => 'ok' as const,
             tunnelConnector: {
               connect: () =>

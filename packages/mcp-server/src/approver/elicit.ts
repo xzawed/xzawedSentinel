@@ -1,14 +1,12 @@
 import {
   APPROVAL_TIMEOUT_MS,
   REPEAT_WINDOW_MS,
-  forMessage,
-  unavailableError,
   type ApprovalAnswer,
   type Approver,
 } from '@sentinel-ssh/core'
 import { fitsScreen, forApprovalDisplay, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
-import { unavailable } from './unavailable.js'
+import { toldUnavailable } from './unavailable.js'
 
 /**
  * **범위를 말하지 않는 세션 승인은 함정이다.** `df -h` 승인이 조용히 창을 열면 사람은
@@ -59,7 +57,7 @@ export function createElicitApprover(
         `sh · sudo · env 처럼 인자를 다시 명령으로 돌리는 것으로 아는 프로그램과 ssh_exec_shell, ` +
         `cwd · env 를 지정한 요청은 다시 묻습니다. ` +
         `묻지 않고 도는 명령에는 이런 경고도 뜨지 않습니다. ` +
-        `명령이든 터널이든 이 호스트의 요청을 하나라도 거부하면 바로 닫힙니다.`
+        `명령 · 터널 · 파일 전송 중 이 호스트의 요청을 하나라도 거부하면 바로 닫힙니다.`
       const repeatLine =
         (req.repeat === 'waiting' || req.repeat === 'both'
           ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 승인한 수만큼 실행됩니다\n'
@@ -103,17 +101,8 @@ export function createElicitApprover(
          * `pipeline.ts` 의 `await deps.approver.request(...)` 를 통과해 `fail()` 을
          * 거치지 않고 새어 나가고, 아무것도 실행되지 않았는데도 **감사 기록이 남지
          * 않는다** — 다른 모든 거부 경로와 다르게 흔적이 없다.
-         *
-         * 사유는 모델 컨텍스트로 나가지 않는다(의도적으로 숨김) — 운영자 통로로만
-         * 간다. **한 줄만** 낸다: 오류 객체를 통째로 찍으면 거부마다 스택이 쌓여, stderr 를 읽지
-         * 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다(B-165 F343).
          */
-        const answer = unavailable(e, ctx.mcpReq.signal)
-        if (!ctx.mcpReq.signal.aborted) {
-          const why = answer.why === 'timeout' ? unavailableError(answer).message : forMessage(e instanceof Error ? e.message : String(e))
-          warn(`승인을 받을 수 없어 실행하지 않았다: ${why}`)
-        }
-        return answer
+        return toldUnavailable(e, ctx.mcpReq.signal, warn, '실행')
       }
 
       // **cancel 도 decline 이다.** 무응답을 통과로 읽으면 불변조건 3 이 깨진다.

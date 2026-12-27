@@ -208,8 +208,6 @@ OpenSSH `sshd`는 그 문자열을 `argv[0]=shell, argv[1]="-c", argv[2]=command
 export type Intent =
   | { kind: 'exec';     argv: string[]; cwd?: string; env?: Record<string,string>; timeoutMs?: number }
   | { kind: 'shell';    script: string; cwd?: string; timeoutMs?: number }
-  | { kind: 'upload';   localPath: string; remotePath: string }
-  | { kind: 'download'; remotePath: string; localPath: string }
 
 // (2) assemble 이 만드는 것 — "실제로 수행될 연산" 의 확정 표현
 export type WireCommand = {
@@ -222,16 +220,9 @@ export type WireCommand = {
 //    아래 §"기각된 안" 이 세운 원칙이 그대로 적용된다: **소비자 없는 파생 필드는
 //    이중 표현이고, 이중 표현은 어긋남의 씨앗이다.** 거기서 `argvCanonical` 에 준
 //    예외는 *"정책 API 가 `Operation` 을 받게 될 때"* 를 전제로 했고 그날은 오지 않았다.
-export type SftpOperation = {
-  readonly direction: 'upload' | 'download'
-  readonly remotePathAbsolute: string   // SFTP realpath 결과 — ⚠ 언제 보내고 무엇을 보증하는지는 아래 (1-C 결정)
-  readonly localPathAbsolute: string
-}
-
 export type Operation =
-  | { kind: 'exec'; sourceKind: 'exec' | 'shell'; wire: WireCommand; hash: string }
+  { kind: 'exec'; sourceKind: 'exec' | 'shell'; wire: WireCommand; hash: string }
     // hash = sha256(sourceKind + "\0" + wire.text)
-  | { kind: 'sftp'; op: SftpOperation;  hash: string }   // hash = sha256(정규 직렬화)
 
 // (3) 브랜드 + 런타임 토큰. 브랜드만으로는 `as` 캐스트로 위조된다
 declare const VettedBrand: unique symbol
@@ -243,7 +234,7 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 그래서 감사·grant·정책이 보는 **명령 바이트**는 두 경우 모두 동일하게 `wire.text`다.
 
 **그러나 바이트가 같다고 Intent가 같은 것은 아니다 — `sourceKind`가 필요한 이유.**
-`Operation.kind`는 *실행 채널*(exec/sftp)이지 *Intent 종류*가 아니다. 초안은 Intent 종류를
+`Operation.kind`는 *실행 채널*이지 *Intent 종류*가 아니다. 초안은 Intent 종류를
 `Operation`에 남기지 않았고 `hash`도 `wire.text`만 받았는데, 그러면 다음이 **완전히 같은
 `Operation`**이 된다:
 
@@ -262,13 +253,10 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 `sourceKind`가 `'exec'|'shell'` 폐쇄 유니온이고 `wire.text`에는 NUL이 올 수 없기 때문이다
 (§4-1) — 접합 모호성이 원천적으로 없다.
 
-`upload`/`download`는 셸을 전혀 거치지 않으므로 별도 `SftpOperation`이다. 경로는 SFTP `realpath`
-결과를 담지만 그것은 **검사 시점의 이름**이지 바이트를 받는 파일의 보증이 아니다 — 검사와 `open`
-사이의 창은 닫을 수 없고 `GOVERNANCE` §2-2 가 범위 밖으로 선언한다. `realpath` 는 원격 요청이므로
-**감사 append 뒤에만** 보낸다(불변조건 1). 업로드는 로컬 바이트를 한 번 읽어 그 크기·sha256 을
-승인·감사에 싣는다(불변조건 8). 셋이 위 타입의 모양을 어떻게 바꾸는지는 **1-C 전송 설계가 정한다** —
-초판이 적은 "심링크 탈출 방지" 는 **미리 깔린 심볼릭** 링크에만 맞았다 — 하드 링크는 `realpath` 가
-보지 못한다([1-C 결정 메모](2026-10-29-slice1c-owner-decisions.md) · 라운드98).
+파일 전송은 셸을 전혀 거치지 않으므로 **위 타입에 들지 않는다.** `Intent` 도 `Operation` 도 넓히지 않고 자기 요청 타입과
+자기 경로를 갖는다 — 순서와 보증의 한계는 [전송 설계](2026-10-29-slice1c-transfer-design.md) §3, 타입은 §5 가 갖는다.
+초판은 여기에 `SftpOperation` 을 두고 `realpath` 결과가 심링크 탈출을 막는다고 적었는데, 그것은 **미리 깔린 심볼릭** 링크에만
+맞았다([1-C 결정 메모](2026-10-29-slice1c-owner-decisions.md) · 라운드98).
 
 **`Vetted`는 타입 브랜드와 런타임 토큰의 이중 경계다.** `vet()`만이 모듈 private
 `WeakMap<Operation, VetRecord>`에 등록하고, `SshAdapter`는 멤버십을 런타임 확인한다.
@@ -427,7 +415,8 @@ cd -- '/no/such/dir' && echo SAFE || echo RAN_WITHOUT_CWD
 
 ### 5-1. 파이프라인
 
-모든 **원격** 작업이 이 단일 진입점을 통과한다. 툴 핸들러는 `Intent`를 **기술만** 하고
+**명령 실행**(`exec` · `shell`)은 전부 이 단일 진입점을 통과한다. 터널과 파일 전송은 명령이 아니라 각각 전용 경로를 갖는다
+([터널 설계](2026-09-11-slice1t-tunnel-design.md) · [전송 설계](2026-10-29-slice1c-transfer-design.md) §3). 툴 핸들러는 `Intent`를 **기술만** 하고
 `SshAdapter`를 주입받지 못한다(DI 경계).
 
 ```
@@ -435,8 +424,8 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
 ```
 
 - `assemble`: `Intent` → `Operation`. `exec`는 POSIX 인용 조립, `shell`은 스크립트 그대로.
-  **여기서 나온 값이 이후 전 단계의 유일한 진실이다.** `upload`/`download` 의 SFTP `realpath` 는
-  **여기서 하지 않는다** — 원격 요청이므로 감사 append 뒤로 간다(불변조건 1 · 2026-10-29 소유자 결정).
+  **여기서 나온 값이 이후 전 단계의 유일한 진실이다.** 전송의 SFTP `realpath` 는
+  **여기서 하지 않는다** — 원격 요청이므로 전용 경로가 감사 append 뒤에 보낸다(불변조건 1 · 2026-10-29 소유자 결정).
   초판은 여기에 두었고, 그러면 탐침이 `audit.begin` 보다 앞선다
   ([라운드96](../reviews/2026-10-28-grok-round96-1c-owner-decisions.md) D1).
 - `truncate`가 `taint`보다 **앞**인 것이 중요하다. 반대 순서면 봉투가 수반하는 바이트와
@@ -446,7 +435,6 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
   > 메모리에 다 담은 뒤 자르게 된다. 어댑터가 원래 크기(`bytesRaw*`)를 계속 세므로
   > 감사와 봉투가 보고하는 수치는 동일하게 정확하다. 논리적 순서(truncate → taint)는
   > 그대로다.
-- SFTP 연산은 `truncate`/`taint`가 no-op이다 (원격 출력 텍스트가 없다).
 
 각 단계 사이에 `signal.throwIfAborted()`.
 
@@ -469,7 +457,7 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
 | `AuditSink` | `tenantId` | 해시 체인 JSONL | SIEM 반출, 서명 |
 | `CredentialProvider` | `tenantId` | `SSH_AUTH_SOCK` + IdentityFile | 서버 보관 vault |
 | `HostKeyStore` | `tenantId` | **자체 신뢰 저장소** | 중앙 신뢰 저장소 |
-| `ConnectionPool` | `(tenantId, hostId, credFingerprint)` | in-flight 맵 + idle TTL **(1-C 착지)** | 테넌트 격리 풀 |
+| `ConnectionPool` | `(tenantId, hostId, credFingerprint)` | in-flight 맵 + idle TTL — 지금은 없다([B-158]) | 테넌트 격리 풀 |
 | `Transport` | — | stdio | Streamable HTTP + 인증 |
 
 `Principal`은 슬라이스 1에서 `{ tenantId: 'local', id: 'local', source: 'stdio-local' }`
@@ -485,25 +473,25 @@ packages/core/            ← @modelcontextprotocol/* 를 import 하지 않는�
   config/     { schema.ts, load.ts, permissions.ts }   ← 부팅 게이트. 실패 = 프로세스 종료
   inventory/  { types.ts, file-inventory.ts }    ← epoch 는 file-inventory 안에서 계산한다
   wire/       { quote.ts, assemble.ts }          ← 보안 경계. 퍼즈 대상
-  ssh/        { connection.ts, pool.ts⁽ᶜ⁾, host-key.ts, trust-store.ts, exec.ts, sftp.ts⁽ᶜ⁾ }
+  ssh/        { connection.ts, pool.ts⁽ᶜ⁾, host-key.ts, trust-store.ts, exec.ts, sftp.ts }
   policy/     { types.ts, allowlist.ts, engine.ts, vet.ts }
   approve/    { types.ts, grant.ts }
+  transfer/   { paths.ts, win32-names.ts, local.ts, limits.ts, ticket.ts, run.ts }   ← run.ts 가 전송의 단일 진입점
   audit/      { chain.ts, redact.ts }
   taint/      { envelope.ts, session.ts }
-  pipeline.ts                                     ← resolve() 유일 호출 권한
+  pipeline.ts                                     ← exec · shell 의 단일 진입점
   errors.ts
 
 packages/mcp-server/      ← 로직 없음. 배선만.
   tools/      { register.ts, list-hosts.ts, exec.ts, exec-shell.ts,
-                upload.ts⁽ᶜ⁾, download.ts⁽ᶜ⁾ }
+                upload.ts, download.ts }
   cli.ts                                          ← sentinel-ssh trust add|list (§3-1 · remove 는 없다 — B-112)
   approver/elicitation.ts
   server.ts
 ```
 
-⁽ᶜ⁾ = **1-C 착지.** A·B단계에는 이 파일이 없다. 커넥션 풀은 A에서 호출당 연결로 대체되고
-(§7-1 6단계 주석), SFTP 전송은 1-C다. 파일 목록이 곧 착수 지도이므로 단계 표식 없이 두면
-A단계 구현자가 없는 파일을 찾거나 필요 없는 파일을 만든다.
+⁽ᶜ⁾ = **지금은 없는 파일이다.** 커넥션 풀 대신 호출마다 연결한다(§7-1 6단계 주석 · [B-158]). 파일 목록이 곧 착수
+지도이므로 표식 없이 두면 없는 파일을 찾는다.
 
 `core`를 import해도 **아무것도 부팅되지 않는다.** 레퍼런스는 `src/index.js`를 import하면
 stdio 서버가 부팅되는 부작용 때문에 4,931줄 전체가 단위 테스트 불가능했다 (export 0개,
@@ -515,6 +503,8 @@ stdio 서버가 부팅되는 부작용 때문에 4,931줄 전체가 단위 테�
 type PolicyMeta =
   | { mode: 'pipeline'; extract: (args: unknown) => Intent }   // 원격 effect 툴
   | { mode: 'local-only' }                                      // SSH 미접촉 툴
+  | { mode: 'tunnel'; op: 'open' | 'close' | 'list' }            // 1-T 전용 경로
+  | { mode: 'transfer'; direction: 'upload' | 'download' }       // 1-C 전용 경로
 ```
 
 `'none'` / `'skip'` 같은 탈출구가 **없다**. `mode:'pipeline'` 툴의 핸들러 시그니처는
@@ -525,9 +515,9 @@ type PolicyMeta =
 
 ### 5-5. 호스트 해석 (C1 대응)
 
-`resolve(hostRef)`의 호출자는 `pipeline.ts` 와 터널 열기(`server.ts` 의 `openTunnelOp`, 1-T) **둘뿐**이고
-`structure-gates.test.ts` 가 그 집합을 함수 단위로 센다. 초판은 "`pipeline.ts`에서만 호출된다(메타테스트)"
-라고 적었지만 그 메타테스트는 1-C 까지 없었고, 1-T 가 둘째 사이트를 더했다(터널은 파이프라인 밖의 전용
+`resolve(hostRef)`의 호출자는 `pipeline.ts` 와 터널 열기(`server.ts` 의 `openTunnelOp`, 1-T) · 전송(`transfer/run.ts` 의
+`runTransfer`, 1-C) **셋뿐**이고 `structure-gates.test.ts` 가 그 집합을 함수 단위로 센다. 초판은 "`pipeline.ts`에서만 호출된다(메타테스트)"
+라고 적었지만 그 메타테스트는 1-C 까지 없었고, 1-T 와 1-C 가 하나씩 더했다(터널과 전송은 파이프라인 밖의 전용
 경로라 정당하다 — [B-157]). 규칙:
 
 - 이름 정규화: **Unicode NFC + 바이트 정확 일치**. 대소문자 폴딩 없음.
@@ -744,8 +734,9 @@ match(argv, rule):
 **전송 경로 정책**
 
 `transfer.localRoot` / `transfer.remoteRoots`가 **없으면 `ssh_upload`/`ssh_download`는
-비활성**이다(fail-closed). 있으면 `localPath`는 `localRoot` 아래, `remotePath`는
-SFTP `realpath` 결과가 `remoteRoots` 중 하나 아래여야 한다. 양쪽 모두 `..` 가드 적용.
+비활성**이다(fail-closed). 있으면 `localPath`는 `localRoot` 기준의 **상대 경로**이고 풀어서 그 아래, `remotePath`는
+절대 경로이고 SFTP `realpath` 결과가 그것을 담은 `remoteRoots` 항목 아래여야 한다. 양쪽 모두 `..` 가드 적용.
+**다운로드는 새 파일만 만든다** — 있는 이름은 덮지 않고 거부한다([전송 설계](2026-10-29-slice1c-transfer-design.md) §3-4).
 전송은 §6-2 kind별 정책대로 **경로가 맞아도 여전히 승인이 필요하다** — 경로 검사는 승인의
 대체가 아니라 승인 이전의 하한선이다.
 
@@ -852,17 +843,18 @@ fingerprint comparison*).
 | `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 상한 | **1,740,000 (29분)** | 클라이언트 idle(30분) **미만** — 그 30분은 원천 조사가 **공식 문서** 근거로 분류했고 이 저장소는 **재현하지 않았다**(B-105). 여유 60초는 서버가 먼저 타임아웃해 제대로 된 오류를 돌려주기 위한 것이다 — 클라이언트가 먼저 포기하면 감사에 결말이 남지 않는다 |
-| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. **1-C 착지** — A·B는 호출당 연결이라 이 상수를 쓰지 않는다. ⚠ idle 만으로는 수명이 무한하다 — 사용이 TTL 을 연장한다. 나이 상한은 [B-158] |
+| 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. 풀이 없는 지금은 호출마다 연결이라 이 상수를 쓰지 않는다. ⚠ idle 만으로는 수명이 무한하다 — 사용이 TTL 을 연장한다. 나이 상한은 [B-158] |
 | Grant TTL | 300,000 ms. ~~단일 사용~~ → **기간 내 재사용**(D14, §2-1) | 2026-12-27 소유자 확정. 범위는 호스트 |
 | Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |
 | `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회 |
 | `inventoryEpoch` | `sha256(canonicalJson(config.hosts))` | 부팅 시 1회 |
 | argv 인자 길이 상한 (auto-allow) | 4,096 바이트 | 초과 시 에스컬레이션 |
-| 동시에 다루는 명령 · 터널 | `MAX_COMMANDS_IN_FLIGHT` · `MAX_TUNNELS` | 프로세스마다 각각 센다. 승인을 기다리는 것도 든다. 값과 근거는 `core/src/in-flight.ts` |
+| 동시에 다루는 명령 · 터널 · 전송 | `MAX_COMMANDS_IN_FLIGHT` · `MAX_TUNNELS` · `MAX_CONCURRENT_TRANSFERS` | 프로세스마다 각각 센다. 승인을 기다리는 것도 든다. 값과 근거는 `core/src/in-flight.ts`, 전송은 `core/src/transfer/limits.ts` |
+| 전송 — 파일 크기 · 경로 길이 · 천장이 걷는 항목 | `MAX_TRANSFER_BYTES` · `MAX_TRANSFER_PATH_CHARS` · `CEILING_MAX_ENTRIES` | 설정이 아니다. 값 · 근거와 나머지 상수는 `core/src/transfer/limits.ts` |
 | 봉투 nonce | 48비트 랜덤 hex, 충돌 시 최대 8회 재생성 후 실패 | |
 | `taintId` | `t1`, `t2`, … 프로세스 단위 단조 증가 | 보안 토큰이 아니라 사람이 읽는 라벨 |
 
-**`structuredContent` 필드 (전 원격 툴 공통)**
+**`structuredContent` 필드 (exec 계열 — `ssh_exec` · `ssh_exec_shell`)** — 전송의 것은 [전송 설계](2026-10-29-slice1c-transfer-design.md) §5 다.
 
 ```ts
 {
@@ -875,7 +867,7 @@ fingerprint comparison*).
   truncated: boolean
   bytesRaw: number
   bytesReturned: number
-  taintId: string | null           // SFTP 는 null
+  taintId: string | null
   timedOut: boolean
   noExitStatus: boolean            // 종료 코드도 신호도 없이 닫혔다 — 끝났는지 모른다
   auditIncomplete: boolean         // true 면 결과는 유효하나 증적이 불완전
@@ -1176,6 +1168,10 @@ timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는
     `realpath` 가 아예 보지 못하고, 속성에는 링크 수가 없다.
     **선언은 `GOVERNANCE` §2-2 하나에 둔다** — 무엇을 막고 무엇을 못 막는지, 운영자가 무엇을 해야
     하는지가 거기 있다. §9-2 와 같은 클래스다 — 원격이 이름의 뜻을 바꾸는 것은 이 서버가 못 본다.
+20. **다운로드한 바이트는 봉투가 보지 못한다 (1-C · [B-159])** — 받은 바이트는 로컬 파일로 가고, 모델은 그것을 클라이언트의
+    자기 툴로 읽는다. 봉투는 거기 닿지 않고 taint 기록에도 들지 않으므로, 이후 승인 화면의 `recentTaints` 가 그 파일을
+    말하지 않는다. 출처는 결과와 감사의 `transferId` · `remotePath` · `sha256` 가 갖는다. 까닭은
+    [전송 설계](2026-10-29-slice1c-transfer-design.md) §13 이다.
 
 ---
 
@@ -1227,7 +1223,7 @@ localPath/remotePath 가 루트 밖   → 거부
 ```
 ✓ 모든 등록 툴이 PolicyMeta 폐쇄 유니온을 만족                    register.test.ts
 ✓ adapter.exec 의 호출자는 pipeline.ts 하나 · createSsh2Adapter 는 server.ts 하나
-✓ resolve() 호출자는 pipeline.ts runInSlot 과 server.ts openTunnelOp(1-T) 둘뿐
+✓ resolve() 호출자는 pipeline.ts runInSlot · server.ts openTunnelOp(1-T) · transfer/run.ts runTransfer(1-C) 셋뿐
 ✓ Vetted 로의 단언(as · 이중 as · 꺾쇠)은 vet.ts 하나 · any 단언 0건
 ✓ packages/core 가 @modelcontextprotocol/* · mcp-server 를 가리키지 않음 (지정자 · 문자열 · package.json)
 ✓ console.log · process.stdout.write 0건                       린트 + cli-smoke (B-19 잔여)
@@ -1237,7 +1233,7 @@ localPath/remotePath 가 루트 밖   → 거부
 > 도구는 초판이 적은 eslint 커스텀 룰·dependency-cruiser 가 아니라 **TypeScript AST** 다(새 의존성
 > 없음 — 주석·문자열이 저절로 빠지고 `Promise<Vetted>` 와 `<Vetted>op` 를 가른다). 두 줄은 초판과
 > 문장이 다르다: 핸들러를 툴이 들지 않으므로("핸들러 본문" 이 없다) 그 줄의 실체는 **실행 사이트**이고,
-> `resolve()` 는 1-T 가 둘째 사이트를 정당하게 더했다. 초판의 "pipeline.ts 밖에 0건" 은 **집행자 없이**
+> `resolve()` 는 1-T 와 1-C 가 사이트를 하나씩 정당하게 더했다. 초판의 "pipeline.ts 밖에 0건" 은 **집행자 없이**
 > 1-T 이래 거짓이었다.
 **이건 "구조적으로 불가능"이 아니라 CI에 박아두는 마찰이다.** grep/AST 검사는 동적 접근
 (`obj['run']`), 이름만 다른 복제 함수, `as unknown as` 이중 단언으로 우회할 수 있다. 우회
@@ -1277,12 +1273,9 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
   dispose / idle TTL 만료.
   ⚠ "인스턴스 1개" 는 **연결당 채널 상한 아래에서만** 성립한다 — 연결 하나에 동시 채널 12 개면
   9 개만 열렸다(`MaxSessions 10`, 라운드96 S3). 그대로 만들면 지금은 없는 실패가 생긴다 — [B-158].
-- **T8 경로 대칭** — `localPath`가 허용 루트 밖이면 거부 / `remotePath` 심링크 탈출 거부
-  (SFTP realpath 후 prefix 검사).
-  **그것으로는 부족하다**(1-C 결정 · 라운드96·98): 미리 깔린 심볼릭 링크만 보는 시험은 초록인 채로
-  검사 뒤 바꿔치기 · 하드 링크 · 로컬 정션 · 루트 자체의 비정규형이 전부 뚫린다. 선행 시험 넷(감사 전 SFTP 0건 ·
-  마지막 조각 바꿔치기 · 정션과 천장 · 승인 대기 중 바뀐 파일)은
-  [결정 메모](2026-10-29-slice1c-owner-decisions.md) 「착수 게이트」가 갖는다.
+- **T8 전송 경로** — [전송 설계](2026-10-29-slice1c-transfer-design.md) §12 가 갖는다. 초판의 "루트 밖이면 거부 · 심링크
+  탈출 거부" 만으로는 부족하다(라운드96·98): 미리 깔린 심볼릭 링크만 보는 시험은 초록인 채로 검사 뒤 바꿔치기 ·
+  하드 링크 · 로컬 정션 · 루트 자체의 비정규형이 전부 뚫린다.
 
 ### 10-3. 하네스와 CI
 

@@ -152,9 +152,7 @@ SFTP v3 에는 `O_NOFOLLOW` 가 없다. 그래서 검사한 경로와 바이트�
              ③ 루트 안에 루트 밖 파일의 하드 링크를 둔다 — realpath 는 안이라고 답하고
                 SFTP v3 속성에는 링크 수가 없어, 다운로드가 밖의 바이트를 읽는다
 
-⚠ **전송은 구현 전이다.** 위 목록은 [전송 계획](plans/2026-10-29-slice1c-transfer.md)의 어댑터가 지켜야 할 계약이고, 지금
-이 저장소에는 원격에 파일을 쓰는 코드가 없다. 심볼릭 링크 이름의 거부는 2026-12-27 소유자 결정 6
-([후속 계획](plans/2026-12-26-audit-followup.md))이다.
+심볼릭 링크 이름의 거부는 2026-12-27 소유자 결정 6([후속 계획](plans/2026-12-26-audit-followup.md))이다.
 
 ⚠ **이것도 누락이 아니라 선언이다.** 운영자는 `transfer.remoteRoots` 와 그 아래를 **SSH 사용자만
 쓸 수 있게** 두어야 한다. SSH 사용자 자신의 명령(`ssh_exec`)도 같은 창을 쓸 수 있지만, 그 명령은
@@ -224,7 +222,7 @@ MCP 클라이언트의 권한 체계다. 운영자는 `localRoot` 아래에 링�
 | **1-M** | 모니터링 프리셋 + 운영자 가이드 — **코드 0줄**, allowlist 설정과 문서 | **착지 완료** |
 | **1-B** | 승인 에스컬레이션 (Approver·Grant·elicitation·`ssh_exec_shell`) — [설계](specs/2026-09-10-slice1b-approval-design.md) | **착지 완료** · [라운드48](reviews/2026-09-10-grok-round48-slice1b-post.md) |
 | **1-T** | **포트 포워딩** — 사람·로컬 도구가 쓰는 터널. AI 는 열고 닫기만 | **착지 완료**(Task 1~9) · [라운드57](reviews/2026-09-11-grok-round57-b120-post.md)·[58](reviews/2026-09-12-grok-round58-1t-wiring-post.md)·[59](reviews/2026-09-12-grok-round59-b122-dataplane.md) |
-| **1-C** | 전송 + 운영 강화 (커넥션 풀·SFTP·메타테스트) | **다음** · CI 는 착지 |
+| **1-C** | 전송 + 운영 강화 (SFTP·메타테스트·커넥션 풀) — [전송 설계](specs/2026-10-29-slice1c-transfer-design.md) | 전송 · 메타테스트 · CI **착지** · [라운드104](reviews/2026-10-29-grok-round104-1c-pr-a-local-ceiling-post.md)·[140](reviews/2026-12-27-grok-round140-sftp-adapter-post.md) · 커넥션 풀은 [B-158] |
 | 2~7 | out-of-band Approver · taint 전파 · 세션/sudo · ProxyJump · SIEM · HTTP 전송 | 백로그 |
 
 **1-M 이 먼저인 이유**: 소유자가 밝힌 주 용도가 **모니터링**인데(2026-09-10) 그것은

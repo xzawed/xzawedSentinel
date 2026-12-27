@@ -1,0 +1,24 @@
+{
+  "tenantId": "local",
+
+  "hosts": [
+    {
+      "id": "app1",
+      "hostname": "10.0.0.31",
+      "port": 22,
+      "user": "deploy",
+      "auth": { "kind": "key", "identityFile": "/home/me/.ssh/id_ed25519" },
+      "maxOutputBytes": 102400,
+      "defaultTimeoutMs": 120000
+    }
+  ],
+
+  "policy": {
+    "autoAllow": []
+  },
+
+  "transfer": {
+    "localRoot": "/srv/sentinel-transfer",
+    "remoteRoots": ["/srv/app/incoming", "/srv/app/releases"]
+  }
+}

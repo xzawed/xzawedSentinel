@@ -27,7 +27,8 @@ Any way to reach one of the ten security invariants in
   (invariant 8 — single wire truth).
 - Anything that produces a `Vetted` value without going through `vet`, or that reassembles
   an operation after it was vetted.
-- Execution with no `audit.begin`, or a tunnel opened when the append failed (invariant 1).
+- Execution with no `audit.begin`, or a tunnel opened or a file transferred when the append
+  failed (invariant 1).
 - A host key that is unknown, mismatched or impossible to verify (unreadable trust store,
   malformed key) and does not hard-fail (invariant 2).
 - A configuration that should be rejected at boot but loads — dead rules, non-canonical
@@ -39,6 +40,16 @@ Out of scope: the remote SSH server itself, the operator's own allowlist choices
 anything that requires write access to the state directory — that last one is a stated
 limit of the threat model, not an oversight. See
 [GOVERNANCE.md](docs/superpowers/GOVERNANCE.md).
+
+Two limits of file transfer are stated the same way (GOVERNANCE.md §2-2) and are out of scope:
+
+- a remote transfer root that accounts other than the SSH user can write to — they can swap a
+  path between our check and the open, or plant a hard link, and SFTP gives no way to stop it;
+- a local process that swaps a directory under the local transfer root for a link between our
+  check and the open.
+
+Reading or writing the configuration directory or any configured private key through a
+transfer **is** in scope, even with such a race.
 
 ## What to expect
 
@@ -62,3 +73,11 @@ review round is. Credit is given unless you ask otherwise.
 무엇이 취약점인가: [CLAUDE.md](CLAUDE.md) 의 **보안 불변조건 10개** 중 하나에 닿는
 경로면 전부다. 상태 디렉터리 쓰기 권한을 가진 공격자는 **위협 모델 밖**이고 그것은
 누락이 아니라 명시된 한계다([GOVERNANCE.md](docs/superpowers/GOVERNANCE.md)).
+
+파일 전송의 한계 둘도 같은 방식으로 선언했고(GOVERNANCE.md §2-2) 범위 밖이다:
+
+- 원격 전송 루트를 SSH 사용자 말고 다른 계정도 쓸 수 있는 경우 — 검사와 열기 사이에 경로를 바꾸거나 하드 링크를 심을 수
+  있고, SFTP 에는 막을 수단이 없다.
+- 로컬 프로세스가 검사와 열기 사이에 로컬 전송 루트 아래의 디렉터리를 링크로 바꾸는 경우.
+
+전송으로 설정 디렉터리나 설정된 개인키를 읽거나 쓰는 것은 그런 경주가 있어도 **취약점이다.**

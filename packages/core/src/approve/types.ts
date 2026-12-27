@@ -1,7 +1,7 @@
 import { SentinelError } from '../errors.js'
 
 /**
- * 승인을 기다리는 상한. 두 승인자가 같이 쓴다. 넘기지 않으면 MCP SDK 의 기본값 60초가 기한이 된다. 세션 창의
+ * 승인을 기다리는 상한. 승인자들이 같이 쓴다. 넘기지 않으면 MCP SDK 의 기본값 60초가 기한이 된다. 세션 창의
  * 길이(`GRANT_TTL_MS`)와 같은 값이지만 다른 결정이다.
  */
 export const APPROVAL_TIMEOUT_MS = 300_000
@@ -43,12 +43,12 @@ const MESSAGE: Readonly<Record<UnansweredWhy | 'unknown', string>> = {
     '사람이 화면을 볼 수 있을 때 다시 요청한다',
   'too-long':
     '승인 화면이 이 요청을 다 보여 줄 수 없어 묻지 않았다 — 사람은 거부하지 않았다. ' +
-    `값 하나는 ${String(SCREEN_VALUE_MAX)}자, 합쳐서 ${String(SCREEN_TOTAL_MAX)}자까지다. 스크립트나 인자를 여러 요청으로 나눠 보낸다`,
+    `값 하나는 ${String(SCREEN_VALUE_MAX)}자, 합쳐서 ${String(SCREEN_TOTAL_MAX)}자까지다. 스크립트나 인자는 여러 요청으로 나눠 보내고, 파일 전송이면 경로를 줄인다`,
   unknown:
     '승인을 받을 수 없었다 — 사람은 거부하지 않았다. MCP 클라이언트가 elicitation 을 지원하지 않거나, 답을 기다리다 끊겼을 수 있다',
 }
 
-/** `unavailable` 을 거부로 옮긴다. exec 과 터널이 같이 쓴다 — `detail.approval` 이 감사에서 만료와 끊김을 가른다. */
+/** `unavailable` 을 거부로 옮긴다. exec · 터널 · 전송이 같이 쓴다 — `detail.approval` 이 감사에서 만료와 끊김을 가른다. */
 export const unavailableError = (a: { readonly why?: UnansweredWhy }): SentinelError =>
   new SentinelError(
     'APPROVAL_UNAVAILABLE',

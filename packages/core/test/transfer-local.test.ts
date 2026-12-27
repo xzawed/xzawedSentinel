@@ -415,7 +415,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       const { fs, c: n } = counting(realLocalFs)
       const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('ATTACKER KEY'), c))
       expect(e.code).toBe('PATH_PROTECTED')
-      expect(e.detail).toEqual({ stage: 'local', localLeft: key })
+      expect(e.detail).toEqual({ stage: 'local', localLeft: key, operator: 'created-at-key' })
       expect(n.written).toBe(0)
       expect(n.opened).toBe(n.closed)
       expect(readFileSync(key).length).toBe(0) // 그 자리에 남은 것은 만든 채로 비어 있다
@@ -450,7 +450,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       expect(plan.message).not.toContain(b)
       const write = rejection(() => writeDownloadTarget(fs, target, Buffer.from('ATTACKER KEY'), c))
       expect(write.code).toBe('PATH_PROTECTED')
-      expect(write.detail).toEqual({ stage: 'local' })
+      expect(write.detail).toEqual({ stage: 'local', operator: 'dangling-key' })
       expect(n.opened).toBe(0)
       expect(existsSync(target)).toBe(false)
       writeFileSync(path.join(r, 'a.txt'), 'hello')
@@ -489,7 +489,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
         const { localResolved } = planDownloadTarget(ino0, r, `sub/try${String(i)}.txt`, c)
         const e = rejection(() => writeDownloadTarget(ino0, localResolved, Buffer.from('x'), c))
         expect(e.code).toBe('PATH_PROTECTED')
-        expect(e.detail).toEqual({ stage: 'local', localLeft: localResolved })
+        expect(e.detail).toEqual({ stage: 'local', localLeft: localResolved, operator: 'created-unjudged' })
         expect(e.message).not.toContain('다른 이름을 고르라')
         expect(readFileSync(localResolved).length).toBe(0)
       }
@@ -644,7 +644,7 @@ describe('페이크 — 다운로드 생성 뒤의 정체 스캔 (설계 §3-4 �
     fs.hooks.fail = { unlink: 'EPERM' }
     const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
     expect(e.code).toBe('PATH_PROTECTED')
-    expect(e.detail).toEqual({ stage: 'local', localLeft: NEW_IN_CEILING })
+    expect(e.detail).toEqual({ stage: 'local', localLeft: NEW_IN_CEILING, operator: 'created-left' })
     expect(e.message).toContain('운영자')
     expect(fs.calls.write).toBe(0)
     expect(fs.contentOf(NEW_IN_CEILING).length).toBe(0)
@@ -674,7 +674,7 @@ describe('페이크 — 다운로드 생성 뒤의 정체 스캔 (설계 §3-4 �
     fs.hooks.fail = { rmdir: 'EBUSY' }
     const e = rejection(() => writeDownloadTarget(fs, localResolved, Buffer.from('DATA'), CEILING))
     expect(e.code).toBe('PATH_PROTECTED')
-    expect(e.detail).toEqual({ stage: 'local', localLeft: dirInCeiling })
+    expect(e.detail).toEqual({ stage: 'local', localLeft: dirInCeiling, operator: 'created-left' })
     expect(e.message).toContain('운영자')
     expect(fs.calls.rmdir).toEqual([dirInCeiling])
     expect(fs.calls.unlink).toEqual([])
@@ -726,7 +726,7 @@ describe('페이크 — 생성 뒤 스캔은 찾은 이름을 확인한 뒤에�
 
   const expectNothingRemoved = (fs: FakeLocalFs, e: SentinelError, target: string): void => {
     expect(e.code).toBe('PATH_PROTECTED')
-    expect(e.detail).toEqual({ stage: 'local', localLeft: target })
+    expect(e.detail).toEqual({ stage: 'local', localLeft: target, operator: 'created-unjudged' })
     expect(e.message).toContain('판정할 수 없다')
     expect(e.message).not.toContain('다른 이름을 고르라')
     expect(fs.calls.unlink).toEqual([])
@@ -1145,7 +1145,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? key : undefined) // x 가 keys 로 바뀐 경주의 대역
     const e = rejection(() => writeDownloadTarget(fs, target, Buffer.from('ATTACKER KEY'), c))
     expect(e.code).toBe('PATH_PROTECTED')
-    expect(e.detail).toEqual({ stage: 'local', localLeft: key })
+    expect(e.detail).toEqual({ stage: 'local', localLeft: key, operator: 'created-at-key' })
     expect(e.message).not.toContain('/w/')
     expect(fs.calls.write).toBe(0)
     expect(fs.calls.unlink).toEqual([])
@@ -1235,7 +1235,7 @@ describe('페이크 — 매달린 키 링크는 다운로드를 거부한다 (�
     expect(plan.message).not.toContain('/w/')
     const write = rejection(() => writeDownloadTarget(fs, PLANT, Buffer.from('ATTACKER KEY'), c))
     expect(write.code).toBe('PATH_PROTECTED')
-    expect(write.detail).toEqual({ stage: 'local' })
+    expect(write.detail).toEqual({ stage: 'local', operator: 'dangling-key' })
     expect(fs.calls.open).toEqual([])
     expect(fs.exists(PLANT)).toBe(false)
   })
@@ -1295,7 +1295,7 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
       if (c.identityFiles.length > 0) fs.hooks.fail = { realpath: { code: 'EACCES', path: KEY } }
       const e = rejection(() => writeDownloadTarget(fs, `${ROOT}/sub/new`, Buffer.from('DATA'), c))
       expect(e.code).toBe('PATH_PROTECTED')
-      expect(e.detail).toEqual({ stage: 'local' })
+      expect(e.detail).toEqual({ stage: 'local', operator: 'unreadable' })
     }
     expect(fs.calls.open).toEqual([])
     expect(fs.exists(`${ROOT}/sub/new`)).toBe(false)
@@ -1537,7 +1537,7 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
       fs.hooks.fail = { readdir: 'EACCES' }
       const e = rejection(() => planDownloadTarget(fs, ROOT, 'new', C))
       expect([e.code, e.message.includes('EACCES')]).toEqual(['PATH_PROTECTED', true])
-      expect(rejection(() => writeDownloadTarget(fs, `${ROOT}/new`, Buffer.from('X'), C)).detail).toEqual({ stage: 'local' })
+      expect(rejection(() => writeDownloadTarget(fs, `${ROOT}/new`, Buffer.from('X'), C)).detail).toEqual({ stage: 'local', operator: 'unreadable' })
       expect(fs.exists(`${ROOT}/new`)).toBe(false)
     })
   })
@@ -1647,7 +1647,95 @@ describe('페이크 — lstat 과 fstat 의 정체가 갈리는 Node 에서는 �
       },
     }
     const e = rejection(() => writeDownloadTarget(fs, `${ROOT}/sub/new`, Buffer.from('DATA'), CEILING))
-    expect([e.code, e.detail]).toEqual(['PATH_PROTECTED', { stage: 'local' }])
+    const operator = how === 'EIO' ? 'unreadable' : 'identity-broken'
+    expect([e.code, e.detail]).toEqual(['PATH_PROTECTED', { stage: 'local', operator }])
+  })
+})
+
+/**
+ * **운영자만 고칠 수 있는 거부는 이름을 싣는다.** 통보기가 그 이름으로 가른다 — 빠지면 운영자는 아무것도 못 보고,
+ * 모델이 고칠 수 있는 거부에까지 붙으면 경보가 덮인다.
+ */
+describe('페이크 — 운영자만 고칠 수 있는 거부는 detail.operator 를 싣는다', () => {
+  const NEW = `${ROOT}/sub/new`
+  const CALLS: Readonly<Record<string, (fs: LocalFs, c: Ceiling) => unknown>> = {
+    '업로드 읽기': (fs, c) => readUploadSource(fs, ROOT, 'a.txt', c),
+    '다운로드 계획': (fs, c) => planDownloadTarget(fs, ROOT, 'sub/new', c),
+    '다운로드 쓰기': (fs, c) => writeDownloadTarget(fs, NEW, Buffer.from('DATA'), c),
+  }
+  const ALL = Object.keys(CALLS)
+  const DOWN = ALL.slice(1)
+  const AUDITED: Ceiling = { ...CEILING, audit: { dir: `${CFG}/state/audit`, tenantId: 'local' } }
+  const many = (): FakeLocalFs => {
+    const fs = fakeWorld()
+    for (let i = 0; i <= CEILING_MAX_ENTRIES; i += 1) fs.file(`${CFG}/many/f${String(i)}`)
+    return fs
+  }
+  const failing = (fail: FakeLocalFs['hooks']['fail']) => (): FakeLocalFs => {
+    const fs = fakeWorld()
+    fs.hooks.fail = fail
+    return fs
+  }
+  const linkedKey = (): FakeLocalFs => {
+    const fs = createFakeLocalFs('posix')
+    fs.mkdir(CFG)
+    fs.file(`${ROOT}/a.txt`, 'hello')
+    fs.mkdir(`${ROOT}/sub`)
+    fs.symlink(KEY, '/w/gone')
+    return fs
+  }
+
+  it.each<[string, string, () => LocalFs, Ceiling, string[]]>([
+    ['트리 상한 초과', 'tree-limit', many, CEILING, ['업로드 읽기', '다운로드 계획']],
+    ['설정 디렉터리를 못 품', 'unreadable', failing({ realpath: { code: 'EACCES', path: CFG } }), CEILING, ALL],
+    ['키를 못 품', 'unreadable', failing({ realpath: { code: 'EACCES', path: KEY } }), CEILING, ALL],
+    ['키의 정체를 못 읽음', 'unreadable', failing({ lstat: { code: 'EIO', path: KEY } }), CEILING, ['업로드 읽기']],
+    ['트리를 못 읽음', 'unreadable', failing({ readdir: 'EACCES' }), CEILING, ['업로드 읽기', '다운로드 계획']],
+    ['감사 디렉터리를 못 읽음', 'unreadable', failing({ readdir: 'EACCES' }), AUDITED, ALL],
+    ['매달린 키 링크', 'dangling-key', linkedKey, CEILING, DOWN],
+  ])('%s → %s', (_label, operator, world, ceiling, where) => {
+    for (const w of where) {
+      const e = rejection(() => CALLS[w]?.(world(), ceiling))
+      expect([w, e.code, e.detail?.['operator']]).toEqual([w, 'PATH_PROTECTED', operator])
+      // 이름만으로는 무엇을 할지 모른다. 문장이 말해야 한다.
+      expect(e.message, w).toContain('운영자')
+    }
+  })
+
+  it('모델이 다른 이름을 고르면 되는 거부에는 없다', () => {
+    const swapped = fakeWorld()
+    swapped.hooks.onOpen = (_p, flags) => (flags === 'r' ? KEY : undefined)
+    const cfgInRoot: Ceiling = { ...NO_KEYS, configDir: `${ROOT}/sub` }
+    const removed = fakeWorld()
+    removed.hooks.onOpen = (_p, flags) => (flags === 'wx' ? `${CFG}/nested/new` : undefined)
+    for (const [label, fn] of [
+      ['경로', () => readUploadSource(fakeWorld(), '/w', 'cfg/config.json', CEILING)],
+      ['계획', () => planDownloadTarget(fakeWorld(), ROOT, 'sub/new', cfgInRoot)],
+      ['정체', () => readUploadSource(swapped, ROOT, 'a.txt', CEILING)],
+      ['만든 것을 지웠다', () => writeDownloadTarget(removed, NEW, Buffer.from('DATA'), CEILING)],
+    ] as const) {
+      const e = rejection(fn)
+      expect(e.code, label).toBe('PATH_PROTECTED')
+      expect(e.detail ?? {}, label).not.toHaveProperty('operator')
+    }
+  })
+
+  /** 코드는 「이름이 하나 남았다」 이고, 까닭은 운영자의 것이다. 까닭을 떨구면 모델은 새 이름으로 되풀이한다. */
+  it.each([
+    ['tree-limit', '전용 디렉터리에 두라', many],
+    ['unreadable', '권한을 고쳐야 한다', failing({ readdir: 'EACCES' })],
+  ])('만든 뒤에 판정하지 못해도 까닭이 남는다 — %s', (operator, told, world) => {
+    for (const fail of [undefined, 'EIO']) {
+      const fs = world()
+      fs.hooks.fail = { ...fs.hooks.fail, ...(fail === undefined ? {} : { ftruncate: fail }) }
+      const e = rejection(() => writeDownloadTarget(fs, NEW, Buffer.from('DATA'), CEILING))
+      expect([e.code, e.detail]).toEqual(['TRANSFER_FAILED', { stage: 'local', localLeft: NEW, operator }])
+      expect(e.message).toContain(told)
+      expect(e.message).toContain('localLeft')
+      // 화면과 stderr 가 문장을 이 길이에서 자른다.
+      expect([...e.message].length).toBeLessThanOrEqual(300)
+      expect(fs.calls.write).toBe(0)
+    }
   })
 })
 

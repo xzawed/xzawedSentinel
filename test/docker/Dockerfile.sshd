@@ -37,9 +37,12 @@ FROM alpine:3
 # (alpine 3.24)은 `allowtcpforwarding`, 10.6(3.25)은 `AllowTcpForwarding` 으로 낸다 — 실측.
 # `alpine:3` 이 넘어가자 설정은 멀쩡한데 빌드가 여기서 멈췄다.
 #
+# `subsystem sftp internal-sftp` 도 같은 까닭으로 **실효값**을 본다 — 전송 시험의 상대이고, 이미지의 기본값이 바뀌면
+# 시험이 아니라 여기서 멈춘다. `acl` 은 기본 ACL 이 걸린 폴더를 만드는 `setfacl` 이다.
+#
 # ⚠ 다만 PUE 는 `authorized_keys` 의 `environment=` 접두도 함께 켠다. 하네스는 접두
 # 없는 순수 pubkey 한 줄만 넣으므로 지금은 그 경로를 타지 않는다.
-RUN apk add --no-cache openssh-server dash bash zsh fish tcsh \
+RUN apk add --no-cache openssh-server dash bash zsh fish tcsh acl \
  && adduser -D -s /bin/ash tester \
  && passwd -u tester \
  && mkdir -p /home/tester/.ssh \
@@ -50,6 +53,7 @@ RUN apk add --no-cache openssh-server dash bash zsh fish tcsh \
       >> /etc/ssh/sshd_config \
  && ssh-keygen -A >/dev/null \
  && /usr/sbin/sshd -T | grep -qix 'allowtcpforwarding yes' \
+ && /usr/sbin/sshd -T | grep -qix 'subsystem sftp internal-sftp' \
  && rm -f /etc/ssh/ssh_host_* \
  && printf '#!/bin/sh\n[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null\nexec /usr/sbin/sshd -D -e\n' \
       > /usr/local/bin/start-sshd \

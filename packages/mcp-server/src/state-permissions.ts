@@ -57,12 +57,15 @@ export const realStateFs: StateFs = {
   },
 }
 
+/** 설정 디렉터리. 전송의 천장이 이 트리 전체다 — 상태 디렉터리와 다른 식으로 구하면 천장이 빈 자리를 지킨다. */
+export const configDirOf = (env: NodeJS.ProcessEnv, home: string): string => path.dirname(configPath(env, home))
+
 /**
  * 상태 디렉터리 — **설정 파일을 따라간다**(스펙 §6-3). 서버 부팅과 `trust` CLI 가 같은 식을
  * 써야 하므로 한 자리에 둔다(전에는 `server.ts`·`cli.ts` 에 사본이 하나씩 있었다).
  */
 export const stateDirOf = (env: NodeJS.ProcessEnv, home: string): string =>
-  path.join(path.dirname(configPath(env, home)), 'state')
+  path.join(configDirOf(env, home), 'state')
 
 /**
  * **부팅 때 상태 파일의 권한·위치를 경고한다 (스펙 §6-3 · §9-8 · B-152).**

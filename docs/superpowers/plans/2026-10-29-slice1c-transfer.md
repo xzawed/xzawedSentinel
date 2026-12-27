@@ -1731,6 +1731,16 @@ taint   ⚠ 직전에 신뢰 불가 출력을 N건 읽었습니다          (exe
 - [ ] **Step 6: mutant** — exec 화면 재사용 · sha256 생략 · `properties` 에 `grant` enum · `cancel` → `accept` · `forApprovalDisplay` 우회 ·
   시그널을 넘기지 않는다 · 권한 문장 제거.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/mcp-server/src/approver/transfer-elicit.ts` 와 `transfer-approver.test.ts` 다. 위와 다른 넷: 다운로드 화면의 끝은 "밖이면
+**받지** 않는다" 다(보내는 것이 없다) · 거부가 그 호스트의 exec 창을 닫는다는 줄이 두 화면에 다 있다(불변조건 4) · taint 는 건수가 아니라
+exec 화면과 같은 줄들이다(`taintLines`) · 크기나 sha256 이 없는 업로드는 묻지 않고 `INTERNAL` 이다. exec 화면의 닫힘 문장과 너무 긴 화면의
+안내문도 전송을 말하게 고쳤다.
+
+더한 둘: 경로에 오른쪽에서 왼쪽으로 쓰는 글자가 있으면 **저장된 순서**를 한 줄 더 적는다 — 클라이언트가 조각의 순서를 바꿔 그리는데 이
+화면에는 `wireHash` 가 없다 · 승인을 묻지 못한 까닭이 exec 처럼 운영자 stderr 에 한 줄 나간다(터널 화면의 모양에는 그것이 없다).
+
 ## Task 10: MCP 표면 — 툴 둘 · `transfer` 모드 · 배선 · `ssh_list_hosts` 의 `transfer` 절
 
 **Files:**
@@ -1848,6 +1858,15 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   통보기가 `operator` 없는 `PATH_PROTECTED` 도 찍는다 · `stateDir` 을 설정 디렉터리로 바꿔 넘긴다 ·
   `OPERATOR_VISIBLE_CODES` 에서 `SFTP_UNSUPPORTED` 제거.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `server.ts` 의 `transfer` 분기와 `defaultBuildDeps` · `tools/upload.ts` · `tools/download.ts` 이고, 이음매는
+`transfer-wiring.test.ts` 가 잰다. 위와 다른 넷: `operator` 이름이 일곱이다(`created-left` — 천장 안에 만든 것을 지우지 못했다.
+치울 사람은 운영자다) · 통보기는 코드가 아니라 `operator` 를 본다 — 만든 **뒤에** 천장을 판정하지 못하면 코드가 `TRANSFER_FAILED`
+인데 그것도 운영자의 일이다 · 그때의 문장은 까닭의 문장까지 싣는다 · 판정 불능 문장들이 운영자가 고칠 것을 말한다. 억제 키에는
+`operator` 와 함께 `localLeft` 도 든다 — 까닭이 같아도 치울 파일은 다르다. 멈추라는 신호가 답 없는 원격의 업로드 중에 와도
+`transfer.end` 가 남는지는 `process-survival.test.ts` 가 실물 프로세스로 잰다.
+
 ## Task 11: 실 sshd — 바꿔치기 · 선언된 한계의 회귀 증빙 · 확장 잠금
 
 **Files:**
@@ -1950,6 +1969,17 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - [ ] **Step 4: 통과를 본다** — 같은 명령 → PASS. 그리고 `npm run check` — `doc-integrity` 의 닫힌 항목 게이트가 `DONE` 으로 바꾼
   ID 를 "잔여 · 착수 · 남은 · 아직" 과 한 단락에 둔 문장을 가리키면 **그 문장을 고친다**(게이트를 끄지 않는다).
 - [ ] **Step 5: 커밋** — `npm run check && npm run test:integration && git add … && git commit -m "docs(1-C): 전송 착지 — 운영자 가이드 · 예시 · SECURITY 범위 · 스펙 문장 · 백로그 (B-153 · B-154 · B-155 · B-156 · B-159)"`
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+계획과 다른 것만 적는다.
+
+- `types.ts` 의 `Intent` 주석은 앞 태스크가 이미 고쳤다. 여기서는 `Operation.kind` 주석의 "나중에 sftp" 만 지웠다.
+- 가이드 시험이 상한 셋 · `operator` 이름의 집합 · stderr 와 화면의 문안을 코드와 대조한다.
+- 스펙은 적힌 자리 말고도 §5-2 · §5-3 · §5-4 · §5-5 · §10-1 이 같은 사실을 옛 모양으로 적고 있어 함께 고쳤다.
+- 넷째 게이트(승인 대기 중 바뀐 파일)를 실제로 바꿔 보는 시험은 `transfer-loopback.test.ts` 에 있다. `transfer-run.test.ts` 는 한 번만
+  읽는 순서를 본다. 다시 읽는 mutant 는 둘 다에서 죽는다.
+- 백로그는 PR 을 여는 쪽이 고친다 — [B-154] 는 `test/integration/transfer.test.ts` 가 통과한 뒤다.
 
 ## 완료 게이트
 

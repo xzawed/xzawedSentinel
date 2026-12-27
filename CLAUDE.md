@@ -104,8 +104,8 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 태스크 한 판은 다섯 단계다 — **기획 → 실행계획 → 구현 → 검증·검토 → 테스트 실측 확인 → PR.**
 각 단계의 입력·산출물·통과조건, 그리고 **그 관문을 기계가 집행하는지 사람이 판단하는지**는
 `docs/superpowers/WORKFLOW.md` 가 갖는다. 구현·검증·실측 셋은 건너뛰지 않는다.
-**진행 상태는 손으로 적지 않는다** — 계획이 선언한 산출물과 파일시스템의 대조가 진실원이고
-아래 「지금」이 그것과 갈리면 `npm run check` 가 빨강이 된다.
+**A단계의 진행 상태는 손으로 적지 않는다** — 그 계획이 선언한 산출물과 파일시스템의 대조가 진실원이고
+아래 「지금」이 그것과 갈리면 `npm run check` 가 빨강이 된다. 다른 계획의 상태는 기계가 세지 않는다.
 
 판단에 맡겨도 되는 것: 리뷰 문장 길이 · 등급 표기 · mutation 개수 · 사전 Grok 을 더 붙일지 ·
 지금 고칠지 한 줄로 남길지. 맡기면 안 되는 것: **실패가 초록 뒤에 숨는 것** ·
@@ -113,7 +113,7 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 
 ## 지금
 
-A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지**, 다음은 **1-C** 다
+A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지**, 1-C 는 **전송까지 착지**했고 커넥션 풀은 [B-158] 이다
 (로드맵은 `GOVERNANCE.md` §5 가 진실원). **CI 가 집행자다** — `npm run check` 를
 우분투 × Node 3종으로 돌리고 실셸 왕복과 런타임 의존 audit 을 건다.
 
@@ -137,6 +137,15 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 
   ⚠ **터널은 명령이 없어 바이트 수가 유일한 증적이다**(설계 §2-1) — 틀려도 받쳐 줄
   필드가 없다. 계수·수명을 건드리면 `tunnel-open.test.ts` 의 왕복·역압 단언을 같이 본다.
+- **1-C** 전송은 **매번** 묻고 세션 창이 없다. 여기도 **넷이 각각 다른 경로를 막는다**(2 는 Docker 라 `check` 밖이다).
+
+      게이트 1  기록 실패인데 원격에 닿음        transfer-loopback.test.ts
+      게이트 2  바꿔치기 · 선언한 한계           test/integration/transfer.test.ts
+      게이트 3  로컬 천장                        transfer-local.test.ts
+      게이트 4  승인 대기 중 바뀐 파일           transfer-loopback.test.ts · transfer-run.test.ts
+
+  ⚠ **"고칠 것" 이 아니라 결정이다**([메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md)) — 원격 경로의 재해석 창과 천장 밖의 로컬
+  경주는 **닫지 않고 선언했다**(GOVERNANCE §2-2). 설정 디렉터리 전체와 모든 `identityFile` 은 **승인으로도 못 여는 천장**이다.
 
 ⚠ **미해결 목록을 여기 손으로 적지 않는다** — 낡는다(실측: 이 줄이 한 번 그렇게 됐다).
 `backlog.md` 에서 `### B-` **헤더에** `DONE`·`DONE-PARTIAL`·`DEFERRED` 표기가 없는 것이
@@ -149,8 +158,8 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 
 ### 다음 한 걸음
 
-⚠ **1-C 를 잇기 전에 전면 감사 후속이 먼저다** — 순서와 까닭은 [후속 계획](docs/superpowers/plans/2026-12-26-audit-followup.md)이
-갖고 항목은 [B-163] 부터다. ⚠ **전송은 `stdio.ts` 의 `connectStdio` 로만 연다** — SDK 의
+**전면 감사 후속을 잇는다** — 순서와 까닭은 [후속 계획](docs/superpowers/plans/2026-12-26-audit-followup.md)이
+갖고 항목은 [B-163] 부터다. ⚠ **MCP 전송은 `stdio.ts` 의 `connectStdio` 로만 연다** — SDK 의
 `serveStdio` 는 승인을 물을 수 없는 판을 함께 연다(`stdio.test.ts` · 새 판은 [B-164]).
 
 ⚠ **「비어 있다」는 반증됐다**(라운드83). 열린 헤더를 전수로 세니 **결정 없이 오늘
@@ -198,11 +207,6 @@ append-only 라 재시도가 구멍을 메우지 못한다. 착수하려면 설�
     B-69   `CHANGELOG.md` 는 **만들지 않는다** — 이력의 원천은 `reviews/` 와 백로그다
     B-73   커버리지는 **기각** — 이 저장소의 증거는 mutant 사멸이다
 
-⚠ **2026-10-29 1-C 결정 넷** — 진실원은 [결정 메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md).
-원격 경로의 재해석 창은 **닫지 않고 선언했다**(GOVERNANCE §2-2 — 프로토콜에 수단이 없다). 로컬은 설정
-디렉터리 전체와 모든 `identityFile` 이 **승인으로도 못 여는 천장**이고, 천장 밖의 로컬 경주 창도 같은 §2-2 가
-선언한다([전송 설계](docs/superpowers/specs/2026-10-29-slice1c-transfer-design.md) §4-5). 셋 다 "고칠 것" 이 아니라 결정이다.
-
 ⚠ **술어는 복사하지 않고 호출한다** — `canonicalAbsPathIssue` 를 `pathUnder` 와
 `transfer.remoteRoots` 가 같이 부른다. 두 표면이 **같은 사유 문장**을 내는지 비정규형
 5종에 전수로 걸려 있다. 한쪽에 사본을 만들면 거기서 죽는다.
@@ -232,7 +236,7 @@ append-only 라 재시도가 구멍을 메우지 못한다. 착수하려면 설�
 | `docs/superpowers/plans/…phase-a.md` | 태스크 착수 시 (⚠ 착지분은 실물이 진실원) |
 | `docs/superpowers/plans/…slice1t-tunnel.md` | 1-T 는 **착지했다**(Task 1~9) — 실물이 진실원이고 이 문서는 근거용이다 |
 | `docs/superpowers/plans/2026-12-26-audit-followup.md` | **무엇부터 하는가** — 감사 후속 PR 순서 · 소유자 결정 열하나(2026-12-27) |
-| `docs/superpowers/plans/2026-10-29-slice1c-transfer.md` | 1-C 전송 태스크 착수 시 |
+| `docs/superpowers/plans/2026-10-29-slice1c-transfer.md` | 1-C 전송은 **착지했다** — 실물이 진실원이고 이 문서는 근거용이다 |
 | `docs/superpowers/backlog.md` | **열린 일의 진실원.** 착수 시 그 항목만 읽는다 |
 | `docs/superpowers/reviews/` | 열린 항목의 **근거**. 라운드61~65 가 지금 열려 있는 것 대부분을 만들었다 |
 | `HANDOFF.md` | 환경 재현 — 검증된 툴체인 · 셸 (상태는 여기 없다) |

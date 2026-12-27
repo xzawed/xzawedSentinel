@@ -7,6 +7,7 @@ import { connect } from 'node:net'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ssh2, { type Connection, type ServerChannel, type ServerConfig } from 'ssh2'
 import { afterEach, describe, expect, it } from 'vitest'
+import { dir, file, startLoopbackSshd } from '../../packages/core/test/helpers/loopback-sshd.js'
 
 /**
  * **상대 하나의 잘못이 서버를 죽이지 않는다 (B-165).**
@@ -31,7 +32,7 @@ const HOST_KEY = keyPair()
 const USER_KEY = keyPair()
 
 type Msg = { id?: unknown; method?: string; result?: { structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> }; error?: unknown }
-type Audit = { type: string; reason?: string }
+type Audit = { type: string; reason?: string; [k: string]: unknown }
 /** ssh2 공개 타입에 없는 안쪽. 정상 API 로는 만들 수 없는 순서를 보내려면 필요하다. */
 type Inner = {
   _sock: Socket
@@ -115,7 +116,7 @@ const remote = async (
 const boot = async (
   port: number,
   /** 앞 판의 상태 디렉터리로 다시 띄우거나, 제품보다 먼저 도는 모듈을 끼운다. */
-  over: { dir?: string; preload?: string } = {},
+  over: { dir?: string; preload?: string; config?: object } = {},
 ): Promise<{
   dir: string
   p: ChildProcess
@@ -141,6 +142,7 @@ const boot = async (
       hosts: [{ id: 'box', hostname: '127.0.0.1', port, user: 'u', auth: { kind: 'key', identityFile } }],
       policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
       tunnels: { allowOpen: [{ hostId: 'box', remoteHost: '127.0.0.1', remotePort: 5432 }] },
+      ...over.config,
     }),
   )
   writeFileSync(
@@ -513,6 +515,52 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     s.p.kill('SIGTERM')
     expect(await until('종료', () => s.exit() ?? undefined)).toBe(143)
     expect(s.audit().map((a) => a.type)).toEqual(expect.arrayContaining(['tunnel.close', 'end']))
+  })
+
+  /**
+   * 정리의 상한이 `SHUTDOWN_MS` 보다 길면 프로세스가 먼저 끝나 `transfer.begin` 만 남는다. ssh2 서버는 `posix-rename` 을 광고하지
+   * 못하므로 자식 안에서 넣고, Windows 에서도 돌게 처리기를 그 안에서 부른다 — 진짜 신호는 위의 시험들이 본다.
+   */
+  it.each([
+    ['쓰는', 'WRITE', { outcome: 'failed', stage: 'write' }],
+    ['이름을 바꾸는', 'EXTENDED', { outcome: 'unknown', stage: 'rename' }],
+  ] as const)('답 없는 원격에 파일을 올려 %s 중에 멈춰도 결말과 남은 이름이 감사에 남는다', async (_n, op, ending) => {
+    const box = await startLoopbackSshd(HOST_KEY.private, { '/srv': dir(), '/srv/app': dir(), '/srv/app/a.txt': file('old') })
+    cleanups.push(() => box.close(), () => void box.conn?.end())
+    for (const muted of [op, 'REMOVE']) box.mute.add(muted)
+    const work = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-survival-up-')))
+    cleanups.push(() => rmSync(work, { recursive: true, force: true }))
+    writeFileSync(path.join(work, 'a.txt'), 'new')
+    const s = await boot(box.port, {
+      config: { transfer: { localRoot: work, remoteRoots: ['/srv/app'] } },
+      preload: `
+        import fs from 'node:fs'
+        import { createRequire } from 'node:module'
+        const { Client } = createRequire(${JSON.stringify(CLI)})('ssh2')
+        const open = Client.prototype.sftp
+        Client.prototype.sftp = function (cb) {
+          return open.call(this, (e, s) => {
+            if (!e) s._extensions = { 'posix-rename@openssh.com': '1' }
+            cb(e, s)
+          })
+        }
+        const asked = new URL('./stop', import.meta.url)
+        const t = setInterval(() => {
+          if (!fs.existsSync(asked)) return
+          clearInterval(t)
+          process.emit('SIGTERM')
+        }, 10)
+        t.unref()
+      `,
+    })
+    s.start(1, 'ssh_upload', { host: 'box', localPath: 'a.txt', remotePath: '/srv/app/a.txt' })
+    await until('원격의 요청', () => box.ops.some((o) => o.startsWith(op)))
+    writeFileSync(path.join(s.dir, 'stop'), '')
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(143)
+    expect(s.audit()).toEqual([
+      expect.objectContaining({ type: 'transfer.begin' }),
+      expect.objectContaining({ type: 'transfer.end', error: 'ABORTED', tempLeft: expect.stringMatching(/^\/srv\/app\/\.sentinel-[0-9a-f]{32}\.tmp$/) as string, ...ending }),
+    ])
   })
 
   /** 닫기에 답하지 않는 원격 — 연결이 스스로 풀리는 데 오래 걸린다. */
