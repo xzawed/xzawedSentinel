@@ -399,6 +399,15 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.ended(), 'SSH 연결이 남았다').toBe(1)
   })
 
+  /** 창을 연 요청이 실패하면 창을 되돌린다. 그사이 그 창을 탄 요청이 있으면 없어진 창으로 열린다(라운드117). */
+  it('탄 창이 연결하는 사이 되돌려졌으면 열지 않는다', async () => {
+    const s: Setup = setup({ whileConnecting: () => (s.grants.revoke(ridden.id), Promise.resolve()) })
+    const ridden = s.grants.mint(tunnelScope(s.config), 300_000)
+    expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline')))).toBe('APPROVAL_DENIED')
+    expect(s.log).toEqual([])
+    expect(s.ended()).toBe(1)
+  })
+
   it('연결하는 사이 취소됐으면 열지 않는다', async () => {
     const ac = new AbortController()
     const s = setup({ whileConnecting: () => (ac.abort(), Promise.resolve()) })

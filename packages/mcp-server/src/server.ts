@@ -440,7 +440,9 @@ async function openTunnelOp(
   })
 
   // 연결하는 사이 떠났거나 창이 끝났으면 열지 않는다. 연결은 몇 초씩 걸리고 그동안 아무도 안 본다.
-  if (c.mcpReq.signal.aborted || rt.now() > windowEndsMs) {
+  // 탄 창은 그것을 연 요청이 실패해 되돌렸을 수도 있다(라운드117).
+  const windowGone = existing !== undefined && grants.find(scope, rt.now()) === undefined
+  if (c.mcpReq.signal.aborted || windowGone || rt.now() > windowEndsMs) {
     conn.end()
     throw c.mcpReq.signal.aborted
       ? new SentinelError('ABORTED', '연결하는 사이 취소됐다')
