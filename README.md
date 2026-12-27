@@ -61,8 +61,9 @@ port, and duration. A port missing from `allowOpen` is refused outright rather t
 escalated. The model opens, lists, and closes tunnels; no tool hands it the traffic
 or the local port, and the audit chain keeps the lifecycle and byte counts.
 
-The whole audit chain is verified once at boot. It detects tampering by linking, but
-it is not yet a finished evidentiary log: there is no signature or external timestamp.
+Boot verifies the current audit file; `audit verify` checks every one, including those
+rotated out. The chain detects tampering by linking, but it is not yet a finished
+evidentiary log: there is no signature or external timestamp.
 Sessions may share a state directory; on Linux the lock needs the `flock` command.
 
 It is not published to npm and is not meant to be yet: this is a personal project
