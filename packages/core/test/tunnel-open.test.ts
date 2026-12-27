@@ -95,7 +95,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
     principalId: 'op',
     tenantId: 'local',
     tunnelId: 't1',
-    grant: { kind: 'session', id: 'g1' },
+    grant: { kind: 'session', id: 'g1', minted: true },
     warn: () => undefined,
     maxConcurrent: 32,
     ...over,
@@ -188,7 +188,7 @@ describe('게이트 2 — forwardOut 의 dst 는 동결 튜플에서만 온다',
     expect(rec.remoteHost).toBe(FROZEN.remoteHost)
     expect(rec.remoteHost).not.toBe(REQUESTED.remoteHost)
     expect(rec.remotePort).toBe(FROZEN.remotePort)
-    expect(rec.grant).toEqual({ kind: 'session', id: 'g1' })
+    expect(rec.grant).toEqual({ kind: 'session', id: 'g1', minted: true })
   })
 
   it('bound 레코드가 배정된 포트를 싣는다', async () => {
@@ -786,12 +786,12 @@ describe('B-121 — 승인의 종류를 증적이 그대로 말한다', () => {
   })
 
   it('세션 grant 로 열면 그 id 를 적는다', async () => {
-    const d = deps({ grant: { kind: 'session', id: 'g-abc' } })
+    const d = deps({ grant: { kind: 'session', id: 'g-abc', minted: false } })
     await openTunnel(d, REQUESTED)
 
     const rec = d.audit.read('local')[0]
     if (rec?.type !== 'tunnel.open') throw new Error('open 이 없다')
-    expect(rec.grant).toEqual({ kind: 'session', id: 'g-abc' })
+    expect(rec.grant).toEqual({ kind: 'session', id: 'g-abc', minted: false })
   })
 })
 

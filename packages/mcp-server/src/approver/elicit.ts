@@ -84,6 +84,7 @@ export function createElicitApprover(
 
       let r: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
       try {
+        // 시그널을 넘겨야 SDK 가 클라이언트에 취소를 알린다 — 안 그러면 죽은 요청의 화면이 남는다(B-168).
         r = await ctx.mcpReq.elicitInput({
           message,
           requestedSchema: {
@@ -98,7 +99,7 @@ export function createElicitApprover(
             },
             required: ['grant'],
           },
-        })
+        }, { signal: ctx.mcpReq.signal })
       } catch (e) {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).**
@@ -113,7 +114,7 @@ export function createElicitApprover(
          * 간다. **한 줄만** 낸다: 오류 객체를 통째로 찍으면 거부마다 스택이 쌓여, stderr 를 읽지
          * 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다(B-165 F343).
          */
-        warn(`승인을 묻지 못해 거부로 처리했다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
+        if (!ctx.mcpReq.signal.aborted) warn(`승인을 묻지 못해 거부로 처리했다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
         return { kind: 'decline' }
       }
 

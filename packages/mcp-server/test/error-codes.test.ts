@@ -50,8 +50,9 @@ const KNOWN: readonly (readonly [string, string])[] = [
   ['HOST_NOT_FOUND', '툴 인자에 host 가 없다 — 스키마 밖의 호출자를 막는다(`hostRefOf`)'],
   [
     'APPROVAL_DENIED',
-    '사람이 터널 승인을 거부했다. **물어볼 수 없었던 것과 구별한다**(Task 8)',
+    '사람이 터널 승인을 거부했거나, 연결하는 사이 승인한 시간이 끝났다. **물어볼 수 없었던 것과 구별한다**(Task 8)',
   ],
+  ['ABORTED', '터널을 여는 동안 클라이언트가 취소했다 — 사람의 거부로 적지 않는다(B-168)'],
   [
     'APPROVAL_UNAVAILABLE',
     'elicitation 을 쓸 수 없었거나 grant 저장소가 없다 — 아무도 거부하지 않았다(불변조건 3)',

@@ -106,6 +106,7 @@ export type {
   TunnelStream,
 } from './tunnel/open.js'
 export { createNetTunnelServer } from './tunnel/net-server.js'
+export { recordTunnelRefusal } from './tunnel/refusal.js'
 export { resolveAllowedResource, tunnelEpochOf } from './tunnel/resolve.js'
 export { createTunnelRegistry, newTunnelId } from './tunnel/registry.js'
 export type {

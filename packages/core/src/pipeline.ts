@@ -4,6 +4,7 @@ import type { ApprovalAnswer } from './approve/types.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
 import { forAuditDetail, forMessage } from './inventory/file-inventory.js'
+import { HOST_KEY_EVIDENCE_KEYS } from './tunnel/refusal.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
 import { makeEnvelope } from './output/envelope.js'
 import type { Decision, PolicyEngine } from './policy/engine.js'
@@ -278,13 +279,7 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
  *
  * `error` 는 최상위 문자열로 **그대로 둔다** — 기존 레코드와 테스트가 그것을 읽는다.
  */
-const END_DETAIL_KEYS: ReadonlySet<string> = new Set([
-  'known',
-  'offered',
-  'fingerprint',
-  'keyType',
-  'why',
-])
+const END_DETAIL_KEYS: ReadonlySet<string> = new Set([...HOST_KEY_EVIDENCE_KEYS, 'why'])
 
 /** 지문·키종류는 짧고, 라이브러리 원문만 길다. 무한정은 꼬리 캐시 창을 넘긴다. */
 const endDetailBound = (k: string, v: string): string => forAuditDetail(v, k === 'why' ? 1024 : 128)
@@ -481,6 +476,8 @@ export async function runPipeline(
         mintTaintIds?: readonly string[]
       }
     | undefined
+  /** 사람이 세션을 승인했다. 아직 열리지 않은 창이다. */
+  let opening: { grants: GrantStore; scope: GrantScope; ttlMs: number; taintIds: readonly string[] } | undefined
 
   if (decision.kind === 'denied') {
     return fail(new SentinelError('POLICY_DENIED', decision.reason))
@@ -588,22 +585,14 @@ export async function runPipeline(
       } catch (e) {
         return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
       }
+      // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다.
+      abortCheck()
       if (answer.kind !== 'accept') {
         return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
       }
       if (answer.session && rideable && deps.grants !== undefined) {
-        try {
-          const rec = deps.grants.mint(scope, answer.ttlMs)
-          via = {
-            grantId: rec.id,
-            grantUse: deps.grants.use(rec.id),
-            minted: true,
-            ttlMs: answer.ttlMs,
-            mintTaintIds: recentTaints.map((t) => t.id),
-          }
-        } catch (e) {
-          return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
-        }
+        // 여기서 열지 않는다 — 여는 것은 `begin` 바로 앞이다(B-168).
+        opening = { grants: deps.grants, scope, ttlMs: answer.ttlMs, taintIds: recentTaints.map((t) => t.id) }
       }
     }
     finalDecision = 'approved'
@@ -638,8 +627,27 @@ export async function runPipeline(
    */
   abortCheck()
 
+  /**
+   * **창은 `begin` 과 함께만 열린다 (B-168).** 마지막 취소 확인 뒤에 열고, `begin` 을 못 쓰면 되돌린다. 먼저 열면
+   * 취소된 요청이 감사가 모르는 창을 남기고 다음 명령이 그것을 타고 묻지 않고 돈다(실측). 그 사이에 `await` 가 없다.
+   */
+  if (opening !== undefined) {
+    try {
+      const rec = opening.grants.mint(opening.scope, opening.ttlMs)
+      via = {
+        grantId: rec.id,
+        grantUse: opening.grants.use(rec.id),
+        minted: true,
+        ttlMs: opening.ttlMs,
+        mintTaintIds: opening.taintIds,
+      }
+    } catch (e) {
+      return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+    }
+  }
+
   // ── 6. audit.begin — 실패하면 실행하지 않는다 (보안 불변조건 1) ────
-  const began = deps.audit.append(principal.tenantId, {
+  const beginEvent: Parameters<AuditSink['append']>[1] = {
     type: 'begin',
     principalId: principal.id,
     tenantId: principal.tenantId,
@@ -670,7 +678,14 @@ export async function runPipeline(
           ...(via.ttlMs === undefined ? {} : { grantTtlMs: via.ttlMs }),
           ...(via.mintTaintIds === undefined ? {} : { mintTaintIds: via.mintTaintIds }),
         }),
-  })
+  }
+  let began: ReturnType<AuditSink['append']>
+  try {
+    began = deps.audit.append(principal.tenantId, beginEvent)
+  } catch (e) {
+    if (via?.minted === true) opening?.grants.revoke(via.grantId)
+    throw e
+  }
 
   /**
    * **`begin` 이후는 통째로 try 안이다 (B-2 · R37-01).**
