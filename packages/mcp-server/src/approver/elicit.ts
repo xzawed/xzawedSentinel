@@ -59,7 +59,7 @@ export function createElicitApprover(
         `sh · sudo · env 처럼 인자를 다시 명령으로 돌리는 것으로 아는 프로그램과 ssh_exec_shell, ` +
         `cwd · env 를 지정한 요청은 다시 묻습니다. ` +
         `묻지 않고 도는 명령에는 이런 경고도 뜨지 않습니다. ` +
-        `명령이든 터널이든 이 호스트의 요청을 하나라도 거부하면 바로 닫힙니다.`
+        `명령 · 터널 · 파일 전송 중 이 호스트의 요청을 하나라도 거부하면 바로 닫힙니다.`
       const repeatLine =
         (req.repeat === 'waiting' || req.repeat === 'both'
           ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 승인한 수만큼 실행됩니다\n'

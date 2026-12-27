@@ -582,7 +582,7 @@ it.each([
   [{ kind: 'unavailable' }, /받을 수 없었다.*끊겼을 수 있다/, undefined],
   [{ kind: 'unavailable', why: 'form' }, /양식/, { approval: 'form' }],
   [{ kind: 'unavailable', why: 'timeout' }, /5분 안에/, { approval: 'timeout' }],
-  [{ kind: 'unavailable', why: 'too-long' }, /4000자.*6000자.*나눠/, { approval: 'too-long' }],
+  [{ kind: 'unavailable', why: 'too-long' }, /4000자.*6000자.*나눠.*전송이면 경로를 줄인다$/, { approval: 'too-long' }],
 ] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want, detail) => {
   let ran = false
   const d = deps({

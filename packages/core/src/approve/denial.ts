@@ -2,7 +2,7 @@ import { SentinelError } from '../errors.js'
 import type { GrantHolder, GrantStore } from './grant.js'
 
 /**
- * **사람의 거부는 그 호스트의 열린 exec 창을 닫는다 (B-196 · 불변조건 4).** 명령이든 터널이든 같다 — 창이 열려 있으면
+ * **사람의 거부는 그 호스트의 열린 exec 창을 닫는다 (B-196 · 불변조건 4).** 명령 · 터널 · 전송이 같다 — 창이 열려 있으면
  * 거부당한 일을 다른 명령으로 묻지 않고 할 수 있다. 거부하는 자리는 모두 이것을 부른다.
  *
  * 닫다가 던져도 거부는 거부로 남는다. 대신 못 닫았다는 것을 감사가 말한다(`detail.windowsClosed`).

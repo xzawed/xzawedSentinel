@@ -1731,6 +1731,13 @@ taint   ⚠ 직전에 신뢰 불가 출력을 N건 읽었습니다          (exe
 - [ ] **Step 6: mutant** — exec 화면 재사용 · sha256 생략 · `properties` 에 `grant` enum · `cancel` → `accept` · `forApprovalDisplay` 우회 ·
   시그널을 넘기지 않는다 · 권한 문장 제거.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/mcp-server/src/approver/transfer-elicit.ts` 와 `transfer-approver.test.ts` 다. 위와 다른 넷: 다운로드 화면의 끝은 "밖이면
+**받지** 않는다" 다(보내는 것이 없다) · 거부가 그 호스트의 exec 창을 닫는다는 줄이 두 화면에 다 있다(불변조건 4) · taint 는 건수가 아니라
+exec 화면과 같은 줄들이다(`taintLines`) · 크기나 sha256 이 없는 업로드는 묻지 않고 `INTERNAL` 이다. exec 화면의 닫힘 문장과 너무 긴 화면의
+안내문도 전송을 말하게 고쳤다.
+
 ## Task 10: MCP 표면 — 툴 둘 · `transfer` 모드 · 배선 · `ssh_list_hosts` 의 `transfer` 절
 
 **Files:**
