@@ -209,7 +209,8 @@ describe('elicitation Approver', () => {
       .request(req as never)
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('전송 실패')
-    expect(warns[0], '아무도 거부하지 않았다').not.toContain('거부')
+    // 양식이 틀린 답도 이 줄을 탄다 — 거부했다고도, 묻지 못했다고도 하지 않는다.
+    expect(warns[0]).toMatch(/^승인을 받을 수 없어 실행하지 않았다: /)
     expect(warns[0]).not.toContain('\n')
   })
 

@@ -123,7 +123,7 @@ export function createElicitApprover(
          * 간다. **한 줄만** 낸다: 오류 객체를 통째로 찍으면 거부마다 스택이 쌓여, stderr 를 읽지
          * 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다(B-165 F343).
          */
-        if (!ctx.mcpReq.signal.aborted) warn(`승인을 물을 수 없어 실행하지 않았다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
+        if (!ctx.mcpReq.signal.aborted) warn(`승인을 받을 수 없어 실행하지 않았다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
         return unavailable(e)
       }
 
