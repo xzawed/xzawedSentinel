@@ -795,6 +795,23 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     })
   })
 
+  it('UTF-8 이 아닌 바이트는 다른 글자로 바뀌므로 그렇다고 말한다 — 어느 스트림인지까지 (라운드124)', async () => {
+    const bad = Buffer.from([0x61, 0xff, 0xfe])
+    const text = async (raw: Parameters<typeof okAdapter>[0]): Promise<string> =>
+      (await run(deps({ nonceSource: () => 'aaaaaaaaaaaa', adapter: okAdapter(raw) }))).text
+    const note = (s: string): string => `[aaaaaaaaaaaa ${s} 에 UTF-8 이 아닌 바이트가 있다 — 아래에서 그 자리는 원래 값이 아니라 U+FFFD 로 보인다]\n`
+    expect(await text({ stdout: bad })).toContain(`>\n${note('stdout')}a`)
+    const both = await text({ stdout: Buffer.from('한글'), stderr: bad })
+    expect(both).toContain(`한글\n[aaaaaaaaaaaa 여기부터 stderr]\n${note('stderr')}a`)
+    expect(both).not.toContain(note('stdout'))
+    // 앞 조각만, 뒤 조각만 깨져도 말한다.
+    for (const stdout of [Buffer.concat([bad, Buffer.from('ok')]), Buffer.concat([Buffer.from('ok!'), bad])]) {
+      expect(await text({ stdout, stdoutGapAt: 3, bytesRawStdout: 900, truncated: true })).toContain(`>\n${note('stdout')}`)
+    }
+    // 오탐 가드 — 온전한 글자만 있으면 말하지 않는다. 원격이 스스로 낸 U+FFFD 도 온전한 글자다.
+    expect(await text({ stdout: Buffer.from('é한😀\u{fffd}') })).not.toContain('UTF-8')
+  })
+
   it('같은 명령을 두 번 돌려도 봉투 nonce 가 다르다', async () => {
     // nonce 가 와이어에서 유도되면 **본문을 만드는 쪽이 태그명을 계산할 수 있다** —
     // 봉투가 막겠다던 조기 종료가 그대로 열린다(R35-01). 모양만 보는 정규식은 못 잡는다.

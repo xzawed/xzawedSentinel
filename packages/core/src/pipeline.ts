@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import type { AuditSink } from './audit/chain.js'
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import { lifetimeNow } from './approve/lifetime-clock.js'
@@ -296,16 +297,19 @@ const streamParts = (
   buf: Buffer,
   gapAt: number | undefined,
   size: { readonly returned: number; readonly raw: number },
-): readonly BodyPart[] =>
-  gapAt === undefined
-    ? buf.length === 0
+): readonly BodyPart[] => {
+  if (gapAt === undefined && buf.length === 0) return []
+  const kept = gapAt === undefined ? [buf] : [buf.subarray(0, gapAt), buf.subarray(gapAt)]
+  const [head = '', ...tail] = kept.map((b) => b.toString('utf8'))
+  return [
+    // 바꿔 읽은 글자를 원격이 낸 것으로 알면 안 된다(라운드124).
+    ...(kept.every((b) => isUtf8(b))
       ? []
-      : [buf.toString('utf8')]
-    : [
-        buf.toString('utf8', 0, gapAt),
-        { note: `${name} 가운데 ${String(size.raw - size.returned)}바이트가 빠졌다` },
-        buf.toString('utf8', gapAt),
-      ]
+      : [{ note: `${name} 에 UTF-8 이 아닌 바이트가 있다 — 아래에서 그 자리는 원래 값이 아니라 U+FFFD 로 보인다` }]),
+    head,
+    ...tail.flatMap((t) => [{ note: `${name} 가운데 ${String(size.raw - size.returned)}바이트가 빠졌다` }, t]),
+  ]
+}
 
 const endDetailBound = (k: string, v: string): string => forAuditDetail(v, k === 'why' ? 1024 : 128)
 
