@@ -1,5 +1,6 @@
 import type { AuditSink, TunnelGrantRef } from '../audit/chain.js'
 import type { Duplex } from 'node:stream'
+import { SentinelError } from '../errors.js'
 import { forMessage } from '../inventory/file-inventory.js'
 
 /**
@@ -16,7 +17,7 @@ export type TunnelStream = Duplex
  * 실물은 `createNetTunnelServer` 다.
  */
 export type TunnelServer = {
-  listen(port: number, host: string, cb: () => void): void
+  listen(port: number, host: string, cb: (err?: Error) => void): void
   address(): { port: number } | null
   onConnection(cb: (socket: TunnelStream) => void): void
   /** **새 연결만 막는다.** 살아 있는 소켓을 끊는 것은 `OpenedTunnel.close()` 다. */
@@ -52,6 +53,9 @@ export type Uplink = {
   /** 줄이 비면 한 번 부른다. */
   onceDrained(cb: () => void): void
 }
+
+/** 원격이 채널 요청에 답할 때까지 기다리는 시간. 목적지가 답 없는 주소면 sshd 는 TCP 의 기한까지 붙든다. */
+const CHANNEL_ANSWER_MS = 30_000
 
 /** 이만큼 밀리면 로컬을 멈춘다. 넘치는 양은 연결마다 한 청크다. */
 const MAX_PENDING = 1024 * 1024
@@ -144,6 +148,8 @@ export type OpenedTunnel = {
   bytes(): TunnelBytes
   /** SSH 가 끊겨 터널이 죽었을 때 한 번 부른다. 이미 죽었으면 바로 부른다. 우리가 닫은 것은 아니다. */
   onDisconnect(cb: () => void): void
+  /** 새 연결만 막는다. 하던 연결은 흐른다 — 유예의 뜻이 그것이다. */
+  refuseNew(): void
   /** 리스너를 닫고 **살아 있는 연결도 끊는다.** 둘째 절이 B-115 를 연극이 아니게 한다. */
   close(): void
 }
@@ -196,8 +202,11 @@ export async function openTunnel(
   //      `0.0.0.0` 은 옵션으로도 두지 않는다 — 운영자 기계의 터널이 사내망에 열리는 것이
   //      이 기능의 최악 사고다. 포트를 모델이 고르게 하면 충돌·특권 포트 판정이 새 표면이 된다.
   const server = deps.makeServer()
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve)
+  await new Promise<void>((resolve, reject) => {
+    server.listen(0, '127.0.0.1', (e) => {
+      if (e === undefined) resolve()
+      else reject(new SentinelError('INTERNAL', `로컬 포트를 열지 못했다: ${e.message}`))
+    })
   })
   const localPort = server.address()?.port ?? 0
 
@@ -295,15 +304,23 @@ export async function openTunnel(
     // 소켓 오류로 프로세스가 죽지 않게 한다. 끊기는 것 자체가 우리가 원하는 결말이다.
     socket.on('error', () => undefined)
     socket.on('close', () => {
+      clearTimeout(unanswered)
       live.delete(pair)
       pair.channel?.destroy()
     })
 
     /** **실패를 소유한다.** 채널이 없는 소켓을 열어 두면 붙은 쪽이 영원히 기다린다. */
+    let failed = false
     const fail = (why: string): void => {
-      deps.warn(`터널 ${tunnelId} 의 연결을 잇지 못했다: ${why}`)
+      if (!failed) deps.warn(`터널 ${tunnelId} 의 연결을 잇지 못했다: ${why}`)
+      failed = true
       socket.destroy()
     }
+    // 채널이 없는 동안은 소켓을 읽지 않아 **떠난 클라이언트도 안 보인다.** 기한이 없으면 그 자리가 안 돌아온다.
+    const unanswered = setTimeout(
+      () => fail(`원격이 ${String(CHANNEL_ANSWER_MS / 1000)}초 동안 답하지 않았다`),
+      CHANNEL_ANSWER_MS,
+    )
 
     try {
       deps.client.forwardOut(
@@ -312,6 +329,7 @@ export async function openTunnel(
         frozen.remoteHost,
         frozen.remotePort,
         (err, channel) => {
+          clearTimeout(unanswered)
           if (err !== undefined || channel === undefined) {
             // **운영자 언어로 옮긴다** — `open failed` 만으로는 아무도 못 고친다.
             fail(tunnelChannelHint(err))
@@ -397,6 +415,7 @@ export async function openTunnel(
       if (disconnected) cb()
       else tellDisconnect = cb
     },
+    refuseNew: () => server.close(),
     close: () => {
       shutdown()
     },

@@ -28,6 +28,7 @@ const mkTunnel = (log: string[], id = 't1'): RegisteredTunnel => ({
   close: () => {
     log.push(`close ${id}`)
   },
+  refuseNew: () => undefined,
 })
 
 /** 기존 블록의 호출자. `mkTunnel` 이 만드는 터널의 임자와 같다. */
@@ -212,6 +213,43 @@ describe('끊긴 터널과 못 간 바이트 (B-169 · B-183)', () => {
     s.reg.add({ ...mkTunnel(s.log), bytes: () => ({ up: 11, down: 22, pending: 1 }) })
     s.reg.closeNow(CALLER, 't1')
     expect(s.audit.read('local')[0]).toMatchObject({ reason: 'requested', incomplete: true })
+  })
+
+  it('얼마나 열려 있었는지 적는다', () => {
+    const s = setup()
+    s.reg.add(mkTunnel(s.log))
+    s.at(4_500)
+    s.reg.closeNow(CALLER, 't1')
+    expect(s.audit.read('local')[0]).toMatchObject({ durationMs: 3_500 })
+  })
+
+  /** 유예는 하던 일을 마칠 틈이다. 끝난 창으로 새 연결까지 받으면 창이 유예만큼 늘어난다. */
+  it.each(['만료', '설정 강화'])('유예에 들어가면 새 연결을 받지 않는다 — %s', (kind) => {
+    const s = setup()
+    s.reg.add({ ...mkTunnel(s.log), refuseNew: () => void s.log.push('refuse t1') })
+    if (kind === '만료') {
+      s.at(10_001)
+      s.reg.sweep()
+    } else s.reg.revoke('t1', 'policy')
+    expect(s.log).toEqual(['refuse t1'])
+    s.at(20_000)
+    s.reg.sweep()
+    expect(s.log).toEqual(['refuse t1', 'close t1'])
+  })
+
+  it('리스너를 못 닫아도 유예는 끝나고 터널은 닫힌다', () => {
+    const s = setup()
+    s.reg.add({
+      ...mkTunnel(s.log),
+      refuseNew: () => {
+        throw new Error('못 닫음')
+      },
+    })
+    s.at(10_001)
+    s.reg.sweep()
+    s.at(20_000)
+    s.reg.sweep()
+    expect(s.log).toEqual(['close t1'])
   })
 
   it('다 갔으면 그 표시가 없다 — 오탐 가드', () => {

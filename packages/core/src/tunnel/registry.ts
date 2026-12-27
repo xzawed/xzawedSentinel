@@ -23,6 +23,8 @@ export type RegisteredTunnel = {
   readonly expiresAtMs: number
   /** 수명주기 합계. 던질 수 있다 — 그래도 터널은 닫는다. */
   bytes(): TunnelBytes
+  /** 유예에 들어갈 때 부른다. 새 연결만 막는다. */
+  refuseNew(): void
   close(): void
 }
 
@@ -91,7 +93,7 @@ type Deps = {
  */
 export function createTunnelRegistry(deps: Deps): TunnelRegistry {
   /** `deadlineMs` 가 있으면 **유예 중**이다. */
-  type Entry = { t: RegisteredTunnel; deadlineMs?: number; reason?: CloseReason }
+  type Entry = { t: RegisteredTunnel; readonly sinceMs: number; deadlineMs?: number; reason?: CloseReason }
   const live = new Map<string, Entry>()
 
   /** 통보가 막혀도 **닫는 일은 계속한다.** `sweep` 은 타이머 안이라 여기서 새면 프로세스가 죽는다. */
@@ -143,7 +145,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
         tunnelId: e.t.tunnelId,
         bytesUp: up,
         bytesDown: down,
-        durationMs: 0,
+        durationMs: Math.max(0, deps.now() - e.sinceMs),
         reason,
         ...(incomplete ? { incomplete: true } : {}),
       })
@@ -158,9 +160,20 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
     }
   }
 
+  /** 유예는 하던 일을 마칠 틈이다. 끝난 창으로 **새 연결**까지 받으면 창이 그만큼 늘어난다(B-169). */
+  const startGrace = (e: Entry, reason: CloseReason): void => {
+    e.deadlineMs = deps.now() + deps.graceMs
+    e.reason = reason
+    try {
+      e.t.refuseNew()
+    } catch {
+      // 리스너를 못 닫아도 기한은 이미 섰다. 그때 통째로 닫는다.
+    }
+  }
+
   return {
     add(t) {
-      live.set(t.tunnelId, { t })
+      live.set(t.tunnelId, { t, sinceMs: deps.now() })
     },
     list: (by) =>
       [...live.values()]
@@ -177,8 +190,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
         }
         if (now > e.t.expiresAtMs) {
           // **경고가 먼저다.** 유예의 목적은 사람이 알아채고 마무리할 틈을 주는 것이다.
-          e.deadlineMs = now + deps.graceMs
-          e.reason = 'expired'
+          startGrace(e, 'expired')
           tell(
             `터널 ${e.t.tunnelId}(${e.t.hostId}) 의 승인 창이 끝났다 — ` +
               `${String(deps.graceMs)}ms 뒤에 닫는다`,
@@ -191,8 +203,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       const e = live.get(tunnelId)
       if (e === undefined || e.deadlineMs !== undefined) return
       // 강화도 유예를 준다 — 즉시 끊으면 진행 중인 작업이 죽는다.
-      e.deadlineMs = deps.now() + deps.graceMs
-      e.reason = reason
+      startGrace(e, reason)
       tell(
         `터널 ${tunnelId}(${e.t.hostId}) 가 설정 변경으로 닫힌다 — ` +
           `${String(deps.graceMs)}ms 뒤`,

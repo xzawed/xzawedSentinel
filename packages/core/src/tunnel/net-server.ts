@@ -16,13 +16,17 @@ import type { TunnelServer } from './open.js'
 export function createNetTunnelServer(): TunnelServer {
   // 로컬이 다 보냈다고 닫아도 응답은 아직 오는 중이다. 기본값이면 Node 가 우리 쪽까지 닫아 그것을 버린다(B-169).
   const srv = createServer({ allowHalfOpen: true })
-  // 리스너 자체의 오류(EADDRINUSE 등)로 프로세스가 죽지 않게 한다. `listen` 실패는
-  // 호출자가 `address()` 로 본다.
+  // 리스너 자체의 오류로 프로세스가 죽지 않게 한다.
   srv.on('error', () => undefined)
 
   return {
     listen(port, host, cb) {
-      srv.listen(port, host, cb)
+      // `net` 은 실패를 콜백이 아니라 이벤트로만 알린다. 안 옮기면 여는 쪽이 영영 기다린다(라운드117).
+      srv.once('error', cb)
+      srv.listen(port, host, () => {
+        srv.off('error', cb)
+        cb()
+      })
     },
     address() {
       const a = srv.address()

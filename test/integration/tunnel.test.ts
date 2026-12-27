@@ -175,6 +175,7 @@ describeIf('T-터널 — 실 sshd 왕복', () => {
       tenantId: 'local',
       expiresAtMs: 999_999,
       bytes: () => t.opened.bytes(),
+      refuseNew: () => t.opened.refuseNew(),
       close: () => {
         t.opened.close()
         t.end()

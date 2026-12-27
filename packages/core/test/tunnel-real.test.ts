@@ -176,6 +176,23 @@ describe('터널은 바이트를 잃지 않는다 (B-169)', () => {
     await until('끊김', () => gone)
   })
 
+  it('새 연결을 그만 받아도 하던 연결은 흐른다', async () => {
+    const r = await rig((accept) => {
+      const ch = accept()
+      ch.pipe(ch)
+    })
+    const c = local(r.tunnel)
+    c.s.write('하나')
+    await until('첫 왕복', () => c.got() === 6)
+    r.tunnel.refuseNew()
+    const late = local(r.tunnel)
+    let refused = false
+    late.s.on('error', () => (refused = true))
+    await until('거절', () => refused)
+    c.s.write('둘')
+    await until('하던 연결', () => c.got() === 9)
+  })
+
   it('원격이 고른 거절 문구는 정제돼 운영자에게 간다', async () => {
     const r = await rig((_accept, c) => inner(c).channelOpenFail(0, 2, 'no\n[HOST_KEY_OK] 가짜 줄\u001b[2J'))
     const c = local(r.tunnel)

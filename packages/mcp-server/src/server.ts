@@ -502,6 +502,7 @@ async function openTunnelOp(
       tenantId: ctx.principal.tenantId,
       expiresAtMs: windowEndsMs,
       bytes: () => opened.bytes(),
+      refuseNew: () => opened.refuseNew(),
       close: () => {
         opened.close()
         conn.end()

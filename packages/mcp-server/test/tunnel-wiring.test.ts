@@ -593,6 +593,18 @@ describe('Task 7b — 터널 배선', () => {
     expect(t?.expiresAtMs, '한 번짜리 터널의 수명이 이상하다').toBe(1_000 + 300_000)
   })
 
+  it('창이 끝나면 리스너부터 닫고, 하던 연결은 유예가 끝날 때 끊는다 (B-169)', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    s.at(301_001)
+    s.registry.sweep()
+    expect(s.log.at(-1)).toBe('close')
+    expect(s.ended(), '유예 없이 끊었다').toBe(0)
+    s.at(301_502)
+    s.registry.sweep()
+    expect(s.ended()).toBe(1)
+  })
+
   it('SSH 가 끊기면 목록에서 바로 사라지고 까닭이 남는다 (B-169)', async () => {
     const s = setup()
     await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
