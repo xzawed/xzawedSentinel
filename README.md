@@ -53,8 +53,8 @@ approval screen to show in full: you never approve bytes you were not shown. The
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
 ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
 run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and
-`denied` stays denied. Declining a command closes the window on that host; commands
-already approved keep running.
+`denied` stays denied. Declining a command or a tunnel closes the window on that host;
+commands already approved keep running.
 
 **A tunnel is approved as a resource, not a command** — host, remote host, remote
 port, and duration. A port missing from `allowOpen` is refused outright rather than

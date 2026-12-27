@@ -1419,6 +1419,8 @@ export type TransferDeps = {
   readonly audit: AuditSink
   readonly taint: TaintSession
   readonly approver: TransferApprover
+  /** 거부가 그 호스트의 exec 창을 닫는다. 창을 찾거나 열 수는 없게 이것만 받는다. */
+  readonly grants: Pick<GrantStore, 'decline'> | undefined
   readonly transferAdapter: TransferAdapter
   readonly local: LocalFs
   readonly configPath: string                    // ceilingOf 의 재료 둘 — 부팅이 준다(Task 10)
@@ -1457,9 +1459,9 @@ export const endDetailBound: (k: string, v: string) => string
 2  requestedRemoteIssue → PATH_INVALID · containingRemoteRoot 없음 → PATH_OUTSIDE_ROOT (천장 — 화면 없음)
    · 도는 전송이 MAX_CONCURRENT_TRANSFERS 면 TRANSFER_BUSY — 여기서 자리를 잡고 finally 에서 놓는다
 3  resolveLocalRoot · ceilingOf(config, { configPath, stateDir }) · readUploadSource | planDownloadTarget
-4  approver.request → accept 아니면 APPROVAL_DENIED · unavailable 은 APPROVAL_UNAVAILABLE(unavailableMessage)
+4  approver.request → accept 아니면 APPROVAL_DENIED(`approve/denial.ts` 의 deniedByHuman — request 는 주지 않는다 · hostId 는 host.config.id) · unavailable 은 APPROVAL_UNAVAILABLE(unavailableMessage)
    · reject 는 SentinelError 면 그 코드, 아니면 INTERNAL · 모르는 kind 는 APPROVAL_DENIED
-   → signal.aborted 면 ABORTED → inventory.epoch !== host.inventoryEpoch 면 EPOCH_MISMATCH
+   → 거부가 아닌데 signal.aborted 면 ABORTED(거부는 바로 뒤따른 취소에 지워지지 않는다) → inventory.epoch !== host.inventoryEpoch 면 EPOCH_MISMATCH
 5  audit.append(transfer.begin) — 던지면 그대로 나간다(원격 0) → issueTicket({ …, beginSeq: began.seq })
 6–7 const { transferAdapter } = deps — 한 번 꺼내고 upload 와 download 를 각각 한 자리에서만 부른다(Task 8 이 센다 · F101)
    transferAdapter.upload | download(host, ticket, signal, { timeoutMs: host.config.defaultTimeoutMs, hooks })
@@ -1471,7 +1473,7 @@ export const endDetailBound: (k: string, v: string) => string
 하나에 기댄다(Task 8 의 쓰임 셈이 잠근다). 표의 `hostId` 와 어댑터에 넘기는 `host` 는 1 단계에서 푼 **같은** `ResolvedHost`
 하나에서 온다 — 다시 풀지 않는다(Task 1 검토 M2 · M5).
 
-0~4 의 거부는 `security` 레코드(`code` 만)를 best-effort 로 남기고 던진다 — 파이프라인 `securityEvent` 와 같은 지위다.
+0~4 의 거부는 `security` 레코드(`code` 와, 거부가 닫은 창이 있으면 `detail.windowsClosed`)를 best-effort 로 남기고 던진다 — 파이프라인 `securityEvent` 와 같은 지위다.
 ⚠ `requestedRemoteIssue` 의 사유 문장은 `SentinelError` 의 문장으로만 나간다(MCP 경계의 `forMessage` 가 위생한다) — 감사
 `detail` 에 싣지 않는다. 비정규형 경로의 사유는 `JSON.stringify(normalize(p))` 를 담아 BiDi 원문을 되풀이한다(Task 2 검토
 M2) — 사유를 감사에 실어야 한다면 먼저 `remotePathIssue` 의 순서를 와이어 → 기만 → 모양으로 바꾼다.
@@ -1494,7 +1496,8 @@ best-effort 로 남기고(실패하면 `warn`) 던진다. `stage` 는 여덟 값
     만든 뒤의 판정 실패(트리 상한 · 판정 불능)는 `abandonCreated` 가 `TRANSFER_FAILED` 로 바꾼다 — 그 운영자 문장이 사라지는
     것을 Task 10 과 맞춘다(Task 3 검토 M3).
   - 승인: `decline` → `APPROVAL_DENIED` · `unavailable` → `APPROVAL_UNAVAILABLE` · `reject(new Error())` → `INTERNAL` ·
-    `{ kind: 'session' }`(모르는 값) → `APPROVAL_DENIED` — 전부 `transfer.begin` 0. `unavailable` 의 문장은 `why: 'form'` 에서 다르다.
+    `{ kind: 'session' }`(모르는 값) → `APPROVAL_DENIED` · 거부는 그 호스트의 exec 창을 닫고 `windowsClosed` 를 남긴다(다른
+    호스트의 창 · 터널 창은 그대로 · `unavailable` 과 천장 거부는 닫지 않는다 · 거부 바로 뒤의 취소도 닫는다) — 전부 `transfer.begin` 0. `unavailable` 의 문장은 `why: 'form'` 에서 다르다.
   - **동시 전송**(F96) — 승인자가 답하지 않는 업로드 둘 → 셋째는 `TRANSFER_BUSY` · 로컬 `open` 0회 · 승인자 0회 · `security` 레코드.
     하나가 끝나면(성공 · 거부 · 어댑터 실패 · `begin` 실패 각각) 다음 것이 된다 — 자리가 새지 않는다.
   - 승인 요청: 업로드 `sha256` = 읽은 바이트의 sha256 · `bytes` · `localResolved` = 실제 경로 · `remotePath` = 요청 그대로 ·
@@ -1761,7 +1764,7 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   - `transfer-wiring.test.ts`(신규 — `tunnel-wiring.test.ts` 의 가짜 등록기 모양): 업로드 핸들러 → `structuredContent.outcome
     === 'renamed'` · 화면 1회 · 감사에 `transfer.begin`/`end` · **exec 의미론을 타지 않는다**(설계 §12-13) — `ctx.runPipeline` 과
     `ctx.deps.grants` 의 `find`·`mint`·`use`·`revoke` 를 **세는** 페이크로 두고 업로드·다운로드 뒤 `pipelineCalls === 0` ·
-    네 메서드 호출 수 전부 0 · 화면에 exec 세션 문장 없음. ⚠ **던지는 페이크만으로는 증거가 아니다** — 핸들러가 `try { … }
+    네 메서드 호출 수 전부 0(`decline` 은 거부할 때만 한 번 — 런타임의 `grants` 가 exec 의 것과 `toBe`) · 화면에 exec 세션 문장 없음. ⚠ **던지는 페이크만으로는 증거가 아니다** — 핸들러가 `try { … }
     catch {}` 로 삼키면 전송은 성공하고 시험도 초록이다(라운드103 F3). 세고, 0 을 단언한다.
     `transfer` 절 없는 설정 → 코드 `TRANSFER_DISABLED` · 화면 0 · 천장 거부가 `PATH_PROTECTED` 코드로 나간다.
   - **핸들러가 `runTransfer` 앞에서 다이얼하지 않는다**(라운드103 F4): 등록된 `ssh_upload`·`ssh_download` 핸들러를 Task 7 의

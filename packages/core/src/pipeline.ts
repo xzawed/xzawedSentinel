@@ -3,6 +3,7 @@ import type { AuditSink } from './audit/chain.js'
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import { lifetimeNow } from './approve/lifetime-clock.js'
 import type { Repeat, RepeatLog } from './approve/repeats.js'
+import { deniedByHuman } from './approve/denial.js'
 import { unavailableError, type ApprovalAnswer } from './approve/types.js'
 import { canonicalJson } from './config/load.js'
 import { isValidTimeoutMs } from './config/schema.js'
@@ -247,7 +248,7 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
  *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
  *   - `approval`                ← `approve/types.ts` (`APPROVAL_UNAVAILABLE`). 왜 답이 없었는지, 정해진 낱말 셋 가운데 하나
- *   - `windowsClosed`           ← 이 파일의 거부 (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
+ *   - `windowsClosed`           ← `approve/denial.ts` (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
  *
  * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
  * 넓히는 순서면 그 사이 한 번은 이 방어 없이 새어 나간다.
@@ -643,25 +644,7 @@ export async function runPipeline(
       if (answer.kind === 'unavailable') {
         return fail(unavailableError(answer))
       }
-      if (answer.kind !== 'accept') {
-        /**
-         * **거부는 그 호스트의 열린 창도 닫는다 (B-196 · 불변조건 4).** 닫다가 던져도 거부는 거부로 남는다 —
-         * 대신 못 닫았다는 것을 감사가 말한다.
-         */
-        let windowsClosed: number | 'failed'
-        try {
-          windowsClosed = deps.grants?.decline(scope, repeatKey) ?? 0
-        } catch {
-          windowsClosed = 'failed'
-        }
-        const note =
-          windowsClosed === 0 || windowsClosed === 'failed'
-            ? ''
-            : ' — 이 호스트에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다'
-        return fail(
-          new SentinelError('APPROVAL_DENIED', `승인이 거부되었다${note}`, windowsClosed === 0 ? undefined : { windowsClosed }),
-        )
-      }
+      if (answer.kind !== 'accept') return fail(deniedByHuman('승인이 거부되었다', deps.grants, scope, repeatKey))
       accepted = () => deps.grants?.accepted(scope, repeatKey)
       if (answer.session && rideable && deps.grants !== undefined) {
         // 여기서 열지 않는다 — 여는 것은 `begin` 바로 앞이다(B-168).

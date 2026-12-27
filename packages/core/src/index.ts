@@ -59,6 +59,7 @@ export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
 export { riskyArgv0Warnings, splitWordWarnings } from './policy/allowlist.js'
 
 // ── 승인 · 세션 grant ───────────────────────────────────────────────
+export { deniedByHuman } from './approve/denial.js'
 export { createGrantStore } from './approve/grant.js'
 export { lifetimeNow } from './approve/lifetime-clock.js'
 export { REPEAT_WINDOW_MS, createRepeatLog } from './approve/repeats.js'

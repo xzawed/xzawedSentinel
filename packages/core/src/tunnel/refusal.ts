@@ -28,7 +28,7 @@ export function recordTunnelRefusal(
   /** 열린 뒤의 키 재협상에서 거절된 것이면 `tunnel.rekey` 다. */
   op: 'tunnel.open' | 'tunnel.rekey' = 'tunnel.open',
 ): void {
-  const detail: Record<string, string> = {
+  const detail: Record<string, string | number> = {
     op,
     host: forAuditDetail(req.host, 128),
     remoteHost: forAuditDetail(req.remoteHost, 128),
@@ -39,6 +39,9 @@ export function recordTunnelRefusal(
     const v = known?.[k]
     if (typeof v === 'string') detail[k] = forAuditDetail(v, 128)
   }
+  // 거부가 닫은 exec 창의 수다. 명령의 거부가 남기는 것과 같은 값이다(`approve/denial.ts`).
+  const closed = known?.['windowsClosed']
+  if (typeof closed === 'number' || closed === 'failed') detail['windowsClosed'] = closed
   try {
     audit.append(req.tenantId, {
       type: 'security',
