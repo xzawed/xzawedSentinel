@@ -776,7 +776,9 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
   it('추적되는 최상위 아래의 무시 경로가 실제 설정에서 빠진다 — 새 프로세스', () => {
     // `scratchpad/` 는 깊이와 무관하게 무시된다(`.gitignore`). `packages/` 는 추적되므로
     // 최상위 판정으로는 안 빠진다 — B-57 의 원래 증상과 같은 구조다.
-    const dir = path.join(REPO_ROOT, 'packages', 'core', 'test', 'scratchpad')
+    // ⚠ `src` · `test` 아래에 두지 않는다 — 구조 가드가 그 둘을 훑는 순간에 프로브가 사라지면 `ENOENT` 로
+    // 파일이 통째로 빨강이 된다(CI 실측: `structure-gates.test.ts`).
+    const dir = path.join(REPO_ROOT, 'packages', 'core', 'scratchpad')
     const made = !existsSync(dir)
     const probe = path.join(dir, `b57-probe-${String(process.pid)}.ts`)
     try {
