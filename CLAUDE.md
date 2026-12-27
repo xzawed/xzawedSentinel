@@ -148,6 +148,9 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 
 ### 다음 한 걸음
 
+⚠ **1-C 를 잇기 전에 전면 감사 후속이 먼저다** — 순서와 까닭은 [후속 계획](docs/superpowers/plans/2026-12-26-audit-followup.md)이
+갖고 항목은 [B-163] 부터다. **권장 클라이언트에서는 승인 화면이 뜨지 않는다**([B-163]) — 승인을 시험할 때 먼저 의심한다.
+
 ⚠ **「비어 있다」는 반증됐다**(라운드83). 열린 헤더를 전수로 세니 **결정 없이 오늘
 끝나는 것이 실제로 있었다** — [B-90] 이 그것이고 같은 라운드에서 닫혔다. 「집을 수 있던
 것을 다 닫았다」는 **내가 본 것에 대한 주장**이었지 집합에 대한 주장이 아니었다.
@@ -226,6 +229,8 @@ append-only 라 재시도가 구멍을 메우지 못한다. 착수하려면 설�
 | `docs/superpowers/specs/…slice1-design.md` | 설계 근거. **진실원** |
 | `docs/superpowers/plans/…phase-a.md` | 태스크 착수 시 (⚠ 착지분은 실물이 진실원) |
 | `docs/superpowers/plans/…slice1t-tunnel.md` | 1-T 는 **착지했다**(Task 1~9) — 실물이 진실원이고 이 문서는 근거용이다 |
+| `docs/superpowers/plans/2026-12-26-audit-followup.md` | **무엇부터 하는가** — 감사 후속 PR 순서 · 소유자가 정할 것 |
+| `docs/superpowers/plans/2026-10-29-slice1c-transfer.md` | 1-C 전송 태스크 착수 시 |
 | `docs/superpowers/backlog.md` | **열린 일의 진실원.** 착수 시 그 항목만 읽는다 |
 | `docs/superpowers/reviews/` | 열린 항목의 **근거**. 라운드61~65 가 지금 열려 있는 것 대부분을 만들었다 |
 | `HANDOFF.md` | 환경 재현 — 검증된 툴체인 · 셸 (상태는 여기 없다) |
