@@ -176,7 +176,7 @@ describe('elicitation Approver', () => {
   })
 
   it('답이 양식과 맞지 않으면 그렇게 말한다 — exec 도 터널도 (B-195)', async () => {
-    const ctx = ctxRejecting(new ProtocolError(ProtocolErrorCode.InvalidParams, 'does not match requested schema'))
+    const ctx = ctxRejecting(new ProtocolError(ProtocolErrorCode.InvalidParams, 'Elicitation response content does not match requested schema: x'))
     const want = { kind: 'unavailable', why: 'form' }
     expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).toEqual(want)
     expect(await createTunnelApprover(ctx, 300_000).request({

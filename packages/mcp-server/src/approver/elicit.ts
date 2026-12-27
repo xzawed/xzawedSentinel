@@ -1,4 +1,4 @@
-import { forMessage, type ApprovalAnswer, type Approver } from '@sentinel-ssh/core'
+import { REPEAT_WINDOW_MS, forMessage, type ApprovalAnswer, type Approver } from '@sentinel-ssh/core'
 import { forApprovalDisplay } from './display.js'
 import type { HandlerCtx } from '../server.js'
 import { unavailable } from './unavailable.js'
@@ -78,7 +78,7 @@ export function createElicitApprover(
         req.repeat === 'waiting'
           ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 둘 다 승인하면 두 번 실행됩니다\n'
           : req.repeat === 'ran'
-            ? '⚠ 같은 요청이 10분 안에 이미 실행됐습니다 — 승인하면 다시 실행됩니다\n'
+            ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 실행됐습니다 — 승인하면 다시 실행됩니다\n`
             : ''
       const message =
         wireHashLine +

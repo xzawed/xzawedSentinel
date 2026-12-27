@@ -511,8 +511,8 @@ export async function runPipeline(
         mintTaintIds?: readonly string[]
       }
     | undefined
-  /** 사람이 세션을 승인했다. 아직 열리지 않은 창이다. */
   const repeatKey = canonicalJson([principal.tenantId, host.config.id, op.hash])
+  /** 사람이 세션을 승인했다. 아직 열리지 않은 창이다. */
   let opening: { grants: GrantStore; scope: GrantScope; ttlMs: number; taintIds: readonly string[] } | undefined
 
   if (decision.kind === 'denied') {
