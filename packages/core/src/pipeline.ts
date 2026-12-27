@@ -29,8 +29,12 @@ export type ApprovalRequest = {
   readonly argvCanonical: readonly string[]
   readonly script?: string
   readonly cwd: string | null
-  /** **이름만.** 값은 싣지 않는다. 무엇을 승인하는지는 알아야 하므로 이름은 보여준다. */
-  readonly envKeys: readonly string[]
+  /**
+   * **값까지 싣는다 (B-186).** 이름만 보이면 사람이 못 본 명령을 승인한다 — `git ls-remote` 의
+   * `GIT_SSH_COMMAND` 는 값이 곧 실행되는 명령이다. 값은 모델이 만든 것이라 클라이언트는 이미 갖고 있다.
+   * 감사와 taint 는 남거나 모델에게 돌아가므로 여전히 `describe()` 의 이름만 받는다([B-33]).
+   */
+  readonly env: readonly (readonly [name: string, value: string])[]
   readonly wireHash: string
   readonly reason: string
   readonly recentTaints: readonly TaintRef[]
@@ -194,6 +198,10 @@ function describe(intent: Intent, hostId: string): TaintSource & { cwd: string |
     envKeys: intent.env === undefined ? [] : Object.keys(intent.env).sort(),
   }
 }
+
+/** 승인 화면이 볼 환경변수. **화면 전용이다** — 남는 곳에는 `describe().envKeys` 를 쓴다. */
+const envOf = (intent: Intent): ApprovalRequest['env'] =>
+  intent.kind === 'shell' ? [] : Object.entries(intent.env ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
 
 const codeOf = (e: unknown): SentinelErrorCode =>
   e instanceof SentinelError ? e.code : 'INTERNAL'
@@ -565,7 +573,7 @@ export async function runPipeline(
           argvCanonical: desc.argvCanonical,
           ...(desc.script === undefined ? {} : { script: desc.script }),
           cwd: desc.cwd,
-          envKeys: desc.envKeys,
+          env: envOf(intent),
           wireHash: op.hash,
           reason: decision.reason,
           recentTaints,

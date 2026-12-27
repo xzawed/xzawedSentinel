@@ -15,6 +15,18 @@ bytes that actually run**. A command string is assembled in exactly one place an
 frozen there, so what policy, audit, and approval inspected is exactly what reaches
 the wire.
 
+> **Pre-alpha. Do not point it at hosts you cannot afford to lose.** One person builds
+> it with AI review and nobody independent has audited it. Known gaps, each with its
+> open item in the [backlog](docs/superpowers/backlog.md) (Korean):
+>
+> - A session window covers **every** `exec` on that host, `sh -c` and `sudo` included.
+> - The approval screen cuts a value at 4,000 characters (it says so) and does not mark
+>   long runs of spaces or every invisible character. If you cannot see it all, refuse.
+> - Two servers sharing a state directory, or a kill at the wrong moment, can leave an
+>   audit chain that refuses every later boot.
+> - A hostile remote host can keep a call open past `timeoutMs`.
+> - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
+
 ## Status — it runs, and anything off the allowlist needs a human's approval
 
 The MCP server starts over stdio and registers six tools:
@@ -39,7 +51,8 @@ which the chain records how it ended.
 allowlist escalates instead of being denied. No answer, a refusal, a timeout, or a
 client that cannot ask all end in **deny**. The human can also grant a session
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
-ask again; scripts, `cwd`, and `env` always ask, and `denied` stays denied.
+ask again, not even for `sh -c` or `sudo`. `ssh_exec_shell` and any call that sets
+`cwd` or `env` always ask, and `denied` stays denied.
 
 **A tunnel is approved as a resource, not a command** — host, remote host, remote
 port, and duration. A port missing from `allowOpen` is refused outright rather than
@@ -50,8 +63,8 @@ The whole audit chain is verified once at boot. It detects tampering by linking,
 it is not yet a finished evidentiary log: there is no file lock, so it assumes a
 single writer, and there is no signature or external timestamp.
 
-It is not published to npm and is not meant to be yet: this is a private personal
-project under active development.
+It is not published to npm and is not meant to be yet: this is a personal project
+under active development.
 
 The single source of truth for progress is the **「지금」 ("Now")** section of
 [CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one
@@ -144,5 +157,4 @@ English surfaces — everything behind them assumes Korean.
 
 > **About this repository's history.** Everything from the first commit (2026-07-07)
 > up to the tag `archive/sentinel-v1` belongs to a **different project** — a .NET
-> automation platform that used the same name — and all 28 merged pull requests are
-> from it. sentinel-ssh started fresh on top of that history and inherited no code.
+> automation platform that used the same name — and so do pull requests up to #28. sentinel-ssh started fresh on top of that history and inherited no code.

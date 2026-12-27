@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { createPolicyEngine, parseConfig } from '@sentinel-ssh/core'
 import { ALL_TOOLS } from '../src/register.js'
 
 /**
@@ -84,5 +85,26 @@ describe('운영자 가이드 — 있는 것을 없다고 말하지 않는다', 
     expect(t, 'tunnels 절 설명이 없다').toContain('tunnels')
     expect(t, 'allowOpen 이 천장이라는 것을 안 적었다').toContain('allowOpen')
     expect(t, '예시 파일을 가리키지 않는다').toContain('examples/tunnel.config.json')
+  })
+})
+
+/** 운영자는 이 줄을 베낀다. `-` 로 시작하는 값이 맞으면 모델이 **옵션**을 승인 없이 넣는다([B-171] F123). */
+describe('운영자 가이드 — "좋다" 고 적은 패턴은 옵션을 자동 허용하지 않는다', () => {
+  const good = [...body().matchAll(/^좋다\s+(\[\S+)/gm)].map((m) => m[1] ?? '')
+  const decide = (argPattern: string, arg: string) => {
+    const cfg = parseConfig({
+      hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+      policy: { autoAllow: [{ argv0: 'tool', args: [{ argPattern }] }] },
+    })
+    const host = { config: cfg.hosts[0], epoch: 'i1' } as never
+    const who = { tenantId: 'local', id: 'local', source: 'stdio-local' } as const
+    return createPolicyEngine(cfg).evaluate(who, host, { kind: 'exec', argv: ['tool', arg] }).kind
+  }
+
+  it('패턴을 실제로 찾는다', () => expect(good.length).toBeGreaterThan(1))
+
+  it.each(good)('%s', (p) => {
+    expect(['1', 'a'].map((v) => decide(p, v)), '아무것도 안 맞는 패턴은 이 시험을 공허하게 만든다').toContain('allow')
+    for (const opt of ['-c', '--config', '-1']) expect(decide(p, opt), opt).toBe('needs-approval')
   })
 })

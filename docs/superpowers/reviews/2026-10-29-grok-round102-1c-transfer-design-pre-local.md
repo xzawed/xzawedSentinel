@@ -50,7 +50,7 @@
 Grok 의 (3)(입력 규칙 · 부팅 판정)과 (4)(이식 가능한 닫힘)는 "not run" 이었다. 짧고 결정적인 측정이라 저자가 쟀다 —
 `scratchpad/r102-local-input-probe.mjs`(저장소 밖) · Windows 11 · node v22.18.0:
 
-    realRoot = C:\Users\dirtc\AppData\Local\Temp\r102-Bb6fRe\TransferRoot
+    realRoot = C:\Users\<사용자>\AppData\Local\Temp\r102-Bb6fRe\TransferRoot
     [8.3] short name = "AVERYV~1"
     [8.3] realpath(short/Report.txt) = …\TransferRoot\averyveryverylongdirectoryname\Report.txt
     [case]  realpath(lower) = …\TransferRoot\averyveryverylongdirectoryname\Report.txt

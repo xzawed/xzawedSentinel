@@ -12,14 +12,11 @@ Use **GitHub private vulnerability reporting** — the repository's **Security**
 **Report a vulnerability**. It goes to the maintainers only, and the discussion, the fix
 and the advisory all stay in one place until it is published.
 
-> **This repository is currently private, so that form is not reachable yet.**
-> GitHub offers private vulnerability reporting on public repositories. The channel
-> becomes real the moment this repository is made public — and **it must be switched on
-> then**, because it is off by default. Until then there is no external reporter to
-> serve: nobody outside the maintainers can see this code.
+> If the **Report a vulnerability** button is missing, the maintainers have not switched it
+> on. Open an issue that says only that you need a private contact — **no details**.
 >
-> A repository setting lives outside the repository, so no test in here can confirm it is
-> enabled. This file is the part that can be checked; the switch is the part that cannot.
+> **Known open issues are listed in the [backlog](docs/superpowers/backlog.md)** (Korean).
+> They need no private report, but a way to make one of them worse does.
 
 ## What counts
 
@@ -55,11 +52,11 @@ review round is. Credit is given unless you ask otherwise.
 **공개 이슈를 열지 마라.** 저장소의 **Security** 탭 → **Report a vulnerability**
 (GitHub 비공개 취약점 신고)를 쓴다.
 
-⚠ **이 저장소는 지금 private 이라 그 창구가 아직 열리지 않는다.** GitHub 의 비공개
-취약점 신고는 공개 저장소에서만 제공되고, 공개로 전환하는 날 **직접 켜야 한다**(기본
-꺼짐). 그때까지는 바깥에서 이 코드를 볼 수 있는 사람이 없으므로 신고자도 없다.
-**저장소 설정은 이 저장소 밖이라 어떤 테스트도 그것이 켜졌는지 확인할 수 없다** —
-셀 수 있는 것은 이 파일이고, 못 세는 것이 그 스위치다.
+**Report a vulnerability** 버튼이 없으면 관리자가 그 기능을 켜지 않은 것이다. 비공개 연락이 필요하다는 말만
+적은 이슈를 열어라 — **내용은 적지 않는다.**
+
+**이미 아는 열린 문제는 [백로그](docs/superpowers/backlog.md)에 있다.** 비공개로 알릴 필요는 없지만, 그것을 더
+나쁘게 만드는 방법은 알려 달라.
 
 무엇이 취약점인가: [CLAUDE.md](CLAUDE.md) 의 **보안 불변조건 10개** 중 하나에 닿는
 경로면 전부다. 상태 디렉터리 쓰기 권한을 가진 공격자는 **위협 모델 밖**이고 그것은
