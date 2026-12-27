@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import ssh2, { type Algorithms } from 'ssh2'
 import { SentinelError } from '../errors.js'
-import { ALGORITHMS, createClient } from './client.js'
+import { ALGORITHMS, createClient, endClient } from './client.js'
 import type { HostConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
@@ -318,7 +318,7 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
         }
         return result
       } finally {
-        client.end()
+        endClient(client)
       }
     },
   }

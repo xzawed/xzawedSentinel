@@ -1,9 +1,10 @@
 import { SentinelError } from '../errors.js'
-import { ALGORITHMS, createClient } from './client.js'
+import type { Socket } from 'node:net'
+import { ALGORITHMS, createClient, endClient } from './client.js'
 import { resolveAuth, type ConnectConfig } from './exec.js'
 import { hostKeyErrorOf, makeHostVerifier } from './host-verifier.js'
 import type { ResolvedHost } from '../inventory/types.js'
-import type { ForwardingClient } from '../tunnel/open.js'
+import type { ForwardingClient, Uplink } from '../tunnel/open.js'
 import type { HostKeyStore } from './trust-store.js'
 
 /**
@@ -19,6 +20,7 @@ export type TunnelClientLike = ForwardingClient & {
 
 export type TunnelConnection = {
   readonly client: ForwardingClient
+  readonly uplink: Uplink
   /** 터널이 닫힐 때 부른다. **터널당 한 연결**이므로 SSH 도 같이 닫는다. */
   end(): void
 }
@@ -28,6 +30,22 @@ export type TunnelConnector = {
     host: ResolvedHost,
     opts: { readonly signal: AbortSignal; readonly timeoutMs: number },
   ): Promise<TunnelConnection>
+}
+
+/**
+ * SSH 의 TCP 소켓이 줄에 세워 둔 바이트. ssh2 는 채널의 완료 콜백을 **줄에 세운 순간** 부르므로 원격이
+ * 읽기를 멈춘 것이 여기서만 보인다(B-183). 공개 표면이 없어 안쪽 소켓을 본다 — `tunnel-real.test.ts` 가 잠근다.
+ */
+function uplinkOf(client: TunnelClientLike): Uplink {
+  const sock = (client as { _sock?: Socket })._sock
+  const waiting = new Set<() => void>()
+  // 리스너는 하나만 건다. 연결마다 걸면 EventEmitter 가 누수로 보고 stderr 에 경고한다.
+  sock?.on('drain', () => {
+    const now = [...waiting]
+    waiting.clear()
+    for (const f of now) f()
+  })
+  return { pending: () => sock?.writableLength ?? 0, onceDrained: (f) => void waiting.add(f) }
 }
 
 /**
@@ -109,13 +127,8 @@ export function createSsh2TunnelConnector(deps: {
           opts.signal.removeEventListener('abort', onAbort)
           resolve({
             client,
-            end: () => {
-              try {
-                client.end()
-              } catch {
-                // 이미 끊긴 연결을 닫는 것은 무해하다.
-              }
-            },
+            uplink: uplinkOf(client),
+            end: () => endClient(client),
           })
         })
 

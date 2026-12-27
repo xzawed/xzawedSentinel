@@ -118,6 +118,7 @@ type Setup = {
   log: string[]
   warns: string[]
   ended: () => number
+  sshDies: () => void
   at: (t: number) => void
   config: SentinelConfig
   registry: ReturnType<typeof createTunnelRegistry>
@@ -145,6 +146,7 @@ const setup = (
   const config = parseConfig(RAW_CFG)
   const log: string[] = []
   const warns: string[] = []
+  const deaths: (() => void)[] = []
   let now = 1_000
   let ends = 0
   const inner = createMemoryAuditSink(() => new Date(0))
@@ -205,9 +207,10 @@ const setup = (
             now += over.connectTakesMs ?? 0
             await over.whileConnecting?.()
             return {
+              uplink: { pending: () => 0, onceDrained: () => undefined },
               client: {
                 forwardOut: () => undefined,
-                on: () => undefined,
+                on: (_e: string, cb: () => void) => void deaths.push(cb),
                 off: () => undefined,
               },
               end: () => {
@@ -235,6 +238,7 @@ const setup = (
     registry,
     config,
     ended: () => ends,
+    sshDies: () => deaths.forEach((f) => f()),
     at: (t: number) => (now = t),
   }
 }
@@ -589,6 +593,14 @@ describe('Task 7b — 터널 배선', () => {
     expect(t?.expiresAtMs, '한 번짜리 터널의 수명이 이상하다').toBe(1_000 + 300_000)
   })
 
+  it('SSH 가 끊기면 목록에서 바로 사라지고 까닭이 남는다 (B-169)', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    s.sshDies()
+    expect(structured(await s.invoke('ssh_tunnel_list', {}, handlerCtx()))['tunnels']).toEqual([])
+    expect(s.audit.read('local').at(-1)).toMatchObject({ type: 'tunnel.close', reason: 'disconnected' })
+  })
+
   it('close 는 자기 터널만 닫는다', async () => {
     const s = setup()
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
@@ -760,7 +772,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },
@@ -849,7 +861,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },

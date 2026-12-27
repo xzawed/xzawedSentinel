@@ -89,6 +89,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
   const log: string[] = []
   const base: TunnelDeps = {
     client: fakeClient(calls),
+    uplink: { pending: () => 0, onceDrained: () => undefined },
     audit: createMemoryAuditSink(() => new Date(0)),
     makeServer: () => fakeServer(log),
     frozen: FROZEN,
@@ -327,7 +328,7 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
     await roundTrip(t.localPort, 'HELLO')
 
     // `>HELLO` 가 돌아오므로 down 이 1바이트 많다. 같은 값이면 한쪽만 세고 있다는 뜻이다.
-    expect(t.bytes()).toEqual({ up: 5, down: 6 })
+    expect(t.bytes()).toEqual({ up: 5, down: 6, pending: 0 })
 
     t.close()
     await echo.stop()
@@ -755,7 +756,7 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       await say('CDE')
 
       // up = 2+3, down = '>AB' + '>CDE' = 3+4. `once` 로 바꾸면 up 이 2 에서 멈춘다.
-      expect(t.bytes(), '두 번째 청크가 안 세어졌다').toEqual({ up: 5, down: 7 })
+      expect(t.bytes(), '두 번째 청크가 안 세어졌다').toEqual({ up: 5, down: 7, pending: 0 })
 
       t.close()
       await echo.stop()

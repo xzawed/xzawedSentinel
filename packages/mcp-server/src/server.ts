@@ -474,6 +474,7 @@ async function openTunnelOp(
     opened = await openTunnel(
       {
         client: conn.client,
+        uplink: conn.uplink,
         audit: ctx.deps.audit,
         makeServer: rt.makeServer,
         frozen,
@@ -512,6 +513,9 @@ async function openTunnelOp(
     undoMint()
     throw e
   }
+
+  // 등록한 **뒤에** 듣는다. 그 사이에 끊겼으면 듣는 순간 불리므로 놓치지 않는다(B-169).
+  opened.onDisconnect(() => rt.registry.disconnected(tunnelId))
 
   // 7. **포트는 사람에게만.** 모델에게 주면 `127.0.0.1:<port>` 에 붙어 세션을 그대로 읽는다.
   rt.warn(

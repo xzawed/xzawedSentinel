@@ -24,7 +24,7 @@ const mkTunnel = (log: string[], id = 't1'): RegisteredTunnel => ({
   principalId: 'op',
   tenantId: 'local',
   expiresAtMs: 10_000,
-  bytes: () => ({ up: 11, down: 22 }),
+  bytes: () => ({ up: 11, down: 22, pending: 0 }),
   close: () => {
     log.push(`close ${id}`)
   },
@@ -194,6 +194,34 @@ describe('터널 레지스트리 — 유예 후 끊는다 (B-115)', () => {
  * ⚠ **남의 터널을 닫으려는 시도와 없는 id 는 구별되면 안 된다.** 구별되면 그 차이가
  * **열거 오라클**이 되어 "이 id 는 존재한다" 를 알려 준다. 둘 다 `false` 다.
  */
+describe('끊긴 터널과 못 간 바이트 (B-169 · B-183)', () => {
+  it('SSH 가 끊기면 유예 없이 목록에서 빠지고 닫힘 한 건이 남는다', () => {
+    const s = setup()
+    s.reg.add(mkTunnel(s.log))
+    s.reg.disconnected('t1')
+    s.reg.disconnected('t1')
+    expect(s.reg.list(CALLER)).toEqual([])
+    expect(s.audit.read('local')).toHaveLength(1)
+    // 끊긴 소켓은 줄을 비워 버린다. 올린 수를 확정된 것으로 읽히지 않게 한다.
+    expect(s.audit.read('local')[0]).toMatchObject({ type: 'tunnel.close', reason: 'disconnected', bytesUp: 11, incomplete: true })
+    expect(s.log).toEqual(['close t1'])
+  })
+
+  it('닫을 때 원격에 못 간 바이트가 있으면 합계가 불완전하다고 적는다', () => {
+    const s = setup()
+    s.reg.add({ ...mkTunnel(s.log), bytes: () => ({ up: 11, down: 22, pending: 1 }) })
+    s.reg.closeNow(CALLER, 't1')
+    expect(s.audit.read('local')[0]).toMatchObject({ reason: 'requested', incomplete: true })
+  })
+
+  it('다 갔으면 그 표시가 없다 — 오탐 가드', () => {
+    const s = setup()
+    s.reg.add(mkTunnel(s.log))
+    s.reg.closeNow(CALLER, 't1')
+    expect(s.audit.read('local')[0]).not.toHaveProperty('incomplete')
+  })
+})
+
 describe('B-119 — 자기 것만 보고 자기 것만 닫는다', () => {
   const mkOwned = (
     log: string[],

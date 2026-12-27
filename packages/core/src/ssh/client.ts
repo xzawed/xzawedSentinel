@@ -1,3 +1,4 @@
+import type { Socket } from 'node:net'
 import { Client, type Algorithms } from 'ssh2'
 import { SentinelError } from '../errors.js'
 
@@ -33,6 +34,28 @@ type InnerChannel = Stream & {
   readonly outgoing: { readonly packetSize: number }
 }
 type ChannelTable = { update(id: number, channel: InnerChannel): void }
+
+/** 작별을 보낸 뒤 원격이 TCP 를 닫아 줄 때까지 기다리는 시간. */
+const FAREWELL_MS = 2_000
+
+/**
+ * **정중히 닫되 원격이 안 닫아 주면 우리가 끊는다 (B-169).**
+ *
+ * `end()` 는 작별과 FIN 을 보낼 뿐이라, 읽지 않는 원격은 우리 쪽 소켓을 끝없이 붙든다. 그 소켓 하나가
+ * 서버 프로세스를 못 끝나게 한다. 그리고 `end()` 뒤의 `client.destroy()` 는 **아무것도 하지 않는다** —
+ * ssh2 는 쓸 수 있는 소켓만 부순다. 그래서 소켓을 직접 쥔다.
+ */
+export function endClient(client: { end(): unknown }): void {
+  const sock = (client as { _sock?: Socket })._sock
+  try {
+    client.end()
+  } catch {
+    // 이미 끊긴 연결을 닫는 것은 무해하다.
+  }
+  if (sock === undefined || sock.destroyed) return
+  const cut = setTimeout(() => sock.destroy(), FAREWELL_MS)
+  sock.once('close', () => clearTimeout(cut))
+}
 
 /**
  * **채널이 생기는 순간부터 지키는 `Client` (B-165 · 라운드110).**

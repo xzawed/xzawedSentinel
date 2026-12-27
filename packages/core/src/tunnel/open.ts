@@ -1,5 +1,6 @@
 import type { AuditSink, TunnelGrantRef } from '../audit/chain.js'
 import type { Duplex } from 'node:stream'
+import { forMessage } from '../inventory/file-inventory.js'
 
 /**
  * 바이트가 흐르는 양끝. **`Duplex` 를 그대로 쓴다** — `net.Socket` 과 ssh2 `ClientChannel`
@@ -45,6 +46,16 @@ export type ForwardingClient = {
   off(event: 'close', cb: () => void): unknown
 }
 
+/** SSH 연결 하나가 아직 원격에 넘기지 못한 바이트 (B-183). */
+export type Uplink = {
+  pending(): number
+  /** 줄이 비면 한 번 부른다. */
+  onceDrained(cb: () => void): void
+}
+
+/** 이만큼 밀리면 로컬을 멈춘다. 넘치는 양은 연결마다 한 청크다. */
+const MAX_PENDING = 1024 * 1024
+
 /** **설정에서 온 동결 튜플.** 이 셋이 `allowOpen` 항목 그대로다. */
 export type FrozenResource = {
   readonly hostId: string
@@ -54,6 +65,7 @@ export type FrozenResource = {
 
 export type TunnelDeps = {
   readonly client: ForwardingClient
+  readonly uplink: Uplink
   readonly audit: AuditSink
   readonly makeServer: () => TunnelServer
   readonly frozen: FrozenResource
@@ -98,7 +110,8 @@ export type TunnelDeps = {
  * 틀린 원인을 단정하면 운영자가 엉뚱한 곳을 고치고, 그것이 이 저장소가 B-105 로 겪은 형태다.
  */
 export function tunnelChannelHint(err: Error | undefined): string {
-  const base = err?.message ?? '채널이 열리지 않았다'
+  // 문구는 원격이 고른다. 운영자의 터미널에 그대로 찍지 않는다(B-169).
+  const base = err === undefined ? '채널이 열리지 않았다' : forMessage(err.message)
   const reason = (err as (Error & { reason?: unknown }) | undefined)?.reason
   // 1 = ADMINISTRATIVELY_PROHIBITED · 2 = CONNECT_FAILED (RFC 4254 §5.1)
   if (reason === 1) {
@@ -120,12 +133,17 @@ export type RequestedResource = {
   readonly remotePort: number
 }
 
+/** `pending` 은 `up` 에 셌지만 아직 이 프로세스를 못 떠난 양이다. */
+export type TunnelBytes = { readonly up: number; readonly down: number; readonly pending: number }
+
 export type OpenedTunnel = {
   readonly tunnelId: string
   readonly localPort: number
   readonly server: TunnelServer
   /** 수명주기 합계. `tunnel.close` 가 싣는 값이고 **모델에게는 가지 않는다**(설계 §5-1). */
-  bytes(): { up: number; down: number }
+  bytes(): TunnelBytes
+  /** SSH 가 끊겨 터널이 죽었을 때 한 번 부른다. 이미 죽었으면 바로 부른다. 우리가 닫은 것은 아니다. */
+  onDisconnect(cb: () => void): void
   /** 리스너를 닫고 **살아 있는 연결도 끊는다.** 둘째 절이 B-115 를 연극이 아니게 한다. */
   close(): void
 }
@@ -233,8 +251,12 @@ export async function openTunnel(
    * 소켓만 죽는다** — 그 뒤를 받는 것이 이 핸들러다. 그리고 신뢰 저장소에서 항목을
    * 지워도 **다음 KEX 까지는** 아무 일도 일어나지 않는다.
    */
+  let disconnected = false
+  let tellDisconnect: (() => void) | undefined
   function onSshDeath(): void {
+    disconnected = true
     shutdown(`SSH 연결이 끊겼다 — 터널 ${tunnelId} 의 로컬 리스너를 닫는다`)
+    tellDisconnect?.()
   }
   deps.client.on('close', onSshDeath)
 
@@ -309,8 +331,14 @@ export async function openTunnel(
           }
           pair.channel = channel
           channel.on('error', () => undefined)
+          /**
+           * **흘려보낸 뒤에 끊는다 (B-169).** 원격이 보내고 바로 닫으면 마지막 바이트가 아직 로컬 소켓의 줄에
+           * 있다. 여기서 부수면 그것이 사라지는데 로컬은 깨끗한 EOF 를 본다. 끝까지 안 읽는 로컬은 `live` 에
+           * 남으므로 `cutAll()` 이 끊는다.
+           */
           channel.on('close', () => {
-            socket.destroy()
+            if (socket.writableFinished) socket.destroy()
+            else socket.end(() => socket.destroy())
           })
 
           /**
@@ -324,11 +352,21 @@ export async function openTunnel(
            * 영영 세어지지 않는다. 역압은 `pause`/`drain` 으로 직접 받는다 — `pipe` 가
            * 해 주던 일이다.
            */
+          // 채널이 밀린 것(원격의 창)과 SSH 소켓이 밀린 것(원격이 안 읽음)은 따로 풀린다. 둘 다 풀려야 잇는다.
+          let holds = 0
+          const hold = (untilFree: (free: () => void) => void): void => {
+            holds += 1
+            socket.pause()
+            untilFree(() => {
+              holds -= 1
+              if (holds === 0) socket.resume()
+            })
+          }
           socket.on('data', (c: unknown) => {
             const n = lenOf(c)
-            if (!channel.write(c, () => (up += n))) socket.pause()
+            if (!channel.write(c, () => (up += n))) hold((free) => channel.once('drain', free))
+            if (deps.uplink.pending() > MAX_PENDING) hold((free) => deps.uplink.onceDrained(free))
           })
-          channel.on('drain', () => socket.resume())
           // EOF 도 `pipe` 가 해 주던 것이다 — 안 넘기면 원격이 반쯤 닫힌 채로 기다린다.
           socket.on('end', () => {
             channel.end()
@@ -354,7 +392,11 @@ export async function openTunnel(
     tunnelId,
     localPort,
     server,
-    bytes: () => ({ up, down }),
+    bytes: () => ({ up, down, pending: deps.uplink.pending() }),
+    onDisconnect: (cb) => {
+      if (disconnected) cb()
+      else tellDisconnect = cb
+    },
     close: () => {
       shutdown()
     },

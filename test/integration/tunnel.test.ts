@@ -95,6 +95,7 @@ describeIf('T-터널 — 실 sshd 왕복', () => {
     const opened = await openTunnel(
       {
         client: conn.client,
+        uplink: conn.uplink,
         audit,
         makeServer: createNetTunnelServer,
         frozen,
