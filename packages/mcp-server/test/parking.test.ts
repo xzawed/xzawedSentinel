@@ -593,10 +593,10 @@ describe('거부', () => {
       expect([await rides(w, ['id']), w.warns]).toEqual([false, []])
     })
 
-  it('인자가 바뀐 채 와도 거부다', async () => {
+  it.each([['거부', NO], ['닫음', ESC]])('인자가 바뀐 채 와도 거부다 — %s', async (_n, answer) => {
     const w = dial()
     const { ticket } = await w.ask(...TOOL.exec)
-    expect(codeOf(await w.call(...run('ls'), { extra: back(ticket, NO) }))).toBe('APPROVAL_DENIED')
+    expect(codeOf(await w.call(...run('ls'), { extra: back(ticket, answer) }))).toBe('APPROVAL_DENIED')
   })
 
   /** 신호를 먼저 이으면 창이 열린 채 남는다. */
@@ -676,6 +676,17 @@ describe('시한이 지난 화면', () => {
       expect(w.remote).toEqual(["'uptime'", "'id'"])
       expect(w.busy()).toEqual({ live: 0, waiting: 0 })
     })
+
+  it.each(lateness)('%s · 늦은 승인이나 닫음 뒤에 온 거부도 듣는다', async (how) => {
+    for (const first of [YES, ESC]) {
+      const { w, ticket } = await expired(how)
+      await w.call(...run('reboot'), { extra: back(ticket, first) })
+      const r = await w.call(...run('reboot'), { extra: back(ticket, NO) })
+      expect([codeOf(r), await rides(w, ['id'])]).toEqual(['APPROVAL_DENIED', false])
+      expect(textOf(r), '승인한 적 없는 화면이다').not.toContain('돌았거나')
+      vi.useRealTimers()
+    }
+  })
 
   it('시한의 끝까지는 받는다 (오탐 가드)', async () => {
     const w = dial()
@@ -760,12 +771,14 @@ describe('이미 쓴 표의 거부', () => {
       expect(await rides(w, ['id']), '아무도 누르지 않은 거부가 창을 닫았다').toBe(true)
     })
 
-  it.each([['제때', undefined], ['늦게', '타이머가 끝냈다']] as const)('%s 거부한 표의 두 번째 거부도 창을 닫지 않는다', async (_n, how) => {
+  it.each([
+    ['제때 거부한', NO, undefined], ['제때 닫은', ESC, undefined], ['늦게 거부한', NO, '타이머가 끝냈다'],
+  ] as const)('%s 표에 다시 온 거부는 창을 닫지 않는다', async (_n, first, how) => {
     const w = dial()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { ticket } = await w.ask(...run('reboot'))
     if (how !== undefined) await LATE[how](w)
-    await w.call(...run('reboot'), { extra: back(ticket, NO) })
+    expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, first) }))).toBe('APPROVAL_DENIED')
     await openWindow(w)
     expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, NO) }))).toBe('APPROVAL_UNAVAILABLE')
     expect([securityOf(w).at(-1), await rides(w, ['id'])]).toMatchObject([{ approval: 'used' }, true])
