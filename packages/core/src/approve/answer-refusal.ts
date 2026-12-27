@@ -4,13 +4,13 @@ import type { SentinelError } from '../errors.js'
 import { forAuditDetail } from '../inventory/file-inventory.js'
 
 /** 오류의 `detail` 에서 옮기는 키. */
-const ANSWER_DETAIL_KEYS: ReadonlySet<string> = new Set(['approval', 'windowsClosed'])
+const ANSWER_DETAIL_KEYS: ReadonlySet<string> = new Set(['approval', 'askedHost', 'windowsClosed'])
 
 export type RefusedAnswer = {
   readonly tenantId: string
   readonly principalId: string
   readonly tool: string
-  /** **답을 실어 온 요청이 말한 값**이다. 설정의 id 가 아니고, 물었던 요청의 것도 아니다. */
+  /** **답을 실어 온 요청이 말한 값**이다. 설정의 id 가 아니고, 물었던 요청의 것도 아니다 — 그것은 거부가 `askedHost` 로 싣는다. */
   readonly host: unknown
 }
 

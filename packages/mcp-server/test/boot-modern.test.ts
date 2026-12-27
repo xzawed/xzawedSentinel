@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { APPROVAL_TIMEOUT_MS, MAX_COMMANDS_IN_FLIGHT, type AuditRecord, type RawResult } from '@sentinel-ssh/core'
+import { APPROVAL_TIMEOUT_MS, MAX_COMMANDS_IN_FLIGHT, MAX_CONCURRENT_TRANSFERS, MAX_TUNNELS, type AuditRecord, type RawResult } from '@sentinel-ssh/core'
 import { inputRequired, type McpServer } from '@modelcontextprotocol/server'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { ALL_TOOLS } from '../src/register.js'
@@ -232,6 +232,26 @@ describe('두 서버가 나눠 갖는 것', () => {
     expect(codeOf(r)).toBe('TOO_MANY_IN_FLIGHT')
     expect(textOf(r)).toMatch(/명령 10개.*사람이 답하거나 화면이 만료되면\(길어야 5분\) 빈다"$/)
     expect(b.remote).toEqual([])
+  })
+
+  it.each([
+    ['ssh_upload', MAX_CONCURRENT_TRANSFERS],
+    ['ssh_tunnel_open', MAX_TUNNELS],
+  ] as const)('%s 의 자리도 하나다', async (name, max) => {
+    const b = await boot()
+    const [m, l] = [modernOf(b), await legacyOf(b)]
+    for (let i = 0; i < max; i += 1) await m.ask(name, ARGS[name])
+    expect(codeOf(await l.call(name, ARGS[name]))).toBe('TOO_MANY_IN_FLIGHT')
+  })
+
+  it('한쪽에서 기다리는 요청을 다른 쪽에 다시 보내면 되풀이라고 말한다', async () => {
+    const b = await boot()
+    const [m, l] = [modernOf(b), await legacyOf(b)]
+    expect((await m.ask(...exec(['id']))).message, '처음 것이다').not.toContain('같은 요청')
+    void l.call(...exec(['id'])).catch(() => undefined)
+    await l.until('옛 판의 질문', () => (l.screens() === 1 ? true : undefined))
+    expect(JSON.stringify(l.seen)).toContain('같은 요청이 이미 승인을 기다리고 있습니다')
+    expect((await m.ask(...exec(['id']))).message).toContain('같은 요청이 이미 승인을 기다리고 있습니다')
   })
 
   /**

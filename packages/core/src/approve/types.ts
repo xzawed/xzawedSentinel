@@ -44,7 +44,7 @@ export type ApprovalAnswer =
   | { readonly kind: 'accept'; readonly session: true; readonly ttlMs: number }
 
 const MESSAGE: Readonly<Record<UnansweredWhy | 'unknown', string>> = {
-  form: '승인 답이 없거나 양식과 맞지 않아 받지 않았다 — 사람은 거부하지 않았다. 클라이언트가 고른 범위(grant)를 함께 보내야 한다',
+  form: '승인 답이 없거나 양식과 맞지 않아 받지 않았다 — 사람은 거부하지 않았다. 클라이언트가 화면의 양식대로 답을 채워 보내야 한다',
   timeout:
     `승인 답이 ${String(APPROVAL_TIMEOUT_MS / 60_000)}분 안에 오지 않았다 — 사람은 거부하지 않았다. ` +
     '사람이 화면을 볼 수 있을 때 다시 요청한다',

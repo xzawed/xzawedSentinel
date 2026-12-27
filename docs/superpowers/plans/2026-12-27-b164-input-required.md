@@ -113,7 +113,7 @@ Task 6 이다.
 `packages/core/src/index.ts` · 그 시험들(`grant` · `pipeline` · `transfer-run`)
 
 ```ts
-denial(message, grants, who, request?): (after?: 'used') => SentinelError   // 묻기 전에 묶는다
+denial(message, grants, who, request?): (after?: 'timeout' | 'used') => SentinelError   // 묻기 전에 묶는다
 deniedUnasked(grants, { tenantId, principalId }): SentinelError              // 모르는 표의 거부
 GrantStore.declineAll({ tenantId, principalId }): number                     // 그 사람의 exec 창 전부
 recordAnswerRefusal(audit, { tenantId, principalId, tool, host }, e): void   // op: 'approval.answer'
@@ -151,12 +151,12 @@ recordAnswerRefusal(audit, { tenantId, principalId, tool, host }, e): void   // 
 
 설계 §3-2 의 표가 순서의 계약이다. 표를 꺼내 없애기까지 `await` 가 없다.
 
-Task 4 가 남긴 것:
+Task 4 가 남겨 여기서 한 것 — 가운데 둘은 소유자 질문 2 의 답에 달려 있다:
 
-- `grants` 와 `now` 를 받고 `size.settled` 를 센다. 기다리는 목록은 지금 표의 집합뿐이다 — 답 · 시한 · 묶인 거부 · 견줄 인자를 들게 한다.
-- 질문 끝의 줄에 "거부는 늦어도 받는다" 를 더한다. 지금은 받지 않으므로 적지 않았다. 소유자 질문 2 의 답에 달려 있다.
-- 모르는 표의 **거부**는 지금 `unasked` 의 `APPROVAL_UNAVAILABLE` 이고 창을 닫지 않는다. `deniedUnasked` 로 바꾼다.
-- 되풀이되는 `warn` 을 누르는 것은 부르는 쪽이다(`onceByReason`) — Task 6 이 부팅에서 감싼다.
+- `grants` 와 `now` 를 받고 `size.settled` 를 센다. 기다리는 목록은 답 · 시한 · 묶인 거부 · 견줄 인자를 든다.
+- 질문 끝의 줄에 "거부는 늦어도 받는다" 를 더했다.
+- 모르는 표의 **거부**는 `deniedUnasked` 다 — `APPROVAL_DENIED` 이고 모든 호스트의 창을 닫는다.
+- 되풀이되는 `warn` 을 누르는 것은 부르는 쪽이다(`onceByReason`). Task 6 이 부팅에서 감쌌다.
 
 - [x] **시험을 쓴다** — 설계 §12 의 나머지 줄 전부. 아래는 빠뜨리기 쉽다:
   - `__proto__` 는 **살아 있는 표와 함께** 보내야 프로토타입으로 읽는 구현이 갈린다. 표가 없으면 두 구현이 같은 답을 낸다.

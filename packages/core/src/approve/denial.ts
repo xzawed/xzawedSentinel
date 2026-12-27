@@ -1,15 +1,17 @@
 import { SentinelError } from '../errors.js'
+import { forMessage } from '../inventory/file-inventory.js'
 import type { GrantHolder, GrantPerson, GrantStore } from './grant.js'
 
 /**
  * 한 요청에 묶인 사람의 거부. **묻기 전에** 묶는다 — 답이 그 요청이 끝난 뒤에 올 수 있고, 그때는 어느 호스트의 어느 명령이었는지 물어볼
  * 곳이 없다(B-164).
  *
- * `'used'` 는 앞서 온 답이 이미 쓰인 질문의 거부다. 창은 똑같이 닫고, 앞의 것이 돌았을 수 있다는 말을 더한다.
+ * 질문이 끝난 뒤에 온 거부면 어떻게 끝났는지를 준다. 창은 똑같이 닫고, 물었던 호스트의 이름을 말한다 — 그 답은 다른 호스트를 부르는
+ * 요청에 실려 올 수 있다. `'used'` 면 앞의 것이 돌았을 수 있다는 말을 더한다.
  */
-export type Refuse = (after?: 'used') => SentinelError
+export type Refuse = (after?: 'timeout' | 'used') => SentinelError
 
-const THIS_HOST = ' — 이 호스트에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다'
+const closedOn = (host: string): string => ` — ${host}에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다`
 const EVERY_HOST = ' — 모든 호스트에 열려 있던 세션 창을 닫았다. 다음 명령부터 다시 묻는다'
 const AFTER_USED =
   ' — 앞서 온 답이 승인이었으면 그것은 돌았거나 돌고 있을 수 있고 이 거부가 멈추지 않는다. 열린 터널은 ssh_tunnel_close 로 닫는다'
@@ -20,17 +22,19 @@ const AFTER_USED =
  *
  * 닫다가 던져도 거부는 거부로 남는다. 대신 못 닫았다는 것을 감사가 말한다(`detail.windowsClosed`).
  */
-function closing(message: string, note: string, close: () => number, approval?: 'used' | 'unasked'): SentinelError {
+function closing(
+  message: string,
+  note: string,
+  close: () => number,
+  said: { readonly approval?: 'used' | 'unasked'; readonly askedHost?: string } = {},
+): SentinelError {
   let windowsClosed: number | 'failed'
   try {
     windowsClosed = close()
   } catch {
     windowsClosed = 'failed'
   }
-  const detail = {
-    ...(approval === undefined ? {} : { approval }),
-    ...(windowsClosed === 0 ? {} : { windowsClosed }),
-  }
+  const detail = { ...said, ...(windowsClosed === 0 ? {} : { windowsClosed }) }
   return new SentinelError(
     'APPROVAL_DENIED',
     windowsClosed === 0 || windowsClosed === 'failed' ? message : `${message}${note}`,
@@ -46,7 +50,12 @@ function closing(message: string, note: string, close: () => number, approval?: 
  */
 export function denial(message: string, grants: Pick<GrantStore, 'decline'> | undefined, who: GrantHolder, request?: string): Refuse {
   return (after) =>
-    closing(after === undefined ? message : `${message}${AFTER_USED}`, THIS_HOST, () => grants?.decline(who, request) ?? 0, after)
+    closing(
+      after === 'used' ? `${message}${AFTER_USED}` : message,
+      closedOn(after === undefined ? '이 호스트' : `물었던 호스트 ${forMessage(who.hostId)} `),
+      () => grants?.decline(who, request) ?? 0,
+      after === undefined ? {} : { ...(after === 'used' ? { approval: after } : {}), askedHost: who.hostId },
+    )
 }
 
 /**
@@ -58,6 +67,6 @@ export function deniedUnasked(grants: Pick<GrantStore, 'declineAll'> | undefined
     '거부를 받았지만 어느 질문의 답인지 모른다 — 이 요청으로는 아무것도 실행하지 않았고, 앞의 요청이 돌았는지는 알 수 없다',
     EVERY_HOST,
     () => grants?.declineAll(who) ?? 0,
-    'unasked',
+    { approval: 'unasked' },
   )
 }

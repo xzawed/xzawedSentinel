@@ -60,9 +60,9 @@ type Waiting = {
 }
 
 /**
- * 끝난 표. `refuse` 가 있으면 뒤에 온 거부를 한 번 듣는다. **`Waiting` 을 통째로 들지 않는다** — 업로드 버퍼까지 표의 수만큼 남는다.
+ * 끝난 표. `refuse` 가 있으면 뒤에 온 거부를 한 번 듣는다. **`Waiting` 을 통째로 들지 않는다** — 인자의 글과 툴의 결과가 표의 수만큼 남는다.
  */
-type Settled = { readonly why: 'used' | 'timeout'; readonly refuse?: Refuse }
+type Settled = { readonly why: NonNullable<Parameters<Refuse>[0]>; readonly refuse?: Refuse }
 
 /**
  * **끝난 질문(`over`)에 온 거부도 거부로 센다 — 설계 §15 의 2, 소유자 질문이다.** 답이 다르면 이 줄과 아래 문장이 바뀐다. `cancel` 은
@@ -126,7 +126,25 @@ export function createParking(deps: ParkingDeps): Parking {
   const waiting = new Map<string, Waiting>()
   /** 넣은 순서가 곧 끝난 순서다. */
   const settled = new Map<string, Settled>()
+  /**
+   * 양식마다 하나. SDK 의 검사기는 만든 것을 모두 기억하고 놓지 않아, 물을 때마다 만들면 서버가 끝날 때까지 는다. 양식은 승인자가 정한
+   * 몇 가지뿐이고 요청의 글자가 들지 않는다.
+   */
+  const forms = new Map<string, Waiting['fits']>()
   let gone = false
+
+  const fitsOf = (form: unknown): Waiting['fits'] => {
+    const key = canonicalJson(form)
+    const known = forms.get(key)
+    if (known !== undefined) return known
+    const schema = fromJsonSchema(form as never)
+    const fits: Waiting['fits'] = (content) => {
+      const r = schema['~standard'].validate(content)
+      return !(r instanceof Promise) && r.issues === undefined
+    }
+    forms.set(key, fits)
+    return fits
+  }
 
   /** 표를 기다리는 목록에서 뺀다. `as` 를 주면 끝난 표로 기억한다 — 끊겨서 떠난 것은 답이 올 연결이 없다. */
   const settle = (ticket: string, as?: Settled): void => {
@@ -173,7 +191,7 @@ export function createParking(deps: ParkingDeps): Parking {
         }
         signal.throwIfAborted()
 
-        const schema = fromJsonSchema(question.requestedSchema as never)
+        const fits = fitsOf(question.requestedSchema)
         // 표는 아무 데도 적지 않는다. 가진 것만으로 답할 수 있는 값이다.
         const ticket = randomBytes(32).toString('base64url')
         // 이 판에는 화면을 거둘 길이 없다. 버려진 화면의 자리를 비우는 것은 이 타이머뿐이다.
@@ -192,10 +210,7 @@ export function createParking(deps: ParkingDeps): Parking {
           timer,
           abort,
           refuse,
-          fits: (content) => {
-            const r = schema['~standard'].validate(content)
-            return !(r instanceof Promise) && r.issues === undefined
-          },
+          fits,
           resolve,
           reject,
           finished,
@@ -223,7 +238,7 @@ export function createParking(deps: ParkingDeps): Parking {
     if (past.refuse === undefined) return unavailableError({ why: 'used' })
     // 한 번만 듣는다. 같은 거부를 또 세면 사람이 그 뒤에 연 창이 아무도 누르지 않은 거부로 닫힌다.
     settled.set(ticket, { why: 'used' })
-    return past.refuse(past.why === 'used' ? 'used' : undefined)
+    return past.refuse(past.why)
   }
 
   /** 답 하나의 뜻. **위에서부터 본다** — 거부는 늦었든 인자가 바뀌었든 거부다(설계 §3-2). */

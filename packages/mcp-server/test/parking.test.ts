@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import {
   APPROVAL_TIMEOUT_MS,
   MAX_COMMANDS_IN_FLIGHT,
@@ -23,7 +25,7 @@ import {
   type RawResult,
   type TransferAdapter,
 } from '@sentinel-ssh/core'
-import { McpServer } from '@modelcontextprotocol/server'
+import { McpServer, fromJsonSchema } from '@modelcontextprotocol/server'
 import { Client } from 'ssh2'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -38,6 +40,12 @@ import { ESC, NO, SESSION, YES, back, codeOf, modernClient, textOf, type Reply }
  * 진짜 SDK 를 stdio 바이트로 몰고 진짜 `registerAll` 과 `runPipeline` 을 쓴다. 손으로 만든 문맥으로는 SDK 가 답을 어떻게 고치고 신호를 언제
  * 놓는지가 안 보이고, 이 설계의 구멍은 거기에 있었다. 원격만 페이크다.
  */
+
+/** 진짜를 그대로 부르고 부른 것만 센다. */
+vi.mock('@modelcontextprotocol/server', async (load) => {
+  const real = await load<typeof import('@modelcontextprotocol/server')>()
+  return { ...real, fromJsonSchema: vi.fn(real.fromJsonSchema) }
+})
 
 const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-parking-')))
 afterAll(() => rmSync(base, { recursive: true, force: true }))
@@ -86,7 +94,7 @@ const dial = (over: Over = {}) => {
       id, hostname: 'h.example', user: 'u', auth: { kind: 'agent' }, ...(id === 'web1' ? over.web1 : {}),
     })),
     policy: { autoAllow: [{ argv0: 'df', args: [] }] },
-    tunnels: { allowOpen: [{ hostId: 'web1', remoteHost: 'db', remotePort: 5432 }] },
+    tunnels: { allowOpen: ['web1', COMPOSED].map((hostId) => ({ hostId, remoteHost: 'db', remotePort: 5432 })) },
     transfer: { localRoot: root, remoteRoots: ['/srv/app'] },
   })
   const principal = localPrincipal('local')
@@ -170,6 +178,17 @@ const dial = (over: Over = {}) => {
   }
 }
 
+/** 쓰레기를 치운다. 실행 인자 없이도 부를 수 있게 켠다. */
+setFlagsFromString('--expose-gc')
+const gc = runInNewContext('gc') as () => void
+const freed = async (what: string, gone: () => boolean): Promise<void> => {
+  for (let i = 0; i < 100 && !gone(); i += 1) {
+    await new Promise((r) => setImmediate(r))
+    gc()
+  }
+  expect(gone(), what).toBe(true)
+}
+
 /** 표 없이 미리 실은 승인. */
 const UNASKED = `,"inputResponses":{"approval":${YES}}`
 
@@ -203,6 +222,19 @@ describe('첫 요청 — 물을 것이 있으면 세워 두고 질문을 돌려�
       const { message } = await w.ask(name, args)
       expect(message.split('\n').at(-1), name).toMatch(/^이 화면은 14:32:10 까지 유효하다\(물은 때부터 5분\) — 그 뒤에 누른 승인은 받지 않는다\. 거부는 늦어도 받는다\.$/)
     }
+  })
+
+  /** SDK 의 검사기는 만든 것을 놓지 않는다. 물을 때마다 만들면 답이 없어도 서버가 끝날 때까지 는다. */
+  it('같은 양식의 검사기는 한 번만 만들고, 양식이 다르면 따로 본다', async () => {
+    const made = vi.mocked(fromJsonSchema)
+    const w = dial()
+    const before = made.mock.calls.length
+    for (let i = 0; i < 3; i += 1) await w.ask(...run('id', String(i)))
+    expect(made.mock.calls.length - before).toBe(1)
+    const shell = ['ssh_exec_shell', { host: 'web1', script: 'id' }] as const
+    const { ticket } = await w.ask(...shell)
+    await w.call(...shell, { extra: back(ticket, SESSION) })
+    expect([securityOf(w), w.remote], '세션이 있는 양식으로 셸의 답을 봤다').toMatchObject([[{ approval: 'form' }], []])
   })
 
   /** 한 화면의 답이 두 질문에 쓰이면 사람이 못 본 것을 승인한다. 지금 두 번 묻는 툴은 없다. */
@@ -493,6 +525,26 @@ describe('다시 온 요청 — 세워 둔 것에 답을 건넨다', () => {
     expect([w.remote, w.busy()]).toEqual([[], { live: 0, waiting: 0 }])
   })
 
+  /** 전송의 화면에는 고를 것이 없다. 없는 것을 보내라고 하면 까닭이 거짓이다. */
+  it('전송에 답이 없으면 — 모델에게도 운영자에게도 범위를 고르라고 하지 않는다', async () => {
+    const w = dial()
+    const { ticket, schema } = await w.ask(...TOOL.upload)
+    expect(schema).toEqual({ type: 'object', properties: {} })
+    const told = [textOf(await w.call(...TOOL.upload, { extra: back(ticket) })), ...w.warns]
+    expect(told).toHaveLength(2)
+    for (const t of told) expect(t).toMatch(/답이 없거나.*화면의 양식대로(?!.*grant)/)
+    expect(securityOf(w)).toMatchObject([{ approval: 'form' }])
+  })
+
+  it('답도 없고 인자도 다르면 changed 다 — 실어 온 툴과 호스트가 남는다', async () => {
+    const w = dial()
+    const { ticket } = await w.ask(...TOOL.exec)
+    await w.call('ssh_exec_shell', { host: 'web2', script: 'id' }, { extra: back(ticket) })
+    expect(securityOf(w)).toMatchObject([
+      { op: 'approval.answer', tool: 'ssh_exec_shell', host: 'web2', approval: 'changed' }, { approval: 'changed' },
+    ])
+  })
+
   it('화면이 세션을 제안하지 않았으면 세션이라는 답도 승인이 아니다', async () => {
     const w = dial()
     const shell = ['ssh_exec_shell', { host: 'web1', script: 'id' }] as const
@@ -618,6 +670,25 @@ describe('시한이 지난 화면', () => {
     }
   })
 
+  it('늦은 승인은 인자가 달라도 timeout 이다 — 늦은 것을 먼저 본다', async () => {
+    const { w, ticket } = await expired('타이머가 늦었다')
+    await w.call(...run('ls'), { extra: back(ticket, YES) })
+    expect(securityOf(w)).toMatchObject([{ approval: 'timeout' }])
+  })
+
+  /** `host` 는 실어 온 요청이 말한 것이다. 그것만 적으면 `web1` 의 창을 닫고 `web2` 의 것을 닫았다고 읽힌다. */
+  it('다른 호스트를 부르는 요청에 실려 온 거부는 물었던 호스트를 말하고 적는다', async () => {
+    const { w, ticket } = await expired('타이머가 끝냈다')
+    await openWindow(w, 'web2')
+    const r = await w.call('ssh_exec', { host: 'web2', argv: ['reboot'] }, { extra: back(ticket, NO) })
+    expect(textOf(r)).toMatch(/물었던 호스트 .+web1.+ 에 열려 있던 세션 창도 닫았다/)
+    expect(textOf(r)).not.toContain('이 호스트')
+    expect(securityOf(w).at(-1)).toEqual({
+      code: 'APPROVAL_DENIED', op: 'approval.answer', tool: 'ssh_exec', host: 'web2', askedHost: 'web1', windowsClosed: 1,
+    })
+    expect([await rides(w, ['id']), await rides(w, ['id'], 'web2')]).toEqual([false, true])
+  })
+
   it('시한의 끝까지는 받는다 (오탐 가드)', async () => {
     const w = dial()
     const { ticket } = await w.ask(...TOOL.exec)
@@ -649,15 +720,18 @@ describe('시한이 지난 화면', () => {
     expect(await rides(w, ['reboot']), '거부한 명령이 묻지 않고 돌았다').toBe(false)
   })
 
-  it('호스트 id 를 다른 유니코드 정규형으로 부른 요청도 설정의 id 로 닫는다', async () => {
-    const tool = ['ssh_exec', { host: DECOMPOSED, argv: ['reboot'] }] as const
+  it.each<Tool>([
+    ['ssh_exec', { host: DECOMPOSED, argv: ['reboot'] }],
+    ['ssh_tunnel_open', { ...TOOL.tunnel[1], host: DECOMPOSED }],
+    ['ssh_upload', { ...TOOL.upload[1], host: DECOMPOSED }],
+  ])('%s — 호스트 id 를 다른 유니코드 정규형으로 불러도 설정의 id 로 닫는다', async (...tool) => {
     const w = dial()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { ticket } = await w.ask(...tool)
     await openWindow(w, COMPOSED)
     await LATE['타이머가 끝냈다'](w)
     await w.call(...tool, { extra: back(ticket, NO) })
-    expect(securityOf(w).at(-1)).toMatchObject({ code: 'APPROVAL_DENIED', windowsClosed: 1 })
+    expect(securityOf(w).at(-1)).toMatchObject({ code: 'APPROVAL_DENIED', host: DECOMPOSED, askedHost: COMPOSED, windowsClosed: 1 })
     expect(await rides(w, ['id'], COMPOSED)).toBe(false)
   })
 
@@ -675,7 +749,7 @@ describe('시한이 지난 화면', () => {
     }
     expect([SETTLED_MAX, w.parking.size.settled]).toEqual([1000, 1000])
     await w.call(...run('halt'), { extra: back(newer.ticket, NO) })
-    expect(securityOf(w).at(-1)).toEqual({ code: 'APPROVAL_DENIED', op: 'approval.answer', tool: 'ssh_exec', host: 'web1' })
+    expect(securityOf(w).at(-1)).toEqual({ code: 'APPROVAL_DENIED', op: 'approval.answer', tool: 'ssh_exec', host: 'web1', askedHost: 'web1' })
     await w.call(...run('reboot'), { extra: back(older.ticket, NO) })
     expect(securityOf(w).at(-1)).toMatchObject({ code: 'APPROVAL_DENIED', approval: 'unasked' })
   })
@@ -692,7 +766,7 @@ describe('이미 쓴 표의 거부', () => {
       expect(codeOf(r)).toBe('APPROVAL_DENIED')
       expect(textOf(r)).toMatch(/돌았거나 돌고 있을 수 있고.*ssh_tunnel_close/)
       expect(securityOf(w).at(-1)).toEqual({
-        code: 'APPROVAL_DENIED', op: 'approval.answer', tool: tool[0], host: 'web1', approval: 'used', windowsClosed: 1,
+        code: 'APPROVAL_DENIED', op: 'approval.answer', tool: tool[0], host: 'web1', askedHost: 'web1', approval: 'used', windowsClosed: 1,
       })
       expect(await rides(w, ['id'])).toBe(false)
       await openWindow(w)
@@ -700,6 +774,28 @@ describe('이미 쓴 표의 거부', () => {
       expect(securityOf(w).at(-1)).toMatchObject({ approval: 'used' })
       expect(await rides(w, ['id']), '아무도 누르지 않은 거부가 창을 닫았다').toBe(true)
     })
+
+  /** 승인으로 쓴 표만이 아니다. 무엇으로 썼든 화면은 남아 있고, 그 화면의 첫 거부는 사람의 거부다. */
+  it.each<readonly [string, (w: World, ticket: string) => unknown]>([
+    ['승인', (w, t) => w.call(...run('reboot'), { extra: back(t, YES) })],
+    ['인자가 바뀐 답', (w, t) => w.call(...run('ls'), { extra: back(t, YES) })],
+    ['답 없는 요청', (w, t) => w.call(...run('reboot'), { extra: back(t) })],
+    ['승인과 그 취소', (w, t) => {
+      const m = w.line(...run('reboot'), { extra: back(t, YES) })
+      w.send(`${m.text}${cancelOf(m.id)}`)
+      return w.settledDown()
+    }],
+  ])('%s 로 쓴 표도 거부를 듣고, 거부한 명령은 새 창을 못 탄다', async (_n, use) => {
+    const w = dial()
+    const { ticket } = await w.ask(...run('reboot'))
+    await use(w, ticket)
+    await openWindow(w)
+    expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, NO) }))).toBe('APPROVAL_DENIED')
+    expect(securityOf(w).at(-1)).toMatchObject({ approval: 'used', windowsClosed: 1 })
+    await openWindow(w)
+    expect(await rides(w, ['id']), '전제: 새 창이 열렸다').toBe(true)
+    expect(await rides(w, ['reboot']), '거부한 명령이 묻지 않고 돌았다').toBe(false)
+  })
 
   it.each([
     ['제때 거부한', NO, undefined], ['제때 닫은', ESC, undefined], ['늦게 거부한', NO, '타이머가 끝냈다'],
@@ -756,6 +852,47 @@ describe('모르는 표의 거부', () => {
     await openWindow(w)
     expect(codeOf(await w.call(...run('reboot'), { extra: back('nope', ESC) }))).toBe('APPROVAL_UNAVAILABLE')
     expect(await rides(w, ['id'])).toBe(true)
+  })
+})
+
+/** 표는 1,000개까지 남는다. 하나가 무엇을 붙들면 그만큼 곱해진다. */
+describe('끝난 표가 붙들지 않는 것', () => {
+  const ends = [['쓴 표', YES], ['만료된 표', undefined]] as const
+
+  it.each(ends)('%s — 툴의 결과', async (_n, answer) => {
+    let result: WeakRef<object> | undefined
+    const w = dial({
+      more: (r) =>
+        r.registerTool('holds', { inputSchema: z.object({}) as never }, (async (_a: never, c: { mcpReq: { signal: AbortSignal; elicitInput: (...a: unknown[]) => Promise<unknown> } }) => {
+          const out = { content: [{ type: 'text', text: 'x' }] }
+          result = new WeakRef(out)
+          await c.mcpReq.elicitInput({ message: 'q', requestedSchema: { type: 'object', properties: { grant: { type: 'string' } } } }, { signal: c.mcpReq.signal, timeout: 50 }).catch(() => undefined)
+          return out
+        })),
+    })
+    const { ticket } = await w.ask('holds', {})
+    if (answer !== undefined) await w.call('holds', {}, { extra: back(ticket, answer) })
+    await w.settledDown()
+    expect(w.parking.size.settled, '전제: 표를 기억한다').toBe(1)
+    await freed('결과가 남았다', () => result?.deref() === undefined)
+  })
+
+  it.each(ends)('%s — 업로드의 바이트', async (_n, answer) => {
+    const w = dial()
+    const size = 16 * 2 ** 20
+    truncateSync(path.join(w.root, 'a.txt'), size)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    gc()
+    const before = process.memoryUsage().arrayBuffers
+    const held = (): boolean => process.memoryUsage().arrayBuffers - before > size / 2
+    const { ticket } = await w.ask(...TOOL.upload)
+    gc()
+    expect(held(), '전제: 기다리는 동안은 쥔다').toBe(true)
+    if (answer === undefined) vi.advanceTimersByTime(APPROVAL_TIMEOUT_MS)
+    else await w.call(...TOOL.upload, { extra: back(ticket, '{"action":"accept","content":{}}') })
+    await w.settledDown()
+    expect(w.parking.size.settled, '전제: 표를 기억한다').toBe(1)
+    await freed('바이트가 남았다', () => !held())
   })
 })
 
