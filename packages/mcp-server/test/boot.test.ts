@@ -475,7 +475,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
   })
 
   it.each([
-    ['겹친 키', () => JSON.stringify(RAW_CFG).replace('{', '{"tenantId":"other",'), 'tenantId'],
+    ['겹친 키', () => `{"tenantId":"other",${JSON.stringify(RAW_CFG).slice(1)}`, 'tenantId'],
     ['깨진 바이트', () => Buffer.from([0x7b, 0xc7, 0xd1, 0x7d]), 'UTF-8'],
     ['없는 파일', () => { throw new Error('ENOENT: no such file') }, 'ENOENT'],
   ])('%s — CONFIG_INVALID 로 죽고 까닭을 말한다', async (_n, readFile, why) => {
