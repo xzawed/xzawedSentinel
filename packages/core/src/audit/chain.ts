@@ -720,6 +720,17 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
       return { tail, anchor }
     }
     if (tail.seq !== at.seq + 1 || tail.prevHash !== at.hash) throw new BrokenChain({ ok: false, reason: 'anchor' })
+    // 그 줄은 fsync 전에 죽었을 수 있다. 기록할 때와 같은 순서를 지켜야 이어진 정전이 앵커를 앞세우지 못한다.
+    try {
+      const fd = fs.openSync(filesOf(t).chain, 'r+')
+      try {
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+    } catch (e) {
+      throw failed('이을 감사 줄을 디스크에 내릴 수 없다', e)
+    }
     const moved = { seq: tail.seq, hash: tail.hash }
     writeAnchor(t, moved)
     return { tail, anchor: moved, recovered: { kind: 'anchor-behind' } }

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFileAuditSink, type AuditEvent } from '../src/audit/chain.js'
 import { auditFilesOf } from '../src/audit/files.js'
 
@@ -22,6 +22,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-audit-rec-'))
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 const files = () => auditFilesOf(dir, 'local')
@@ -115,6 +116,27 @@ describe('이은 사실이 증적에 남는다', () => {
     expect(sink().verify('local')).toEqual({ ok: true, recovered: 'anchor-behind' })
     expect(sink().read('local')).toHaveLength(4)
     expect(last()).toMatchObject({ type: 'audit.recovered', tenantId: 'local', kind: 'anchor-behind', seq: 4 })
+  })
+
+  /** 그 줄은 쓰기만 하고 죽었을 수 있다. 앵커가 먼저 디스크에 닿으면 이어진 정전에 앵커가 앞서고, 그것은 못 잇는다. */
+  it('앵커를 밀기 전에 체인을 fsync 한다', () => {
+    seed(1)
+    const before = anchor()
+    sink().append('local', ev('LAST'))
+    fs.writeFileSync(files().anchor, before)
+    const order: string[] = []
+    const sync = fs.fsyncSync
+    const rename = fs.renameSync
+    vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+      if (fs.fstatSync(fd).ino === fs.statSync(files().chain).ino) order.push('chain')
+      sync(fd)
+    })
+    vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+      order.push('anchor')
+      rename(a, b)
+    })
+    expect(sink().verify('local')).toMatchObject({ ok: true })
+    expect(order).toEqual(['chain', 'anchor', 'chain', 'anchor'])
   })
 
   it('끝나지 않은 줄 — 잘라 낸 것의 크기와 해시를 적는다', () => {
