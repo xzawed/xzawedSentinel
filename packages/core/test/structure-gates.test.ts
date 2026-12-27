@@ -540,10 +540,12 @@ describe('전송은 정해진 문으로만 원격에 닿는다', () => {
     expect(at(SRC.filter((f) => HOLDS_CLIENT.has(f.rel) || inTransfer(f.rel)), 'exec')).toEqual(['core/src/ssh/exec.ts'])
   })
 
-  it('createSsh2TransferAdapter 는 정의와 재수출에만 나온다', () => {
+  it('createSsh2TransferAdapter 는 정의 · 재수출 · 부팅의 조립에만 나온다', () => {
     expect(SRC.flatMap((f) => identifierUses(f, 'createSsh2TransferAdapter')).sort()).toEqual([
       'core/src/index.ts export',
       `${SFTP} def`,
+      'mcp-server/src/server.ts import',
+      'mcp-server/src/server.ts use',
     ])
   })
 

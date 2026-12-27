@@ -28,7 +28,7 @@ the wire.
 
 ## Status — it runs, and anything off the allowlist needs a human's approval
 
-The MCP server starts over stdio and registers six tools:
+The MCP server starts over stdio and registers eight tools:
 
 | Tool | What it does |
 |---|---|
@@ -38,6 +38,8 @@ The MCP server starts over stdio and registers six tools:
 | `ssh_tunnel_open` | Opens a local tunnel to a remote resource for a human's own tools (`psql`, a browser, JDBC). Needs approval and an `allowOpen` entry |
 | `ssh_tunnel_list` | Lists open tunnels by id |
 | `ssh_tunnel_close` | Closes a tunnel; its byte totals go to the audit chain |
+| `ssh_upload` | Uploads one local file. **Always** asks a human, who sees its size and SHA-256. Off unless the config has a `transfer` section |
+| `ssh_download` | Downloads one remote file into a new local file; it never overwrites. **Always** asks a human. Off unless the config has a `transfer` section |
 
 Every command is assembled, matched against the allowlist, vetted, and written to a
 hash-linked audit chain **before anything runs**. Only then does it execute over
@@ -53,7 +55,7 @@ approval screen to show in full: you never approve bytes you were not shown. The
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
 ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
 run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and
-`denied` stays denied. Declining a command or a tunnel closes the window on that host;
+`denied` stays denied. Declining a command, a tunnel or a transfer closes the window on that host;
 commands already approved keep running.
 
 **A tunnel is approved as a resource, not a command** — host, remote host, remote

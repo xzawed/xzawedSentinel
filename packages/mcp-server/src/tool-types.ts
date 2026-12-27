@@ -17,7 +17,7 @@ import type { Intent } from '@sentinel-ssh/core'
  * **폐쇄 유니온.** `'none'` / `'skip'` 같은 탈출구가 없다.
  *
  * 레퍼런스 프로젝트는 게이트 호출을 규율에 맡겼고, `ssh_db_query` 에서 그 호출이 통째로
- * 빠져 **비게이트·무감사 RCE** 가 됐다. 여기서는 모드가 두 개뿐이고 등록기가 그 둘을
+ * 빠져 **비게이트·무감사 RCE** 가 됐다. 여기서는 모드가 정해져 있고 등록기가 그것을
  * `never` 로 닫으므로, 새 모드를 더하면 **컴파일이 깨진다.**
  */
 export type PolicyMeta =
@@ -45,6 +45,11 @@ export type PolicyMeta =
       /** `open` · `close` · `list` 중 무엇인가. 핸들러가 분기한다. */
       readonly op: 'open' | 'close' | 'list'
     }
+  /**
+   * **전송 전용 (1-C · 설계 §5).** `pipeline` 에 태우면 exec 의 allowlist · 세션 창 · 승인 화면이 따라온다 — 전송은
+   * 창이 없고 매번 묻는다. 방향은 툴이 정한다. 인자에서 읽으면 모델이 받은 승인의 방향을 바꾼다.
+   */
+  | { readonly mode: 'transfer'; readonly direction: 'upload' | 'download' }
 
 /**
  * **4필드다.** `handler` 도 `outputSchema` 도 없다.

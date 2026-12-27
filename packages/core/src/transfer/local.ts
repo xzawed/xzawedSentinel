@@ -299,10 +299,26 @@ export function resolveLocalRoot(fs: LocalFs, localRoot: string): string {
   return real
 }
 
+/**
+ * **운영자만 고칠 수 있는 거부의 이름.** 통보기가 이것으로 운영자에게 말할지 가른다 — 모델이 다른 이름을 고르면 되는 거부에는
+ * 싣지 않는다.
+ */
+type OperatorCause =
+  | 'tree-limit'
+  | 'unreadable'
+  | 'dangling-key'
+  | 'identity-broken'
+  | 'created-unjudged'
+  | 'created-at-key'
+  | 'created-left'
+
+const operatorOnly = (operator: OperatorCause, message: string, detail?: Record<string, unknown>): SentinelError =>
+  new SentinelError('PATH_PROTECTED', message, { ...detail, operator })
+
 function unjudgeable(e: unknown, detail?: Record<string, unknown>): SentinelError {
-  return new SentinelError(
-    'PATH_PROTECTED',
-    `설정 디렉터리 트리를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+  return operatorOnly(
+    'unreadable',
+    `설정 디렉터리 트리를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다. 운영자가 그 디렉터리의 권한을 고쳐야 한다`,
     detail,
   )
 }
@@ -349,7 +365,7 @@ function walkOnce(fs: LocalFs, roots: readonly string[]): ReadonlyMap<string, re
     const names = fs.readdir(dir)
     for (const name of names) {
       entries += 1
-      if (entries > CEILING_MAX_ENTRIES) throw new SentinelError('PATH_PROTECTED', CEILING_TOO_WIDE_MSG)
+      if (entries > CEILING_MAX_ENTRIES) throw operatorOnly('tree-limit', CEILING_TOO_WIDE_MSG)
       const entry = mod.join(dir, name)
       const st = fs.lstat(entry)
       const key = identityKey(st)
@@ -394,9 +410,9 @@ function configDirRealOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, 
   return attempt(
     () => fs.realpath(ceiling.configDir),
     (e) =>
-      new SentinelError(
-        'PATH_PROTECTED',
-        `설정 디렉터리를 풀 수 없어 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+      operatorOnly(
+        'unreadable',
+        `설정 디렉터리를 풀 수 없어 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다. 운영자가 그 경로와 권한을 고쳐야 한다`,
         detail,
       ),
   )
@@ -492,8 +508,8 @@ function realOrMissing(fs: LocalFs, p: string, what: string, detail?: Record<str
     return fs.realpath(p)
   } catch (e) {
     if (MISSING_ERRNOS.has(errnoOf(e))) return undefined
-    throw new SentinelError(
-      'PATH_PROTECTED',
+    throw operatorOnly(
+      'unreadable',
       `${what} 풀지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 없는 것으로 치는 것은 ENOENT · ENOTDIR 뿐이다. 판정할 수 없는 전송은 하지 않는다 — 운영자가 그 경로와 권한을 고쳐야 한다`,
       detail,
     )
@@ -518,7 +534,7 @@ function assertIdentityHolds(fs: LocalFs, dirReal: string, detail?: Record<strin
     () => [fs.lstat(dirReal), fs.statOpenDir(dirReal)] as const,
     (e) => unjudgeable(e, detail),
   )
-  if (identityKey(named) !== identityKey(opened)) throw new SentinelError('PATH_PROTECTED', IDENTITY_BROKEN_MSG, detail)
+  if (identityKey(named) !== identityKey(opened)) throw operatorOnly('identity-broken', IDENTITY_BROKEN_MSG, detail)
 }
 
 /**
@@ -628,9 +644,9 @@ export function readUploadSource(
     const st = attempt(
       () => fs.lstat(key),
       (e) =>
-        new SentinelError(
-          'PATH_PROTECTED',
-          `identityFile 의 정체나 상태 파일의 정체를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+        operatorOnly(
+          'unreadable',
+          `identityFile 의 정체나 상태 파일의 정체를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다. 운영자가 그 파일의 권한을 고쳐야 한다`,
         ),
     )
     identity.add(identityKey(st))
@@ -700,7 +716,7 @@ export function planDownloadTarget(
   if (!isSameOrUnder(parentReal, rootReal, fs.platform, 'exact')) throw new SentinelError('PATH_OUTSIDE_ROOT', OUTSIDE_ROOT_MSG)
   const target = mod.join(parentReal, name)
   const paths = ceilingPathsOf(fs, ceiling)
-  if (paths.danglingKeyLink) throw new SentinelError('PATH_PROTECTED', DANGLING_KEY_LINK_MSG)
+  if (paths.danglingKeyLink) throw operatorOnly('dangling-key', DANGLING_KEY_LINK_MSG)
   if (touchesCeiling(fs.platform, target, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
   walkCeiling(fs, ...paths.roots) // 상한 — 승인 전에 크게 실패한다
   if (existsNoFollow(fs, target)) throw new SentinelError('TRANSFER_TARGET_EXISTS', TARGET_EXISTS_MSG)
@@ -726,6 +742,8 @@ function existsNoFollow(fs: LocalFs, p: string): boolean {
  * 만든 뒤의 실패 — **이름으로 지우지 않는다**(설계 §3-4). 대상 이름은 모델이 고른 것이라 이름으로 지우면 경로를 다시 찾고,
  * 그 사이 정션이 끼면 루트 밖의 **남의 파일**을 지운다. fd 로 0 바이트로 자르고 닫는다 — 이름에는 빈 파일이 남고
  * `localLeft` 가 그 이름을 적는다. 자르지 못했으면 그렇게 말한다(빈 파일이라고 주장하지 않는다).
+ *
+ * 까닭이 운영자의 것이면(만든 뒤에 천장을 판정하지 못했다) 그 문장과 이름을 이어받는다 — 새 이름을 골라도 같은 답이다.
  */
 function abandonCreated(fs: LocalFs, fd: number, localResolved: string, cause: unknown): SentinelError {
   let emptied = true
@@ -735,13 +753,15 @@ function abandonCreated(fs: LocalFs, fd: number, localResolved: string, cause: u
     emptied = false
   }
   closeQuietly(fs, fd)
-  const why = errnoOf(cause)
+  const left = emptied
+    ? '만든 파일을 fd 로 0 바이트로 비워 남겼다(localLeft). 이름으로 지우지 않는다'
+    : '만든 파일을 비우지 못한 채 남겼다(localLeft) — 쓰다 만 바이트가 남았을 수 있다. 이름으로 지우지 않는다'
+  const operator = cause instanceof SentinelError ? cause.detail?.['operator'] : undefined
+  const next = cause instanceof SentinelError ? ` — ${cause.message}` : emptied ? ' — 다시 받으려면 새 이름을 고르라' : ''
   return new SentinelError(
     'TRANSFER_FAILED',
-    emptied
-      ? `다운로드한 바이트를 로컬 파일에 놓지 못했다 (${why}) — 만든 파일을 fd 로 0 바이트로 비워 남겼다(localLeft). 이름으로 지우지 않는다 — 다시 받으려면 새 이름을 고르라`
-      : `다운로드한 바이트를 로컬 파일에 놓지 못했다 (${why}) — 만든 파일을 비우지 못한 채 남겼다(localLeft) — 쓰다 만 바이트가 남았을 수 있다. 이름으로 지우지 않는다`,
-    { stage: 'local', localLeft: localResolved },
+    `다운로드한 바이트를 로컬 파일에 놓지 못했다 (${errnoOf(cause)}) — ${left}${next}`,
+    { stage: 'local', localLeft: localResolved, ...(operator === undefined ? {} : { operator }) },
   )
 }
 
@@ -818,10 +838,7 @@ function settleFoundInCeiling(
   const found = names.length === 1 ? names[0] : undefined
   if (found === undefined || !isCreatedEntry(fs, found, created)) {
     closeQuietly(fs, fd)
-    return new SentinelError('PATH_PROTECTED', CEILING_CREATED_UNJUDGED_MSG, {
-      stage: 'local',
-      localLeft: localResolved,
-    })
+    return operatorOnly('created-unjudged', CEILING_CREATED_UNJUDGED_MSG, { stage: 'local', localLeft: localResolved })
   }
   let removed = true
   try {
@@ -833,7 +850,7 @@ function settleFoundInCeiling(
   closeQuietly(fs, fd)
   return removed
     ? new SentinelError('PATH_PROTECTED', CEILING_CREATED_MSG, { stage: 'local' })
-    : new SentinelError('PATH_PROTECTED', CEILING_CREATED_LEFT_MSG, { stage: 'local', localLeft: found })
+    : operatorOnly('created-left', CEILING_CREATED_LEFT_MSG, { stage: 'local', localLeft: found })
 }
 
 /**
@@ -858,7 +875,7 @@ function settleFoundInCeiling(
  */
 export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Buffer, ceiling: Ceiling): void {
   const paths = ceilingPathsOf(fs, ceiling, { stage: 'local' })
-  if (paths.danglingKeyLink) throw new SentinelError('PATH_PROTECTED', DANGLING_KEY_LINK_MSG, { stage: 'local' })
+  if (paths.danglingKeyLink) throw operatorOnly('dangling-key', DANGLING_KEY_LINK_MSG, { stage: 'local' })
   const fd = attempt(
     () => fs.open(localResolved, 'wx'),
     (e) =>
@@ -883,7 +900,7 @@ export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Bu
   }
   if (atKey !== undefined) {
     closeQuietly(fs, fd)
-    throw new SentinelError('PATH_PROTECTED', CEILING_CREATED_AT_KEY_MSG, { stage: 'local', localLeft: atKey })
+    throw operatorOnly('created-at-key', CEILING_CREATED_AT_KEY_MSG, { stage: 'local', localLeft: atKey })
   }
   if (names !== undefined) throw settleFoundInCeiling(fs, fd, localResolved, names, created)
   if (!created.isFile) {

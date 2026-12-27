@@ -61,8 +61,11 @@ const KNOWN: readonly (readonly [string, string])[] = [
     'TUNNEL_NOT_FOUND',
     '그 tunnelId 가 없거나 **남의 것이다**. 둘을 구별하지 않는 것이 요점이다(B-119 · 열거 오라클)',
   ],
-  ['CONFIG_INVALID', '설정 파일을 읽지 못했다 — 파일을 만지는 것은 이 층이고 core 는 원문만 받는다(B-197)'],
-  ['INTERNAL', '폐쇄 유니온의 런타임 절반 — 캐스트로 뚫고 들어온 policy 모드'],
+  [
+    'CONFIG_INVALID',
+    '설정 파일을 읽지 못했거나(B-197), `transfer.localRoot` 가 설정 디렉터리 안이다 — 설정이 어디 있는지는 이 층만 안다',
+  ],
+  ['INTERNAL', '폐쇄 유니온의 런타임 절반 · 크기나 sha256 없이 업로드 승인을 물으려 했다 — 어느 쪽이든 우리 버그다'],
   [
     'AUDIT_WRITE_FAILED',
     '부팅에서 감사 체인이 깨져 있다(B-83) — 체인이 거짓이면 이후 기록도 거짓 위에 쌓인다',

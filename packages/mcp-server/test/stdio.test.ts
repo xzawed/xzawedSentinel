@@ -19,6 +19,7 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElicitApprover } from '../src/approver/elicit.js'
+import { createTransferApprover } from '../src/approver/transfer-elicit.js'
 import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { connectStdio } from '../src/stdio.js'
 
@@ -187,6 +188,31 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const q = await w.request('elicitation/create')
     w.send({ id: q.id, ...answer })
     expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: JSON.stringify(want) }])
+  })
+
+  /** 전송 화면은 고를 것이 없는 빈 양식이다. SDK 가 그것을 거절하면 전송은 전부 「묻지 못했다」 가 된다. */
+  it.each([
+    [{ action: 'accept', content: {} }, 'accept'],
+    [{ action: 'accept' }, 'accept'],
+    [{ action: 'decline' }, 'decline'],
+    [{ action: 'cancel' }, 'decline'],
+  ])('전송의 빈 양식도 SDK 를 지나 답이 온다 — %j', async (result, kind) => {
+    const w = await dial([], (s) => {
+      s.registerTool('send', { description: 'x' }, async (ctx) => {
+        const a = await createTransferApprover(ctx as never).request({
+          principal: localPrincipal('local'), direction: 'download', hostId: 'h', localResolved: '/w/a', remotePath: '/srv/a',
+          remoteRoot: '/srv', maxBytes: 1, recentTaints: [],
+        })
+        return { content: [{ type: 'text', text: a.kind }] }
+      })
+    })
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+    w.send(ask('call', { name: 'send' }))
+    const q = await w.request('elicitation/create')
+    w.send({ id: q.id, result })
+    expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: kind }])
   })
 
   /** 이것도 SDK 자신의 오류로 온다 — 만료로 읽으면 자리에 없던 사람을 찾게 된다. */

@@ -1,15 +1,17 @@
 import { z } from 'zod'
-import { SentinelError, forMessage, type PipelineResult } from '@sentinel-ssh/core'
+import { SentinelError, forAuditDetail, forMessage, type PipelineResult, type TransferResult } from '@sentinel-ssh/core'
 import type { ToolDef } from './tool-types.js'
 import { execTool } from './tools/exec.js'
+import { downloadTool } from './tools/download.js'
 import { execShellTool } from './tools/exec-shell.js'
 import { listHostsTool } from './tools/list-hosts.js'
 import { TUNNEL_TOOLS } from './tools/tunnel.js'
+import { uploadTool } from './tools/upload.js'
 
 export type { PolicyMeta, ToolDef } from './tool-types.js'
 
 /** A단계의 MCP 툴 표면 전부. **툴 개수가 곧 공격 표면이다.** */
-export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool, ...TUNNEL_TOOLS]
+export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool, ...TUNNEL_TOOLS, uploadTool, downloadTool]
 
 /**
  * 스펙 §6-5 의 `structuredContent` 필드 집합.
@@ -61,6 +63,9 @@ export type McpErrorResult = {
 const MAX_ERROR_TEXT = 500
 /** 우리가 쓴 문장의 길이. 이름의 상한(64)을 쓰면 무엇을 해야 하는지가 잘려 나간다(B-171 F76). */
 const SENTENCE_MAX = 300
+/** 운영자가 찾아가 치울 이름. 자르면 찾을 수 없다. */
+const LEFT_MAX = 4096
+const NO_ENDING = '[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.'
 
 /**
  * **`PipelineResult` → MCP 응답 (B-35).** `core` 는 MCP 를 모르므로(불변조건 7) 이
@@ -105,7 +110,7 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
     notes.push('[불완전] 출력이 오는 도중 연결이 끊겼다 — 명령은 끝났지만 뒤쪽 출력을 받지 못했다.')
   }
   if (s.auditIncomplete) {
-    notes.push('[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.')
+    notes.push(NO_ENDING)
   }
   /**
    * **어떻게 끝났는지도 본문이 말한다 (B-188).** 봉투는 출력만 담아서, 본문만 읽는 모델에게는 `exit 7` 과 `exit 0` 이
@@ -118,6 +123,23 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
     structuredContent: { ...s },
     content: [{ type: 'text', text }],
     isError: s.timedOut || s.noExitStatus || s.outputCut || s.auditIncomplete,
+  }
+}
+
+/**
+ * 전송 결과 → MCP 응답. 첫 줄은 **한 일**만 말한다 — 확인하지 않은 것을 확인했다고 읽히면 모델이 그 바이트를 믿는다
+ * (GOVERNANCE §2-2). 결과의 이름들도 `core` 의 것을 그대로 쓴다.
+ */
+export function toTransferResult(r: TransferResult): McpToolResult {
+  const did =
+    r.direction === 'upload'
+      ? 'posix-rename 이 성공했다 — 그 이름 뒤의 바이트는 확인하지 않았다'
+      : '로컬에 새 파일을 만들었다 — 원격에서 온 바이트이고 봉투가 보지 않았다'
+  const text = `${did}\n${JSON.stringify(r, null, 2)}`
+  return {
+    structuredContent: { ...r },
+    content: [{ type: 'text', text: r.auditIncomplete ? `${NO_ENDING}\n${text}` : text }],
+    isError: r.auditIncomplete,
   }
 }
 
@@ -163,6 +185,10 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
  * | `CONFIG_INVALID` | 부팅 뒤에 났다면 설정 파일이 바뀐 것이다 (불변조건 9) |
  * | `NOT_VETTED` · `INTERNAL` | 불변조건이 깨졌다 — 버그다 |
  * | `SSH_CONNECT_FAILED` | 에이전트·키·주소·방화벽 — 전부 사람이 고친다 |
+ * | `SFTP_UNSUPPORTED` | 그 서버의 sshd 에 SFTP 나 `posix-rename` 이 없다 — 켜거나 그 호스트로는 전송하지 않는다 |
+ *
+ * 코드 하나가 둘로 갈리는 것은 여기 넣지 않는다. 천장 거부(`PATH_PROTECTED`)는 대개 모델이 다른 이름을 고르면 되고,
+ * 운영자만 고칠 수 있는 것에는 `core` 가 `detail.operator` 를 싣는다 — 통보기가 그것을 함께 본다.
  *
  * ⚠ **`SSH_CONNECT_FAILED` 는 라운드73 이 지목했는데 그때 안 넣었다** — 리뷰 표에는
  * "채택" 이라고 적고 집합에는 안 넣었다(라운드74 가 실측으로 잡았다). 그래서 연결
@@ -180,6 +206,7 @@ export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
   'NOT_VETTED',
   'INTERNAL',
   'SSH_CONNECT_FAILED',
+  'SFTP_UNSUPPORTED',
 ])
 
 /**
@@ -187,7 +214,8 @@ export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
  * 매번 찍으면 운영자 로그가 덮인다 — **죽은 로그는 곧 꺼진다.**
  *
  * 억제 키는 `코드 + 호스트`다. 호스트가 다르면 다른 사건이다 — 한 호스트의
- * 불일치가 다른 호스트의 불일치를 가리면 안 된다.
+ * 불일치가 다른 호스트의 불일치를 가리면 안 된다. `operator` 도 같은 까닭으로 키에 든다 —
+ * 코드가 같아도 고칠 것이 다르다.
  *
  * ⚠ **억제는 프로세스 수명이다.** 재시작하면 다시 한 번 찍는다. 그것이 의도다 —
  * 운영자가 서버를 다시 띄웠다는 것은 문제를 보러 왔다는 뜻이다.
@@ -195,9 +223,11 @@ export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
 export function createFailureNotifier(warn: (message: string) => void): (e: unknown, hostId?: string) => void {
   const seen = new Set<string>()
   return (e, hostId) => {
-    if (!(e instanceof SentinelError) || !OPERATOR_VISIBLE_CODES.has(e.code)) return
+    if (!(e instanceof SentinelError)) return
+    const operator = e.detail?.['operator']
+    if (!OPERATOR_VISIBLE_CODES.has(e.code) && typeof operator !== 'string') return
     const where = hostId ?? '?'
-    const key = `${e.code}\u0000${where}`
+    const key = `${e.code}\u0000${where}\u0000${String(operator)}`
     if (seen.has(key)) return
     /**
      * **`detail` 을 여기서는 싣는다.** 모델에게 가는 응답과 달리(B-85) 이쪽은
@@ -211,7 +241,7 @@ export function createFailureNotifier(warn: (message: string) => void): (e: unkn
   }
 }
 
-/** 운영자에게만 보이는 보조 정보. 지금은 호스트키 지문 한 쌍뿐이다. */
+/** 운영자에게만 보이는 보조 정보 — 지문 · 라이브러리 원문 · 까닭의 이름 · 치울 것의 자리. */
 function detailLine(e: SentinelError): string {
   const d = e.detail
   if (d === undefined) return ''
@@ -220,10 +250,13 @@ function detailLine(e: SentinelError): string {
    * `why` 는 라이브러리 원문이다 (B-139) — 모델 문안에서는 뺐지만 **운영자에게는
    * 그것이 실제 진단**이다. `forMessage` 가 제어문자와 길이를 막는다.
    */
-  for (const k of ['known', 'offered', 'fingerprint', 'why']) {
+  for (const k of ['known', 'offered', 'fingerprint', 'why', 'operator']) {
     const v = d[k]
     if (typeof v === 'string') parts.push(`${k}=${forMessage(v, SENTENCE_MAX)}`)
   }
+  // 따옴표로 감싸면 Windows 경로의 `\` 가 두 겹이 된다. 운영자가 그대로 붙여 넣을 이름이다.
+  const left = d['localLeft']
+  if (typeof left === 'string') parts.push(`localLeft=${forAuditDetail(left, LEFT_MAX)}`)
   return parts.length === 0 ? '' : ` (${parts.join(' ')})`
 }
 

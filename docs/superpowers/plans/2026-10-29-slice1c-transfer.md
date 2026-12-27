@@ -1855,6 +1855,13 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   통보기가 `operator` 없는 `PATH_PROTECTED` 도 찍는다 · `stateDir` 을 설정 디렉터리로 바꿔 넘긴다 ·
   `OPERATOR_VISIBLE_CODES` 에서 `SFTP_UNSUPPORTED` 제거.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `server.ts` 의 `transfer` 분기와 `defaultBuildDeps` · `tools/upload.ts` · `tools/download.ts` 이고, 이음매는
+`transfer-wiring.test.ts` 가 잰다. 위와 다른 넷: `operator` 이름이 일곱이다(`created-left` — 천장 안에 만든 것을 지우지 못했다.
+치울 사람은 운영자다) · 통보기는 코드가 아니라 `operator` 를 본다 — 만든 **뒤에** 천장을 판정하지 못하면 코드가 `TRANSFER_FAILED`
+인데 그것도 운영자의 일이다 · 그때의 문장은 까닭의 문장까지 싣는다 · 판정 불능 문장들이 운영자가 고칠 것을 말한다.
+
 ## Task 11: 실 sshd — 바꿔치기 · 선언된 한계의 회귀 증빙 · 확장 잠금
 
 **Files:**

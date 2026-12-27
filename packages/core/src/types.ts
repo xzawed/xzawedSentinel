@@ -1,10 +1,8 @@
 export type ShellFamily = 'posix-sh'
 
 /**
- * A단계는 exec 와 shell 만 다룬다. upload/download 변형은 SFTP realpath 해석이
- * 붙는 C단계 전송 태스크에서 이 유니온에 추가한다 — 지금 넣으면 realpath 없이
- * "Absolute" 라는 거짓 이름의 필드가 생긴다. 유니온에 나중에 추가하면 TypeScript
- * 망라성 검사가 assemble 을 강제로 갱신시킨다.
+ * 명령만 다룬다. **전송은 여기 넣지 않는다** — 넣으면 망라성 검사가 `assemble` 에 전송을 처리하게 시키는데,
+ * 인용기가 볼 일이 없는 값이다. 전송은 자기 요청 타입과 자기 문(`transfer/run.ts`)을 갖는다(설계 §5).
  */
 export type Intent =
   | {

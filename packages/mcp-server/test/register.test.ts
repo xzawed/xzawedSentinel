@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
   MAX_COMMANDS_IN_FLIGHT,
+  MAX_CONCURRENT_TRANSFERS,
   MAX_TIMEOUT_MS,
+  MAX_TRANSFER_PATH_CHARS,
   MAX_TUNNELS,
   MIN_TIMEOUT_MS,
   SentinelError,
   type StructuredResult,
+  type TransferResult,
 } from '@sentinel-ssh/core'
 import {
   ALL_TOOLS,
@@ -14,13 +17,16 @@ import {
   createFailureNotifier,
   errorToMcpResult,
   toMcpResult,
+  toTransferResult,
   ERROR_CODE_META,
 } from '../src/register.js'
 import { onceByReason, registerAll } from '../src/server.js'
 import { ExecArgs, execTool } from '../src/tools/exec.js'
 import { ExecShellArgs, execShellTool } from '../src/tools/exec-shell.js'
-import { listHostsTool, publicHostView } from '../src/tools/list-hosts.js'
+import { downloadTool } from '../src/tools/download.js'
+import { listHostsTool, publicHostView, publicTransferView } from '../src/tools/list-hosts.js'
 import { tunnelOpenTool } from '../src/tools/tunnel.js'
+import { uploadTool } from '../src/tools/upload.js'
 
 /**
  * **툴 등록 계약.**
@@ -65,7 +71,7 @@ describe('툴 등록 계약', () => {
   it('모든 툴이 policy 메타를 갖는다 — 폐쇄 유니온', () => {
     for (const t of ALL_TOOLS) {
       // 모드가 늘면 여기도 늘어야 한다 — 등록기의 `never` 와 같은 마찰이다.
-      expect(['pipeline', 'local-only', 'tunnel']).toContain(t.policy.mode)
+      expect(['pipeline', 'local-only', 'tunnel', 'transfer']).toContain(t.policy.mode)
     }
   })
 
@@ -81,18 +87,25 @@ describe('툴 등록 계약', () => {
    * **툴 개수가 곧 공격 표면이다.** 이 단언은 표면이 늘 때 **의식적으로** 늘리게 하려고
    * 있다 — 1-T 가 터널 셋을 더하면서 실제로 발화했고, 그것이 이 게이트의 목적이다.
    *
-   * 셋이 늘었지만 **여는 경로는 아직 없다** — 터널 모드 핸들러는 승인 배선이 없어
-   * `APPROVAL_UNAVAILABLE` 로 거부한다(불변조건 3). Task 7 이 전용 승인 화면을 놓기
-   * 전까지 그 상태를 유지한다. 표면은 등록됐고 **능력은 아직 닫혀 있다.**
+   * 전송 둘은 설정에 `transfer` 절이 없어도 등록된다 — 부르면 묻지 않고 `TRANSFER_DISABLED` 다(설계 §5).
    */
-  it('MCP 툴 표면은 정확히 여섯이다 — 툴 개수가 곧 공격 표면이다', () => {
+  it('MCP 툴 표면은 정확히 여덟이다 — 툴 개수가 곧 공격 표면이다', () => {
     expect(ALL_TOOLS.map((t) => t.name).sort()).toEqual([
+      'ssh_download',
       'ssh_exec',
       'ssh_exec_shell',
       'ssh_list_hosts',
       'ssh_tunnel_close',
       'ssh_tunnel_list',
       'ssh_tunnel_open',
+      'ssh_upload',
+    ])
+  })
+
+  it('전송 툴은 전용 모드다 — 방향은 툴이 정하고 인자로 바꿀 수 없다', () => {
+    expect([uploadTool.policy, downloadTool.policy]).toEqual([
+      { mode: 'transfer', direction: 'upload' },
+      { mode: 'transfer', direction: 'download' },
     ])
   })
 
@@ -148,6 +161,8 @@ describe('툴 등록 계약', () => {
     ssh_tunnel_open: '{"host":"db1","remoteHost":"127.0.0.1","remotePort":5432}',
     ssh_tunnel_list: '{}',
     ssh_tunnel_close: '{"tunnelId":"t1"}',
+    ssh_upload: '{"host":"web1","localPath":"a.txt","remotePath":"/srv/a.txt"}',
+    ssh_download: '{"host":"web1","remotePath":"/srv/a.txt","localPath":"a.txt"}',
   }
 
   it('__proto__ 표가 등록된 툴 전부를 덮는다', () => {
@@ -332,6 +347,91 @@ describe('ssh_exec 의 설명 — 언제 묻는지 사실대로 말한다 (B-189
     const d = execTool.description
     expect(d).toContain('세션 승인을 준 동안은 다시 묻지 않지만, cwd 나 env 를 주거나 sh · sudo · env 처럼')
     expect(d).not.toMatch(/등재된 명령만 승인 없이/)
+  })
+})
+
+describe('전송 툴의 계약', () => {
+  const PATHS = ['localPath', 'remotePath'] as const
+  const ARGS = { host: 'web1', localPath: 'a.txt', remotePath: '/srv/a.txt' }
+
+  it.each([uploadTool, downloadTool])('$name — 경로는 상한까지만 받고, 빈 경로와 모르는 키를 거부한다', ({ inputSchema }) => {
+    const ok = (over: object): boolean => inputSchema.safeParse({ ...ARGS, ...over }).success
+    expect(ok({})).toBe(true)
+    for (const p of PATHS) {
+      expect(ok({ [p]: 'a'.repeat(MAX_TRANSFER_PATH_CHARS) }), p).toBe(true)
+      expect(ok({ [p]: 'a'.repeat(MAX_TRANSFER_PATH_CHARS + 1) }), p).toBe(false)
+      expect(ok({ [p]: '' }), p).toBe(false)
+      expect(ok({ [p]: undefined }), p).toBe(false)
+    }
+    expect([ok({ host: '' }), ok({ mode: 0o777 }), ok({ overwrite: true })]).toEqual([false, false, false])
+  })
+
+  it('업로드의 설명은 승인 · 소유자 · 링크 · 더 나은 길을 말한다', () => {
+    const d = uploadTool.description
+    for (const want of ['항상 사람 승인이 필요하다', '소유자는 유지되지 않는다', '심볼릭 링크 이름은 거부한다', 'ssh_exec']) expect(d).toContain(want)
+    expect(d).not.toMatch(/승인이 필요하지 않|소유자는 유지된다|링크 이름은 따라간다/)
+  })
+
+  it('다운로드의 설명은 승인 · 새 이름 · 봉투 밖임을 말한다', () => {
+    const d = downloadTool.description
+    for (const want of ['항상 사람 승인이 필요하다', '덮어쓰지 않는다', '봉투가 보지 않는다']) expect(d).toContain(want)
+    expect(d).not.toMatch(/승인이 필요하지 않|덮어쓴다/)
+  })
+
+  it('둘 다 어디까지 되는지와 넘었을 때 할 일을 미리 말한다', () => {
+    for (const { description: d, name } of [uploadTool, downloadTool]) {
+      expect(d, name).toContain('64 MiB')
+      expect(d, name).toContain(`합쳐 ${String(MAX_CONCURRENT_TRANSFERS)}개까지`)
+      expect(d, name).toMatch(/TOO_MANY_IN_FLIGHT.*끝난 뒤 다시/)
+      expect(d, name).toContain('ssh_list_hosts')
+      expect(d, name).toContain('TRANSFER_DISABLED')
+    }
+  })
+})
+
+describe('TransferResult → MCP 응답', () => {
+  const DONE: TransferResult = {
+    transferId: 'ab'.repeat(16), hostId: 'web1', direction: 'upload', outcome: 'renamed', remotePath: '/srv/a.txt',
+    localPath: 'a.txt', localResolved: '/w/a.txt', bytes: 5, sha256: 'c'.repeat(64), auditIncomplete: false,
+  }
+  const textOf = (r: TransferResult): string => toTransferResult(r).content[0]?.text ?? ''
+
+  it('결과 열 필드를 그대로 싣고, 본문에도 있다', () => {
+    const m = toTransferResult(DONE)
+    expect(m.structuredContent).toEqual(DONE)
+    expect(Object.keys(m.structuredContent)).toHaveLength(10)
+    expect(m.isError).toBe(false)
+    expect(JSON.parse(textOf(DONE).split('\n').slice(1).join('\n'))).toEqual(DONE)
+  })
+
+  /** 확인하지 않은 것을 확인했다고 읽히면 모델이 그 바이트를 믿는다(설계 §12-2). */
+  it('첫 줄은 한 일만 말한다 — 어디에도 확인했다는 이름이 없다', () => {
+    expect(textOf(DONE).split('\n')[0]).toBe('posix-rename 이 성공했다 — 그 이름 뒤의 바이트는 확인하지 않았다')
+    const down = { ...DONE, direction: 'download', outcome: 'created' } as const
+    expect(textOf(down).split('\n')[0]).toBe('로컬에 새 파일을 만들었다 — 원격에서 온 바이트이고 봉투가 보지 않았다')
+    for (const r of [DONE, down]) expect(JSON.stringify(toTransferResult(r))).not.toMatch(/verified|present|written/)
+  })
+
+  it('결말을 못 적은 전송은 오류로 알린다 — 본문도 말한다', () => {
+    const m = toTransferResult({ ...DONE, auditIncomplete: true })
+    expect(m.isError).toBe(true)
+    expect(m.content[0]?.text).toMatch(/^\[불완전\] .*증적.*\n.*posix-rename 이 성공했다/)
+  })
+})
+
+describe('ssh_list_hosts 의 transfer 절 (B-38)', () => {
+  const T = { localRoot: '/w', remoteRoots: ['/srv'] }
+
+  it('두 키만 내보낸다 — 설정에 새 키가 생겨도 새 나가지 않는다', () => {
+    expect(publicTransferView({ ...T, secret: 'oops' } as never)).toEqual(T)
+  })
+
+  it('절이 없으면 null 이다 — 없다는 것을 모델이 읽을 수 있다', () => {
+    expect(publicTransferView(undefined)).toBeNull()
+  })
+
+  it('설명이 그 절을 말한다', () => {
+    expect(listHostsTool.description).toMatch(/transfer.*localRoot.*remoteRoots.*null/)
   })
 })
 
@@ -581,6 +681,29 @@ describe('운영자 통보는 한 번만, 보낸 뒤에 적는다 (B-165)', () =
     notify(e, 'web1')
     notify(e, 'web1')
     expect(f.sent).toHaveLength(1)
+  })
+
+  it('SFTP 를 못 쓰는 서버는 운영자에게 알린다 — 서버 설정을 고칠 사람이 그다', () => {
+    const sent: string[] = []
+    const notify = createFailureNotifier((m) => void sent.push(m))
+    notify(new SentinelError('SFTP_UNSUPPORTED', '서버에 posix-rename 이 없다'), 'web1')
+    expect(sent).toEqual([expect.stringMatching(/^\[SFTP_UNSUPPORTED\] web1: .*posix-rename/)])
+  })
+
+  it('operator 가 없는 PATH_PROTECTED 는 알리지 않는다 — 모델이 다른 이름을 고르면 된다', () => {
+    const sent: string[] = []
+    const notify = createFailureNotifier((m) => void sent.push(m))
+    notify(new SentinelError('PATH_PROTECTED', '천장이다'), 'web1')
+    notify(new SentinelError('PATH_PROTECTED', '천장이다', { stage: 'local', localLeft: '/w/a' }), 'web1')
+    expect(sent).toEqual([])
+  })
+
+  it('남은 이름은 길어도 끝까지 나가고, 제어문자는 그대로 나가지 않는다', () => {
+    const sent: string[] = []
+    const left = `/w/${'a'.repeat(1000)}${String.fromCharCode(27)}[2J/끝`
+    createFailureNotifier((m) => void sent.push(m))(new SentinelError('PATH_PROTECTED', 'x', { operator: 'created-left', localLeft: left }), 'web1')
+    expect(sent[0]).toContain('/끝')
+    expect(sent[0]).not.toContain(String.fromCharCode(27))
   })
 
   it('승인을 묻지 못한 이유는 요청이 달라도 한 번만 나간다', async () => {

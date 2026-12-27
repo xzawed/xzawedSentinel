@@ -228,8 +228,8 @@ claude mcp add sentinel-ssh --scope user -e SENTINEL_SSH_CONFIG=/work/my.json -e
 
 에이전트 소켓의 경로는 로그인할 때마다 바뀔 수 있다. 그러면 고정된 경로로 띄우거나 `auth` 를 `key` 로 쓴다.
 
-붙으면 툴 여섯이 보인다: `ssh_list_hosts` · `ssh_exec` · `ssh_exec_shell` · `ssh_tunnel_open` ·
-`ssh_tunnel_list` · `ssh_tunnel_close`.
+붙으면 툴 여덟이 보인다: `ssh_list_hosts` · `ssh_exec` · `ssh_exec_shell` · `ssh_tunnel_open` ·
+`ssh_tunnel_list` · `ssh_tunnel_close` · `ssh_upload` · `ssh_download`.
 
 확인:
 
@@ -378,15 +378,16 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 | **된다** | allowlist 에 등재된 `exec` · **allowlist 밖 실행**(승인을 물어본다) |
 | | **셸 스크립트**(`ssh_exec_shell` — 항상 다시 묻는다) |
 | | **포트 포워딩**(`ssh_tunnel_open` · `ssh_tunnel_list` · `ssh_tunnel_close` — 위 절) |
+| | **파일 전송**(`ssh_upload` · `ssh_download` — 설정에 `transfer` 절이 있을 때만. 매번 묻고 세션 창이 없다) |
 | | 호스트 목록 · 감사 체인 · 출력 봉투 · `trust add`/`list` · `audit verify` CLI |
-| **안 된다** | 파일 전송(SFTP) · 커넥션 풀 · `trust remove` CLI — **지우고 다시 등록하면 그 `add` 가 첫 등록이 되어 재-TOFU 다.** 키 교체는 `trust add --replace` 로 하고, 두 지문을 한 화면에서 비교한다 |
+| **안 된다** | 디렉터리 전송 · 커넥션 풀 · `trust remove` CLI — **지우고 다시 등록하면 그 `add` 가 첫 등록이 되어 재-TOFU 다.** 키 교체는 `trust add --replace` 로 하고, 두 지문을 한 화면에서 비교한다 |
 
 **모니터링은 설정만으로 된다.** 관찰 명령이 allowlist 에 있으면 승인 경로를 아예 타지
 않는다 — 그래서 모니터링 프리셋이 관찰 명령만 담는다.
 
 **세션 승인은 창을 연다.** 승인 화면에서 session 을 고르면 화면이 말한 시간 동안 그 호스트의 다른 `exec` 도 묻지 않고
 돈다. `sh` · `sudo` · `env` 처럼 인자를 다시 명령으로 돌리는 프로그램은 창을 타지 못하고 매번 묻는다. **이름으로 가리는
-목록이라 새는 자리가 있다** — 안에서 셸을 부르는 스크립트나 목록이 모르는 실행기는 창을 탄다. 그 호스트를 그 시간만큼 맡겨도 될 때만 고른다. 남은 시간을 기다리지 않고 닫으려면 그 호스트의 명령이나 터널 하나를 **거부한다** — 열린 창이 모두 닫히고, 거부한 그 명령은
+목록이라 새는 자리가 있다** — 안에서 셸을 부르는 스크립트나 목록이 모르는 실행기는 창을 탄다. 그 호스트를 그 시간만큼 맡겨도 될 때만 고른다. 남은 시간을 기다리지 않고 닫으려면 그 호스트의 명령 · 터널 · 전송 하나를 **거부한다** — 열린 창이 모두 닫히고, 거부한 그 명령은
 승인할 때까지 다시 묻는다. 이미 승인한 명령과 열린 터널은 멈추지 않는다. 터널을 승인한 창도 그대로라, 그 터널은 다시 열 수 있다. 감사에는 그 거부의 `APPROVAL_DENIED` 줄에
 닫은 창의 수가 `windowsClosed` 로 남는다.
 
