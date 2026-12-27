@@ -64,6 +64,21 @@ describe('KeptOutput', () => {
     expect(k.take(4).bytes.toString()).toBe('abgh')
   })
 
+  it('돌려준 것도 사본이다 — 뒤에 온 바이트가 바꾸지 않는다', () => {
+    const k = new KeptOutput(4)
+    k.push(Buffer.from('abcd'))
+    const { bytes } = k.take(4)
+    k.push(Buffer.from('zz'))
+    expect(bytes.toString()).toBe('abcd')
+  })
+
+  it('늘릴 때는 두 배로 늘린다 — 조각마다 다시 베끼지 않는다', () => {
+    const k = new KeptOutput(1_000_000)
+    k.push(Buffer.alloc(4_096))
+    k.push(Buffer.alloc(1))
+    expect(k.held).toBe(8_192)
+  })
+
   it('한 바이트씩 온 출력도 바이트만큼만 쥔다 (B-203)', () => {
     const k = new KeptOutput(1_000_000)
     for (let i = 0; i < 100_000; i += 1) k.push(Buffer.from('x'))
