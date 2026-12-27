@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createFileAuditSink, type AuditEvent } from '../src/audit/chain.js'
+import { createFileAuditSink, verifyChain, type AuditEvent, type AuditRecord } from '../src/audit/chain.js'
 import { checkAudit } from '../src/audit/check.js'
 import { auditFilesOf, auditSegmentOf } from '../src/audit/files.js'
 import { defaultLock } from '../src/audit/lock.js'
@@ -87,6 +87,12 @@ describe('닫힌 조각의 조작을 잡는다 — 부팅은 못 본다', () => 
     expect(checkAudit(dir, 'local').segments[0]).toMatchObject({ result: 'broken', line: 3 })
   })
 
+  /** 읽혔는데 우리 것이 아닌 줄이다. 「읽지 못했다」 로 말하면 운영자가 그 조각을 옮긴다. */
+  it('깊게 겹친 줄도 깨진 줄이다', () => {
+    put(2, [linesOf(2)[0] ?? '', `{"a":${'['.repeat(20_000)}${']'.repeat(20_000)}}`])
+    expect(checkAudit(dir, 'local').segments[1]).toMatchObject({ result: 'broken', records: 1, line: 2, reason: '손상된 줄' })
+  })
+
   /** 앞 조각이 없으면 첫 줄이 스스로 말하는 시작을 받는다. 그 값은 믿을 수 없는 바이트다. */
   it.each([['글자', '"3"'], ['음수', '-3'], ['0', '0']])('시작을 알 수 없는 조각의 seq 가 %s 면 깨진 것이다', (_n, v) => {
     fs.rmSync(seg(1))
@@ -95,16 +101,48 @@ describe('닫힌 조각의 조작을 잡는다 — 부팅은 못 본다', () => 
   })
 })
 
+/** 정규형 비교를 겨우 지난 깊이가 해시 계산에서 넘칠 수 있다. */
+it('해시를 셈할 수 없는 레코드는 깨진 것이다', () => {
+  let deep: unknown = 0
+  for (let i = 0; i < 20_000; i += 1) deep = [deep]
+  const row = sink().append('local', ev('A'))
+  expect(verifyChain([{ ...row, detail: deep } as unknown as AuditRecord], undefined, 'local')).toEqual({ ok: false, brokenAt: 1, reason: 'hash' })
+})
+
 describe('옮겨 둔 조각은 조작이 아니라 「없다」 다', () => {
   it('앞에서부터 옮겼다 — 남은 것은 앵커까지 이어진다', () => {
     seed(7)
     fs.rmSync(seg(1))
     fs.rmSync(seg(2))
     expect(checkAudit(dir, 'local').segments).toEqual([
-      { file: 'local.jsonl', result: 'missing', records: 0 },
-      { file: 'local+2.jsonl', result: 'missing', records: 0 },
+      { file: 'local.jsonl', to: 'local+2.jsonl', result: 'missing', records: 0 },
       { file: 'local+3.jsonl', result: 'ok', records: 2, first: 5 },
       { file: 'local+4.jsonl', result: 'ok', records: 1, first: 7 },
+    ])
+  })
+
+  it('가운데 하나만 없다', () => {
+    seed(7)
+    fs.rmSync(seg(2))
+    expect(checkAudit(dir, 'local').segments.map((s) => [s.file, s.result])).toEqual([
+      ['local.jsonl', 'ok'],
+      ['local+2.jsonl', 'missing'],
+      ['local+3.jsonl', 'ok'],
+      ['local+4.jsonl', 'ok'],
+    ])
+    expect(checkAudit(dir, 'local').segments[1]).not.toHaveProperty('to')
+  })
+
+  /** 하나씩 세면 앵커의 숫자 하나가 이 명령을 끝나지 않게 한다. */
+  it('앵커의 조각 번호가 아무리 커도 있는 파일만큼만 센다', () => {
+    seed(3)
+    const last = { seq: 3, hash: 'x' }
+    fs.writeFileSync(anchorFile(), JSON.stringify({ segment: Number.MAX_SAFE_INTEGER, from: last, tail: last }))
+    expect(checkAudit(dir, 'local').segments).toEqual([
+      { file: 'local.jsonl', result: 'ok', records: 2, first: 1 },
+      { file: 'local+2.jsonl', result: 'ok', records: 1, first: 3 },
+      { file: 'local+3.jsonl', to: 'local+9007199254740990.jsonl', result: 'missing', records: 0 },
+      { file: 'local+9007199254740991.jsonl', result: 'ok', records: 0 },
     ])
   })
 
@@ -214,6 +252,59 @@ describe('읽는 동안 체인이 자란다', () => {
     seed(1)
     afterAnchorRead(1, () => seed(6))
     expect(checkAudit(dir, 'local').segments.map((s) => [s.result, s.records])).toEqual([['ok', 2], ['ok', 2], ['ok', 2], ['ok', 1]])
+  })
+
+  /** 회전한 앵커의 끝은 앞 조각의 끝과 같다 — 조각 번호를 보지 않으면 앵커가 그대로인 줄 안다. */
+  describe('회전만 하고 첫 줄의 앵커는 아직이다', () => {
+    let rotated: () => void
+    beforeEach(() => {
+      seed(2)
+      const before = fs.readFileSync(anchorFile())
+      sink().append('local', ev('C'))
+      const { segment, from } = JSON.parse(fs.readFileSync(anchorFile(), 'utf8')) as { segment: number; from: unknown }
+      const first = fs.readFileSync(seg(2))
+      fs.rmSync(seg(2))
+      fs.writeFileSync(anchorFile(), before)
+      rotated = () => {
+        fs.writeFileSync(anchorFile(), JSON.stringify({ segment, from, tail: from }))
+        fs.writeFileSync(seg(2), first)
+      }
+    })
+
+    it('새 조각을 앵커보다 뒤의 조각이라 하지 않는다', () => {
+      afterAnchorRead(1, () => rotated())
+      expect(checkAudit(dir, 'local')).toEqual({
+        segments: [
+          { file: 'local.jsonl', result: 'ok', records: 2, first: 1 },
+          { file: 'local+2.jsonl', result: 'ok', records: 1, first: 3 },
+        ],
+        trace: 'anchor-behind',
+      })
+    })
+
+    it('앞 조각이 깨졌어도 그렇다', () => {
+      put(1, linesOf(1).map((l) => l.replace('E1', 'XX')))
+      afterAnchorRead(1, () => rotated())
+      expect(checkAudit(dir, 'local').segments).toMatchObject([{ file: 'local.jsonl', result: 'broken', line: 2 }])
+    })
+  })
+
+  /** 앵커 뒤의 줄은 아직 바뀔 수 있다 — 거기서 막힌 것으로 답하지 않는다. */
+  it('앵커 뒤의 줄이 바뀌는 중이었다', () => {
+    const wide = () => createFileAuditSink(dir, () => new Date(0))
+    wide().append('local', ev('A'))
+    const kept = fs.readFileSync(seg(1))
+    fs.appendFileSync(seg(1), `{"half${NL}`)
+    const real = fs.closeSync
+    let done = false
+    vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+      real(fd)
+      if (done) return
+      done = true
+      fs.writeFileSync(seg(1), kept)
+      for (const c of ['B', 'C']) wide().append('local', ev(c))
+    })
+    expect(checkAudit(dir, 'local')).toEqual({ segments: [{ file: 'local.jsonl', result: 'ok', records: 3, first: 1 }] })
   })
 
   /** 다시 세기를 앵커가 멈출 때까지 미루면, 깨진 체인에 서버가 계속 적는 동안 끝나지 않는다. */

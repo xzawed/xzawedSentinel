@@ -382,7 +382,12 @@ function linkIssue(r: AuditRecord, seq: number, prev: string, tenantId: string):
   if (r.prevHash !== prev) return 'prevHash'
   if (r.tenantId !== tenantId) return 'tenant'
   const { hash, ...rest } = r
-  return hashOf(rest) === hash ? undefined : 'hash'
+  try {
+    return hashOf(rest) === hash ? undefined : 'hash'
+  } catch {
+    // 깊게 겹친 값이면 스택이 넘친다(`parseLine`).
+    return 'hash'
+  }
 }
 
 /**
@@ -557,15 +562,18 @@ const failed = (what: string, e: unknown): SentinelError => new SentinelError('A
  */
 export function parseLine(bytes: Buffer, at: number): AuditRecord {
   let row: unknown
+  let canonical: string
   try {
     row = JSON.parse(bytes.toString('utf8'))
+    // 깊게 겹친 값은 여기서 스택이 넘친다. 파일은 읽혔으므로 「읽지 못했다」 가 아니라 우리가 쓰지 않은 줄이다.
+    canonical = serialize(row as AuditRecord)
   } catch {
     throw new BrokenChain({ ok: false, brokenAt: at, reason: '손상된 줄' })
   }
   if (typeof row !== 'object' || row === null || Array.isArray(row)) {
     throw new BrokenChain({ ok: false, brokenAt: at, reason: '손상된 줄' })
   }
-  if (!Buffer.from(serialize(row as AuditRecord), 'utf8').equals(bytes)) {
+  if (!Buffer.from(canonical, 'utf8').equals(bytes)) {
     throw new BrokenChain({ ok: false, brokenAt: at, reason: '정규형이 아닌 줄' })
   }
   return row as AuditRecord
@@ -785,7 +793,8 @@ export function createFileAuditSink(
    * **지금 조각의 끝을 앵커와 맞추고, 크래시의 흔적이면 잇는다**(판정은 `traceOf`). 잠금 안에서만 부른다 — 밖에서는 남이
    * 쓰는 중인 것을 깨졌다고 읽는다.
    *
-   * 앵커보다 뒤의 조각은 크래시로 생기지 않는다 — 앵커를 바꾼 뒤에야 만든다. 있으면 앵커가 옛것으로 되돌아간 것이다.
+   * 앵커보다 뒤의 조각은 크래시로 생기지 않는다 — 앵커를 바꾼 뒤에야 만든다. 있으면 앵커가 옛것으로 되돌아갔거나 없어진
+   * 것이다. 바로 다음 번호만 보면 안 된다 — 그 조각은 운영자가 옮겨 두었을 수 있다.
    *
    * ⚠ 대가: 상태 디렉터리에 쓸 수 있는 자가 이어지는 줄 **하나**를 덧붙이면 부팅이 받아들인다. 그 권한은 위협 모델
    * 밖이고(GOVERNANCE §2-1) 이은 사실은 체인에 남는다.
@@ -796,7 +805,7 @@ export function createFileAuditSink(
     const anchor = readAnchor(t)
     // 앵커가 없으면 0번으로 친다 — 0번 앵커를 두지 않던 판이 첫 줄에서 죽은 모양까지 같은 표가 덮는다.
     const at = anchor ?? FIRST_HEAD
-    if (fs.existsSync(auditSegmentOf(root, t, at.segment + 1))) {
+    if (auditSegmentsIn(namesIn(root), t).some((n) => n > at.segment)) {
       throw new BrokenChain({ ok: false, reason: '앵커가 가리키는 것보다 뒤의 조각이 있다' })
     }
     const file = auditSegmentOf(root, t, at.segment)

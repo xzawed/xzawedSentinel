@@ -1424,7 +1424,7 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
     expect(i.exits).toEqual([0])
   })
 
-  it("audit 은 audit 만 돌고 그 종료 코드로 끝난다 — 던지면 같은 그물로 죽는다 (B-175)", async () => {
+  it("audit 은 audit 만 돌고 그 종료 코드로 끝난다 — 던지면 같은 그물이되 1(깨졌다)이 아니라 3 이다 (B-175)", async () => {
     const i = io()
     const a = acts()
     await runCli(["audit", "verify"], i, a.actions)
@@ -1432,7 +1432,7 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
     expect(i.exits).toEqual([3])
     const j = io()
     await runCli(["audit", "verify"], j, acts({ runAudit: () => Promise.reject(new Error("x")) }).actions).catch(() => undefined)
-    expect(j.exits).toEqual([1])
+    expect(j.exits).toEqual([3])
   })
 
   it("사용법이 쓸 수 있는 서브커맨드를 전부 말한다", () => {

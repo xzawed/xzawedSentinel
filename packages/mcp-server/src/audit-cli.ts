@@ -34,7 +34,7 @@ const lineOf = (s: SegmentCheck): string => {
  * **`audit verify` — 모든 조각을 처음부터 앵커까지 센다 (B-175).** 부팅은 지금 조각만 센다.
  *
  * 종료코드: 0 전부 이어진다 · 1 깨졌다 · 2 사용법 · 3 깨진 곳은 없지만 다 확인하지 못했다(조각이 없거나 읽지 못했다).
- * 3 을 0 과 가르는 까닭: 조각을 지운 조작이 「확인했다」 로 읽히면 안 된다.
+ * 3 을 0 과 가르는 까닭: 조각을 지운 조작이 「확인했다」 로 읽히면 안 된다. `check` 가 던지면 `runCli` 가 3 으로 끝낸다.
  */
 export function auditCommand(args: readonly string[], stderr: (s: string) => void, check: () => AuditCheck): number {
   if (args.length !== 2 || args[1] !== 'verify') {
@@ -42,7 +42,7 @@ export function auditCommand(args: readonly string[], stderr: (s: string) => voi
     return 2
   }
   const { segments, anchor, trace } = check()
-  for (const s of segments) stderr(`${s.file}  ${lineOf(s)}\n`)
+  for (const s of segments) stderr(`${s.file}${s.to === undefined ? '' : ` ~ ${s.to}`}  ${lineOf(s)}\n`)
   if (anchor !== undefined) stderr(`앵커  ${anchor.result === 'broken' ? '깨졌다' : '읽지 못했다'} — ${say(anchor.reason)}\n`)
   if (trace !== undefined) {
     stderr('끝에 적다 만 기록이 있다 — 도는 서버가 지금 적는 중이거나, 강제로 죽은 흔적이라 다음 서버가 잇는다\n')

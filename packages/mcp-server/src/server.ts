@@ -840,7 +840,8 @@ export async function runCli(argv: readonly string[], io: BootIo, actions: CliAc
     try {
       io.exit(await sub())
     } catch (e) {
-      reportBootFailure(io, e)
+      // `audit` 의 1 은 「체인이 깨졌다」 다. 확인하지 못한 것은 3 이다(`auditCommand`).
+      reportBootFailure(io, e, argv[0] === 'audit' ? 3 : 1)
     }
     return
   }
@@ -852,14 +853,14 @@ export async function runCli(argv: readonly string[], io: BootIo, actions: CliAc
   await actions.serve()
 }
 
-export function reportBootFailure(io: BootIo, e: unknown): never {
+export function reportBootFailure(io: BootIo, e: unknown, exitCode = 1): never {
   try {
     const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
     const message = e instanceof Error ? e.message : String(e)
     io.stderr(`[${code}] 부팅 실패: ${forAuditDetail(message, BOOT_LINE_MAX)}\n`)
     for (const line of bootFailureDetail(e)) io.stderr(`  - ${line}\n`)
   } finally {
-    io.exit(1)
+    io.exit(exitCode)
   }
 }
 

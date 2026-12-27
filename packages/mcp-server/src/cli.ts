@@ -71,10 +71,12 @@ async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
   )
 }
 
-/** 서버를 띄우지 않고 상태를 읽기만 한다. `trust` 와 같이 stdout 은 쓰지 않는다. */
+/** 서버를 띄우지 않고 상태를 읽기만 한다. `trust` 와 같이 stdout 은 쓰지 않는다. 설정은 인자를 본 뒤에 읽는다. */
 function runAudit(argv: readonly string[], bio: BootIo): number {
-  const { tenantId } = bootConfig(bio)
-  return auditCommand(argv, bio.stderr, () => checkAudit(auditDirOf(stateDirOf(bio.env, bio.homedir())), tenantId))
+  return auditCommand(argv, bio.stderr, () => {
+    const { tenantId } = bootConfig(bio)
+    return checkAudit(auditDirOf(stateDirOf(bio.env, bio.homedir())), tenantId)
+  })
 }
 
 /**

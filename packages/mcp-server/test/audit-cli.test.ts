@@ -35,6 +35,12 @@ describe('종료코드와 문안', () => {
     expect(r.out).not.toContain('깨졌다')
   })
 
+  it('이어서 없는 조각들은 한 줄로 말한다', () => {
+    const r = run({ segments: [{ file: 'local.jsonl', to: 'local+9.jsonl', result: 'missing', records: 0 }, { ...ok, file: 'local+10.jsonl' }] })
+    expect(r.code).toBe(3)
+    expect(r.out).toMatch(/^local\.jsonl ~ local\+9\.jsonl {2}여기 없다/)
+  })
+
   it('읽지 못한 것도 3 이다', () => {
     expect(run({ segments: [{ file: 'local.jsonl', result: 'unreadable', records: 0, reason: 'EACCES' }] }).code).toBe(3)
     expect(run({ segments: [], anchor: { result: 'unreadable', reason: 'EACCES' } }).code).toBe(3)
@@ -87,8 +93,8 @@ describe('실물 CLI', () => {
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
   const auditDir = (): string => auditDirOf(path.join(dir, 'state'))
   const chain = (): string => auditFilesOf(auditDir(), 'local').chain
-  const cli = () => {
-    const r = spawnSync(process.execPath, [CLI, 'audit', 'verify'], {
+  const cli = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [CLI, 'audit', ...(args.length > 0 ? args : ['verify'])], {
       env: { ...process.env, SENTINEL_SSH_CONFIG: path.join(dir, 'config.json') },
       encoding: 'utf8',
     })
@@ -113,6 +119,15 @@ describe('실물 CLI', () => {
     expect(bad.err).toMatch(/local\.jsonl.*3번째 줄/)
     expect(bad.err + good.err).not.toContain('비밀')
     expect(bad.err).not.toContain(String.fromCharCode(27))
+  }, 30_000)
+
+  /** 1 은 「감사가 깨졌다」 다. 정해진 때마다 돌리는 쪽이 설정 실수를 조작으로 읽으면 안 된다. */
+  it('설정을 읽지 못하면 1 이 아니라 3 이고, 잘못 적은 명령은 설정과 상관없이 2 다', () => {
+    fs.rmSync(path.join(dir, 'config.json'))
+    const r = cli()
+    expect(r).toMatchObject({ code: 3, out: '' })
+    expect(r.err).toContain('설정 파일을 읽을 수 없다')
+    expect(cli('list')).toMatchObject({ code: 2, out: '' })
   }, 30_000)
 
   it('상태가 없으면 3 이고 상태 디렉터리도 만들지 않는다', () => {

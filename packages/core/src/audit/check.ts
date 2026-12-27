@@ -25,6 +25,8 @@ import { auditFilesOf, auditSegmentOf, auditSegmentsIn } from './files.js'
  */
 export type SegmentCheck = {
   readonly file: string
+  /** 이어서 없는 조각이 둘 이상이면 그 마지막이다(`missing` 만). */
+  readonly to?: string
   readonly result: 'ok' | 'missing' | 'broken' | 'unreadable'
   /** 이어진다고 확인한 기록의 수. */
   readonly records: number
@@ -60,6 +62,8 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
   const fileOf = (n: number): string => auditSegmentOf(dir, tenantId, n)
   const anchorFile = auditFilesOf(dir, tenantId).anchor
   const done: SegmentCheck[] = []
+  /** 다음에 볼 조각. */
+  let next = 1
   /** 앞 조각의 끝. 모르면 `undefined` 다. */
   let known: Anchor | undefined = FIRST_HEAD.from
 
@@ -76,13 +80,16 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
     return { file, result: 'broken', ...counted(line - 1), line, reason: start ? 'start' : reason }
   }
 
+  const missing = (first: number, last: number): void => {
+    const to = first === last ? {} : { to: path.basename(fileOf(last)) }
+    done.push({ file: path.basename(fileOf(first)), ...to, result: 'missing', records: 0 })
+    known = undefined
+  }
+
   const closed = (n: number): void => {
     const file = fileOf(n)
-    if (!fs.existsSync(file)) {
-      done.push({ file: path.basename(file), result: 'missing', records: 0 })
-      known = undefined
-      return
-    }
+    // 이름을 읽은 뒤에 옮겼을 수 있다.
+    if (!fs.existsSync(file)) return missing(n, n)
     let from = known
     known = undefined
     try {
@@ -98,10 +105,22 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
     }
   }
 
+  const present = (): number[] => auditSegmentsIn(namesIn(dir), tenantId)
+  /** `end` 앞의 조각들. 있는 파일을 따라간다 — 번호를 하나씩 세면 앵커의 숫자 하나가 이 명령을 끝나지 않게 한다. */
+  const closedBefore = (end: number): void => {
+    for (const n of present().filter((n) => n >= next && n < end)) {
+      if (next < n) missing(next, n - 1)
+      closed(n)
+      next = n + 1
+    }
+    if (next < end) missing(next, end - 1)
+    next = end
+  }
+
   let head: Head | undefined
   try {
     head = readHead(anchorFile)
-    if (head === undefined && auditSegmentsIn(namesIn(dir), tenantId).length === 0) return { segments: [] }
+    if (head === undefined && present().length === 0) return { segments: [] }
   } catch (e) {
     return { segments: [], anchor: anchorProblem(e) }
   }
@@ -110,9 +129,13 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
   let from: Tail | undefined
   for (;;) {
     const at: Head = head ?? FIRST_HEAD
-    while (done.length + 1 < at.segment) {
-      closed(done.length + 1)
+    if (next < at.segment) {
       from = undefined
+      try {
+        closedBefore(at.segment)
+      } catch (e) {
+        return { segments: done, anchor: anchorProblem(e) }
+      }
     }
     const start = startOf(at.segment, at.from)
     let got: { tail: Tail; torn: Buffer } | undefined
@@ -126,7 +149,7 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
       problem = e
     }
     try {
-      later = auditSegmentsIn(namesIn(dir), tenantId).filter((n) => n > at.segment)
+      later = present().filter((n) => n > at.segment)
       now = readHead(anchorFile)
     } catch (e) {
       return { segments: done, anchor: anchorProblem(e) }
@@ -168,7 +191,7 @@ function claimedStart(file: string, n: number): Anchor {
   let got: Anchor | undefined
   eachLine(file, 0, (bytes) => {
     const row = parseLine(bytes, 1)
-    if (!Number.isSafeInteger(row.seq) || row.seq < n || typeof row.prevHash !== 'string') throw broken('seq', 1)
+    if (!Number.isSafeInteger(row.seq) || row.seq < n) throw broken('seq', 1)
     got = { seq: row.seq - 1, hash: row.prevHash }
     return false
   })

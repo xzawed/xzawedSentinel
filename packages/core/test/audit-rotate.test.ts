@@ -289,7 +289,71 @@ describe('회전하지 못하면 아무것도 바뀌지 않는다', () => {
     expect(() => s.append('local', ev('X'))).toThrow(/감사 레코드를 쓸 수 없다/)
     spy.mockRestore()
     expect(s.append('local', ev('Y')).seq).toBe(3)
+    expect(codes()).toEqual(['E0', 'E1', 'Y'])
     expect(sink().verify('local')).toEqual({ ok: true })
+  })
+
+  /** 되돌리지 못하면 실패를 들은 시작이 체인에 남고, 다음 기록이 그것을 크래시의 흔적으로 잇는다. */
+  it('새 조각에서 앵커 교체가 실패하면 그 조각의 줄을 되돌린다', () => {
+    seed(3)
+    const before = [seg(1), seg(2)].map((f) => fs.readFileSync(f, 'utf8'))
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+    })
+    const s = sink()
+    expect(() => s.append('local', ev('GHOST'))).toThrow(/감사 앵커를 쓸 수 없다/)
+    spy.mockRestore()
+    expect([seg(1), seg(2)].map((f) => fs.readFileSync(f, 'utf8'))).toEqual(before)
+    s.append('local', ev('NEXT'))
+    expect(codes()).toEqual(['E0', 'E1', 'E2', 'NEXT'])
+  })
+})
+
+/** 넘어간 뒤에도 지금 조각을 봐야 한다. 첫 조각을 보면 결과는 같고, 기록마다 조각 하나를 잠금 안에서 다시 센다. */
+describe('회전한 뒤에도 잠금 안에서 조각 전체를 다시 읽지 않는다', () => {
+  const WINDOW = 64 * 1024
+  const wide = ev('x'.repeat(30_000))
+  let inside = false
+  let read = 0
+  const big = () =>
+    createFileAuditSink(
+      dir,
+      clock,
+      () => {
+        inside = true
+        return () => {
+          inside = false
+        }
+      },
+      400_000,
+    )
+  beforeEach(() => {
+    const s = big()
+    for (let i = 0; i < 25; i += 1) s.append('local', wide)
+    expect(segments()).toEqual([1, 2])
+    expect(fs.statSync(seg(2)).size).toBeGreaterThan(4 * WINDOW)
+    read = 0
+    const real = fs.readSync as (...a: unknown[]) => number
+    vi.spyOn(fs, 'readSync').mockImplementation(((...a: unknown[]) => {
+      const n = real(...a)
+      if (inside) read += n
+      return n
+    }))
+  })
+
+  it('이어 쓰는 기록', () => {
+    const s = big()
+    s.append('local', ev('COLD'))
+    read = 0
+    s.append('local', ev('WARM'))
+    expect(read).toBeGreaterThan(0)
+    expect(read).toBeLessThanOrEqual(WINDOW)
+  })
+
+  it('부팅 검증 — 앞부분은 잠금 밖에서 센다', () => {
+    expect(big().verify('local')).toEqual({ ok: true })
+    expect(read).toBeGreaterThan(0)
+    expect(read).toBeLessThanOrEqual(WINDOW)
   })
 })
 
@@ -390,7 +454,17 @@ describe('크래시로 생길 수 없는 모양은 거부하고 손대지 않는
     fs.rmSync(anchorFile())
     refuses(/뒤의 조각/)
   })
+  /** 받아들이면 새 체인이 1번부터 시작하고, 옮겨 둔 조각의 이름을 다시 쓴다. */
+  it('앞 조각을 옮겨 둔 뒤 앵커가 지워졌다', () => {
+    seed(5)
+    fs.rmSync(seg(1))
+    fs.rmSync(seg(2))
+    fs.rmSync(anchorFile())
+    refuses(/뒤의 조각/)
+    expect(sink().probeWritable('local').ok).toBe(false)
+  })
   it.each([
+    ['첫 조각', '{"segment":1,"from":{"seq":0,"hash":"x"},"tail":{"seq":3,"hash":"x"}}'],
     ['0번 조각', '{"segment":0,"from":{"seq":2,"hash":"x"},"tail":{"seq":3,"hash":"x"}}'],
     ['수가 아닌 조각', '{"segment":"2","from":{"seq":2,"hash":"x"},"tail":{"seq":3,"hash":"x"}}'],
     ['이어받은 끝이 없다', '{"segment":2,"tail":{"seq":3,"hash":"x"}}'],
