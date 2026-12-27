@@ -376,6 +376,19 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.grants.find(tunnelScope(s.config), 1_000)).toBeDefined()
   })
 
+  /** 화면 앞에서 오래 생각한 사람이 승인하자마자 끝나는 터널을 받으면 안 된다. */
+  it.each(['once', 'session'] as const)('수명은 묻기 시작한 때가 아니라 답한 때부터 센다 — %s', async (kind) => {
+    const s = setup()
+    const c = handlerCtx(kind)
+    const ask = c.mcpReq.elicitInput
+    ;(c.mcpReq as { elicitInput: typeof ask }).elicitInput = (p, o) => {
+      s.at(281_000)
+      return ask(p, o)
+    }
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    expect(s.registry.list({ tenantId: 'local', principalId: 'local' })[0]?.expiresAtMs).toBe(581_000)
+  })
+
   /** 연결이 창보다 오래 걸리면 사람이 준 시간은 이미 끝났다. */
   it.each(['once', 'session', '탄 창'])('연결하는 사이 창이 끝났으면 열지 않는다 — %s', async (kind) => {
     const s = setup({ connectTakesMs: 300_001 })

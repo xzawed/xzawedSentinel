@@ -421,10 +421,11 @@ async function openTunnelOp(
     if (answer.kind !== 'accept') {
       throw new SentinelError('APPROVAL_DENIED', '사람이 터널 승인을 거부했다')
     }
-    if (answer.session) session = { answeredMs: rt.now(), ttlMs: answer.ttlMs }
+    const answeredMs = rt.now()
+    if (answer.session) session = { answeredMs, ttlMs: answer.ttlMs }
     // **B-121** — `once` 는 창을 남기지 않는다(`grant` 의 초깃값). 그래도 터널의 수명은
     // 유계여야 하므로 같은 길이를 준다. 세션이면 아래에서 창의 끝으로 바뀐다.
-    windowEndsMs = (session?.answeredMs ?? nowMs) + rt.ttlMs
+    windowEndsMs = answeredMs + rt.ttlMs
   }
 
   /** 실패하면 **이번에 민트한 창**을 되돌린다 — 안 하면 다음 open 이 화면을 안 본다. */
