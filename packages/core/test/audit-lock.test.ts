@@ -289,6 +289,13 @@ describe('부팅 탐침', () => {
     expect(fs.existsSync(other)).toBe(false)
   })
 
+  it('떠 있는 동안 남은 임시 앵커가 있어도 기록이 막히지 않는다', () => {
+    const s = createFileAuditSink(dir, clock)
+    s.append('local', EV)
+    fs.writeFileSync(`${files().anchor}.${String(process.pid)}.tmp`, 'x')
+    expect(s.append('local', EV).seq).toBe(2)
+  })
+
   it('다른 테넌트의 임시 앵커는 두고 간다', () => {
     const theirs = `${auditFilesOf(dir, 'other').anchor}.1.tmp`
     fs.writeFileSync(theirs, 'x')
