@@ -26,6 +26,7 @@ import {
   main,
   registerAll,
   reportBootFailure,
+  CLI_USAGE,
   runCli,
   type BootIo,
   type HandlerCtx,
@@ -625,6 +626,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
         platform: 'linux',
         statMode: (p) => (p === trust ? 0o100644 : undefined),
         resolve: (p) => p,
+        readdir: () => [],
       },
     })
     expect(i.exits).toEqual([])
@@ -1393,6 +1395,10 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
           log.push("trust")
           return Promise.resolve(0)
         },
+        runAudit: () => {
+          log.push("audit")
+          return Promise.resolve(3)
+        },
         serve: () => {
           log.push("serve")
           return Promise.resolve()
@@ -1416,6 +1422,21 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
     await runCli(["trust", "list"], i, a.actions)
     expect(a.log, "trust 뒤에 서버까지 떴다").toEqual(["trust"])
     expect(i.exits).toEqual([0])
+  })
+
+  it("audit 은 audit 만 돌고 그 종료 코드로 끝난다 — 던지면 같은 그물로 죽는다 (B-175)", async () => {
+    const i = io()
+    const a = acts()
+    await runCli(["audit", "verify"], i, a.actions)
+    expect(a.log).toEqual(["audit"])
+    expect(i.exits).toEqual([3])
+    const j = io()
+    await runCli(["audit", "verify"], j, acts({ runAudit: () => Promise.reject(new Error("x")) }).actions).catch(() => undefined)
+    expect(j.exits).toEqual([1])
+  })
+
+  it("사용법이 쓸 수 있는 서브커맨드를 전부 말한다", () => {
+    for (const c of ["trust add", "trust list", "audit verify"]) expect(CLI_USAGE).toContain(c)
   })
 
   it("알 수 없는 인자는 사용법 + exit 2 다 — 서버가 뜨지 않는다 (S2-2)", async () => {

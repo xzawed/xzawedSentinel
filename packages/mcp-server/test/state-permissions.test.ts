@@ -29,6 +29,7 @@ const fakeFs = (over: Partial<StateFs> & { modes?: Record<string, number> } = {}
   platform: over.platform ?? 'linux',
   statMode: over.statMode ?? ((p) => over.modes?.[p]),
   resolve: over.resolve ?? ((p) => p),
+  readdir: over.readdir ?? (() => []),
 })
 
 describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)', () => {
@@ -41,6 +42,19 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
       path.join(dir, 'audit', 'local.jsonl'),
       path.join(dir, 'audit', 'local.anchor.json'),
     ])
+  })
+
+  it('회전한 감사 조각도 전부 본다 — 다른 테넌트의 것은 아니다 (B-175)', () => {
+    const audit = path.join(stateDirOf(ENV, '/home/me'), 'audit')
+    const loose = path.join(audit, 'local+3.jsonl')
+    const seen: string[] = []
+    const w = stateFileWarnings(ENV, '/home/me', 'local', fakeFs({
+      readdir: (p) => (p === audit ? ['local.jsonl', 'local+2.jsonl', 'local+3.jsonl', 'other+2.jsonl', 'local.anchor.json'] : []),
+      statMode: (p) => (seen.push(p), p === loose ? 0o100640 : 0o100600),
+    }))
+    expect(seen.filter((p) => p.includes('+'))).toEqual([path.join(audit, 'local+2.jsonl'), loose])
+    expect(w).toHaveLength(1)
+    expect(w[0]).toContain('local+3.jsonl')
   })
 
   it('POSIX — 느슨한 모드는 판정 함수의 문안 그대로 경고한다', () => {
@@ -83,6 +97,11 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
 describe('realStateFs — 진짜 파일시스템 (B-152)', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-statefs-'))
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('readdir — 없는 디렉터리는 비어 있다(던지지 않는다)', () => {
+    expect(realStateFs.readdir(path.join(dir, 'nope'))).toEqual([])
+    expect(realStateFs.readdir(path.dirname(dir))).toContain(path.basename(dir))
+  })
 
   it('statMode — 없는 파일은 undefined 다(던지지 않는다)', () => {
     expect(realStateFs.statMode(path.join(dir, 'nope.json'))).toBeUndefined()
