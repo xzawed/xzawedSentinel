@@ -14,6 +14,7 @@ import { vetRecordOf } from '../src/policy/vet.js'
 import { createGrantStore } from '../src/approve/grant.js'
 import { lifetimeNow } from '../src/approve/lifetime-clock.js'
 import { createRepeatLog } from '../src/approve/repeats.js'
+import { createSlots } from '../src/in-flight.js'
 import type { GrantStore } from '../src/approve/grant.js'
 import type { ApprovalAnswer } from '../src/approve/types.js'
 import type { RawResult } from '../src/ssh/collect.js'
@@ -84,6 +85,7 @@ const deps = (over: Partial<PipelineDeps> = {}): PipelineDeps => {
     adapter: okAdapter(),
     audit: createMemoryAuditSink(() => new Date(0)),
     taint: createTaintSession(),
+    slots: createSlots(100, '여기 닿지 않는다'),
     ...over,
     // **필수 주입이다 (B-140)** — 잊으면 결말 실패가 다시 조용해진다.
     // `...over` **뒤**에 둔다: `Partial` 스프레드가 `undefined` 로 덮는 것을 막는다.
@@ -1028,6 +1030,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
       adapter: okAdapter(),
       audit: createMemoryAuditSink(() => new Date(0)),
       taint: createTaintSession(),
+      slots: createSlots(1, 'x'),
       warn: () => undefined,
     }
     const who = { tenantId: 'acme', id: 'operator-7', source: 'stdio-local' } as const
@@ -2445,6 +2448,76 @@ describe('감사 end 가 호스트키 지문을 남긴다 (B-138)', () => {
     })
     await codeOf(run(d))
     expect(JSON.stringify(inner.read('local')), 'why 가 security 로 샜다').not.toContain('LEAK-CANARY')
+  })
+})
+
+describe('동시에 다루는 명령의 상한 (B-182)', () => {
+  const SHELL = { kind: 'shell', script: 'id' } as const
+
+  it.each([
+    ['승인을 기다리는 명령', DENIED, (hold: Promise<never>) => ({ approver: { request: () => hold } })],
+    ['승인을 기다리는 스크립트', SHELL, (hold: Promise<never>) => ({ approver: { request: () => hold } })],
+    ['돌고 있는 명령', EXEC, (hold: Promise<never>) => ({ adapter: { exec: () => hold } })],
+  ])('%s 이 자리를 다 쓰면 다음은 묻지도 돌지도 않고 거절되고 감사에 남는다', async (_n, busy, over) => {
+    const hold = new Promise<never>(() => undefined)
+    const d = deps({ slots: createSlots(2, '둘까지다'), ...over(hold) })
+    void run(d, busy)
+    void run(d, busy)
+    const before = types(d)
+    const asked = vi.fn(() => hold)
+    const ran = vi.fn(() => hold)
+    const next = { ...d, approver: { request: asked }, adapter: { exec: ran } }
+    for (const intent of [EXEC, DENIED]) {
+      await expect(run(next, intent)).rejects.toMatchObject({ code: 'TOO_MANY_IN_FLIGHT', message: '둘까지다' })
+    }
+    expect(asked).not.toHaveBeenCalled()
+    expect(ran).not.toHaveBeenCalled()
+    expect(d.audit.read('local').slice(before.length)).toMatchObject([
+      { type: 'security', code: 'TOO_MANY_IN_FLIGHT', principalId: 'local' },
+      { type: 'security', code: 'TOO_MANY_IN_FLIGHT', principalId: 'local' },
+    ])
+  })
+
+  const aborted = (): AbortSignal => AbortSignal.abort()
+  const answers = (a: ApprovalAnswer): Approver => ({ request: () => Promise.resolve(a) })
+  const failingAudit = (type: string) => {
+    const inner = createMemoryAuditSink(() => new Date(0))
+    return {
+      ...inner,
+      append: (t: string, ev: AuditEvent) => {
+        if (ev.type === type) throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
+        return inner.append(t, ev)
+      },
+    }
+  }
+
+  /** 한 갈래라도 자리를 안 놓으면 그 실패가 열 번 쌓인 뒤 서버가 아무 명령도 받지 않는다. */
+  it.each<[string, () => Partial<PipelineDeps>, unknown, (() => AbortSignal)?]>([
+    ['성공', () => ({}), EXEC],
+    ['시작 전 취소', () => ({}), EXEC, aborted],
+    ['조립 실패', () => ({}), { kind: 'exec', argv: ['a\0b'] }],
+    ['승인 경로 없음', () => ({}), DENIED],
+    ['사람의 거부', () => ({ approver: answers({ kind: 'decline' }) }), DENIED],
+    ['답 없음', () => ({ approver: answers({ kind: 'unavailable', why: 'timeout' }) }), DENIED],
+    ['승인자가 던짐', () => ({ approver: { request: () => Promise.reject(new Error('x')) } }), DENIED],
+    ['승인 뒤 성공', () => ({ approver: answers({ kind: 'accept', session: false }) }), DENIED],
+    ['begin 실패', () => ({ audit: failingAudit('begin') }), EXEC],
+    ['end 실패', () => ({ audit: failingAudit('end') }), EXEC],
+    ['거부 기록 실패', () => ({ audit: failingAudit('security') }), DENIED],
+    ['실행 실패', () => ({ adapter: throwingAdapter(new Error('x')) }), EXEC],
+    ['시한 초과', () => ({ adapter: okAdapter({ timedOut: true, exitCode: null }) }), EXEC],
+    ['수집 중 취소', () => ({ adapter: okAdapter({ aborted: true, exitCode: null }) }), EXEC],
+  ])('끝나면 자리를 놓는다 — %s', async (_n, over, intent, signal) => {
+    const slots = createSlots(1, 'x')
+    const d = deps({ slots, ...over() })
+    await run(d, intent, signal?.()).catch(() => undefined)
+    expect(() => slots.take()).not.toThrow()
+  })
+
+  it('감사가 죽어도 거절의 까닭은 그대로 나간다', async () => {
+    const slots = createSlots(1, 'x')
+    slots.take()
+    expect(await codeOf(run(deps({ slots, audit: failingAudit('security') })))).toBe('TOO_MANY_IN_FLIGHT')
   })
 })
 

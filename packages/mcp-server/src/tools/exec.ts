@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, type Intent } from '@sentinel-ssh/core'
+import { MAX_COMMANDS_IN_FLIGHT, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, type Intent } from '@sentinel-ssh/core'
 import type { ToolDef } from '../tool-types.js'
 
 /**
@@ -45,7 +45,9 @@ export const ExecArgs = z
 export const OUTPUT_CONTRACT =
   '호출마다 새 세션이라 cd 와 변수는 다음 호출로 이어지지 않는다. 표준 입력은 없다 — 입력을 기다리는 명령은 시한까지 멈춘다. ' +
   '결과 본문은 stdout 다음에 stderr 이고, 호스트의 출력 상한을 넘으면 앞과 뒤를 남기고 가운데를 뺀다. ' +
-  '그 자리의 표시 줄은 봉투의 nonce 로 시작한다. '
+  '그 자리의 표시 줄은 봉투의 nonce 로 시작한다. ' +
+  `두 실행 툴을 합쳐 ${String(MAX_COMMANDS_IN_FLIGHT)}개까지 한꺼번에 다룬다(승인을 기다리는 것 포함). ` +
+  '넘으면 줄을 세우지 않고 TOO_MANY_IN_FLIGHT 로 거절한다 — 하나가 끝난 뒤 다시 보낸다. '
 
 export const execTool: ToolDef = {
   name: 'ssh_exec',

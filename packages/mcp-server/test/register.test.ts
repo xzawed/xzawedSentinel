@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, SentinelError, type StructuredResult } from '@sentinel-ssh/core'
+import {
+  MAX_COMMANDS_IN_FLIGHT,
+  MAX_TIMEOUT_MS,
+  MAX_TUNNELS,
+  MIN_TIMEOUT_MS,
+  SentinelError,
+  type StructuredResult,
+} from '@sentinel-ssh/core'
 import {
   ALL_TOOLS,
   PipelineOutputSchema,
@@ -13,6 +20,7 @@ import { onceByReason, registerAll } from '../src/server.js'
 import { ExecArgs, execTool } from '../src/tools/exec.js'
 import { ExecShellArgs, execShellTool } from '../src/tools/exec-shell.js'
 import { listHostsTool, publicHostView } from '../src/tools/list-hosts.js'
+import { tunnelOpenTool } from '../src/tools/tunnel.js'
 
 /**
  * **툴 등록 계약.**
@@ -220,6 +228,15 @@ describe('exec 툴의 계약', () => {
       for (const want of [/가운데를 뺀다/, /stderr/, /이어지지 않는다/, /표준 입력/]) expect(t.description, t.name).toMatch(want)
     }
     expect(execShellTool.description).toMatch(/CRLF/)
+  })
+
+  it('한꺼번에 몇까지인지와 넘었을 때 할 일을 미리 말한다 (B-182)', () => {
+    for (const t of [execTool, execShellTool]) {
+      expect(t.description, t.name).toContain(`합쳐 ${String(MAX_COMMANDS_IN_FLIGHT)}개까지`)
+      expect(t.description, t.name).toMatch(/TOO_MANY_IN_FLIGHT.*끝난 뒤 다시/)
+    }
+    expect(tunnelOpenTool.description).toContain(`합쳐 ${String(MAX_TUNNELS)}개까지`)
+    expect(tunnelOpenTool.description).toMatch(/TOO_MANY_IN_FLIGHT.*ssh_tunnel_close.*사람이 답하거나 화면이 만료/)
   })
 
   it('description 이 env 노출 경고를 담는다 — 모델이 읽는 유일한 계약 문서다', () => {

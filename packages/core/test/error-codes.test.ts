@@ -17,6 +17,7 @@ import { createFileAuditSink, createMemoryAuditSink } from '../src/audit/chain.j
 import { makeEnvelope } from '../src/output/envelope.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { runPipeline, type PipelineDeps } from '../src/pipeline.js'
+import { createSlots } from '../src/in-flight.js'
 import { resolveAllowedResource } from '../src/tunnel/resolve.js'
 import type { HostVerifier } from '../src/ssh/host-verifier.js'
 import {
@@ -108,6 +109,7 @@ const pipeDeps = (over: Partial<PipelineDeps> = {}): PipelineDeps => ({
   adapter: { exec: () => Promise.reject(new SentinelError('INTERNAL', '여기 도달하지 않는다')) },
   audit: createMemoryAuditSink(() => new Date(0)),
   taint: createTaintSession(),
+  slots: createSlots(1, 'x'),
   ...over,
   // **필수 주입 (B-140)** — `...over` 뒤에 둬 `Partial` 이 undefined 로 덮는 것을 막는다.
   warn: over.warn ?? (() => undefined),
@@ -355,6 +357,15 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
           { kind: 'exec', argv: ['df', '-h'], timeoutMs: 2_147_483_648 },
           new AbortController().signal,
         ),
+    ],
+    [
+      '동시에 다루는 명령이 상한에 닿았다',
+      'TOO_MANY_IN_FLIGHT',
+      () => {
+        const d = pipeDeps()
+        d.slots.take()
+        return runPipeline(d, localPrincipal('local'), 'web1', { kind: 'exec', argv: ['df', '-h'] }, new AbortController().signal)
+      },
     ],
     /**
      * 터널 — B-113. **미등재는 거부이지 에스컬레이션이 아니다**(불변조건 4 둘째 문장).

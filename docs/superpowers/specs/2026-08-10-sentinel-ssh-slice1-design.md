@@ -858,6 +858,7 @@ fingerprint comparison*).
 | `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회 |
 | `inventoryEpoch` | `sha256(canonicalJson(config.hosts))` | 부팅 시 1회 |
 | argv 인자 길이 상한 (auto-allow) | 4,096 바이트 | 초과 시 에스컬레이션 |
+| 동시에 다루는 명령 · 터널 | `MAX_COMMANDS_IN_FLIGHT` · `MAX_TUNNELS` | 프로세스마다 각각 센다. 승인을 기다리는 것도 든다. 값과 근거는 `core/src/in-flight.ts` |
 | 봉투 nonce | 48비트 랜덤 hex, 충돌 시 최대 8회 재생성 후 실패 | |
 | `taintId` | `t1`, `t2`, … 프로세스 단위 단조 증가 | 보안 토큰이 아니라 사람이 읽는 라벨 |
 
@@ -985,6 +986,7 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 | 계층 | 상황 | 처리 |
 |---|---|---|
 | 부팅 | config zod 실패 / 인벤토리 없음 | **프로세스 종료** |
+| 받는 즉시 | 동시에 다루는 수가 상한에 닿음 | `isError` `TOO_MANY_IN_FLIGHT` + `audit.securityEvent`. 줄을 세우지 않는다. 터널 닫기 · 목록은 세지 않는다 |
 | resolve | 미등록 호스트 · `shellFamily` 미지원 · epoch 불일치 | `isError` + `audit.securityEvent` (best-effort 한 줄, 체인 밖. 아무것도 실행되지 않았으므로 기록 실패가 툴을 막지 않는다) |
 | assemble | NUL 바이트 · 고립 서로게이트 · 잘못된 env 키 · 빈 `cwd`/`env` | `isError` + `audit.securityEvent`. 실행 안 함 |
 | vet | **4096바이트 초과 인자** | **auto-allow 안 함 = 에스컬레이션.** 거부가 아니다 — 승인되면 실행된다 (§6-2 가드 2) |
@@ -1225,7 +1227,7 @@ localPath/remotePath 가 루트 밖   → 거부
 ```
 ✓ 모든 등록 툴이 PolicyMeta 폐쇄 유니온을 만족                    register.test.ts
 ✓ adapter.exec 의 호출자는 pipeline.ts 하나 · createSsh2Adapter 는 server.ts 하나
-✓ resolve() 호출자는 pipeline.ts runPipeline 과 server.ts openTunnelOp(1-T) 둘뿐
+✓ resolve() 호출자는 pipeline.ts runInSlot 과 server.ts openTunnelOp(1-T) 둘뿐
 ✓ Vetted 로의 단언(as · 이중 as · 꺾쇠)은 vet.ts 하나 · any 단언 0건
 ✓ packages/core 가 @modelcontextprotocol/* · mcp-server 를 가리키지 않음 (지정자 · 문자열 · package.json)
 ✓ console.log · process.stdout.write 0건                       린트 + cli-smoke (B-19 잔여)

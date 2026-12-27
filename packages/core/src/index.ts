@@ -30,6 +30,10 @@ export type {
 export { SentinelError } from './errors.js'
 export type { SentinelErrorCode } from './errors.js'
 
+// ── 동시 수 상한 ────────────────────────────────────────────────────
+export { MAX_COMMANDS_IN_FLIGHT, MAX_TUNNELS, createSlots } from './in-flight.js'
+export type { Slots } from './in-flight.js'
+
 // ── 설정 · 부팅 배선 ────────────────────────────────────────────────
 export { readConfigSource } from './config/source.js'
 export { canonicalJson, configPath, deepFreeze, epochOf, parseConfig, argPatternRuleCount } from './config/load.js'

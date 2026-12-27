@@ -1,4 +1,6 @@
 import {
+  MAX_COMMANDS_IN_FLIGHT,
+  MAX_TUNNELS,
   SentinelError,
   auditDirOf,
   configPath,
@@ -7,6 +9,7 @@ import {
   createFileTrustStore,
   createGrantStore,
   createRepeatLog,
+  createSlots,
   argPatternRuleCount,
   createPolicyEngine,
   createSsh2Adapter,
@@ -37,6 +40,7 @@ import {
   type Principal,
   type HostConfig,
   type SentinelConfig,
+  type Slots,
   type TunnelCaller,
   type TunnelConnector,
   type TunnelGrantRef,
@@ -142,6 +146,8 @@ export type TunnelRuntime = {
   /** **호스트키를 검증하는** 연결만 준다 (R55-A1). 자유 주입 `client` 를 두지 않는다. */
   readonly connector: TunnelConnector
   readonly makeServer: () => TunnelServer
+  /** 열려 있거나 여는 중인 터널의 자리. 닫기와 목록은 자리를 쓰지 않는다 — 다 찼을 때 비우는 길이 그것이다. */
+  readonly slots: Slots
   readonly now: () => number
   /** stderr. `localPort` 는 **여기로만** 나간다(설계 §5-1). */
   readonly warn: (message: string) => void
@@ -310,9 +316,20 @@ function runTunnelOp(
   args: unknown,
   c: HandlerCtx,
 ): Promise<TunnelView> {
-  if (op === 'open') return openTunnelOp(ctx, args, c)
+  if (op === 'open') return openTunnelInSlot(ctx, args, c)
   if (op === 'close') return Promise.resolve(closeTunnelOp(ctx, args))
   return Promise.resolve({ tunnels: listTunnelsOp(ctx) })
+}
+
+/** 못 열었으면 여기서 자리를 놓고, 열었으면 터널이 닫힐 때 놓는다(B-182). */
+async function openTunnelInSlot(ctx: RegisterContext, args: unknown, c: HandlerCtx): Promise<TunnelView> {
+  const release = ctx.tunnels.slots.take()
+  try {
+    return await openTunnelOp(ctx, args, c, release)
+  } catch (e) {
+    release()
+    throw e
+  }
 }
 
 /**
@@ -332,6 +349,7 @@ async function openTunnelOp(
   ctx: RegisterContext,
   args: unknown,
   c: HandlerCtx,
+  releaseSlot: () => void,
 ): Promise<TunnelView> {
   const a = args as { host: string; remoteHost: string; remotePort: number }
   const rt = ctx.tunnels
@@ -512,6 +530,8 @@ async function openTunnelOp(
       bytes: () => opened.bytes(),
       refuseNew: () => opened.refuseNew(),
       close: () => {
+        // 먼저 놓는다 — 아래 둘이 던져도 터널은 목록에서 이미 빠졌다.
+        releaseSlot()
         opened.close()
         conn.end()
       },
@@ -533,10 +553,14 @@ async function openTunnelOp(
   })
 
   // 7. **포트는 사람에게만.** 모델에게 주면 `127.0.0.1:<port>` 에 붙어 세션을 그대로 읽는다.
-  rt.warn(
-    `터널 ${tunnelId} 가 127.0.0.1:${String(opened.localPort)} 에 열렸다 ` +
-      `(${frozen.hostId} → ${frozen.remoteHost}:${String(frozen.remotePort)})`,
-  )
+  try {
+    rt.warn(
+      `터널 ${tunnelId} 가 127.0.0.1:${String(opened.localPort)} 에 열렸다 ` +
+        `(${frozen.hostId} → ${frozen.remoteHost}:${String(frozen.remotePort)})`,
+    )
+  } catch {
+    // 터널은 이미 열렸다. 던지면 자리는 놓이고 터널은 남는다(B-182). 포트는 감사의 `tunnel.bound` 에도 있다.
+  }
 
   return {
     tunnelId,
@@ -707,6 +731,11 @@ export function defaultBuildDeps(
     adapter: createSsh2Adapter({ store, tenantId: cfg.tenantId }),
     audit: createFileAuditSink(auditDirOf(stateDir), () => new Date()),
     taint: createTaintSession(),
+    // 프로세스 수명이다 — 요청마다 만들면 아무것도 묶지 못한다(B-182).
+    slots: createSlots(
+      MAX_COMMANDS_IN_FLIGHT,
+      `명령 ${String(MAX_COMMANDS_IN_FLIGHT)}개가 이미 돌거나 승인을 기다리고 있어 이 명령은 실행하지 않았다. 하나가 끝난 뒤 다시 보낸다`,
+    ),
     /**
      * **결말 기록 실패를 운영자에게 (B-140).** 억제는 **여기**가 갖는다 — `core` 는
      * 문안만 만든다. 키는 **사유 자체**이지 호스트가 아니다: 감사 저장소는 테넌트
@@ -997,6 +1026,10 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
         registry,
         connector: built.tunnelConnector,
         makeServer: createNetTunnelServer,
+        slots: createSlots(
+          MAX_TUNNELS,
+          `터널 ${String(MAX_TUNNELS)}개가 이미 열려 있거나 승인을 기다리고 있어 열지 않았다. 안 쓰는 것을 ssh_tunnel_close 로 닫거나 닫히기를 기다렸다가 다시 보낸다. 승인 화면이 쥔 자리는 사람이 답하거나 화면이 만료되면 빈다`,
+        ),
         now: lifetimeNow,
         // **`localPort` 는 여기로만 나간다**(설계 §5-1). stdout 은 불변조건 10 이 막는다.
         warn: (m) => io.stderr(`[터널] ${m}\n`),

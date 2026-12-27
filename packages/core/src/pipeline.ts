@@ -8,6 +8,7 @@ import { unavailableError, type ApprovalAnswer } from './approve/types.js'
 import { canonicalJson } from './config/load.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
+import type { Slots } from './in-flight.js'
 import { forAuditDetail, forMessage } from './inventory/file-inventory.js'
 import { HOST_KEY_EVIDENCE_KEYS } from './tunnel/refusal.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
@@ -100,6 +101,8 @@ export type PipelineDeps = {
   readonly adapter: SshAdapter
   readonly audit: AuditSink
   readonly taint: TaintSession
+  /** 동시에 다루는 명령의 자리. **필수다** — 잊으면 상한이 조용히 사라진다. */
+  readonly slots: Slots
   /**
    * **운영자에게 가는 통로 (B-140 · 라운드76).**
    *
@@ -356,11 +359,27 @@ function whitelistDetail(
 }
 
 /**
- * 모든 원격 작업이 여기를 통과한다. **`inventory.resolve()` 를 호출하는 유일한 파일**이고
- * **보안 불변조건 1(무감사 실행 금지)이 실제로 집행되는 지점**이다.
- *
- * `resolve → assemble → policy → approve → vet → epoch → audit.begin → execute →
- *  truncate → taint → audit.end`
+ * 실행 **전** 거부의 흔적. 스펙 §8: 아무것도 실행되지 않았으므로 **기록 실패가 툴을
+ * 막지 않는다** — best-effort 다. 실행 이후의 결말(`end`)과는 지위가 다르다.
+ */
+function securityEvent(audit: AuditSink, principal: Principal, e: SentinelError): void {
+  const detail = whitelistDetail(e.detail, DETAIL_KEYS)
+  try {
+    audit.append(principal.tenantId, {
+      type: 'security',
+      principalId: principal.id,
+      tenantId: principal.tenantId,
+      code: e.code,
+      ...(detail === undefined ? {} : { detail }),
+    })
+  } catch {
+    // best-effort. 실행 전이므로 이 실패가 툴을 막지 않는다.
+  }
+}
+
+/**
+ * 모든 원격 작업이 여기를 통과한다. **자리부터 잡고 결과를 돌려줄 때 놓는다 (B-182)** — 승인 화면이 뜨기 전에 세야
+ * 화면의 수도 함께 묶이고, 갈래마다 놓으면 하나를 잊는 날 자리가 영영 준다.
  */
 export async function runPipeline(
   deps: PipelineDeps,
@@ -369,10 +388,34 @@ export async function runPipeline(
   intent: Intent,
   signal: AbortSignal,
 ): Promise<PipelineResult> {
-  /**
-   * 실행 **전** 거부의 흔적. 스펙 §8: 아무것도 실행되지 않았으므로 **기록 실패가 툴을
-   * 막지 않는다** — best-effort 다. 실행 이후의 결말(`end`)과는 지위가 다르다.
-   */
+  let release: () => void
+  try {
+    release = deps.slots.take()
+  } catch (e) {
+    const err = e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e))
+    securityEvent(deps.audit, principal, err)
+    throw err
+  }
+  try {
+    return await runInSlot(deps, principal, hostRef, intent, signal)
+  } finally {
+    release()
+  }
+}
+
+/**
+ * **보안 불변조건 1(무감사 실행 금지)이 실제로 집행되는 지점**이다. core 에서 `inventory.resolve()` 를 부르는 곳은 여기뿐이다.
+ *
+ * `resolve → assemble → policy → approve → vet → epoch → audit.begin → execute →
+ *  truncate → taint → audit.end`
+ */
+async function runInSlot(
+  deps: PipelineDeps,
+  principal: Principal,
+  hostRef: string,
+  intent: Intent,
+  signal: AbortSignal,
+): Promise<PipelineResult> {
   /**
    * **결말 기록 실패를 운영자에게 (B-140 · 설계 §8).**
    *
@@ -395,22 +438,8 @@ export async function runPipeline(
     }
   }
 
-  const securityEvent = (code: string, detail?: Record<string, unknown>): void => {
-    const safeDetail = whitelistDetail(detail, DETAIL_KEYS)
-    try {
-      deps.audit.append(principal.tenantId, {
-        type: 'security',
-        principalId: principal.id,
-        tenantId: principal.tenantId,
-        code,
-        ...(safeDetail === undefined ? {} : { detail: safeDetail }),
-      })
-    } catch {
-      // best-effort. 실행 전이므로 이 실패가 툴을 막지 않는다.
-    }
-  }
   const fail = (e: SentinelError): never => {
-    securityEvent(e.code, e.detail)
+    securityEvent(deps.audit, principal, e)
     throw e
   }
   const abortCheck = (): void => {
@@ -941,7 +970,7 @@ export async function runPipeline(
         return d === undefined ? {} : { detail: d }
       })(),
     })
-    // 코드 없는 오류가 새면 Task 12 의 매핑과 `securityEvent(e.code)` 가 깨진다(B-2).
+    // 코드 없는 오류가 새면 Task 12 의 매핑과 `securityEvent` 가 깨진다(B-2).
     throw e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e))
   }
 }
