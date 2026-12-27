@@ -39,7 +39,7 @@ FROM alpine:3
 #
 # ⚠ 다만 PUE 는 `authorized_keys` 의 `environment=` 접두도 함께 켠다. 하네스는 접두
 # 없는 순수 pubkey 한 줄만 넣으므로 지금은 그 경로를 타지 않는다.
-RUN apk add --no-cache openssh-server dash bash \
+RUN apk add --no-cache openssh-server dash bash zsh fish tcsh \
  && adduser -D -s /bin/ash tester \
  && passwd -u tester \
  && mkdir -p /home/tester/.ssh \

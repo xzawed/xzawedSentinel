@@ -24,6 +24,20 @@ describe('posixQuote', () => {
     expect(posixQuote("''")).toBe("''\\'''\\'''")
   })
 
+  it('역슬래시는 작은따옴표 밖, 큰따옴표 안에 쓴다', () => {
+    expect(posixQuote('a\\b')).toBe(`'a'"\\\\"'b'`)
+    expect(posixQuote("\\'")).toBe(`''"\\\\"''\\'''`)
+  })
+
+  it('역슬래시가 다른 자리에 남지 않는다 (B-192)', () => {
+    // fish 는 작은따옴표 안의 역슬래시를 해석하고, 3.1 까지는 맨 `\\\\` 뒤의 따옴표를 이스케이프로 읽어 괄호 속을 실행한다.
+    // 그래서 남아도 되는 모양은 둘뿐이다. 옛 fish 는 통합 시험에 없어 이 성질이 지킨다.
+    for (const s of [...CORPUS, "/var/log/x\\';id #", '/var/log/x\\(id)', '\\\\', 'a\\\n', "\\'\\"]) {
+      const rest = posixQuote(s).replaceAll(`"\\\\"`, '').replaceAll("\\'", '')
+      expect(rest, JSON.stringify(s)).not.toContain('\\')
+    }
+  })
+
   it('셸 메타문자를 리터럴로 만든다', () => {
     for (const s of ['$(id)', '`id`', 'a; reboot', 'a | b', '*', '~', '>out']) {
       expect(posixQuote(s)).toBe(`'${s}'`)
@@ -79,7 +93,7 @@ describe('셸 복원 왕복 — 독립 오라클', () => {
     // 이 테스트가 없으면 shellSplit 이 무엇이든 통과시키는 무딘 오라클일 때
     // 위의 왕복 전부가 공허해진다. "무엇이 통과시키는가"를 한 번 더 묻는 자리다.
     const naiveDoubleQuote = (s: string): string => `"${s}"`
-    expect(shellSplit(naiveDoubleQuote('$(id)'))).not.toEqual(['$(id)'])
+    expect(() => shellSplit(naiveDoubleQuote('$(id)'))).toThrow('확장')
   })
 
   it('quoteArgv 는 인자 경계를 보존한다', () => {

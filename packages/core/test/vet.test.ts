@@ -385,6 +385,7 @@ describe('PolicyEngine.evaluate', () => {
     expect(why({ cwd: '/tmp' })).toMatch(/^cwd 나 env/)
     expect(why({ env: { A: '1' } })).toMatch(/^cwd 나 env/)
     expect(why({ argv: ['rm'] })).toMatch(/매칭되는 규칙이 없다/)
+    expect(why({ argv: ['df', '-h\n'] })).toMatch(/^줄바꿈이 든 인자/)
   })
 
   it('shell 은 언제나 에스컬레이션이다 — 거부가 아니다', () => {

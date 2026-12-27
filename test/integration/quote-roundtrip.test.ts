@@ -184,6 +184,62 @@ describeIf.each(SHELLS)('T1 인용기 왕복 — %s', (shell) => {
   })
 })
 
+/**
+ * **문서가 말하는 나머지 셸 (B-192).** 위의 스크립트 시험은 sh 문법이라 여기서 못 돈다 — `exec` 의 인자만 본다.
+ */
+const HOSTILE: readonly string[] = [
+  ...CORPUS,
+  '\\\\',
+  "\\'",
+  "'\\",
+  'a\\',
+  '\\\n',
+  "/var/log/x\\';touch /tmp/pwned #",
+  '/var/log/x\\(touch /tmp/pwned)',
+  '!!',
+  '!#',
+  '%self',
+]
+
+const roundTrip = async (box: Sshd, args: readonly string[]): Promise<string[]> => {
+  const r = await clientFor(box).exec({ kind: 'exec', argv: ['/usr/bin/printf', '%s\\0', ...args] })
+  return splitNul(r.stdout).map((b) => b.toString('utf8'))
+}
+
+describeIf.each(['zsh', 'fish'] as const)('B-192 인자 왕복 — %s', (shell) => {
+  let box: Sshd
+  beforeAll(() => {
+    box = startSshd({ shell })
+  }, 180_000)
+  afterAll(() => {
+    box.stop()
+  })
+
+  it('인자가 그대로 전달된다', async () => {
+    expect(await roundTrip(box, HOSTILE)).toEqual(HOSTILE)
+  })
+
+  it.runIf(shell === 'fish')('정말 fish 다 — 역슬래시를 따옴표 안에 두면 깨진다', async () => {
+    const r = await clientFor(box).exec({ kind: 'shell', script: `/usr/bin/printf %s 'a\\\\b'` })
+    expect(r.stdout.toString('utf8')).toBe('a\\b')
+  })
+})
+
+describeIf('B-192 tcsh 는 지원하지 않는다', () => {
+  let box: Sshd
+  beforeAll(() => {
+    box = startSshd({ shell: 'tcsh' })
+  }, 180_000)
+  afterAll(() => {
+    box.stop()
+  })
+
+  it('줄바꿈에서 명령이 끊긴다 — 그래서 줄바꿈이 든 인자는 자동 허용하지 않는다', async () => {
+    const r = await clientFor(box).exec({ kind: 'exec', argv: ['echo', 'x\necho SECOND\n'] })
+    expect(r.stdout.toString('utf8')).toMatch(/^SECOND$/m)
+  })
+})
+
 describeIf.each(SHELLS)('T1b 접두가 붙은 와이어 — %s', (shell) => {
   let box: Sshd
   beforeAll(() => {
