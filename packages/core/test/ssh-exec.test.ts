@@ -216,7 +216,7 @@ describe('openChannel — 명령을 보낸 뒤 (B-167 · B-184)', () => {
     c.fire('close')
     const e = await p.catch((x: unknown) => x as Error)
     expect(e).toMatchObject({ message: expect.stringContaining('실행됐을 수 있다') as string })
-    expect((e as Error).message, '준비는 끝나 있었다').not.toContain('준비되기 전')
+    expect((e as Error).message, '준비는 끝나 있었다').not.toContain('로그인이 끝나기 전')
     expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
   })
 
@@ -571,6 +571,16 @@ describe('연결 실패 문안 — 모델에게는 분류만 (B-139)', () => {
     c.fire('error', addrError('ECONNREFUSED'))
     const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
     expect(String(err?.detail?.['why']), '원문이 아무 데도 안 남는다 — 운영자가 더 눈멀었다').toContain(CANARY)
+  })
+
+  it('명령을 보낸 뒤에 끊긴 것을 못 붙었다고 말하지 않는다 (B-194)', async () => {
+    const c = fakeClient({ execNeverCalls: true })
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    c.fire('error', addrError('ECONNRESET'))
+    const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
+    expect(err?.message).toMatch(/^연결이 끊겼다 \(ECONNRESET\).*실행됐을 수 있다/)
+    expect(err?.detail?.['why']).toContain(CANARY)
   })
 
   /** `client.exec` 콜백도 같은 자리다 — 하나만 고치면 나머지가 샌다. */

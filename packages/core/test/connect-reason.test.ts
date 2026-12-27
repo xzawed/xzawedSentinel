@@ -73,6 +73,8 @@ describe('실물 ssh2 가 내는 오류가 그 갈래로 간다', () => {
     const e = (await harvest(port, onSocket !== undefined && onSocket.length === 0 ? 300 : 3_000)) as SentinelError
     expect(e).toMatchObject({ code: 'SSH_CONNECT_FAILED' })
     expect(e.message).toMatch(want)
+    // 원문은 오류가 있었을 때만 있고, 운영자에게 간다.
+    expect(typeof e.detail?.['why']).toBe('string')
     expect(e.message).not.toContain('canary')
   })
 })

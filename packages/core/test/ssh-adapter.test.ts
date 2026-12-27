@@ -262,7 +262,7 @@ describe('createSsh2Adapter — 검증되지 않은 것은 연결조차 하지 �
       const e: unknown = await attempt().catch((x: unknown) => x)
       expect(e).toMatchObject({
         code: 'SSH_CONNECT_FAILED',
-        message: expect.stringContaining('로그인') as string,
+        message: expect.stringContaining('로그인이 거부') as string,
         detail: { why: 'All configured authentication methods failed' },
       })
     }
