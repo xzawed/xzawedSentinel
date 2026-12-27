@@ -154,6 +154,10 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
     } catch (e) {
       return { segments: done, anchor: anchorProblem(e) }
     }
+    // 우리 코드는 앵커를 갈아 끼울 뿐 지우지 않는다. 옛 앵커와 맞는다고 온전하다 하면 지운 것이 0 으로 나간다.
+    if (head !== undefined && now === undefined) {
+      return { segments: done, anchor: { result: 'broken', reason: '세는 사이에 앵커가 없어졌다' } }
+    }
     const moved = now !== undefined && (now.segment !== at.segment || !same(now, at))
     // 앵커까지의 줄은 다시 바뀌지 않는다. 처음부터 세다가 그 안에서 막혔으면 앵커가 움직여도 답은 같다.
     const settled =

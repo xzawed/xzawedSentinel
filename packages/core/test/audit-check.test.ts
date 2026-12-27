@@ -293,6 +293,13 @@ describe('읽는 동안 체인이 자란다', () => {
     expect(got).toEqual({ segments: [{ file: 'local.jsonl', result: 'ok', records: 6, first: 1 }] })
   })
 
+  /** 앵커는 언제나 갈아 끼우므로 없는 순간이 없다 — 없어졌으면 누가 지운 것이다. */
+  it('앵커가 없어졌다 — 온전하다고 하지 않는다', () => {
+    seed(7)
+    afterAnchorRead(1, () => fs.rmSync(anchorFile()))
+    expect(checkAudit(dir, 'local').anchor).toEqual({ result: 'broken', reason: '세는 사이에 앵커가 없어졌다' })
+  })
+
   it('조각이 넘어갔다', () => {
     seed(1)
     afterAnchorRead(1, () => seed(6))
