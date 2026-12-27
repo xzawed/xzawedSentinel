@@ -230,7 +230,7 @@ append-only 라 재시도가 구멍을 메우지 못한다. 착수하려면 설�
 | `docs/superpowers/specs/…slice1-design.md` | 설계 근거. **진실원** |
 | `docs/superpowers/plans/…phase-a.md` | 태스크 착수 시 (⚠ 착지분은 실물이 진실원) |
 | `docs/superpowers/plans/…slice1t-tunnel.md` | 1-T 는 **착지했다**(Task 1~9) — 실물이 진실원이고 이 문서는 근거용이다 |
-| `docs/superpowers/plans/2026-12-26-audit-followup.md` | **무엇부터 하는가** — 감사 후속 PR 순서 · 소유자가 정할 것 |
+| `docs/superpowers/plans/2026-12-26-audit-followup.md` | **무엇부터 하는가** — 감사 후속 PR 순서 · 소유자 결정 열하나(2026-12-27) |
 | `docs/superpowers/plans/2026-10-29-slice1c-transfer.md` | 1-C 전송 태스크 착수 시 |
 | `docs/superpowers/backlog.md` | **열린 일의 진실원.** 착수 시 그 항목만 읽는다 |
 | `docs/superpowers/reviews/` | 열린 항목의 **근거**. 라운드61~65 가 지금 열려 있는 것 대부분을 만들었다 |
