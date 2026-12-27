@@ -1,5 +1,6 @@
 import type { AuditSink } from './audit/chain.js'
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
+import { lifetimeNow } from './approve/lifetime-clock.js'
 import type { ApprovalAnswer } from './approve/types.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
@@ -106,7 +107,7 @@ export type PipelineDeps = {
   readonly approver?: Approver
   /** 없으면 세션 승인이 발급되지 않는다 — 매번 묻는다. */
   readonly grants?: GrantStore
-  /** 테스트 주입용. 기본은 `Date.now`. */
+  /** 테스트 주입용. 기본은 `lifetimeNow` — grant 저장소와 같은 시계여야 한다. */
   readonly now?: () => number
   /** 테스트 주입용. 봉투 nonce 를 고정한다. */
   readonly nonceSource?: () => string
@@ -503,7 +504,7 @@ export async function runPipeline(
       )
     }
 
-    const nowMs = (deps.now ?? Date.now)()
+    const nowMs = (deps.now ?? lifetimeNow)()
     const rideable =
       desc.sourceKind === 'exec' && desc.cwd === null && desc.envKeys.length === 0
 

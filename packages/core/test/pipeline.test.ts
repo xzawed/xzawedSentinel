@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuditSink, verifyChain, type AuditEvent, type AuditRecord } from '../src/audit/chain.js'
 import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
@@ -12,6 +12,7 @@ import type { Principal } from '../src/principal.js'
 import { createTaintSession } from '../src/taint/session.js'
 import { vetRecordOf } from '../src/policy/vet.js'
 import { createGrantStore } from '../src/approve/grant.js'
+import { lifetimeNow } from '../src/approve/lifetime-clock.js'
 import type { GrantStore } from '../src/approve/grant.js'
 import type { ApprovalAnswer } from '../src/approve/types.js'
 import type { RawResult } from '../src/ssh/collect.js'
@@ -1539,6 +1540,23 @@ describe('1-B — 세션 grant', () => {
     now = 6_001
     await run(d, { kind: 'exec', argv: ['a2'] })
     expect(calls.length).toBe(2)
+  })
+
+  describe('시계를 넘기지 않은 기본 배선 (B-202)', () => {
+    afterEach(() => vi.useRealTimers())
+    it('벽시계를 하루 되돌려도 창은 제때 닫혀 다시 묻는다', async () => {
+      vi.useFakeTimers({ now: 2_000_000_000_000 })
+      const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 5_000 })
+      const d = deps({ approver, grants: createGrantStore(lifetimeNow) })
+      await run(d, { kind: 'exec', argv: ['a1'] })
+      vi.setSystemTime(2_000_000_000_000 - 86_400_000)
+      vi.advanceTimersByTime(4_000)
+      await run(d, { kind: 'exec', argv: ['a2'] })
+      expect(calls.length, '창이 살아 있는데 물었다').toBe(1)
+      vi.advanceTimersByTime(2_000)
+      await run(d, { kind: 'exec', argv: ['a3'] })
+      expect(calls.length, '시계를 되돌려 창이 늘었다').toBe(2)
+    })
   })
 
   /**

@@ -15,6 +15,7 @@ import {
   createTunnelRegistry,
   forAuditDetail,
   forMessage,
+  lifetimeNow,
   localPrincipal,
   newTunnelId,
   openTunnel,
@@ -488,6 +489,7 @@ async function openTunnelOp(
         grant,
         warn: rt.warn,
         maxConcurrent: tunnelsCfg.maxConcurrent,
+        expired: () => rt.now() > windowEndsMs,
       },
       requested,
     )
@@ -713,7 +715,7 @@ export function defaultBuildDeps(
     // **프로세스 수명이다.** 여기서 한 번만 만든다 — 요청마다 만들면 한 요청이 딴
     // 세션 grant 가 다음 요청에 절대 보이지 않아 기능이 조용히 죽는다. 재시작이
     // 미결 grant 를 전부 무효화하는 것은 의도된 동작이다(스펙 §3-1).
-    grants: createGrantStore(() => Date.now()),
+    grants: createGrantStore(lifetimeNow),
   }
   // 못 읽는 저장소는 첫 요청이 아니라 부팅에서 말한다.
   store.list(cfg.tenantId)
@@ -956,7 +958,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
      */
     const registry = createTunnelRegistry({
       audit: built.deps.audit,
-      now: () => Date.now(),
+      now: lifetimeNow,
       // **상수가 아니라 설정이다** — 스키마가 기본값·하한·상한을 갖는다(B-105 클래스).
       graceMs: cfg.tunnels?.closeGraceMs ?? 0,
       warn: (m) => io.stderr(`[터널] ${m}\n`),
@@ -977,7 +979,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
         registry,
         connector: built.tunnelConnector,
         makeServer: createNetTunnelServer,
-        now: () => Date.now(),
+        now: lifetimeNow,
         // **`localPort` 는 여기로만 나간다**(설계 §5-1). stdout 은 불변조건 10 이 막는다.
         warn: (m) => io.stderr(`[터널] ${m}\n`),
         ttlMs: GRANT_TTL_MS,

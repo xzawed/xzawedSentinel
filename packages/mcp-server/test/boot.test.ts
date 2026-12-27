@@ -10,6 +10,7 @@ import {
   parseConfig,
   riskyArgv0Warnings,
   type PipelineDeps,
+  lifetimeNow,
   type PipelineResult,
 } from '@sentinel-ssh/core'
 import { ALL_TOOLS, ERROR_CODE_META, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
@@ -1052,6 +1053,22 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     const after = Date.now()
     expect(grants.find(approvalReq.scope, before + GRANT_TTL_MS - 1)?.id).toBe(id)
     expect(grants.find(approvalReq.scope, after + GRANT_TTL_MS + 1), '창이 끝나지 않는다').toBeUndefined()
+  })
+
+  /** 저장소와 파이프라인이 다른 시계를 쓰면 벽시계가 뒤로 간 뒤의 창이 태어나자마자 죽거나 끝없이 산다(B-202). */
+  it('조립된 저장소는 파이프라인과 같은 시계를 쓴다', () => {
+    vi.useFakeTimers({ now: 2_000_000_000_000 })
+    try {
+      lifetimeNow()
+      vi.setSystemTime(2_000_000_000_000 - 86_400_000)
+      const i = io()
+      const grants = defaultBuildDeps(bootConfig(i), i).deps.grants
+      grants?.mint(approvalReq.scope, GRANT_TTL_MS)
+      expect(grants?.find(approvalReq.scope, lifetimeNow() + GRANT_TTL_MS)).toBeDefined()
+      expect(grants?.find(approvalReq.scope, lifetimeNow() + GRANT_TTL_MS + 1)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   /**

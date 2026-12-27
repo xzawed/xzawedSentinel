@@ -106,6 +106,7 @@ describeIf('T-터널 — 실 sshd 왕복', () => {
         warn: () => undefined,
         // 설정에서 온다 — 여기서 지어내면 통합 테스트가 제품과 다른 상한을 잰다.
         maxConcurrent: cfg.tunnels?.maxConcurrent ?? 0,
+        expired: () => false,
       },
       requested,
     )

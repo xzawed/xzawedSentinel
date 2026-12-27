@@ -120,6 +120,8 @@ type Setup = {
   warns: string[]
   ended: () => number
   sshDies: () => void
+  /** 로컬에서 누가 붙는다. */
+  dial: () => PassThrough
   at: (t: number) => void
   config: SentinelConfig
   registry: ReturnType<typeof createTunnelRegistry>
@@ -150,6 +152,7 @@ const setup = (
   const log: string[] = []
   const warns: string[] = []
   const deaths: (() => void)[] = []
+  const listener = fakeServer(log)
   let now = 1_000
   let ends = 0
   const inner = createMemoryAuditSink(() => new Date(0))
@@ -224,7 +227,7 @@ const setup = (
             }
           }),
       },
-      makeServer: () => fakeServer(log),
+      makeServer: () => listener,
       now: () => now,
       warn: (m) => warns.push(m),
       ttlMs: 300_000,
@@ -233,6 +236,11 @@ const setup = (
   }
   registerAll(registrar, ctx)
   return {
+    dial: () => {
+      const s = new PassThrough()
+      listener.fire(s)
+      return s
+    },
     ctx,
     invoke,
     audit,
@@ -701,6 +709,16 @@ describe('Task 7b — 터널 배선', () => {
    * **라운드58 M1** — `find(scope, nowMs)` 를 `find(scope, 0)` 으로 바꿔도 초록이었다.
    * 그러면 세션 창이 **영원히** 만료되지 않는다. 사람이 준 5분이 무한이 된다.
    */
+  /** `sweep` 은 부르지 않는다 — 타이머가 늦은 때다(라운드123). */
+  it.each(['once', 'session'] as const)('창이 끝나면 청소 전이라도 새 연결을 잇지 않는다 — %s', async (grant) => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(grant))
+    s.at(1_000 + 300_000)
+    expect(s.dial().destroyed).toBe(false)
+    s.at(1_000 + 300_001)
+    expect(s.dial().destroyed).toBe(true)
+  })
+
   it('창이 만료되면 다시 묻는다 — 조회가 시각을 본다', async () => {
     const s = setup()
     await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
@@ -800,8 +818,11 @@ describe('Task 7b — 터널 배선', () => {
  *   5. 그 싱크에 **그 `tunnelId` 의 `tunnel.close` 가 있는가**를 본다.
  */
 describe('R55-A4 — 부팅이 sweep 을 건다', () => {
-  it('테스트가 sweep() 을 부르지 않아도 만료된 터널이 닫힌다', async () => {
-    vi.useFakeTimers({ now: 1_000 })
+  it.each([
+    ['시계가 제대로 갈 때', 0],
+    ['열기 전과 뒤에 벽시계를 하루씩 되돌렸을 때 (B-202)', 86_400_000],
+  ])('테스트가 sweep() 을 부르지 않아도 만료된 터널이 닫힌다 — %s', async (_n, back) => {
+    vi.useFakeTimers({ now: 2_000_000_000_000 })
     try {
       const audit = createMemoryAuditSink(() => new Date(0))
       const grants = createGrantStore(() => Date.now())
@@ -845,10 +866,14 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
         },
       )
 
+      vi.setSystemTime(Date.now() - back)
       const r = await invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
       const id = structured(r)['tunnelId']
       expect(typeof id, JSON.stringify(structured(r))).toBe('string')
 
+      vi.setSystemTime(Date.now() - back)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(audit.read('local').filter((x) => x.type === 'tunnel.close'), '창이 남았는데 닫혔다').toEqual([])
       // ⚠ 여기서 `sweep()` 을 **부르지 않는다.** 시계만 넘긴다.
       //    TTL(5분) + 유예(5초) + 여유. 부팅 타이머가 없으면 아무 일도 일어나지 않는다.
       await vi.advanceTimersByTimeAsync(GRANT_TTL_MS + 5_000 + 3_000)

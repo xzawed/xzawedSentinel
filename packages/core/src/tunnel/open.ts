@@ -101,6 +101,8 @@ export type TunnelDeps = {
    * 상한이 있으면 우리가 고른 방식으로 끊는다. 값은 **설정에서 온다**(B-105 클래스).
    */
   readonly maxConcurrent: number
+  /** 승인된 시간이 끝났는가. 청소는 타이머라 늦을 수 있다 — 새 연결은 붙는 순간에 다시 묻는다(라운드123). */
+  readonly expired: () => boolean
 }
 
 /**
@@ -290,7 +292,7 @@ export async function openTunnel(
   let overflowWarned = false
 
   server.onConnection((socket) => {
-    if (closed) {
+    if (closed || deps.expired()) {
       socket.destroy()
       return
     }
