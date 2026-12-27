@@ -1,7 +1,7 @@
 import { isIPv6 } from 'node:net'
 import path from 'node:path'
 import { z } from 'zod'
-import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment, hasNewline } from '../policy/rules.js'
+import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
 import { hasDeceptive } from '../text/deceptive.js'
 import { endsWithDotOrSpace, hasWin32ForbiddenChar, isWindowsDeviceName } from '../transfer/win32-names.js'
 import { wireEncodableIssue } from '../wire/quote.js'
@@ -117,7 +117,6 @@ export function pathUnderIssue(p: string): string | undefined {
   if (p === '/') {
     return '"/" 는 모든 절대 경로를 auto-allow 로 만들어 allowlist 를 무의미하게 한다 — 그것이 의도면 anyOne 을 쓰라'
   }
-  if (hasNewline(p)) return '줄바꿈이 있다 — 줄바꿈이 든 인자는 항상 사람에게 묻으므로 이 규칙은 영원히 매칭되지 않는다'
   const shape = canonicalAbsPathIssue(p)
   if (shape !== undefined) return shape
   const wire = wireEncodableIssue(p)

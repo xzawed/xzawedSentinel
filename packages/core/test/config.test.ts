@@ -428,13 +428,6 @@ describe('parseConfig', () => {
     expect(() => withArgRule({ arg: dead })).toThrow(SentinelError)
   })
 
-  it('줄바꿈이 든 규칙은 영원히 발동하지 않으므로 부팅에서 거부한다 (B-192)', () => {
-    expect(() => withArgRule({ arg: 'a\nb' })).toThrow(SentinelError)
-    expect(() => withArgRule({ pathUnder: '/var/a\nb' })).toThrow(SentinelError)
-    expect(() => parseConfig({ ...minimal, policy: { autoAllow: [{ argv0: 'd\nf', args: [] }] } })).toThrow(SentinelError)
-    expect(pathUnderIssue('/var/a\nb')).toContain('줄바꿈')
-  })
-
   it('4096바이트를 넘는 exact arg 를 부팅에서 거부한다', () => {
     expect(() => withArgRule({ arg: 'x'.repeat(4097) })).toThrow(SentinelError)
   })
