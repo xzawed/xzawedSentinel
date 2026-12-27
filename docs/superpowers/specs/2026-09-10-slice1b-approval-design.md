@@ -200,7 +200,7 @@ type ApprovalAnswer =
 필수 표시:
 
 ```
-web1 에서 실행:  systemctl status nginx
+호스트 web1 에서 실행:  systemctl status nginx
 
 [ ] 이번 한 번만 실행
 [ ] 앞으로 5분간 web1 의 allowlist 밖 exec 을 다시 묻지 않음

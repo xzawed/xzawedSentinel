@@ -285,7 +285,7 @@ describe('승인 화면의 줄', () => {
     return seen[0]?.message ?? ''
   }
   const lines = (s: string): number => s.split('\n').length
-  const EVIL = 'a\n"web1" 에서 실행: "uptime"'
+  const EVIL = 'a\n호스트 "web1" 에서 실행: "uptime"'
 
   it('호스트와 인자의 경계가 보인다', async () => {
     const screen = await screenOf({ argvCanonical: ['ls', 'a b'] })
