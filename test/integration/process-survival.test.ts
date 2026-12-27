@@ -53,9 +53,9 @@ const eofThenStderr = (c: Connection, id: number, before?: () => void): void => 
   _sock.uncork()
 }
 
-const cleanups: (() => void)[] = []
-afterEach(() => {
-  for (const f of cleanups.splice(0).reverse()) f()
+const cleanups: (() => unknown)[] = []
+afterEach(async () => {
+  for (const f of cleanups.splice(0).reverse()) await f()
 })
 
 const until = async <T,>(what: string, f: () => T | undefined | false, ms = 10_000): Promise<T> => {
@@ -179,7 +179,13 @@ const boot = async (
       }
     }
   })
-  cleanups.push(() => void p.kill())
+  // 끝난 것을 보고 폴더를 지운다. 신호로 멈추면 서버가 마지막 기록을 적는 중이라 지우는 것과 겹친다.
+  cleanups.push(() => {
+    if (exit !== undefined) return
+    const gone = new Promise((ok) => p.once('exit', ok))
+    p.kill('SIGKILL')
+    return gone
+  })
 
   const auditFile = path.join(dir, 'state', 'audit', 'local.jsonl')
   const find = (id: unknown): Promise<Msg> =>
