@@ -142,7 +142,7 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
       게이트 1  기록 실패인데 원격에 닿음        transfer-loopback.test.ts
       게이트 2  바꿔치기 · 선언한 한계           test/integration/transfer.test.ts
       게이트 3  로컬 천장                        transfer-local.test.ts
-      게이트 4  승인 대기 중 바뀐 파일           transfer-run.test.ts
+      게이트 4  승인 대기 중 바뀐 파일           transfer-loopback.test.ts · transfer-run.test.ts
 
   ⚠ **"고칠 것" 이 아니라 결정이다**([메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md)) — 원격 경로의 재해석 창과 천장 밖의 로컬
   경주는 **닫지 않고 선언했다**(GOVERNANCE §2-2). 설정 디렉터리 전체와 모든 `identityFile` 은 **승인으로도 못 여는 천장**이다.

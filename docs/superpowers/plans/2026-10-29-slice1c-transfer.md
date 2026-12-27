@@ -1977,6 +1977,8 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - `types.ts` 의 `Intent` 주석은 앞 태스크가 이미 고쳤다. 여기서는 `Operation.kind` 주석의 "나중에 sftp" 만 지웠다.
 - 가이드 시험이 상한 셋 · `operator` 이름의 집합 · stderr 와 화면의 문안을 코드와 대조한다.
 - 스펙은 적힌 자리 말고도 §5-2 · §5-3 · §5-4 · §5-5 · §10-1 이 같은 사실을 옛 모양으로 적고 있어 함께 고쳤다.
+- 넷째 게이트(승인 대기 중 바뀐 파일)를 실제로 바꿔 보는 시험은 `transfer-loopback.test.ts` 에 있다. `transfer-run.test.ts` 는 한 번만
+  읽는 순서를 본다. 다시 읽는 mutant 는 둘 다에서 죽는다.
 - 백로그는 PR 을 여는 쪽이 고친다 — [B-154] 는 `test/integration/transfer.test.ts` 가 통과한 뒤다.
 
 ## 완료 게이트
