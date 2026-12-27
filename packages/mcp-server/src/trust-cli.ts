@@ -80,7 +80,7 @@ export type TrustDeps = {
 const isYes = (s: string): boolean => s.trim().toLowerCase() === 'y'
 
 const USAGE =
-  'sentinel-ssh trust add <hostId> [--replace] | sentinel-ssh trust list\n'
+  'node …/dist/cli.js trust add <hostId> [--replace] | node …/dist/cli.js trust list\n'
 
 /**
  * **호스트키 등록 — 불변조건 2 의 유일한 복구 경로 (B-89).**

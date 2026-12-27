@@ -772,7 +772,8 @@ export function bootFailureDetail(e: unknown): readonly string[] {
  */
 /** 알 수 없는 인자에 보여 줄 사용법. `runCli` 가 쓰므로 여기 산다. */
 export const CLI_USAGE =
-  '쓸 수 있는 것: sentinel-ssh trust add <hostId> [--replace] | sentinel-ssh trust list' +
+  // 전역 명령은 없다 — 적힌 순서로 설치하면 `sentinel-ssh` 링크가 안 생긴다(B-200).
+  '쓸 수 있는 것: node …/dist/cli.js trust add <hostId> [--replace] | node …/dist/cli.js trust list' +
   '\n인자 없이 실행하면 stdio MCP 서버가 된다.\n'
 
 /** `runCli` 가 부를 실물 동작. 주입이라 테스트가 세 갈래를 전부 흔들 수 있다. */

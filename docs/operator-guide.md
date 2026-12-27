@@ -10,7 +10,8 @@
 ## 1. 설치
 
 ```bash
-git clone <repo> sentinel-ssh && cd sentinel-ssh
+git clone https://github.com/xzawed/xzawedSentinel.git sentinel-ssh
+cd sentinel-ssh
 npm install --ignore-scripts   # --ignore-scripts 는 필수다 (공급망)
 npm run typecheck              # tsc -b — dist 를 만든다
 ```
@@ -27,6 +28,15 @@ npm run typecheck              # tsc -b — dist 를 만든다
 [`examples/monitoring.config.json`](../examples/monitoring.config.json) 을 복사해 `hosts` 를
 자기 것으로 바꾸는 것이 가장 빠르다. 그 파일은 테스트가 **실제로 파싱하고 판정까지 확인**하므로
 (`packages/core/test/example-config.test.ts`) 복사해서 바로 뜬다.
+
+설정은 **부팅할 때 한 번** 읽는다. 고쳤으면 MCP 클라이언트에서 서버를 다시 시작한다.
+
+### 로그인 셸은 `sh` · `bash` · `dash` · `ash` · `zsh` 여야 한다
+
+⚠ **접속 계정의 로그인 셸이 `fish` · `csh` · `tcsh` 면 등재하지 마라.** 그 셸들은 작은따옴표를 다르게 읽어서 우리
+인용이 깨진다 — `cat` 에 `pathUnder` 하나만 허용해도 모델이 그 인자 뒤에 **아무 명령이나 승인 없이** 붙일 수 있다
+(fish · tcsh 에서 재현). 서버는 원격의 셸을 알 수 없으므로 부팅이 막아 주지 않는다. 확인은 원격에서
+`getent passwd <계정>` 의 마지막 칸이다. 바꿀 수 없으면 이 도구 전용 계정을 하나 만든다.
 
 ### 알아야 할 것 넷
 
@@ -50,8 +60,12 @@ npm run typecheck              # tsc -b — dist 를 만든다
 |---|---|---|
 | `{ "arg": "-h" }` | 정확히 그 문자열 | **기본으로 쓴다** |
 | `{ "argPattern": "[a-z]{1,64}" }` | 정규식 (자동으로 `^…$` 로 감싼다) | 값이 변할 때만 |
-| `{ "pathUnder": "/var/log" }` | 그 디렉터리 아래의 정규형 절대경로 | 경로 인자 |
+| `{ "pathUnder": "/var/log" }` | 그 디렉터리 아래의 정규형 절대경로. **글자만 본다** — 아래 | 경로 인자 |
 | `{ "anyOne": true }` | 아무 인자 하나 | **되도록 쓰지 마라** |
+
+⚠ **`pathUnder` 는 심볼릭 링크를 모른다.** 그 디렉터리에 쓸 수 있는 계정(자기 로그 폴더를 가진 앱 같은 것)이
+밖을 가리키는 링크를 두면, 허용된 이름으로 접속 계정이 읽을 수 있는 아무 파일이나 나온다. 믿는 계정만 쓰는
+디렉터리에만 쓰고, 접속 계정의 읽기 권한을 좁힌다.
 
 ### `argPattern` 을 쓸 때
 
@@ -193,8 +207,21 @@ ssh-keyscan -t ed25519 10.0.0.11 2>/dev/null
 ## 4. Claude Code 에 붙이기
 
 ```bash
-claude mcp add sentinel-ssh -- node /절대경로/sentinel-ssh/packages/mcp-server/dist/cli.js
+claude mcp add sentinel-ssh --scope user -- node /절대경로/sentinel-ssh/packages/mcp-server/dist/cli.js
 ```
+
+`--scope user` 를 빼면 **지금 있는 폴더에서만** 보인다.
+
+⚠ **환경변수는 서버 항목에 적어야 닿는다.** MCP 클라이언트는 보통 정해진 몇 개만 넘긴다. 셸에서 `export` 한
+`SENTINEL_SSH_CONFIG` 가 빠지면 서버는 오류 없이 **기본 경로의 설정으로** 뜨고, `SSH_AUTH_SOCK` 이 빠지면
+`auth: agent` 인 호스트가 전부 실패한다. 쓰는 것만 이름 뒤에 붙인다.
+
+```bash
+claude mcp add sentinel-ssh --scope user -e SENTINEL_SSH_CONFIG=/work/my.json -e SSH_AUTH_SOCK="$SSH_AUTH_SOCK" \
+  -- node /절대경로/sentinel-ssh/packages/mcp-server/dist/cli.js
+```
+
+에이전트 소켓의 경로는 로그인할 때마다 바뀔 수 있다. 그러면 고정된 경로로 띄우거나 `auth` 를 `key` 로 쓴다.
 
 붙으면 툴 여섯이 보인다: `ssh_list_hosts` · `ssh_exec` · `ssh_exec_shell` · `ssh_tunnel_open` ·
 `ssh_tunnel_list` · `ssh_tunnel_close`.
@@ -215,6 +242,10 @@ ssh_exec        →  id 처럼 allowlist 에 없는 명령을 시키면 승인 �
 **서버의 stderr 를 읽거나 파일로 받아라.** 터널 포트 · 호스트키 불일치 · 감사 실패가 그리로만 나온다.
 클라이언트를 직접 만든다면 **stdout 과 stderr 를 프로세스가 끝날 때까지 계속 읽어야 한다** — 파이프가 차면
 서버 전체가 멈추고, 그동안 터널 · 시간 상한 · 감사 기록도 함께 멈춘다.
+
+**클라이언트의 읽기 시한은 승인을 기다리는 시간과 `timeoutMs` 를 더한 것보다 길어야 한다.** 짧으면 클라이언트는
+포기했는데 승인 화면은 살아 있어서, 사람이 늦게 승인한 명령이 실행된다 — 다시 보낸 것까지 두 번 돈다(공식 Python
+SDK 로 재현). 기다리기를 그만두는 클라이언트는 `notifications/cancelled` 를 보내야 한다.
 
 **SSH 압축과 DH 그룹 교환(`diffie-hellman-group-exchange-*`)은 쓰지 않는다.** 원격이 그것으로 서버 전체를
 멈추거나 죽일 수 있어서다. 그것**만** 허용하는 서버에는 `SSH_CONNECT_FAILED` 로 붙지 못한다 — 그 서버의
@@ -240,6 +271,13 @@ POSIX 에서 새로 만드는 상태 파일 모드는 `0600` 이다. **Windows �
 대신 부팅(서버 · `trust` CLI 둘 다)이 위 상태 파일 셋을 점검해 stderr 로 **경고한다** — POSIX 는
 group/other 비트가 서 있으면, Windows 는 파일이 사용자 프로필 밖에 있으면(그 파일이 아직 없어도).
 **경고이지 종료가 아니다**(스펙 §6-3 · §9-8). 문안은 §7 에 있다.
+
+⚠ **이 디렉터리에 쓸 수 있는 사람은 막지 못한다.** 신뢰 저장소에 자기 키를 넣거나 감사를 통째로 다시 쓸 수 있다.
+접속 계정이 아니라 **서버를 돌리는 계정만** 쓸 수 있게 둔다(위협 모델 밖이라고 선언한 자리다 —
+[GOVERNANCE](superpowers/GOVERNANCE.md) §2-1).
+
+⚠ **명령의 인자와 스크립트는 감사에 그대로 남는다.** `env` 는 이름만 남고 값은 남지 않는다. 비밀을 인자나
+스크립트에 적으면 승인 화면과 감사 파일 양쪽에 남는다.
 
 ---
 
@@ -299,6 +337,12 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 
 ⚠ 그리고 이것은 봉인이 아니라 **마찰**이다. 로컬 셸을 가진 모델은 `127.0.0.1` 을 훑어
 포트를 찾을 수 있다. 그래도 손에 쥐여 주지는 않는다.
+
+### 터널은 스스로 닫힌다
+
+승인한 창이 끝나면 새 연결을 받지 않고, 붙어 있던 연결은 `closeGraceMs` 뒤에 끊는다. 「이번 한 번만」 도 같은 길이다.
+길이는 승인 화면이 말한다. 도중에 끊긴 연결은 로컬 도구에 정상 종료가 아니라 **연결 재설정**으로 보인다 — 받던 덤프는
+잘린 것이다.
 
 ### 원격이 거절할 때 — **열 때가 아니라 붙을 때 안다**
 
@@ -366,5 +410,31 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 | `[경고] 상태 파일이 사용자 프로필 밖에 있다: …` | **실패가 아니다** — Windows 는 0600 상당의 ACL 을 강제하지 않는다. 그 파일을 누가 읽을 수 있는지 직접 확인하라 |
 | `[경고] argPattern 을 쓰는 auto-allow 규칙이 N개다` | **실패가 아니다.** 기본 프리셋도 규칙 하나가 패턴이라 이 줄이 나온다. 위의 「`argPattern` 을 쓸 때」를 다시 읽으라는 신호다 |
 
+| `[AUDIT_WRITE_FAILED] 부팅 실패: 감사 체인이 깨져 있다 (anchor) …` | 감사 파일의 끝과 앵커가 다르다. 강제 종료의 흔적이거나 조작이다 — §7-1 |
+
 `stdout` 에는 **어떤 경우에도** JSON-RPC 외의 바이트가 나가지 않는다(불변조건 10).
 한 줄이라도 새면 stdio MCP 연결이 죽는다.
+
+### 7-1. 감사 체인이 `(anchor)` 로 거부될 때
+
+기록은 두 파일에 차례로 쓴다 — 체인(`<tenantId>.jsonl`)에 한 줄, 그다음 앵커(`<tenantId>.anchor.json`). 그 사이에
+서버가 강제로 죽으면 앵커가 **딱 한 줄** 뒤처지고, 서버는 그것을 조작과 구별하지 못해 매번 부팅을 거부한다. 클라이언트가
+서버를 바로 죽이는 방식이면 드물지 않다.
+
+아래 셋이 **전부** 맞을 때만 손으로 잇는다. 하나라도 다르면 강제 종료의 흔적이 아니다 — 고치지 말고 `state/audit/` 를
+그대로 보관하고 까닭을 찾는다.
+
+1. 이 상태 디렉터리를 쓰는 서버를 전부 끄고, `state/audit/` 를 다른 곳에 복사해 둔다.
+2. 체인의 **마지막 줄**을 본다. `prevHash` 가 앵커의 `hash` 와 같고 `seq` 가 앵커의 `seq` 보다 정확히 1 크다.
+3. 그 줄의 내용(`type` · `hostId` · `argvCanonical` · `ts`)이 서버가 죽을 때 하던 일로 설명된다.
+
+그러면 앵커를 마지막 줄의 두 값으로 바꾼다. 다른 필드는 옮기지 않는다.
+
+```json
+{"seq": 128, "hash": "마지막 줄의 hash 값"}
+```
+
+다시 띄우면 서버가 체인 전체를 처음부터 다시 센다. 여전히 거부하면 복사해 둔 것으로 되돌린다. 마지막 줄이
+`begin` 이면 그 명령은 **실행됐을 수도 있고** 결말은 남지 않았다 — 원격에서 직접 확인한다.
+
+`(anchor)` 가 아니라 `N행이 손상됐다` 면 줄이 반만 써진 것이다. 이 절차로는 이을 수 없다.

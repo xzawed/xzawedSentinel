@@ -153,7 +153,7 @@ export function hostKeyErrorOf(
        * 지문이 필요한 것은 **운영자**이고 그쪽은 `detail` 로 받는다 — 모델은
        * `trust add` 를 할 수 없으므로 알아도 할 일이 없다.
        */
-      '호스트 키가 등록되어 있지 않다. sentinel-ssh trust add <host> 로 등록하라',
+      '호스트 키가 등록되어 있지 않다. 운영자가 터미널에서 서버 CLI 의 `trust add <host>` 로 등록해야 한다',
       { keyType: outcome.keyType, fingerprint: outcome.fingerprint },
     )
   }

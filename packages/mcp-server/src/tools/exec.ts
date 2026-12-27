@@ -14,7 +14,7 @@ export const ExecArgs = z
       .array(z.string())
       .min(1)
       .describe('실행할 명령. 각 원소가 하나의 인자가 된다. 셸 메타문자는 해석되지 않는다'),
-    cwd: z.string().min(1).optional().describe('작업 디렉터리. 지정하면 항상 승인이 필요하다'),
+    cwd: z.string().min(1).optional().describe('작업 디렉터리. 지정하면 항상 승인이 필요하다. `~` 와 변수는 펴지지 않고, 상대 경로는 로그인 디렉터리에서 시작한다'),
     env: z
       .record(z.string(), z.string())
       .optional()
