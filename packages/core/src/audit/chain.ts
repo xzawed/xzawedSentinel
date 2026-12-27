@@ -203,10 +203,10 @@ export type AuditEvent =
       readonly bytesUp: number
       readonly bytesDown: number
       readonly durationMs: number
-      /** 닫는 중 합계를 못 거뒀다. 크래시는 여기 안 온다 — 레코드 자체가 없다. */
+      /** 합계를 못 거뒀거나, 올린 것 중 원격에 못 간 것이 있을 수 있다(B-183). 크래시는 여기 안 온다 — 레코드 자체가 없다. */
       readonly incomplete?: boolean
       /** 만료·설정 강화로 **우리가** 닫았다(소유자 결정: 유예 후 끊기). */
-      readonly reason?: 'expired' | 'policy' | 'requested'
+      readonly reason?: 'expired' | 'policy' | 'requested' | 'disconnected'
     }
   /**
    * **전송 시작 — `begin` 을 재사용하지 않는다 (설계 §7).**

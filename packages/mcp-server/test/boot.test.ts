@@ -44,6 +44,7 @@ const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
     list: () => [],
     sweep: () => undefined,
     revoke: () => undefined,
+    disconnected: () => undefined,
     closeNow: () => undefined,
   },
   connector: FAKE_CONNECTOR,

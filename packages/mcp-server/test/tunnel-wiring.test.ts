@@ -118,6 +118,7 @@ type Setup = {
   log: string[]
   warns: string[]
   ended: () => number
+  sshDies: () => void
   at: (t: number) => void
   config: SentinelConfig
   registry: ReturnType<typeof createTunnelRegistry>
@@ -131,6 +132,7 @@ const setup = (
     /** 연결하는 동안 부른다. */
     whileConnecting?: () => Promise<void>
     addThrows?: boolean
+    rekeyRefused?: boolean
     /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
     auditThrowsOn?: 'security' | 'tunnel.open' | 'tunnel.bound' | 'tunnel.close'
     /**
@@ -145,6 +147,7 @@ const setup = (
   const config = parseConfig(RAW_CFG)
   const log: string[] = []
   const warns: string[] = []
+  const deaths: (() => void)[] = []
   let now = 1_000
   let ends = 0
   const inner = createMemoryAuditSink(() => new Date(0))
@@ -205,9 +208,12 @@ const setup = (
             now += over.connectTakesMs ?? 0
             await over.whileConnecting?.()
             return {
+              hostKeyRefusal: () =>
+                over.rekeyRefused === true ? new SentinelError('HOST_KEY_MISMATCH', '다르다', { known: 'A', offered: 'B' }) : undefined,
+              uplink: { pending: () => 0 },
               client: {
                 forwardOut: () => undefined,
-                on: () => undefined,
+                on: (_e: string, cb: () => void) => void deaths.push(cb),
                 off: () => undefined,
               },
               end: () => {
@@ -235,6 +241,7 @@ const setup = (
     registry,
     config,
     ended: () => ends,
+    sshDies: () => deaths.forEach((f) => f()),
     at: (t: number) => (now = t),
   }
 }
@@ -589,6 +596,40 @@ describe('Task 7b — 터널 배선', () => {
     expect(t?.expiresAtMs, '한 번짜리 터널의 수명이 이상하다').toBe(1_000 + 300_000)
   })
 
+  it('창이 끝나면 리스너부터 닫고, 하던 연결은 유예가 끝날 때 끊는다 (B-169)', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    s.at(301_001)
+    s.registry.sweep()
+    expect(s.log.at(-1)).toBe('close')
+    expect(s.ended(), '유예 없이 끊었다').toBe(0)
+    s.at(301_502)
+    s.registry.sweep()
+    expect(s.ended()).toBe(1)
+  })
+
+  it('SSH 가 끊기면 목록에서 바로 사라지고 까닭이 남는다 (B-169)', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    s.sshDies()
+    expect(structured(await s.invoke('ssh_tunnel_list', {}, handlerCtx()))['tunnels']).toEqual([])
+    expect(s.audit.read('local').at(-1)).toMatchObject({ type: 'tunnel.close', reason: 'disconnected' })
+  })
+
+  /** 키가 바뀐 것과 회선이 끊긴 것은 운영자가 할 일이 정반대다. 감사에도 갈라 남긴다(불변조건 2). */
+  it('재협상에서 키가 거절돼 끊겼으면 그 까닭이 감사와 운영자에게 간다', async () => {
+    const s = setup({ rekeyRefused: true })
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    s.sshDies()
+    const [closed, why] = s.audit.read('local').slice(-2)
+    expect(closed).toMatchObject({ type: 'tunnel.close', reason: 'disconnected' })
+    expect(why).toMatchObject({
+      type: 'security', code: 'HOST_KEY_MISMATCH',
+      detail: { op: 'tunnel.rekey', host: 'db1', remoteHost: 'FROZEN-DST', remotePort: '5432', known: 'A', offered: 'B' },
+    })
+    expect(s.warns.at(-1)).toContain('HOST_KEY_MISMATCH')
+  })
+
   it('close 는 자기 터널만 닫는다', async () => {
     const s = setup()
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
@@ -760,7 +801,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0 }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },
@@ -849,7 +890,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0 }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },

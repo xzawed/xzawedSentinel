@@ -1,6 +1,6 @@
 import { connect, createServer } from 'node:net'
 import { Duplex, PassThrough } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMemoryAuditSink } from '../src/audit/chain.js'
 import { SentinelError } from '../src/errors.js'
 import { createNetTunnelServer } from '../src/tunnel/net-server.js'
@@ -89,6 +89,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
   const log: string[] = []
   const base: TunnelDeps = {
     client: fakeClient(calls),
+    uplink: { pending: () => 0 },
     audit: createMemoryAuditSink(() => new Date(0)),
     makeServer: () => fakeServer(log),
     frozen: FROZEN,
@@ -170,6 +171,15 @@ describe('게이트 2 — forwardOut 의 dst 는 동결 튜플에서만 온다',
     await expect(openTunnel(d, REQUESTED)).rejects.toThrow(SentinelError)
     expect(d.log, '리스너를 열고 안 닫았다 — 감사 없는 로컬 포트다').toContain('close')
     expect(d.calls).toHaveLength(0)
+  })
+
+  /** 파일 서술자가 바닥난 기계에서 이것이 끝나지 않으면 SSH 연결과 승인 창이 그대로 남는다(라운드117). */
+  it('로컬 포트를 못 열면 매달리지 않고 실패한다', async () => {
+    const real = createNetTunnelServer()
+    // 이 기계에 없는 주소(RFC 5737)다. 진짜 `net` 이 실패를 어떻게 알리는지를 본다.
+    const d = deps({ makeServer: () => ({ ...real, listen: (port, _host, cb) => real.listen(port, '203.0.113.1', cb) }) })
+    await expect(openTunnel(d, REQUESTED)).rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringContaining('로컬 포트') as string })
+    expect(d.audit.read('local').map((r) => r.type)).toEqual(['tunnel.open'])
   })
 
   it('감사에 open 다음 bound 가 그 순서로 남는다', async () => {
@@ -327,7 +337,7 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
     await roundTrip(t.localPort, 'HELLO')
 
     // `>HELLO` 가 돌아오므로 down 이 1바이트 많다. 같은 값이면 한쪽만 세고 있다는 뜻이다.
-    expect(t.bytes()).toEqual({ up: 5, down: 6 })
+    expect(t.bytes()).toEqual({ up: 5, down: 6, pending: 0 })
 
     t.close()
     await echo.stop()
@@ -678,6 +688,29 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       t.close()
     })
 
+    /** 채널은 비었는데 SSH 소켓은 밀려 있을 수 있다. 먼저 풀린 쪽이 다시 틀면 상한이 없는 것과 같다(B-183). */
+    it('채널과 SSH 소켓이 둘 다 풀려야 다시 흐른다', async () => {
+      const client = holdingClient()
+      let queued = 0
+      const t = await openTunnel(deps({ client, uplink: { pending: () => queued } }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+      const pending: (() => void)[] = []
+      client.deliver(new Duplex({ highWaterMark: 1, write: (_c, _e, cb) => void pending.push(() => cb()), read: () => undefined }))
+      const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
+
+      queued = 50_000_000
+      sock.write('AAAA')
+      await tick()
+      pending.shift()?.()
+      await tick()
+      expect(sock.isPaused(), '채널만 비었는데 다시 틀었다').toBe(true)
+      // 0 이 아니어도 풀린다. 같은 SSH 를 쓰는 다른 연결이 줄을 비우지 않으면 `drain` 은 영영 안 온다(라운드118).
+      queued = 1_000
+      await vi.waitFor(() => expect(sock.isPaused(), '둘 다 풀렸는데 멈춰 있다').toBe(false))
+      t.close()
+    })
+
     /**
      * **B-123 — 동시 연결 상한 (소유자 결정 2026-09-12: 설정값 · 기본 32).**
      *
@@ -755,7 +788,7 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       await say('CDE')
 
       // up = 2+3, down = '>AB' + '>CDE' = 3+4. `once` 로 바꾸면 up 이 2 에서 멈춘다.
-      expect(t.bytes(), '두 번째 청크가 안 세어졌다').toEqual({ up: 5, down: 7 })
+      expect(t.bytes(), '두 번째 청크가 안 세어졌다').toEqual({ up: 5, down: 7, pending: 0 })
 
       t.close()
       await echo.stop()
@@ -841,6 +874,62 @@ describe('Task 8 — 채널 실패를 운영자 언어로 옮긴다', () => {
   })
 
   /** 힌트가 **실제 실패 경로에** 실려야 한다 — 함수만 있고 안 쓰면 죽은 코드다. */
+  /** 답하지 않는 원격은 떠난 클라이언트의 자리까지 `maxConcurrent` 에서 빼앗는다(B-169). */
+  it('원격이 채널에 답하지 않으면 그 연결을 끊고 까닭을 한 번만 말한다', async () => {
+    vi.useFakeTimers()
+    try {
+      const warns: string[] = []
+      const d = deps({ warn: (m) => warns.push(m) })
+      const t = await openTunnel(d, REQUESTED)
+      const sock = new PassThrough()
+      ;(t.server as TunnelServer & { fire: (s: TunnelStream) => void }).fire(sock)
+      await vi.advanceTimersByTimeAsync(29_000)
+      expect(sock.destroyed, '느린 원격을 너무 일찍 끊었다').toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(sock.destroyed).toBe(true)
+      const answer = d.calls[0]?.[4] as (e?: Error, ch?: TunnelStream) => void
+      answer(new Error('늦은 거절'))
+      const late = new PassThrough()
+      answer(undefined, late)
+      expect(late.destroyed, '늦게 온 채널이 남았다').toBe(true)
+      expect(warns).toHaveLength(1)
+      expect(warns[0]).toContain('30초')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('닫은 터널은 나중에 그 말을 하지 않는다', async () => {
+    vi.useFakeTimers()
+    try {
+      const warns: string[] = []
+      const t = await openTunnel(deps({ warn: (m) => warns.push(m) }), REQUESTED)
+      ;(t.server as TunnelServer & { fire: () => void }).fire()
+      t.close()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(warns).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('이어진 연결에는 그 기한이 없다', async () => {
+    vi.useFakeTimers()
+    try {
+      const d = deps()
+      const t = await openTunnel(d, REQUESTED)
+      const sock = new PassThrough()
+      ;(t.server as TunnelServer & { fire: (s: TunnelStream) => void }).fire(sock)
+      ;(d.calls[0]?.[4] as (e: undefined, ch: TunnelStream) => void)(undefined, new PassThrough())
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(sock.destroyed).toBe(false)
+      t.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('forwardOut 실패의 warn 에 그 힌트가 실린다', async () => {
     const warns: string[] = []
     const failing: ForwardingClient = {

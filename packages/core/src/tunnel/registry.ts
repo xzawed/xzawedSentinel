@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { AuditSink } from '../audit/chain.js'
 import { forMessage } from '../inventory/file-inventory.js'
+import type { TunnelBytes } from './open.js'
 
 /**
  * **`tunnelId` — grant id 와 같은 12바이트다 (라운드55).**
@@ -21,11 +22,13 @@ export type RegisteredTunnel = {
   /** 승인 창이 끝나는 시각. 이후 **유예**가 시작된다. */
   readonly expiresAtMs: number
   /** 수명주기 합계. 던질 수 있다 — 그래도 터널은 닫는다. */
-  bytes(): { up: number; down: number }
+  bytes(): TunnelBytes
+  /** 유예에 들어갈 때 부른다. 새 연결만 막는다. */
+  refuseNew(): void
   close(): void
 }
 
-export type CloseReason = 'expired' | 'policy' | 'requested'
+export type CloseReason = 'expired' | 'policy' | 'requested' | 'disconnected'
 
 /**
  * 누가 묻는가. **호출자가 자기 신원을 들고 온다** — 레지스트리가 추측하지 않는다
@@ -47,6 +50,8 @@ export type TunnelRegistry = {
    * 호출자가 **시스템**이므로 `TunnelCaller` 를 받지 않는다. 사람의 요청은 `closeNow` 다.
    */
   revoke(tunnelId: string, reason: CloseReason): void
+  /** SSH 가 끊겼다. 살릴 것이 없으므로 유예 없이 목록에서 빼고 기록한다(B-169). */
+  disconnected(tunnelId: string): void
   /**
    * 사람이 닫는다 — 유예 없이 즉시. **소유자만.**
    *
@@ -88,7 +93,7 @@ type Deps = {
  */
 export function createTunnelRegistry(deps: Deps): TunnelRegistry {
   /** `deadlineMs` 가 있으면 **유예 중**이다. */
-  type Entry = { t: RegisteredTunnel; deadlineMs?: number; reason?: CloseReason }
+  type Entry = { t: RegisteredTunnel; readonly sinceMs: number; deadlineMs?: number; reason?: CloseReason }
   const live = new Map<string, Entry>()
 
   /** 통보가 막혀도 **닫는 일은 계속한다.** `sweep` 은 타이머 안이라 여기서 새면 프로세스가 죽는다. */
@@ -119,6 +124,8 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       const b = e.t.bytes()
       up = b.up
       down = b.down
+      // `up` 에 셌지만 원격에 못 간 것이 있다(B-183). 끊긴 소켓은 줄을 비워 버리므로 0 이어도 믿을 수 없다.
+      incomplete = b.pending > 0 || reason === 'disconnected'
     } catch {
       incomplete = true
     }
@@ -138,7 +145,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
         tunnelId: e.t.tunnelId,
         bytesUp: up,
         bytesDown: down,
-        durationMs: 0,
+        durationMs: Math.max(0, deps.now() - e.sinceMs),
         reason,
         ...(incomplete ? { incomplete: true } : {}),
       })
@@ -153,9 +160,20 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
     }
   }
 
+  /** 유예는 하던 일을 마칠 틈이다. 끝난 창으로 **새 연결**까지 받으면 창이 그만큼 늘어난다(B-169). */
+  const startGrace = (e: Entry, reason: CloseReason): void => {
+    e.deadlineMs = deps.now() + deps.graceMs
+    e.reason = reason
+    try {
+      e.t.refuseNew()
+    } catch {
+      // 리스너를 못 닫아도 기한은 이미 섰다. 그때 통째로 닫는다.
+    }
+  }
+
   return {
     add(t) {
-      live.set(t.tunnelId, { t })
+      live.set(t.tunnelId, { t, sinceMs: deps.now() })
     },
     list: (by) =>
       [...live.values()]
@@ -172,8 +190,7 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
         }
         if (now > e.t.expiresAtMs) {
           // **경고가 먼저다.** 유예의 목적은 사람이 알아채고 마무리할 틈을 주는 것이다.
-          e.deadlineMs = now + deps.graceMs
-          e.reason = 'expired'
+          startGrace(e, 'expired')
           tell(
             `터널 ${e.t.tunnelId}(${e.t.hostId}) 의 승인 창이 끝났다 — ` +
               `${String(deps.graceMs)}ms 뒤에 닫는다`,
@@ -186,12 +203,16 @@ export function createTunnelRegistry(deps: Deps): TunnelRegistry {
       const e = live.get(tunnelId)
       if (e === undefined || e.deadlineMs !== undefined) return
       // 강화도 유예를 준다 — 즉시 끊으면 진행 중인 작업이 죽는다.
-      e.deadlineMs = deps.now() + deps.graceMs
-      e.reason = reason
+      startGrace(e, reason)
       tell(
         `터널 ${tunnelId}(${e.t.hostId}) 가 설정 변경으로 닫힌다 — ` +
           `${String(deps.graceMs)}ms 뒤`,
       )
+    },
+
+    disconnected(tunnelId) {
+      const e = live.get(tunnelId)
+      if (e !== undefined) finish(e, 'disconnected')
     },
 
     closeNow(by, tunnelId) {

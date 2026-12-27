@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type AddressInfo } from 'node:net'
+import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import ssh2, { type Connection, type ServerChannel } from 'ssh2'
@@ -131,8 +131,8 @@ const codeOf = async (p: Promise<unknown>): Promise<string> => {
   return '거부되지 않았다'
 }
 
-const until = async (what: string, f: () => boolean): Promise<void> => {
-  const end = Date.now() + 3_000
+const until = async (what: string, f: () => boolean, ms = 3_000): Promise<void> => {
+  const end = Date.now() + ms
   while (!f()) {
     if (Date.now() > end) throw new Error(`기다렸지만 오지 않았다: ${what}`)
     await new Promise((r) => setTimeout(r, 5))
@@ -370,3 +370,19 @@ describe('createSsh2TunnelConnector — 기본 Client 로도 같은 규칙이다
     await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
   })
 })
+
+/** 호출마다 새 연결이다. 읽지 않는 원격 하나가 호출 수만큼 소켓을 쌓고, 하나만 남아도 서버가 못 끝난다(B-169). */
+it('원격이 TCP 를 닫아 주지 않아도 실행이 끝난 연결은 정리된다', async () => {
+  let wire: Socket | undefined
+  const { port } = await sshServer((ch, c) => {
+    finish(ch)
+    wire = (c as unknown as { _sock: Socket })._sock
+    wire.pause()
+  })
+  await adapterFor(port).exec(hostsAt(port).host, vettedFor(hostsAt(port).host), new AbortController().signal, { timeoutMs: 3_000 })
+  let gone = false
+  wire?.on('error', () => (gone = true)).on('close', () => (gone = true))
+  const poke = setInterval(() => wire?.write('x'), 100)
+  cleanups.push(() => clearInterval(poke))
+  await until('연결 정리', () => gone, 6_000)
+}, 10_000)
