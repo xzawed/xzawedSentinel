@@ -7,7 +7,7 @@ import { SentinelError, type SentinelErrorCode } from './errors.js'
 import { forAuditDetail, forMessage } from './inventory/file-inventory.js'
 import { HOST_KEY_EVIDENCE_KEYS } from './tunnel/refusal.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
-import { makeEnvelope } from './output/envelope.js'
+import { makeEnvelope, type BodyPart } from './output/envelope.js'
 import type { Decision, PolicyEngine } from './policy/engine.js'
 import { vet, vetRecordOf } from './policy/vet.js'
 import type { Principal } from './principal.js'
@@ -72,6 +72,11 @@ export type StructuredResult = {
   readonly truncated: boolean
   readonly bytesRaw: number
   readonly bytesReturned: number
+  /** 스트림마다 따로 — 어느 쪽이 잘렸는지는 합계로 모른다(B-193). */
+  readonly bytesRawStdout: number
+  readonly bytesReturnedStdout: number
+  readonly bytesRawStderr: number
+  readonly bytesReturnedStderr: number
   readonly taintId: string | null
   readonly timedOut: boolean
   /** true 면 종료 코드도 신호도 없이 닫혔다 — 명령이 끝났는지 모른다(`RawResult` 의 같은 이름). */
@@ -285,6 +290,23 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
 const END_DETAIL_KEYS: ReadonlySet<string> = new Set([...HOST_KEY_EVIDENCE_KEYS, 'why'])
 
 /** 지문·키종류는 짧고, 라이브러리 원문만 길다. 무한정은 꼬리 캐시 창을 넘긴다. */
+/** 한 스트림을 본문 조각으로. 가운데가 빠졌으면 **그 자리에서** 말한다 — 앞뒤가 이어진 글로 읽히면 거짓이다(B-193). */
+const streamParts = (
+  name: string,
+  buf: Buffer,
+  gapAt: number | undefined,
+  size: { readonly returned: number; readonly raw: number },
+): readonly BodyPart[] =>
+  gapAt === undefined
+    ? buf.length === 0
+      ? []
+      : [buf.toString('utf8')]
+    : [
+        buf.toString('utf8', 0, gapAt),
+        { note: `${name} 가운데 ${String(size.raw - size.returned)}바이트가 빠졌다` },
+        buf.toString('utf8', gapAt),
+      ]
+
 const endDetailBound = (k: string, v: string): string => forAuditDetail(v, k === 'why' ? 1024 : 128)
 
 /**
@@ -761,11 +783,16 @@ export async function runPipeline(
 
     // ── 7. truncate 는 어댑터가 읽는 시점에 이미 했다. 여기서는 합산만 한다.
     const bytesRaw = rawResult.bytesRawStdout + rawResult.bytesRawStderr
-    const body =
-      rawResult.stderr.length === 0
-        ? rawResult.stdout.toString('utf8')
-        : `${rawResult.stdout.toString('utf8')}\n${rawResult.stderr.toString('utf8')}`
-    // **원격이 낸 바이트다** — 위 `body` 의 join 개행은 표현이므로 세지 않는다
+    const streams = {
+      stdout: { returned: rawResult.stdout.length, raw: rawResult.bytesRawStdout },
+      stderr: { returned: rawResult.stderr.length, raw: rawResult.bytesRawStderr },
+    }
+    const err = streamParts('stderr', rawResult.stderr, rawResult.stderrGapAt, streams.stderr)
+    const body: BodyPart[] = [
+      ...streamParts('stdout', rawResult.stdout, rawResult.stdoutGapAt, streams.stdout),
+      ...(err.length === 0 ? [] : [{ note: '여기부터 stderr' }, ...err]),
+    ]
+    // **원격이 낸 바이트다** — 위 `body` 에 낀 우리 표시 줄은 표현이므로 세지 않는다
     // ([B-95] 소유자 결정 2026-09-19: 예산·`bytesRaw`·감사 `end` 와 단위를 맞춘다).
     const bytesReturned = rawResult.stdout.length + rawResult.stderr.length
 
@@ -783,6 +810,7 @@ export async function runPipeline(
       truncated: rawResult.truncated,
       bytesRaw,
       bytesReturned,
+      streams,
       body,
       ...(deps.nonceSource === undefined ? {} : { nonceSource: deps.nonceSource }),
     })
@@ -829,6 +857,10 @@ export async function runPipeline(
         truncated: rawResult.truncated,
         bytesRaw,
         bytesReturned,
+        bytesRawStdout: streams.stdout.raw,
+        bytesReturnedStdout: streams.stdout.returned,
+        bytesRawStderr: streams.stderr.raw,
+        bytesReturnedStderr: streams.stderr.returned,
         taintId: ref.id,
         timedOut: rawResult.timedOut,
         noExitStatus: rawResult.noExitStatus,

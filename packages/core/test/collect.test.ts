@@ -133,7 +133,7 @@ describe('collectChannel — 바이트 예산 (B-45)', () => {
     ch.exit(0)
     ch.end()
     const r = await p
-    expect(r.stdout.toString()).toBe('01234')
+    expect([r.stdout.toString(), r.stdoutGapAt]).toEqual(['01289', 3])
     expect(r.bytesRawStdout).toBe(10)
     expect(r.truncated).toBe(true)
   })
@@ -180,12 +180,12 @@ describe('collectChannel — 바이트 예산 (B-45)', () => {
   it('stderr 도 잘린 뒤 원래 크기를 보고한다', async () => {
     const ch = fakeChannel()
     const p = collectChannel(ch, opts({ maxBytes: 10 }))
-    ch.out('a'.repeat(10)) // 예산을 다 쓴다
-    ch.err('b'.repeat(80)) // 한 바이트도 못 받는다
+    ch.out('a'.repeat(10))
+    ch.err('b'.repeat(80))
     ch.exit(0)
     ch.end()
     const r = await p
-    expect(r.stderr.length).toBe(0)
+    expect(r.stderr.length).toBe(5)
     expect(r.bytesRawStderr).toBe(80)
     expect(r.bytesRawStdout).toBe(10)
     expect(r.truncated).toBe(true)
@@ -204,115 +204,44 @@ describe('collectChannel — 바이트 예산 (B-45)', () => {
   })
 })
 
-describe('collectChannel — UTF-8 경계 (B-1)', () => {
-  /**
-   * '한' 은 UTF-8 3바이트다. 상한을 4로 두면 두 번째 글자가 1바이트만 들어와 바이트
-   * `subarray` 가 그 자리를 반으로 끊고 `toString('utf8')` 이 U+FFFD 를 만든다.
-   * **`bytesReturned` 숫자는 맞으므로 길이만 보는 테스트는 이것을 놓친다** —
-   * 그래서 U+FFFD 개수를 직접 센다.
-   */
-  it.each([4, 5])('멀티바이트 문자를 반으로 자르지 않는다 (maxBytes=%i)', async (maxBytes) => {
+/** 문자 경계 (B-1) 의 전수는 `kept-output.test.ts` 가 갖는다. 여기는 두 스트림을 나누는 자리다 (B-193). */
+describe('collectChannel — 넘친 출력에서 무엇이 남는가 (B-193)', () => {
+  const collected = async (send: (ch: Fake) => void, maxBytes = 1_024) => {
     const ch = fakeChannel()
     const p = collectChannel(ch, opts({ maxBytes }))
-    ch.out(Buffer.from('한글', 'utf8'))
-    ch.exit(0)
+    send(ch)
+    ch.exit(1)
     ch.end()
-    const r = await p
-    const s = r.stdout.toString('utf8')
-    expect([...s].filter((c) => c === '�')).toHaveLength(0)
-    expect(s).toBe('한')
-    expect(r.truncated).toBe(true)
-  })
-
-  it('4바이트 문자(이모지)를 반으로 자르지 않는다', async () => {
-    // 라운드31 M2. `lead >= 0xf0 ? 4` 를 `3` 으로 바꾸는 mutant 를 죽인다 —
-    // 계획 테스트는 3바이트 '한글' 뿐이라 4바이트 경계를 아무도 안 봤다.
-    const ch = fakeChannel()
-    const p = collectChannel(ch, opts({ maxBytes: 3 }))
-    ch.out(Buffer.from('😀', 'utf8')) // 4바이트
-    ch.exit(0)
-    ch.end()
-    const r = await p
-    expect(r.stdout.length).toBe(0) // 통째로 버린다 — 반쪽 문자를 남기지 않는다
-    expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
-    expect(r.bytesRawStdout).toBe(4)
-    expect(r.truncated).toBe(true)
-  })
-
-  it('선두 바이트 없이 연속 바이트만 남아도 U+FFFD 를 만들지 않는다', async () => {
-    // 라운드31 M1. `if (i === 0) return 0` 가드를 지우는 mutant 를 죽인다.
-    const ch = fakeChannel()
-    const p = collectChannel(ch, opts({ maxBytes: 3 }))
-    ch.out(Buffer.from([0x80, 0x80, 0x9f, 0x41])) // 선두 바이트가 없는 조각
-    ch.exit(0)
-    ch.end()
-    const r = await p
-    expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
-    expect(r.stdout.length).toBe(0)
-  })
-
-  /**
-   * **라운드32 M2 — 2바이트 문자가 표본에 없었다.**
-   *
-   * B-1 표본은 ASCII(1) · 한글(3) · 이모지(4) · 연속바이트뿐이라 `lead >= 0xc0 ? 2` 를
-   * `1` 로 바꿔도 전부 초록이었다(실측). 손으로 고른 표본의 전형적인 구멍이다.
-   */
-  it('2바이트 문자를 반으로 자르지 않는다', async () => {
-    const ch = fakeChannel()
-    const p = collectChannel(ch, opts({ maxBytes: 1 }))
-    ch.out(Buffer.from('é', 'utf8')) // 2바이트
-    ch.exit(0)
-    ch.end()
-    const r = await p
-    expect(r.stdout.length).toBe(0)
-    expect([...r.stdout.toString('utf8')].filter((c) => c === '�')).toHaveLength(0)
-    expect(r.bytesRawStdout).toBe(2)
-  })
-
-  /**
-   * **라운드32 M3 — 완성된 경계에서 자르는 경우가 없었다.**
-   *
-   * `it.each([4, 5])` 는 둘 다 두 번째 글자 **중간**을 자른다. 그래서 필요 바이트 수를
-   * 과대 추정해도(`3` → `4`) 결과가 같아 mutant 가 살아남았다(실측). 상한이 문자
-   * 경계와 **정확히 맞는** 경우를 넣어야 그 줄이 산다 — 과대 추정하면 멀쩡한 마지막
-   * 글자를 버린다.
-   */
-  it('상한이 문자 경계와 정확히 맞으면 그 글자를 남긴다', async () => {
-    const ch = fakeChannel()
-    const p = collectChannel(ch, opts({ maxBytes: 3 })) // '한' 이 정확히 3바이트
-    ch.out(Buffer.from('한글', 'utf8'))
-    ch.exit(0)
-    ch.end()
-    const r = await p
-    expect(r.stdout.toString('utf8')).toBe('한') // 과대 추정이면 '' 이 된다
-    expect(r.truncated).toBe(true)
-  })
+    return p
+  }
+  const big = '0123456789'.repeat(17_000)
+  const small = 'E: 진짜 오류 한 줄'
 
   it.each([
-    ['1바이트 경계', 1, 'ab', 'a'],
-    ['2바이트 경계', 2, 'éb', 'é'],
-    ['3바이트 경계', 3, '한b', '한'],
-    ['4바이트 경계', 4, '😀b', '😀'],
-  ])('%s 에서 정확히 맞으면 남긴다', async (_label, maxBytes, input, want) => {
-    // 네 폭을 전부 건다 — 어느 한 분기를 바꿔도 여기서 걸린다.
-    const ch = fakeChannel()
-    const p = collectChannel(ch, opts({ maxBytes }))
-    ch.out(Buffer.from(input, 'utf8'))
-    ch.exit(0)
-    ch.end()
-    expect((await p).stdout.toString('utf8')).toBe(want)
+    ['긴 stdout 뒤의 stderr 한 줄', big, small],
+    ['긴 stderr 와 짧은 stdout', small, big],
+  ])('%s — 짧은 쪽은 온전하고, 먼저 온 것이 무엇이든 결과가 같다', async (_n, out, err) => {
+    const a = await collected((ch) => { ch.out(out); ch.err(err) })
+    const b = await collected((ch) => { ch.err(err); ch.out(out) })
+    expect(a).toEqual(b)
+    const [whole, cut, gap] = out === small ? [a.stdout, a.stderr, a.stderrGapAt] : [a.stderr, a.stdout, a.stdoutGapAt]
+    expect(whole.toString()).toBe(small)
+    expect(cut.length).toBe(1_024 - Buffer.byteLength(small))
+    expect(big.startsWith(cut.subarray(0, gap).toString())).toBe(true)
+    expect(big.endsWith(cut.subarray(gap).toString())).toBe(true)
+    expect(a.truncated).toBe(true)
   })
 
-  it('상한에 걸리지 않으면 마지막 글자를 자르지 않는다', async () => {
-    // 후퇴 로직이 무조건 돌면 정상 출력의 끝 글자가 사라진다 — 그 회귀를 잠근다.
-    const ch = fakeChannel()
-    const p = collectChannel(ch, opts({ maxBytes: 1024 }))
-    ch.out(Buffer.from('한글abc', 'utf8'))
-    ch.exit(0)
-    ch.end()
-    const r = await p
-    expect(r.stdout.toString('utf8')).toBe('한글abc')
-    expect(r.truncated).toBe(false)
+  it('넘치지 않은 스트림에는 자리가 없다', async () => {
+    const r = await collected((ch) => { ch.out(big); ch.err(small) })
+    expect('stderrGapAt' in r).toBe(false)
+    const whole = await collected((ch) => { ch.out(small); ch.err(small) })
+    expect(['stdoutGapAt' in whole, 'stderrGapAt' in whole, whole.truncated]).toEqual([false, false, false])
+  })
+
+  it('글자 하나를 버렸어도 잘린 것이다', async () => {
+    const r = await collected((ch) => ch.out('😀'), 3)
+    expect([r.stdout.length, r.bytesRawStdout, r.truncated]).toEqual([0, 4, true])
   })
 })
 
@@ -353,7 +282,7 @@ describe('collectChannel — 청크 소유권 (R31-01)', () => {
     slab.fill(0x58, 0, 8)
     ch.exit(0)
     ch.end()
-    expect((await p).stdout.toString()).toBe('abcd')
+    expect((await p).stdout.toString()).toBe('abgh')
   })
 
   it('stderr 도 같다', async () => {

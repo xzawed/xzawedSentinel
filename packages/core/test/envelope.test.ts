@@ -52,6 +52,23 @@ describe('makeEnvelope — 기본 모양', () => {
     expect(s).toContain('bytes="10/100"')
   })
 
+  it('조각과 우리 표시를 줄로 잇고, 표시에는 nonce 가 붙는다 (B-193)', () => {
+    const s = env({ body: ['앞', { note: 'stdout 가운데 9바이트가 빠졌다' }, '뒤'] })
+    expect(s).toContain(`\n앞\n[${NONCE} stdout 가운데 9바이트가 빠졌다]\n뒤\n</`)
+  })
+
+  it('어느 조각에 nonce 가 있어도 다시 뽑는다 — 원격은 우리 표시를 흉내내지 못한다', () => {
+    for (const body of [[NONCE, { note: 'n' }, 'b'], ['a', { note: 'n' }, `[${NONCE} n]`]]) {
+      const got = [NONCE, 'ffffffffffff']
+      expect(env({ body, nonceSource: () => got.shift() ?? '' })).toContain('nonce="ffffffffffff"')
+    }
+  })
+
+  it('스트림마다 돌려준 것과 원래 것을 말한다', () => {
+    const s = env({ streams: { stdout: { returned: 1, raw: 2 }, stderr: { returned: 3, raw: 4 } } })
+    expect(s.slice(0, s.indexOf('>'))).toContain(' stdout="1/2" stderr="3/4" ')
+  })
+
   it('nonce 는 48비트 hex 다', () => {
     // 라운드35 M4. `randomBytes(6)` 을 `randomBytes(1)` 로 줄이는 mutant 를 죽인다 —
     // "두 봉투의 nonce 가 다르다" 만 보면 2자리 nonce 도 통과한다.

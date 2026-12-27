@@ -41,12 +41,19 @@ export const ExecArgs = z
   })
   .strict()
 
+/** 두 실행 툴이 같은 결과를 내므로 문장도 하나다 (B-193). */
+export const OUTPUT_CONTRACT =
+  '호출마다 새 세션이라 cd 와 변수는 다음 호출로 이어지지 않는다. 표준 입력은 없다 — 입력을 기다리는 명령은 시한까지 멈춘다. ' +
+  '결과 본문은 stdout 다음에 stderr 이고, 호스트의 출력 상한을 넘으면 앞과 뒤를 남기고 가운데를 뺀다. ' +
+  '그 자리의 표시 줄은 봉투의 nonce 로 시작한다. '
+
 export const execTool: ToolDef = {
   name: 'ssh_exec',
   description:
     '원격 호스트에서 명령을 실행한다. argv 배열로 받으며 셸 메타문자는 해석되지 않는다. ' +
     'allowlist 에 없는 명령은 사람에게 묻는다. 사람이 세션 승인을 준 동안은 다시 묻지 않지만, ' +
     'cwd 나 env 를 주면 언제나 묻는다. ' +
+    OUTPUT_CONTRACT +
     // B-36 · 스펙 §9-18. description 은 **모델이 읽는 유일한 계약 문서**다.
     // 지시문이 계획 산문에만 있으면 복사되는 코드에는 안 들어간다(라운드19 R19-03).
     'env 로 넘긴 값은 원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다 ' +
