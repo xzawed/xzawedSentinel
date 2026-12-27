@@ -260,6 +260,11 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
         return e.name
       })
     },
+    statOpenDir(p) {
+      const inode = inodeAtReal(resolveReal(p, 0))
+      if (inode.kind !== 'dir') throw errno('ENOTDIR', p)
+      return statOf(inode)
+    },
     open(p, flags) {
       calls.open.push({ path: p, flags })
       const swap = hooks.onOpen?.(p, flags)

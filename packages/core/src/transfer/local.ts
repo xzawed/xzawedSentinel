@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto'
 import nodeFs, { type BigIntStats } from 'node:fs'
 import path from 'node:path'
+import { auditDirOf, auditFilesOf } from '../audit/files.js'
 import { HOST_PLATFORM, type PathPlatform, type SentinelConfig } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
+import { trustFileOf } from '../ssh/trust-store.js'
 import { CEILING_MAX_ENTRIES, MAX_TRANSFER_BYTES } from './limits.js'
 import { isSameOrUnder, localPathIssue } from './paths.js'
 
 /**
  * **전송의 로컬 쪽 — 천장 · 열린 파일의 정체 · 한 번 읽기 · 새 파일만** (설계 §3-2 · §3-4 · §4-3 · §4-4 · [B-155] · [B-156]).
  *
- * **천장** = 설정 디렉터리 **트리 전체**(상태 · 감사 · 신뢰 저장소 포함) + 설정된 **모든 `identityFile`**. 승인과 무관하다 —
+ * **천장** = 설정 디렉터리 **트리 전체**(상태 · 감사 · 신뢰 저장소 포함 — 링크로 옮겼으면 그 진짜 자리까지) + 설정된 **모든 `identityFile`**. 승인과 무관하다 —
  * 여기서 나는 `PATH_PROTECTED` 는 승인 화면을 띄우지 않는다. 전송마다 새로 계산한다. 두 규칙으로 본다(설계 §4-4):
  *
  *     경로          풀린(realpath) 경로가 설정 디렉터리와 같거나 그 아래 · 어느 identityFile 자리와 같음   미리 깔린 링크
@@ -69,6 +71,8 @@ export type LocalFs = {
   /** `fs.lstatSync(p, { bigint: true })` — 마지막 조각을 따르지 않는다. */
   lstat(p: string): LocalStat
   readdir(p: string): readonly string[]
+  /** 디렉터리를 **열어서** 본 정체. `lstat` 과 같아야 정체 판정이 선다(`assertIdentityHolds`). */
+  statOpenDir(p: string): LocalStat
   /** `'r'` 은 POSIX 에서 O_NONBLOCK 으로 연다(`openFlagsFor`) — FIFO 가 열기를 막지 못한다. */
   open(p: string, flags: 'r' | 'wx'): number
   /** `fs.fstatSync(fd, { bigint: true })`. */
@@ -124,6 +128,14 @@ export const realLocalFs: LocalFs = Object.freeze({
   realpath: (p: string): string => nodeFs.realpathSync.native(p),
   lstat: (p: string): LocalStat => statOf(nodeFs.lstatSync(p, { bigint: true })),
   readdir: (p: string): readonly string[] => nodeFs.readdirSync(p),
+  statOpenDir: (p: string): LocalStat => {
+    const fd = nodeFs.openSync(p, 'r')
+    try {
+      return statOf(nodeFs.fstatSync(fd, { bigint: true }))
+    } finally {
+      nodeFs.closeSync(fd)
+    }
+  },
   open: (p: string, flags: 'r' | 'wx'): number => nodeFs.openSync(p, openFlagsFor(flags, HOST_PLATFORM)),
   fstat: (fd: number): LocalStat => statOf(nodeFs.fstatSync(fd, { bigint: true })),
   read: (fd: number, buf: Buffer, offset: number, length: number): number =>
@@ -145,18 +157,35 @@ export const realLocalFs: LocalFs = Object.freeze({
 })
 
 /** 천장. 경로는 쓴 그대로다 — 푸는 것은 전송마다 판정이 한다(링크가 바뀌면 다음 전송이 새로 본다). */
-export type Ceiling = { readonly configDir: string; readonly identityFiles: readonly string[] }
+export type Ceiling = {
+  readonly configDir: string
+  readonly identityFiles: readonly string[]
+  /** 상태 · 감사 디렉터리. 링크로 다른 곳에 놓였으면 그 진짜 자리의 트리도 지킨다([B-176]). */
+  readonly stateDirs: readonly string[]
+  /** 설정 · 신뢰 · 감사 파일. 파일 하나만 링크일 수 있다([B-199]) — `identityFile` 과 같은 규칙으로 지킨다. */
+  readonly stateFiles: readonly string[]
+}
 
 /**
- * 설정에서 천장을 꺼낸다 — `configDir` 는 설정 파일의 디렉터리다(스키마가 모르는 값이라 부팅이 넘긴다). `identityFile`
- * 은 `auth.kind === 'key'` 인 호스트에만 있다.
+ * 설정에서 천장을 꺼낸다 — 설정 파일과 상태 디렉터리의 자리는 스키마가 모르는 값이라 부팅이 넘긴다. 그 아래의 이름은 쓰는
+ * 쪽과 같은 함수에서 얻는다. `identityFile` 은 `auth.kind === 'key'` 인 호스트에만 있다.
  */
-export function ceilingOf(config: SentinelConfig, configDir: string): Ceiling {
+export function ceilingOf(config: SentinelConfig, at: { readonly configPath: string; readonly stateDir: string }): Ceiling {
   const identityFiles: string[] = []
   for (const host of config.hosts) {
     if (host.auth.kind === 'key') identityFiles.push(host.auth.identityFile)
   }
-  return Object.freeze({ configDir, identityFiles: Object.freeze(identityFiles) })
+  const auditDir = auditDirOf(at.stateDir)
+  return Object.freeze({
+    configDir: path.dirname(at.configPath),
+    identityFiles: Object.freeze(identityFiles),
+    stateDirs: Object.freeze([at.stateDir, auditDir]),
+    stateFiles: Object.freeze([
+      at.configPath,
+      trustFileOf(at.stateDir, config.tenantId),
+      ...Object.values(auditFilesOf(auditDir, config.tenantId)),
+    ]),
+  })
 }
 
 /** 업로드 원본을 읽는 조각. 상한 + 1 에서 멈추려고 나눠 읽는다 — 자라는 파일을 끝까지 따라가지 않는다. */
@@ -176,9 +205,11 @@ const CEILING_CREATED_LEFT_MSG =
 const CEILING_CREATED_UNJUDGED_MSG =
   '만든 것의 정체(dev · ino)가 천장(설정 디렉터리 트리)에서 보였지만 그 항목이 만든 것인지 확인할 수 없어 천장을 판정할 수 없다 — 이 파일시스템은 정체가 유일하지 않을 수 있다. 아무것도 지우지 않았고 바이트는 쓰지 않았다. localLeft 는 만든 대상 이름이다(판정 뒤 경로가 바뀌었으면 실제로 만든 자리는 다를 수 있다) — 운영자가 확인해야 한다'
 const CEILING_CREATED_AT_KEY_MSG =
-  '만든 것이 없는 identityFile 자리에 있다 — 판정 뒤 경로의 디렉터리가 바뀌었다. 바이트는 쓰지 않았고 아무것도 지우지 않았다(그 자리의 디렉터리는 경주한 쪽이 쥐고 있을 수 있어 이름으로 지우지 않는다). 그 자리(localLeft)의 것은 만든 채로 비어 있고 빈 키로는 인증이 닫힌 쪽으로 실패한다 — 운영자가 확인하고 지워야 한다'
+  '만든 것이 없는 identityFile(또는 상태 파일) 자리에 있다 — 판정 뒤 경로의 디렉터리가 바뀌었다. 바이트는 쓰지 않았고 아무것도 지우지 않았다(그 자리의 디렉터리는 경주한 쪽이 쥐고 있을 수 있어 이름으로 지우지 않는다). 그 자리(localLeft)의 것은 만든 채로 비어 있고 빈 키로는 인증이 닫힌 쪽으로 실패한다 — 운영자가 확인하고 지워야 한다'
 const DANGLING_KEY_LINK_MSG =
-  '설정된 identityFile 하나가 대상이 없는 링크(매달린 키 링크 · 정션 포함)이거나 그 이름을 확인할 수 없어, 그 키가 가리키는 자리를 판정할 수 없다 — 천장을 판정할 수 없다. 다운로드는 하지 않는다(업로드는 된다). 운영자가 그 키 링크를 고치거나 지워야 한다'
+  '설정된 identityFile 이나 설정 · 상태의 자리 하나가 대상이 없는 링크(정션 포함)이거나 그 이름을 확인할 수 없어, 가리키는 자리를 판정할 수 없다 — 천장을 판정할 수 없다. 다운로드는 하지 않는다(업로드는 된다). 운영자가 그 링크를 고치거나 지워야 한다'
+const IDENTITY_BROKEN_MSG =
+  '이 Node 판은 같은 디렉터리의 정체(dev · ino)를 물을 때마다 다르게 답해 천장을 판정할 수 없다 — 전송하지 않는다. 운영자가 Node 를 최신 패치로 올려야 한다(Windows 의 22.12~22.16 이 그렇다)'
 const NOT_A_FILE_MSG =
   '업로드할 로컬 원본이 일반 파일이 아니다 — 디렉터리 · 장치 · 그 밖의 특수 파일은 올리지 않는다. 일반 파일 하나를 가리키라'
 const TOO_LARGE_MSG = `업로드할 로컬 파일이 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트 · 64 MiB)을 넘는다 — 상한은 설정이 아니다. 파일을 나누라`
@@ -290,10 +321,10 @@ function unjudgeable(e: unknown): SentinelError {
  *
  * 걷는 일 자체는 경주의 대상이 아니다 — 설정 디렉터리를 쓸 수 있는 OS 사용자는 위협 모델 밖이다([B-131]).
  */
-export function walkCeiling(fs: LocalFs, configDirReal: string): ReadonlyMap<string, readonly string[]> {
+export function walkCeiling(fs: LocalFs, ...roots: readonly string[]): ReadonlyMap<string, readonly string[]> {
   const mod = pathOf(fs.platform)
   const found = new Map<string, string[]>()
-  const pending = [configDirReal]
+  const pending = [...roots]
   let entries = 0
   for (;;) {
     const dir = pending.pop()
@@ -316,7 +347,8 @@ export function walkCeiling(fs: LocalFs, configDirReal: string): ReadonlyMap<str
 
 /** 판정에 쓰는 천장의 풀린 모습. */
 type CeilingPaths = {
-  readonly configDirReal: string
+  /** 지킬 트리들의 진짜 자리 — 서로 품지 않는다. 겹치면 한 항목이 이름 둘로 보여, 만든 것을 지우지 못한다. */
+  readonly roots: readonly string[]
   /** 경로 규칙이 "같음" 으로 막는 identityFile 자리들. */
   readonly keyPaths: readonly string[]
   /** 있는(풀린) identityFile — 정체 집합에 `(dev, ino)` 를 넣는다. */
@@ -392,26 +424,21 @@ function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
  */
 function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, unknown>): CeilingPaths {
   const configDirReal = configDirRealOf(fs, ceiling, detail)
+  assertIdentityHolds(fs, configDirReal, detail)
   const mod = pathOf(fs.platform)
   const keyPaths: string[] = []
   const keyReals: string[] = []
   const missingKeyPaths: string[] = []
   let danglingKeyLink = false
-  for (const file of ceiling.identityFiles) {
+  const trees = [configDirReal]
+  for (const dir of ceiling.stateDirs) {
+    const real = realOrMissing(fs, dir, '상태 디렉터리를', detail)
+    if (real !== undefined) trees.push(real)
+    else if (isDanglingKeyLink(fs, dir)) danglingKeyLink = true
+  }
+  for (const file of [...ceiling.identityFiles, ...ceiling.stateFiles]) {
     const lexical = mod.resolve(file)
-    let real: string | undefined
-    try {
-      real = fs.realpath(lexical)
-    } catch (e) {
-      if (!MISSING_ERRNOS.has(errnoOf(e))) {
-        throw new SentinelError(
-          'PATH_PROTECTED',
-          `identityFile 을 풀지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 없는 키로 치는 것은 ENOENT · ENOTDIR 뿐이다. 판정할 수 없는 전송은 하지 않는다 — 운영자가 그 키의 경로와 권한을 고쳐야 한다`,
-          detail,
-        )
-      }
-      real = undefined
-    }
+    const real = realOrMissing(fs, lexical, 'identityFile 이나 설정 · 상태 파일을', detail)
     if (real !== undefined) {
       keyPaths.push(real)
       keyReals.push(real)
@@ -424,7 +451,42 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
     keyPaths.push(...positions)
     missingKeyPaths.push(...positions)
   }
-  return { configDirReal, keyPaths, keyReals, missingKeyPaths, danglingKeyLink }
+  return { roots: outermost(trees, fs.platform), keyPaths, keyReals, missingKeyPaths, danglingKeyLink }
+}
+
+/** 풀린 자리. 없으면 `undefined` — 그 밖의 실패는 「없다」 가 아니라 「모른다」 이므로 `PATH_PROTECTED` 다. */
+function realOrMissing(fs: LocalFs, p: string, what: string, detail?: Record<string, unknown>): string | undefined {
+  try {
+    return fs.realpath(p)
+  } catch (e) {
+    if (MISSING_ERRNOS.has(errnoOf(e))) return undefined
+    throw new SentinelError(
+      'PATH_PROTECTED',
+      `${what} 풀지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 없는 것으로 치는 것은 ENOENT · ENOTDIR 뿐이다. 판정할 수 없는 전송은 하지 않는다 — 운영자가 그 경로와 권한을 고쳐야 한다`,
+      detail,
+    )
+  }
+}
+
+/** 다른 것 안에 든 자리를 뺀다. 같은 자리는 하나만 남긴다. */
+const outermost = (trees: readonly string[], platform: PathPlatform): readonly string[] =>
+  trees.filter((t, i) =>
+    trees.every(
+      (o, j) => i === j || !isSameOrUnder(t, o, platform, 'exact') || (isSameOrUnder(o, t, platform, 'exact') && i < j),
+    ),
+  )
+
+/**
+ * **`lstat` 과 `fstat` 이 같은 디렉터리를 같은 정체로 답하는가 ([B-176]).** 천장은 `lstat` 으로 모으고 연 파일은 `fstat`
+ * 으로 본다. 지원 범위 안의 Node 몇은 Windows 에서 `lstat` 의 `dev` 를 0 으로 준다 — 그러면 정체가 늘 어긋나 전부
+ * 「천장 밖」 으로 지난다. 아무것도 읽거나 만들기 전에 본다.
+ */
+function assertIdentityHolds(fs: LocalFs, dirReal: string, detail?: Record<string, unknown>): void {
+  const [named, opened] = attempt(
+    () => [fs.lstat(dirReal), fs.statOpenDir(dirReal)] as const,
+    unjudgeable,
+  )
+  if (identityKey(named) !== identityKey(opened)) throw new SentinelError('PATH_PROTECTED', IDENTITY_BROKEN_MSG, detail)
 }
 
 /**
@@ -464,7 +526,7 @@ const sameKeyPosition = (p: string, key: string, platform: PathPlatform): boolea
  * 같음(모든 플랫폼에서 접는다 — `sameKeyPosition`).
  */
 function touchesCeiling(platform: PathPlatform, p: string, paths: CeilingPaths): boolean {
-  if (isSameOrUnder(p, paths.configDirReal, platform, 'fold')) return true
+  if (paths.roots.some((r) => isSameOrUnder(p, r, platform, 'fold'))) return true
   return paths.keyPaths.some((k) => sameKeyPosition(p, k, platform))
 }
 
@@ -529,14 +591,14 @@ export function readUploadSource(
   if (!strictlyUnder(localResolved, rootReal, fs.platform)) throw new SentinelError('PATH_OUTSIDE_ROOT', OUTSIDE_ROOT_MSG)
   const paths = ceilingPathsOf(fs, ceiling)
   if (touchesCeiling(fs.platform, localResolved, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
-  const identity = new Set(walkCeiling(fs, paths.configDirReal).keys())
+  const identity = new Set(walkCeiling(fs, ...paths.roots).keys())
   for (const key of paths.keyReals) {
     const st = attempt(
       () => fs.lstat(key),
       (e) =>
         new SentinelError(
           'PATH_PROTECTED',
-          `identityFile 의 정체를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+          `identityFile 의 정체나 상태 파일의 정체를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
         ),
     )
     identity.add(identityKey(st))
@@ -608,7 +670,7 @@ export function planDownloadTarget(
   const paths = ceilingPathsOf(fs, ceiling)
   if (paths.danglingKeyLink) throw new SentinelError('PATH_PROTECTED', DANGLING_KEY_LINK_MSG)
   if (touchesCeiling(fs.platform, target, paths)) throw new SentinelError('PATH_PROTECTED', CEILING_PATH_MSG)
-  walkCeiling(fs, paths.configDirReal) // 상한 — 승인 전에 크게 실패한다
+  walkCeiling(fs, ...paths.roots) // 상한 — 승인 전에 크게 실패한다
   if (existsNoFollow(fs, target)) throw new SentinelError('TRANSFER_TARGET_EXISTS', TARGET_EXISTS_MSG)
   return Object.freeze({ localResolved: target })
 }
@@ -783,7 +845,7 @@ export function writeDownloadTarget(fs: LocalFs, localResolved: string, data: Bu
   try {
     created = fs.fstat(fd)
     atKey = paths.missingKeyPaths.find((k) => holdsCreated(fs, k, created))
-    names = atKey === undefined ? walkCeiling(fs, paths.configDirReal).get(identityKey(created)) : undefined
+    names = atKey === undefined ? walkCeiling(fs, ...paths.roots).get(identityKey(created)) : undefined
   } catch (e) {
     throw abandonCreated(fs, fd, localResolved, e)
   }

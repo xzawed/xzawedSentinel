@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { checkStatePermissions, configPath } from '@sentinel-ssh/core'
+import { auditDirOf, auditFilesOf, checkStatePermissions, configPath, trustFileOf } from '@sentinel-ssh/core'
 
 /**
  * 상태 파일을 보는 바깥 세계. **주입**이라 시험이 플랫폼과 모드를 흔들 수 있다
@@ -77,9 +77,8 @@ export function stateFileWarnings(
 ): string[] {
   const dir = stateDirOf(env, home)
   const files = [
-    path.join(dir, `${tenantId}.json`),
-    path.join(dir, 'audit', `${tenantId}.jsonl`),
-    path.join(dir, 'audit', `${tenantId}.anchor.json`),
+    trustFileOf(dir, tenantId),
+    ...Object.values(auditFilesOf(auditDirOf(dir), tenantId)),
   ]
   const out: string[] = []
   for (const f of files) {
