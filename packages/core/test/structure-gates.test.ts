@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import { TRANSFER_ABORTED_CLEANUP_MS } from '../src/transfer/limits.js'
 import { collect, PACKAGES, tsFilesUnder } from './helpers/source-walk.js'
 
 /**
@@ -449,6 +450,8 @@ function starExports(s: Src): number[] {
 
 /** 지정자가 ssh2 를 가리키는가 — 깊은 경로(`ssh2/lib/…`)도 같은 문이다. */
 const isSsh2 = (spec: string): boolean => spec === 'ssh2' || spec.startsWith('ssh2/')
+/** 로컬 파일을 직접 만질 수 있는 내장 모듈인가. */
+const isFs = (spec: string): boolean => /^(?:node:)?fs(?:\/promises)?$/u.test(spec)
 /** 소켓을 직접 열 수 있는 내장 모듈인가. */
 const isNetwork = (spec: string): boolean => /^(?:node:)?(?:net|tls|dgram|http|https|http2)$/u.test(spec)
 const filesImporting = (files: readonly Src[], pred: (spec: string) => boolean): string[] =>
@@ -516,6 +519,22 @@ describe('전송은 정해진 문으로만 원격에 닿는다', () => {
     expect(at(SRC.filter((f) => HOLDS_CLIENT.has(f.rel) || inTransfer(f.rel)), door)).toEqual([])
   })
 
+  /**
+   * 로컬 파일은 주입된 `LocalFs` 로만 만진다 — 판정한 fd 와 다른 파일을 경로로 다시 여는 길을 없앤다. 전송은 동기 함수를 쓰므로
+   * 위의 두 이름만으로는 `*Sync` 가 지나간다. 그래서 이름보다 먼저 모듈을 가둔다.
+   */
+  it('전송에서 fs 를 가리키는 파일은 local.ts 하나다', () => {
+    expect(filesImporting(SRC.filter((f) => inTransfer(f.rel) || f.rel === SFTP), isFs)).toEqual(['core/src/transfer/local.ts'])
+  })
+
+  /** `local.ts` 안에서는 이름으로 센다. 이름만 들여와 부르는 것은 꺼냄이 아니므로 식별자로 센다. */
+  it.each(['readFile', 'writeFile', 'appendFile', 'copyFile', 'cp'].flatMap((n) => [n, `${n}Sync`]).concat('openAsBlob'))(
+    '%s 는 전송에 나오지 않는다',
+    (name) => {
+      expect(SRC.filter((f) => inTransfer(f.rel)).flatMap((f) => [...identifierUses(f, name), ...at([f], name)])).toEqual([])
+    },
+  )
+
   /** `takes(f, 'adapter', 'exec')` 는 `client.exec` 를 일부러 세지 않는다. 전송이 곁에 여는 명령 채널은 여기서 걸린다. */
   it('클라이언트를 쥔 파일과 전송에서 .exec 를 꺼내는 자리는 exec.ts 에 하나다', () => {
     expect(at(SRC.filter((f) => HOLDS_CLIENT.has(f.rel) || inTransfer(f.rel)), 'exec')).toEqual(['core/src/ssh/exec.ts'])
@@ -547,6 +566,23 @@ describe('전송은 정해진 문으로만 원격에 닿는다', () => {
       'core/src/transfer/run.ts use',
       'core/src/transfer/ticket.ts def',
     ])
+  })
+
+  /** 표를 바꾸는 쪽도 나가지 않는다. 쓰임 둘은 어댑터의 두 방향이다. */
+  it('redeemTicket 은 정의 하나 · 어댑터의 import 하나와 쓰임 둘이다', () => {
+    expect(SRC.flatMap((f) => identifierUses(f, 'redeemTicket')).sort()).toEqual([
+      `${SFTP} import`,
+      `${SFTP} use`,
+      `${SFTP} use`,
+      'core/src/transfer/ticket.ts def',
+    ])
+  })
+
+  /** 두 패키지에 있는 두 수다. 뒤집히면 멈추는 서버가 결말을 적기 전에 끝난다. 0.5초는 기록할 시간이다. */
+  it('취소된 전송의 정리는 멈추는 서버의 시한 안에 끝난다', () => {
+    const cli = SRC.find((f) => f.rel === 'mcp-server/src/cli.ts')?.sf.text ?? ''
+    const shutdown = Number(/^const SHUTDOWN_MS = ([\d_]+)\r?$/mu.exec(cli)?.[1]?.replaceAll('_', ''))
+    expect(TRANSFER_ABORTED_CLEANUP_MS + 500).toBeLessThanOrEqual(shutdown)
   })
 })
 
@@ -742,6 +778,14 @@ describe('탐지기가 실제로 문다 (자기 검사)', () => {
     )
     const found = ['subsys', 'fastPut', 'fastGet', 'readFile', 'writeFile', 'exec', 'sftp', 'appendFile', 'shell'].map((p) => lines(reads(s, p), s))
     expect(found).toEqual([[1], [2], [3], [4], [5], [6], [7], [], []])
+  })
+
+  it('fs 의 지정자를 형태와 무관하게 읽는다', () => {
+    for (const line of ["import fs from 'node:fs'", "import { writeFileSync } from 'fs'", "await import('node:fs/promises')", "require('fs')"]) {
+      expect(filesImporting([fake(line)], isFs), line).toHaveLength(1)
+    }
+    // 오탐 가드.
+    for (const line of ["import type { LocalFs } from './local.js'", "import x from './fs.js'"]) expect(filesImporting([fake(line)], isFs), line).toEqual([])
   })
 
   it('이름을 적지 않는 재수출 둘만 문다', () => {

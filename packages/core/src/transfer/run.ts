@@ -198,14 +198,13 @@ export async function runTransfer(
       maxBytes: MAX_TRANSFER_BYTES,
       recentTaints: deps.taint.recent(3),
     })
-    // 사람의 거부는 바로 뒤따른 취소에 지워지지 않는다. 취소로 적으면 창이 열린 채 남는다.
-    if (answer.kind !== 'decline') live()
-    if (answer.kind === 'unavailable') throw unavailableError(answer)
+    if (answer.kind === 'unavailable') {
+      live()
+      throw unavailableError(answer)
+    }
+    // 바로 뒤따른 취소가 거부를 지우지 못하게 취소보다 먼저 본다. 취소로 적으면 창이 열린 채 남는다.
     if (answer.kind !== 'accept') {
       throw deniedByHuman('사람이 파일 전송을 거부했다', deps.grants, { tenantId, principalId: principal.id, hostId })
-    }
-    if (deps.inventory.epoch !== host.inventoryEpoch) {
-      throw new SentinelError('EPOCH_MISMATCH', '승인을 기다리는 사이 호스트 설정이 바뀌었다')
     }
     const transferId = deps.newTransferId?.() ?? randomBytes(TRANSFER_ID_BYTES).toString('hex')
     return { ceiling, source, localResolved, content, transferId }
@@ -215,6 +214,11 @@ export async function runTransfer(
     let approved: Awaited<ReturnType<typeof approve>>
     try {
       approved = await approve()
+      // `approve` 안에서 보면 돌아오는 사이에 바뀔 수 있다. 여기부터 원격까지는 `await` 가 없다.
+      live()
+      if (deps.inventory.epoch !== host.inventoryEpoch) {
+        throw new SentinelError('EPOCH_MISMATCH', '승인을 기다리는 사이 호스트 설정이 바뀌었다')
+      }
     } catch (e) {
       throw refused(e)
     }

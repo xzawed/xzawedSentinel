@@ -14,7 +14,7 @@ import { localPrincipal } from '../src/principal.js'
 import { createClient } from '../src/ssh/client.js'
 import { createSsh2TransferAdapter, type SftpClientLike, type StageHooks } from '../src/ssh/sftp.js'
 import { createMemoryTrustStore, type HostKeyStore } from '../src/ssh/trust-store.js'
-import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../src/transfer/limits.js'
+import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_ABORTED_CLEANUP_MS, TRANSFER_CLEANUP_MS, tempNameOf } from '../src/transfer/limits.js'
 import { issueTicket, redeemTicket, type TicketGrant, type TransferTicket } from '../src/transfer/ticket.js'
 import { advertised, dir, fifo, file, keyPair, link, startLoopbackSshd, type LoopbackSshd, type Node } from './helpers/loopback-sshd.js'
 
@@ -580,6 +580,65 @@ describe('업로드 — 답하지 않는 원격 (F94)', () => {
     await vi.waitFor(() => expect(r.fs.closed).toBe(1))
   })
 
+  /** 서버가 멈출 때의 모양이다. 프로세스가 먼저 끝나면 결말도 남은 이름도 기록되지 않는다. */
+  it.each([
+    ['WRITE', { stage: 'write', tempLeft: TEMP }],
+    ['EXTENDED', { stage: 'rename', tempLeft: TEMP, placed: 'unknown' }],
+  ])('%s 중에 취소되고 정리에도 답이 없으면 짧은 상한에서 끝낸다', async (op, detail) => {
+    fakeClock()
+    const r = await rig({ '/srv/app/a.txt': file('old') })
+    const ac = new AbortController()
+    void upon(r.fs, op, () => {
+      ac.abort()
+      return true
+    })
+    const cleaning = upon(r.fs, 'REMOVE', () => true)
+    const failed = refusal(r.upload('/srv/app/a.txt', NEW, { signal: ac.signal }))
+    await cleaning
+    vi.advanceTimersByTime(TRANSFER_ABORTED_CLEANUP_MS)
+    const e = await failed
+    expect(e).toMatchObject({ code: 'ABORTED' })
+    expect(e.detail).toMatchObject(detail)
+  })
+
+  it('다른 까닭으로 정리하던 중에 취소되면 거기서부터 짧은 상한을 잰다', async () => {
+    fakeClock()
+    const r = await rig({ '/srv/app/a.txt': file('old') })
+    const ac = new AbortController()
+    void upon(r.fs, 'FSETSTAT', (sftp, id) => {
+      sftp.status(id, STATUS_CODE.PERMISSION_DENIED)
+      return true
+    })
+    const cleaning = upon(r.fs, 'REMOVE', () => true)
+    const failed = refusal(r.upload('/srv/app/a.txt', NEW, { signal: ac.signal }))
+    await cleaning
+    vi.advanceTimersByTime(TRANSFER_ABORTED_CLEANUP_MS)
+    ac.abort()
+    vi.advanceTimersByTime(TRANSFER_ABORTED_CLEANUP_MS)
+    expect(await failed).toMatchObject({ code: 'TRANSFER_FAILED', detail: { stage: 'write', tempLeft: TEMP } })
+    expect(getEventListeners(ac.signal, 'abort')).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('취소되지 않았으면 짧은 상한에서 포기하지 않는다', async () => {
+    fakeClock()
+    const r = await rig({ '/srv/app/a.txt': file('old') })
+    void upon(r.fs, 'FSETSTAT', (sftp, id) => {
+      sftp.status(id, STATUS_CODE.PERMISSION_DENIED)
+      return true
+    })
+    let answer = (): void => undefined
+    const cleaning = upon(r.fs, 'REMOVE', (sftp, id) => {
+      answer = () => sftp.status(id, STATUS_CODE.OK)
+      return true
+    })
+    const failed = refusal(r.upload('/srv/app/a.txt', NEW))
+    await cleaning
+    vi.advanceTimersByTime(TRANSFER_CLEANUP_MS - 1)
+    answer()
+    expect((await failed).detail).not.toHaveProperty('tempLeft')
+  })
+
   it('정리하는 동안 울린 시한이 진짜 원인을 덮지 않는다', async () => {
     fakeClock()
     const r = await rig({ '/srv/app/a.txt': file('old') })
@@ -613,7 +672,8 @@ describe('업로드 — 답하지 않는 원격 (F94)', () => {
     expect(await p).toMatchObject({ code: 'TIMEOUT', detail: { stage: 'connect' } })
   })
 
-  it('쓰는 중에 취소하면 ABORTED 이고 임시 파일이 없다', async () => {
+  it('쓰는 중에 취소하면 ABORTED 이고 임시 파일도 타이머도 남지 않는다', async () => {
+    fakeClock()
     const r = await rig()
     const ac = new AbortController()
     void upon(r.fs, 'WRITE', () => {
@@ -622,6 +682,9 @@ describe('업로드 — 답하지 않는 원격 (F94)', () => {
     })
     expect(await refusal(r.upload('/srv/app/a.txt', NEW, { signal: ac.signal }))).toMatchObject({ code: 'ABORTED' })
     expect(temps(r)).toEqual([])
+    const sock = socketOf(r.clients[0])
+    if (!sock.closed) await once(sock, 'close')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   /** ssh2 의 `destroy()` 는 쓸 수 있는 소켓만 부순다. FIN 을 받은 소켓은 못 보낸 것이 남은 채로 프로세스를 붙든다. */

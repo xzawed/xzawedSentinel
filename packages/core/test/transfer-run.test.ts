@@ -34,7 +34,9 @@ import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
  * `transfer-loopback.test.ts` 가 센다. 로컬은 임시 디렉터리의 실 fs 이고, 실 fs 로 못 만드는 실패만 메모리 fs 다.
  */
 
-const P = localPrincipal('local')
+/** principal 의 id 와 다르다 — 둘을 바꿔 적은 기록이 보이게. */
+const TENANT = 'acme'
+const P = localPrincipal(TENANT)
 const never = (): AbortSignal => new AbortController().signal
 const sha256 = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex')
 const ID = 'ab'.repeat(16)
@@ -49,10 +51,10 @@ afterAll(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true })
 })
 
-const configOf = (localRoot: string, transfer = true): SentinelConfig =>
+const configOf = (localRoot: string, transfer = true, auth: object = { kind: 'agent' }): SentinelConfig =>
   parseConfig({
-    tenantId: 'local',
-    hosts: ['web1', 'web2'].map((id) => ({ id, hostname: `${id}.example`, user: 'u', auth: { kind: 'agent' }, defaultTimeoutMs: 4321 })),
+    tenantId: TENANT,
+    hosts: ['web1', 'web2'].map((id) => ({ id, hostname: `${id}.example`, user: 'u', auth, defaultTimeoutMs: 4321 })),
     policy: { autoAllow: [] },
     ...(transfer ? { transfer: { localRoot, remoteRoots: ['/srv', '/srv/app'] } } : {}),
   })
@@ -101,6 +103,8 @@ type Over = {
   readonly download?: (s: Seen) => Promise<DownloadDone> | DownloadDone
   /** 이 이벤트의 append 가 던진다. */
   readonly noAppend?: AuditEvent['type']
+  /** 그 이벤트를 적기 직전. */
+  readonly onAppend?: (type: AuditEvent['type']) => void
   readonly deps?: Partial<TransferDeps>
 }
 
@@ -114,6 +118,7 @@ const rig = (over: Over = {}): Rig => {
     ...memory,
     append: (tenantId, event) => {
       log.push(`append ${event.type}`)
+      over.onAppend?.(event.type)
       if (event.type === over.noAppend) throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
       return memory.append(tenantId, event)
     },
@@ -180,7 +185,7 @@ const rig = (over: Over = {}): Rig => {
   }
   return {
     at, deps, log, asked, remote, warned,
-    records: () => memory.read('local'),
+    records: () => memory.read(TENANT),
     run: (direction, args = ARGS[direction], signal = never()) => runTransfer(deps, P, direction, args, signal),
   }
 }
@@ -207,7 +212,7 @@ const types = (r: Rig): string[] => r.records().map((x) => x.type)
 /** 원격 전의 거부가 남기는 것 — 코드 하나이고, `transfer.begin` 도 원격도 없다. */
 const refusedBefore = (r: Rig, code: string): void => {
   expect(types(r)).toEqual(['security'])
-  expect(only(r, 'security')).toMatchObject({ code, principalId: P.id, tenantId: 'local' })
+  expect(only(r, 'security')).toMatchObject({ code, principalId: P.id, tenantId: TENANT })
   expect(r.remote).toEqual([])
 }
 const failWith = (code: ConstructorParameters<typeof SentinelError>[0], detail?: Record<string, unknown>) => (): never => {
@@ -334,7 +339,7 @@ describe('승인', () => {
 
   describe('거부는 그 호스트의 exec 창을 닫는다 (불변조건 4)', () => {
     const epochs = { policyEpoch: 'p', inventoryEpoch: 'i' }
-    const exec = (hostId: string): GrantScope => ({ tenantId: 'local', principalId: P.id, hostId, sourceKind: 'exec', ...epochs })
+    const exec = (hostId: string): GrantScope => ({ tenantId: TENANT, principalId: P.id, hostId, sourceKind: 'exec', ...epochs })
     const tunnel: GrantScope = { ...exec('web1'), sourceKind: 'tunnel', remoteHost: 'db', remotePort: 1, tunnelEpoch: 't' }
     const opened = (over: Over) => {
       const grants = createGrantStore(() => 0)
@@ -350,11 +355,20 @@ describe('승인', () => {
       expect(only(r, 'security').detail).toEqual({ windowsClosed: 1 })
     })
 
+    /** 넷째 인자는 「승인할 때까지 다시 묻는 명령」 이다. 경로를 넘기면 없는 명령이 그 목록에 든다. */
+    it('누구의 어느 호스트인지만 넘긴다 — 거부한 요청은 넘기지 않는다', async () => {
+      const calls: unknown[][] = []
+      const grants = { decline: (...a: unknown[]) => (calls.push(a), 0) }
+      const r = rig({ deps: { grants }, answer: () => ({ kind: 'decline' }) })
+      await refusal(r.run('upload'))
+      expect(calls).toEqual([[{ tenantId: TENANT, principalId: P.id, hostId: 'web1' }, undefined]])
+    })
+
     it('요청이 다른 유니코드 표기여도 설정의 id 로 닫고 적는다', async () => {
       const [composed, decomposed] = [String.fromCharCode(0xe9), `e${String.fromCharCode(0x301)}`]
       const at = realPlace()
       const config = parseConfig({
-        tenantId: 'local',
+        tenantId: TENANT,
         hosts: [{ id: composed, hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
         policy: { autoAllow: [] },
         transfer: { localRoot: at.root, remoteRoots: ['/srv/app'] },
@@ -364,6 +378,10 @@ describe('승인', () => {
       const r = rig({ at, deps: { config, grants }, answer: () => ({ kind: 'decline' }) })
       await refusal(r.run('upload', { ...UP, host: decomposed }))
       expect([r.asked[0]?.hostId, grants.find(exec(composed), 0)]).toEqual([composed, undefined])
+
+      const sent = rig({ at, deps: { config } })
+      const { hostId } = await sent.run('upload', { ...UP, host: decomposed })
+      expect([sent.asked[0]?.hostId, only(sent, 'transfer.begin').hostId, sent.remote[0]?.grant.hostId, hostId]).toEqual(Array(4).fill(composed))
     })
 
     it('거부 바로 뒤의 취소가 그것을 지우지 못한다', async () => {
@@ -417,6 +435,68 @@ describe('승인', () => {
     refusedBefore(r, 'ABORTED')
   })
 
+  /** 거둔 질문은 SDK 가 오류로 돌려준다. 물어볼 수 없었던 것이 아니라 요청이 사라진 것이다. */
+  it('취소돼서 못 물은 것은 취소다', async () => {
+    const ac = new AbortController()
+    const r = rig({
+      answer: () => {
+        ac.abort()
+        return { kind: 'unavailable' }
+      },
+    })
+    expect((await refusal(r.run('upload', UP, ac.signal))).code).toBe('ABORTED')
+    refusedBefore(r, 'ABORTED')
+  })
+
+  /**
+   * 답과 `transfer.begin` 사이에는 `await` 가 낀다. 판정이 그 앞에 있으면 한 턴 뒤의 변화를 놓친다. 몇 턴이 끼는지는
+   * 구현의 일이라 세지 않고 전부 훑는다 — 원격이 불린 **그 순간에** 세계가 판정한 그대로여야 한다.
+   */
+  describe('판정과 transfer.begin 사이에 틈이 없다', () => {
+    const TURNS = Array.from({ length: 12 }, (_, i) => i)
+    const acceptThen = (turns: number, change: () => void): Promise<TransferApprovalAnswer> => {
+      const tick = (left: number): void => (left === 0 ? change() : queueMicrotask(() => tick(left - 1)))
+      const answer = Promise.resolve<TransferApprovalAnswer>({ kind: 'accept' })
+      void answer.then(() => tick(turns))
+      return answer
+    }
+    const codeOf = (p: Promise<TransferResult>): Promise<string> => p.then((x) => x.outcome, (e: SentinelError) => e.code)
+
+    it('호스트 설정이 바뀐 뒤에는 보내지 않는다', async () => {
+      const at = realPlace()
+      const real = createFileInventory(configOf(at.root))
+      const seen: string[] = []
+      const ended = new Set<string>()
+      for (const turns of TURNS) {
+        let epoch = real.epoch
+        const r = rig({
+          at,
+          deps: { inventory: { get epoch() { return epoch }, resolve: (p, n) => real.resolve(p, n), list: (p) => real.list(p) } },
+          answer: () => acceptThen(turns, () => (epoch = 'changed')),
+          onAppend: (type) => void (type === 'transfer.begin' && seen.push(epoch)),
+        })
+        ended.add(await codeOf(r.run('upload')))
+      }
+      expect(new Set(seen)).toEqual(new Set([real.epoch]))
+      expect(ended).toEqual(new Set(['EPOCH_MISMATCH', 'renamed']))
+    })
+
+    it('취소된 뒤에는 보내지 않는다', async () => {
+      const seen: boolean[] = []
+      const ended = new Set<string>()
+      for (const turns of TURNS) {
+        const ac = new AbortController()
+        const r = rig({
+          answer: () => acceptThen(turns, () => ac.abort()),
+          onAppend: (type) => void (type === 'transfer.begin' && seen.push(ac.signal.aborted)),
+        })
+        ended.add(await codeOf(r.run('upload', UP, ac.signal)))
+      }
+      expect(new Set(seen)).toEqual(new Set([false]))
+      expect(ended).toEqual(new Set(['ABORTED', 'renamed']))
+    })
+  })
+
   it('이미 취소된 요청은 읽지도 묻지도 않는다', async () => {
     const r = rig()
     expect((await refusal(r.run('upload', UP, AbortSignal.abort()))).code).toBe('ABORTED')
@@ -439,6 +519,44 @@ describe('동시 전송 (F96)', () => {
     for (const answer of answers) answer({ kind: 'accept' })
     await Promise.all(waiting)
     expect(r.remote).toHaveLength(2)
+  })
+
+  /** 승인을 기다리는 동안만 세면 원격에는 몇이든 붙는다 — 버퍼와 연결은 그때도 쥐고 있다. */
+  it.each(BOTH)('%s — 원격이 도는 동안에도 자리를 쥔다', async (direction) => {
+    const finish: (() => void)[] = []
+    const hold = (): Promise<never> => new Promise((_ok, fail) => finish.push(() => fail(new Error('끝'))))
+    const r = rig({ upload: hold, download: hold })
+    const running = [r.run(direction), r.run(direction)].map(refusal)
+    while (finish.length < 2) await new Promise((ok) => setImmediate(ok))
+    const before = r.log.length
+
+    expect((await refusal(r.run(direction))).code).toBe('TOO_MANY_IN_FLIGHT')
+    expect(r.log.slice(before)).toEqual(['resolve', 'append security'])
+
+    for (const f of finish) f()
+    await Promise.all(running)
+    expect(r.remote).toHaveLength(2)
+  })
+
+  it.each<[string, Over, 'upload' | 'download']>([
+    ['올린 뒤', {}, 'upload'],
+    ['받은 뒤', {}, 'download'],
+    ['실패한 뒤', { upload: failWith('TRANSFER_FAILED') }, 'upload'],
+  ])('%s — 결말을 적을 때까지 자리를 쥔다', async (_label, over, direction) => {
+    const slots = createSlots(1, '하나다')
+    const free = (): boolean => {
+      try {
+        slots.take()()
+        return true
+      } catch {
+        return false
+      }
+    }
+    const seen: [string, boolean][] = []
+    const r = rig({ ...over, deps: { slots }, onAppend: (type) => void seen.push([type, free()]) })
+    await r.run(direction).catch(() => undefined)
+    expect(seen).toEqual([['transfer.begin', false], ['transfer.end', false]])
+    expect(free()).toBe(true)
   })
 
   it.each<[string, Over, 'upload' | 'download', TransferArgs]>([
@@ -471,7 +589,7 @@ describe('transfer.begin 과 표', () => {
     await r.run('upload')
     const begin = only(r, 'transfer.begin')
     expect(written(begin)).toEqual({
-      type: 'transfer.begin', principalId: P.id, tenantId: 'local', hostId: 'web1', transferId: ID, direction: 'upload',
+      type: 'transfer.begin', principalId: P.id, tenantId: TENANT, hostId: 'web1', transferId: ID, direction: 'upload',
       localPath: path.join(r.at.root, 'a.txt'), remotePath: '/srv/app/a.txt', remoteRoot: '/srv/app',
       bytes: 5, sha256: sha256('hello'), inventoryEpoch: r.deps.inventory.epoch,
     })
@@ -540,7 +658,7 @@ describe('transfer.begin 과 표', () => {
 describe('transfer.end', () => {
   const endOf = (r: Rig): Record<string, unknown> => {
     const { tenantId, beginSeq, transferId, ...rest } = written(only(r, 'transfer.end'))
-    expect({ tenantId, beginSeq, transferId }).toEqual({ tenantId: 'local', beginSeq: only(r, 'transfer.begin').seq, transferId: ID })
+    expect({ tenantId, beginSeq, transferId }).toEqual({ tenantId: TENANT, beginSeq: only(r, 'transfer.begin').seq, transferId: ID })
     delete rest['type']
     return rest
   }
@@ -666,11 +784,11 @@ describe('로컬 실패가 어디에 남는가', () => {
   })
 
   /** 받은 뒤 로컬에 놓기 직전에 세계를 바꾼다. */
-  const received = (change: (at: ReturnType<typeof fakePlace>) => void) => {
+  const received = (change: (at: ReturnType<typeof fakePlace>) => void, auth?: object) => {
     const at = fakePlace()
     const r = rig({
       at,
-      deps: { local: at.fs },
+      deps: { local: at.fs, config: configOf(at.root, true, auth) },
       download: () => {
         change(at)
         return { remoteResolved: '/real/a.txt', data: REMOTE, sha256: sha256(REMOTE) }
@@ -716,6 +834,25 @@ describe('로컬 실패가 어디에 남는가', () => {
     expect(at.fs.exists(target)).toBe(false)
   })
 
+  /** 쓰는 쪽이 천장의 일부만 받아도 위의 시험은 설정 디렉터리만 본다. */
+  it('만든 것이 없는 키의 자리였다 → 받은 바이트를 쓰지 않는다', async () => {
+    const key = placeAt(HOST_PLATFORM === 'win32' ? 'C:\\w\\keys' : '/w/keys').root
+    const { at, r } = received((x) => {
+      x.fs.mkdir(path.dirname(key))
+      x.fs.hooks.onOpen = () => key
+    }, { kind: 'key', identityFile: key })
+    expect((await refusal(r.run('download'))).code).toBe('PATH_PROTECTED')
+    expect(only(r, 'transfer.end')).toMatchObject({ outcome: 'failed', stage: 'local', error: 'PATH_PROTECTED' })
+    expect(at.fs.calls.write).toBe(0)
+  })
+
+  it('받는 사이 매달린 감사 조각이 생겼다 → 아무것도 만들지 않는다 (B-199)', async () => {
+    const { at, r, target } = received((x) => x.fs.symlink(path.join(x.stateDir, 'audit', `${TENANT}+2.jsonl`), path.join(x.root, 'gone')))
+    expect((await refusal(r.run('download'))).code).toBe('PATH_PROTECTED')
+    expect(only(r, 'transfer.end')).toMatchObject({ outcome: 'failed', stage: 'local', error: 'PATH_PROTECTED' })
+    expect(at.fs.exists(target)).toBe(false)
+  })
+
   it('회전한 감사 조각이 루트 안을 가리키는 링크면 그 실물도 천장이다 (B-199)', async () => {
     const at = fakePlace()
     const hidden = path.join(at.root, 'sub', 'kept.jsonl')
@@ -724,7 +861,7 @@ describe('로컬 실패가 어디에 남는가', () => {
     const upload = (): Promise<TransferResult> => r.run('upload', { ...UP, localPath: 'sub/kept.jsonl' })
     // 링크를 걸기 전에는 보통 파일이다.
     expect((await upload()).outcome).toBe('renamed')
-    at.fs.symlink(path.join(at.stateDir, 'audit', 'local+2.jsonl'), hidden)
+    at.fs.symlink(path.join(at.stateDir, 'audit', `${TENANT}+2.jsonl`), hidden)
     expect((await refusal(upload())).code).toBe('PATH_PROTECTED')
   })
 })

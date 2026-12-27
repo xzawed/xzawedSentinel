@@ -32,6 +32,12 @@ export const SFTP_CHUNK_BYTES = 260_096
 /** 실패한 뒤 임시 파일을 지우는 데 쓰는 시간. 전송의 시한과 별개다 — 시한이 끝난 뒤에 도는 일이다. */
 export const TRANSFER_CLEANUP_MS = 5_000
 
+/**
+ * 취소된 뒤의 정리 상한. 서버가 멈출 때도 진행 중이던 요청이 취소되는데, 그 프로세스는 1.5초 뒤에 끝난다(`cli.ts` 의
+ * `SHUTDOWN_MS`). 그 안에 끝나야 `transfer.end` 와 남은 임시 이름이 감사에 남는다. 명령의 유예(`collect.ts`)와 같은 값이다.
+ */
+export const TRANSFER_ABORTED_CLEANUP_MS = 1_000
+
 /** 프로세스 전체에서 동시에 도는 전송 수. 업로드는 승인을 기다리는 동안에도 버퍼를 쥔다 — 둘이면 최대 128 MiB 다. */
 export const MAX_CONCURRENT_TRANSFERS = 2
 
