@@ -443,6 +443,36 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     expect(w.calls).toEqual([])
   })
 
+  /** 앞의 것이 거절되고 뒤의 것이 받아들여지면 클라이언트는 붙었다고 안다. 문만 닫혀 있으면 그 뒤가 전부 거절된다. */
+  it('initialize 둘이 한 덩이로 와 앞의 것만 거절돼도 뒤의 것으로 붙는다', async () => {
+    const w = await dial()
+    const two = [{ id: 'bad', method: 'initialize', params: {} }, { ...init('2025-11-25'), id: 'good' }]
+    w.raw(two.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    expect((await w.reply('bad')).error).toBeDefined()
+    expect((await w.reply('good')).error).toBeUndefined()
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  it('답을 기다리는 둘째 initialize 의 취소도 버린다 — 둘 다 답을 받고 문은 도로 닫힌다', async () => {
+    const w = await dial()
+    const bad = (id: string) => ({ id, method: 'initialize', params: {} })
+    const cancel = { method: 'notifications/cancelled', params: { requestId: 'b' } }
+    w.raw([bad('a'), bad('b'), cancel].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    for (const id of ['a', 'b']) expect((await w.reply(id)).error).toBeDefined()
+    w.send(ask('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    expect(w.calls).toEqual([])
+  })
+
+  /** id `1` 과 `"1"` 은 다른 요청이다. */
+  it('initialize 와 글자만 같은 id 의 취소는 도는 요청에 닿는다', async () => {
+    const w = await dial([], hang)
+    const cancel = { method: 'notifications/cancelled', params: { requestId: '1' } }
+    w.raw([{ ...init('2025-11-25'), id: 1 }, ask('1', { name: 'hang' }), cancel].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
   it('답이 나간 initialize 의 id 를 이어받은 요청은 취소된다 (오탐 가드)', async () => {
     const w = await dial([], hang)
     w.send(init('2025-11-25'))

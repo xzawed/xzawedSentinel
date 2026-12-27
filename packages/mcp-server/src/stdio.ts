@@ -67,7 +67,8 @@ function gate(wire: Transport, sinks: StdioSinks) {
   let failing = false
   /** `opening` 은 `initialize` 를 넘기고 그 답을 기다리는 동안, `refused` 는 그것이 거절된 뒤다 — SDK 는 이미 옛 판으로 굳어 있다. */
   let era: 'undecided' | 'opening' | 'legacy' | 'refused' | 'modern' = 'undecided'
-  let openingId: unknown
+  /** 넘겼고 아직 답이 안 나간 `initialize` 들. 한 덩이로 둘이 올 수 있고, 하나라도 받아들여지면 붙은 것이다. */
+  const greetings = new Set<unknown>()
   let started: Promise<void> | undefined
   /**
    * SDK 에 넘겼고 아직 답이 안 나간 요청의 id (B-185). 겹치면 SDK 가 앞 요청의 취소 손잡이를 덮어써, 그 명령은 취소해도 클라이언트가
@@ -80,7 +81,7 @@ function gate(wire: Transport, sinks: StdioSinks) {
    * 문이 열린 채 남는다.
    */
   const cancelsOpening = (m: Message): boolean =>
-    era === 'opening' && 'method' in m && m.method === 'notifications/cancelled' && m.params?.['requestId'] === openingId
+    'method' in m && m.method === 'notifications/cancelled' && greetings.has(m.params?.['requestId'])
 
   /** `pass` 는 넘기고 `reply` 는 문이 답한다. 버리면 `undefined`. */
   const judge = (m: Message): { pass: Message } | { id: Id; reply: Reply } | undefined => {
@@ -98,10 +99,8 @@ function gate(wire: Transport, sinks: StdioSinks) {
     }
     if (m.method === 'initialize') {
       // **받는 순간 연다.** 응답을 기다리면 `initialize` 에 붙여 보낸 정상 요청이 거절된다.
-      if (era === 'undecided' || era === 'refused') {
-        era = 'opening'
-        openingId = id
-      }
+      if (era !== 'legacy') era = 'opening'
+      greetings.add(id)
       return { pass: withoutClaim(m) }
     }
     if (era === 'opening' || era === 'legacy') return { pass: m }
@@ -151,7 +150,10 @@ function gate(wire: Transport, sinks: StdioSinks) {
       if (!('method' in m)) {
         if (m.id !== undefined) inFlight.delete(m.id)
         // 거절된 `initialize` 는 없던 일이다 — 열어 두면 클라이언트 능력을 모르는 채 툴이 돈다.
-        if (era === 'opening' && m.id === openingId) era = 'error' in m ? 'refused' : 'legacy'
+        if (greetings.delete(m.id) && era === 'opening') {
+          if (!('error' in m)) era = 'legacy'
+          else if (greetings.size === 0) era = 'refused'
+        }
       }
       return wire.send(m, opts)
     },
