@@ -75,6 +75,16 @@ async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
  */
 process.stderr.on('error', () => undefined)
 
+/**
+ * **멈추라는 신호는 이벤트 루프에서 받는다 (B-190).** 기본 처리는 그 자리에서 죽인다 — 감사가 줄을 붙이고
+ * 앵커를 옮기기 전이면 다음 부팅부터 변조로 읽혀 영영 거부된다. 처리기가 있으면 신호는 동기 구간이 끝난 뒤에야
+ * 오므로 그 둘이 갈라지지 않는다. 하던 명령의 `end` 까지 기다리지는 않는다 — 그것은 [B-174] 다.
+ * 종료코드는 셸 관례(128 + 신호 번호)다.
+ */
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]] as const) {
+  process.on(signal, () => process.exit(code))
+}
+
 const io: BootIo = {
   env: process.env,
   homedir,
