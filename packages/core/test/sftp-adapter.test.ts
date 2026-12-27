@@ -936,6 +936,18 @@ describe('다운로드', () => {
     expect(e.message).toContain('원격의 답에')
   })
 
+  it('끝인지 물었는데 다른 오류로 답하면 다 받았다고 하지 않는다', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('hello') })
+    void upon(r.fs, 'READ', (sftp, id) => {
+      const asked = names(r).filter((n) => n === 'READ').length
+      sftp.status(id, asked === 1 ? STATUS_CODE.EOF : STATUS_CODE.FAILURE)
+      return true
+    })
+    const e = await refusal(r.download('/srv/app/a.txt'))
+    expect(e).toMatchObject({ code: 'TRANSFER_FAILED' })
+    expect(e.message).toContain('상태 4')
+  })
+
   it('READ 에 몸이 잘린 DATA 로 답하면 시한을 기다리지 않는다', async () => {
     const r = await rig({ '/srv/app/a.txt': file('hello') })
     void upon(r.fs, 'READ', (sftp, id) => cutShort(sftp, id, 'DATA'))
