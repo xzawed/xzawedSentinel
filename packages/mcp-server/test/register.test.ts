@@ -313,7 +313,7 @@ describe('exec-shell 툴의 계약', () => {
 describe('ssh_exec 의 설명 — 언제 묻는지 사실대로 말한다 (B-189)', () => {
   it('세션 승인이 cwd · env 까지 덮는다고 읽히지 않는다', () => {
     const d = execTool.description
-    expect(d).toContain('세션 승인을 준 동안은 다시 묻지 않지만, cwd 나 env 를 주면 언제나 묻는다')
+    expect(d).toContain('세션 승인을 준 동안은 다시 묻지 않지만, cwd 나 env 를 주거나 sh · sudo · env 처럼')
     expect(d).not.toMatch(/등재된 명령만 승인 없이/)
   })
 })

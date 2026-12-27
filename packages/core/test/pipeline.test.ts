@@ -1480,6 +1480,8 @@ describe('1-B — 세션 grant', () => {
     [{ kind: 'exec', argv: ['a1'], cwd: '/srv' }, true, false],
     [{ kind: 'exec', argv: ['a1'], env: { A: 'b' } }, true, false],
     [{ kind: 'shell', script: 'df -h' }, true, false],
+    [{ kind: 'exec', argv: ['sh', '-c', 'id'] }, true, false],
+    [{ kind: 'exec', argv: ['/usr/bin/sudo', 'id'] }, true, false],
   ])('%o (창 저장소 %s) 은 세션을 고를 수 있다고 말한다: %s', async (intent, store, offered) => {
     const seen: ApprovalRequest[] = []
     const approver: Approver = { request: (q) => (seen.push(q), Promise.resolve({ kind: 'decline' })) }
@@ -1504,6 +1506,28 @@ describe('1-B — 세션 grant', () => {
     await run(d, { kind: 'exec', argv: ['a1'] })
     await run(d, intent)
     expect(calls.length, `${label} 가 창을 뚫었다`).toBe(2)
+  })
+
+  /**
+   * **인자를 다시 명령으로 돌리는 프로그램은 창을 타지도 열지도 못한다 (B-170 · 불변조건 4).** 타게 두면 셸 툴 ·
+   * `cwd` · `env` 를 뺀 것이 전부 우회된다 — `env -C / A=1 sh -c '…'` 는 평범한 exec 이다.
+   */
+  it.each([
+    [['sh', '-c', 'id']],
+    [['/usr/bin/sudo', 'id']],
+    [['env', '-C', '/', 'id']],
+    [['.', '/tmp/x']],
+    [['python3.12', '-c', '0']],
+  ])('위험 argv0 %j 는 창 안에서도 다시 묻고, 세션으로 답해도 창을 열지 않는다', async (argv) => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, '위험 argv0 의 승인이 창을 열었다').toBe(2)
+    await run(d, { kind: 'exec', argv })
+    expect(calls.length, '위험 argv0 가 창을 탔다').toBe(3)
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, '전제: 창은 열려 있다').toBe(3)
   })
 
   /**

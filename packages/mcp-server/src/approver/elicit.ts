@@ -71,8 +71,9 @@ export function createElicitApprover(
        */
       const wireHashLine = `wireHash: ${req.wireHash}\n`
       const sessionLine =
-        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 exec 을 ` +
-        `sh -c 나 sudo 라도 묻지 않고 실행합니다. ssh_exec_shell 과 cwd · env 를 지정한 요청만 다시 묻고, ` +
+        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 exec 을 묻지 않고 실행합니다. ` +
+        `sh · sudo · env 처럼 인자를 다시 명령으로 돌리는 것으로 아는 프로그램과 ssh_exec_shell, ` +
+        `cwd · env 를 지정한 요청은 다시 묻고, ` +
         `그동안 이 경고도 뜨지 않습니다. 이 호스트의 명령을 하나라도 거부하면 바로 닫힙니다.`
       const repeatLine =
         (req.repeat === 'waiting' || req.repeat === 'both'

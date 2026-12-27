@@ -124,11 +124,8 @@ describe('elicitation Approver', () => {
     const m = seen[0]?.message ?? ''
     expect(m, '호스트를 말해야 한다').toContain('web1')
     expect(m, '기간을 말해야 한다').toMatch(/5\s*분|300/)
-    /**
-     * **창이 덮는 것을 말한다 (B-170 F119).** 옛 문장은 "셸은 제외" 였는데 빠지는 것은 툴 `ssh_exec_shell` 뿐이고
-     * `sh -c` · `sudo` 는 창을 탄다 — 사람이 준 것보다 좁게 읽히는 문장이었다.
-     */
-    expect(m).toMatch(/sh -c.*sudo.*묻지 않고/)
+    /** **빠지는 것을 말한다 (B-170).** 파이프라인이 실제로 다시 묻는 것과 같아야 한다 — `pipeline.test.ts` 의 위험 argv0. */
+    expect(m).toMatch(/묻지 않고 실행합니다\..*sh · sudo.*다시 묻/)
     expect(m, '빠지는 것은 툴 이름으로 말한다').toContain('ssh_exec_shell')
     expect(m, '"셸은 제외" 라는 거짓 문장이 남았다').not.toMatch(/셸 · cwd · env 는 제외/)
     // 실제 `cwd`/`env` 렌더링은 아래 별도 describe 가 값이 있을 때와 없을 때를 각각 본다.

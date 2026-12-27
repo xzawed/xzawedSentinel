@@ -26,11 +26,15 @@ export function hasDotDotSegment(s: string): boolean {
  *     {argv0:'awk', args:[{anyOne:true},{pathUnder:'/var/log'}]}
  *     → awk 'BEGIN{system("id")}' /var/log/syslog     ← 무승인 통과 (실측)
  *
- * **이것은 경고이지 차단이 아니다.** 차단하지 않는 이유는 정당한 용법이 있기 때문이다
- * (`timeout 5 df -h`). 보안 경계는 **정확 소비**(`anyRest` 부재)이고, 이 목록은
- * 운영자가 자기 규칙을 다시 보게 만드는 장치다 — 스펙 §6-2 "부팅 경고(차단이 아님)".
+ * 두 곳이 쓴다. 어느 쪽도 실행을 막지 않는다 — 정당한 용법이 있다(`timeout 5 df -h`).
  *
- * 목록이 불완전하면 그 장치가 조용히 꺼진다. Grok 사전 검증(T5-02)이 초판에서
+ *   - **부팅 경고**(스펙 §6-2) — auto-allow 의 경계는 정확 소비(`anyRest` 부재)이고, 경고는 운영자가 규칙을 다시 보게 한다.
+ *   - **세션 창**(불변조건 4) — 이 이름은 창을 타지도 열지도 못하고 매번 묻는다(`pipeline.ts` 의 `rideable`).
+ *
+ * **이름의 목록이라 완전할 수 없다** — 이름을 바꾼 사본이나 안에서 셸을 부르는 스크립트는 못 가린다. 그래서 창을 여는
+ * 것은 여전히 그 호스트의 명령을 맡기는 일이다.
+ *
+ * 목록이 불완전하면 두 장치가 조용히 꺼진다. Grok 사전 검증(T5-02)이 초판에서
  * `awk`·`setsid`·`systemd-run` 이 빠진 것을 잡았다 — 셋 다 `anyOne` 하나로 임의 실행이
  * 되고, `nohup`·`nice` 는 목록에 있는데 같은 클래스인 `setsid`·`ionice` 는 없었다.
  */
@@ -39,21 +43,25 @@ export const RISKY_ARGV0: readonly string[] = Object.freeze([
   'sh', 'bash', 'dash', 'ash', 'zsh', 'ksh', 'fish', 'csh', 'tcsh', 'mksh', 'rbash',
   // 실행 래퍼 — 뒤따르는 argv 를 그대로 exec 한다
   'env', 'xargs', 'timeout', 'nice', 'ionice', 'chrt', 'stdbuf', 'nohup', 'setsid', 'unshare',
+  'time', 'chroot', 'flock', 'watch', 'parallel', 'script', 'taskset', 'prlimit', 'setarch', 'setpriv', 'runcon',
+  'strace', 'ltrace', 'gdb', 'entr', 'run-parts', 'start-stop-daemon', 'sshpass',
+  // 로그인 셸의 내장 실행기 — 인용해도 내장으로 풀린다('.' '/tmp/x' · 'trap' 'id' 'EXIT')
+  'command', 'builtin', 'exec', 'eval', '.', 'source', 'trap', 'compgen',
   // 권한·세션 전환
-  'sudo', 'su', 'doas', 'systemd-run',
+  'sudo', 'su', 'doas', 'systemd-run', 'runuser', 'pkexec',
   // 다목적 바이너리 — 서브커맨드가 곧 다른 프로그램이다
-  'busybox', 'find', 'eval',
+  'busybox', 'toybox', 'find',
   // 인터프리터 — 한 줄 인자로 임의 코드
   'python', 'python3', 'pypy', 'ipython', 'perl', 'ruby', 'node', 'nodejs', 'php', 'lua',
-  'awk', 'gawk', 'mawk', 'sed',
+  'awk', 'gawk', 'mawk', 'nawk', 'sed', 'm4', 'luajit', 'tclsh', 'expect', 'pwsh', 'deno', 'bun', 'Rscript', 'vi', 'vim',
   // 컨테이너·원격 — 실행 위치를 바꾼다
-  'docker', 'podman', 'nsenter', 'ssh', 'scp', 'rsync',
+  'docker', 'podman', 'nerdctl', 'kubectl', 'nsenter', 'ssh', 'scp', 'rsync',
   // 서브프로세스를 여는 플래그가 있는 흔한 도구
   // git -c core.pager=… · tar --to-command=… · zip -TT · make 는 규칙 하나로 임의 실행이 된다
-  'git', 'tar', 'zip', 'make',
+  'git', 'tar', 'zip', 'make', 'npm', 'npx',
   // **동결한다.** `readonly` 는 타입 마찰일 뿐이라 `RISKY_ARGV0.length = 0` 한 줄로
   // 위험 argv0 경고 전체가 꺼졌다(라운드28 실측: `isRiskyArgv0('bash')` true → false).
-  // 이 목록은 부팅 경고의 입력이고, 조용히 꺼지는 경고는 없는 것보다 나쁘다.
+  // 비우면 부팅 경고와 세션 창의 예외가 같이 꺼진다.
 ])
 
 /**
@@ -75,13 +83,13 @@ export const MAX_AUTO_ALLOW_ARG_BYTES = 4096
 export const hasNewline = (s: string): boolean => s.includes('\n')
 
 /**
- * `argv0` 이 위험 목록에 걸리는가 — **경고의 눈**이다.
+ * `argv0` 이 위험 목록에 걸리는가 — 경고와 세션 창이 같이 쓰는 **의심의 눈**이다.
  *
  * 정확 일치만 보면 운영자가 `/bin/bash` 나 `python3.12` 로 적는 순간 경고가 사라진다.
  * 그런데 **매칭은 정상 동작하므로 규칙은 그대로 발동한다** — 가장 위험한 형태에서
  * 경고만 조용해지는 셈이다(T5-02).
  *
- * **이 정규화는 경고에만 쓴다.** `matchAllowRule` 은 여전히 `argv0` 을 경로 포함
+ * **이 정규화를 매칭에 쓰지 않는다.** `matchAllowRule` 은 여전히 `argv0` 을 경로 포함
  * 정확 일치로 다룬다(`/bin/systemctl` ≠ `systemctl`) — 매칭 의미를 바꾸면 auto-allow
  * 범위가 넓어진다. 여기서 넓히는 것은 **의심하는 범위**뿐이다.
  */
@@ -105,9 +113,6 @@ export function isRiskyArgv0(argv0: string): boolean {
    * 것이 없다. `envsubst` · `sshd` · `findmnt` · `zipinfo` · `makeinfo` 는 전부
    * 알파벳뿐이라 접두가 자기 자신이고 목록에 없다(실측 확인). 새로 걸리는 것은
    * **숫자나 구분자로 이어지는 이름**뿐이며, 그것이 정확히 배포본 변종의 형태다.
-   *
-   * 이 정규화는 **경고에만** 쓴다. `matchAllowRule` 은 여전히 `argv0` 을 경로 포함
-   * 정확 일치로 다룬다 — 매칭 의미를 바꾸면 auto-allow 범위가 넓어진다.
    */
   const alphaPrefix = /^[A-Za-z]+/.exec(base)?.[0]
   return alphaPrefix !== undefined && alphaPrefix !== base && RISKY_ARGV0.includes(alphaPrefix)

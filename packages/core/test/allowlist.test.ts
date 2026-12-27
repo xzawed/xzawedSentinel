@@ -533,9 +533,12 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
   it('목록을 손으로 적은 이름과 맞춘다 — 자기 자신과 비교하면 빠져도 초록이다 (B-201)', () => {
     expect([...RISKY_ARGV0].sort()).toEqual(
       (
-        'ash awk bash busybox chrt csh dash doas docker env eval find fish gawk git ionice ipython ksh lua make mawk ' +
-        'mksh nice node nodejs nohup nsenter perl php podman pypy python python3 rbash rsync ruby scp sed setsid sh ' +
-        'ssh stdbuf su sudo systemd-run tar tcsh timeout unshare xargs zip zsh'
+        '. Rscript ash awk bash builtin bun busybox chroot chrt command compgen csh dash deno doas docker entr env eval ' +
+        'exec expect find fish flock gawk gdb git ionice ipython ksh kubectl ltrace lua luajit m4 make mawk mksh nawk ' +
+        'nerdctl nice node nodejs nohup npm npx nsenter parallel perl php pkexec podman prlimit pwsh pypy python python3 ' +
+        'rbash rsync ruby run-parts runcon runuser scp script sed setarch setpriv setsid sh source ssh sshpass ' +
+        'start-stop-daemon stdbuf strace su sudo systemd-run tar taskset tclsh tcsh time timeout toybox trap unshare vi ' +
+        'vim watch xargs zip zsh'
       ).split(' '),
     )
   })
@@ -560,6 +563,7 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
     ['./sh', '상대 경로'],
     ['python3.12', '버전 접미'],
     ['python3.11', '버전 접미'],
+    ['/usr/bin/time', '절대 경로 + 래퍼'],
   ])('%s 도 경고한다 (%s)', (argv0) => {
     expect(riskyArgv0Warnings([{ argv0, args: [] }])).toHaveLength(1)
   })
@@ -609,7 +613,12 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
    * 오탐 가드. 경고 범위를 넓히면 **모든 규칙이 경고**되어 경고가 무의미해진다.
    * 아래는 위험 이름을 접두로 갖지만 별개 프로그램이거나, 숫자로 끝나지만 무해한 것들이다.
    */
-  it.each(['cmake3', 'bzip2', 'base64', 'gzip', 'unzip', 'findmnt', 'envsubst', 'sshd', 'zipinfo', 'makeinfo'])(
+  it.each([
+    'cmake3', 'bzip2', 'base64', 'gzip', 'unzip', 'findmnt', 'envsubst', 'sshd', 'zipinfo', 'makeinfo',
+    // 나중에 더한 이름(`time` · `command` · `exec` · `script` · `watch` · `vi` · `source`)의 이웃
+    'timedatectl', 'times', 'commander', 'execstack', 'scriptreplay', 'watchdog', 'view', 'sourcekit', 'trapd',
+    'systemctl', 'df', 'uptime', 'cat', 'ls', '..', '...', './',
+  ])(
     '%s 는 경고하지 않는다 — 넓히다 모든 규칙을 경고하면 경고가 죽는다',
     (argv0) => {
       expect(riskyArgv0Warnings([{ argv0, args: [] }])).toHaveLength(0)
