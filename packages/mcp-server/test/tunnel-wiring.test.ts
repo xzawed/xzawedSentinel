@@ -408,6 +408,20 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.ended()).toBe(1)
   })
 
+  it('그사이 새 창이 섰으면 감사는 그 창을 가리키고 수명도 그 창의 것이다', async () => {
+    let fresh: { id: string; expMs: number } | undefined
+    const s: Setup = setup({
+      whileConnecting: () => {
+        fresh = s.grants.mint(tunnelScope(s.config), 200_000)
+        return Promise.resolve()
+      },
+    })
+    s.grants.mint(tunnelScope(s.config), 300_000)
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))
+    expect(s.audit.read('local')[0]).toMatchObject({ type: 'tunnel.open', grant: { id: fresh?.id, minted: false } })
+    expect(s.registry.list({ tenantId: 'local', principalId: 'local' })[0]?.expiresAtMs).toBe(fresh?.expMs)
+  })
+
   it('연결하는 사이 취소됐으면 열지 않는다', async () => {
     const ac = new AbortController()
     const s = setup({ whileConnecting: () => (ac.abort(), Promise.resolve()) })

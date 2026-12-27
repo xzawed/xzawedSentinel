@@ -440,8 +440,14 @@ async function openTunnelOp(
   })
 
   // 연결하는 사이 떠났거나 창이 끝났으면 열지 않는다. 연결은 몇 초씩 걸리고 그동안 아무도 안 본다.
-  // 탄 창은 그것을 연 요청이 실패해 되돌렸을 수도 있다(라운드117).
-  const windowGone = existing !== undefined && grants.find(scope, rt.now()) === undefined
+  // 탄 창은 그것을 연 요청이 실패해 되돌렸을 수도 있다(라운드117). 새 창이 섰으면 그것을 탄 것이다 —
+  // 없어진 창을 감사에 적지 않는다.
+  const standing = existing === undefined ? undefined : grants.find(scope, rt.now())
+  const windowGone = existing !== undefined && standing === undefined
+  if (standing !== undefined) {
+    grant = { kind: 'session', id: standing.id, minted: false }
+    windowEndsMs = standing.expMs
+  }
   if (c.mcpReq.signal.aborted || windowGone || rt.now() > windowEndsMs) {
     conn.end()
     throw c.mcpReq.signal.aborted
