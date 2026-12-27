@@ -79,6 +79,7 @@ grant 에도 그대로 적용한다.
 3. cwd === null && envKeys.length === 0 ← G4
 4. grant 가 살아 있다                   ← exp · epoch 일치 · 프로세스 동일
 5. deps.approver !== undefined         ← 아래 설명
+6. 사람이 거부한 바로 그 요청이 아니다  ← §3-3
 ```
 
 **5번이 왜 필요한가.** 창이 열려 있는 동안 승인자가 사라졌다면(주입 해제·전송 종료),
@@ -92,9 +93,10 @@ fail-closed 는 "승인이 가능한 상태" 를 요구하는 것이지 "과거�
 | `exp` 경과 | 만료 |
 | `policyEpoch` 또는 `inventoryEpoch` 가 live 와 다름 | 즉시 무효 |
 | 프로세스 재시작 | 전부 무효 (`sessionKey` 가 메모리 전용) |
+| 사람이 같은 호스트의 명령을 거부 | 그 사람의 exec 창을 세대와 무관하게 전부 닫는다. 화면이 둘이면 창이 거부 **뒤에** 열리므로, 거부한 요청도 사람이 그것을 승인할 때까지 기억한다. 터널 창은 닫지 않는다 (2026-12-27 — [후속 계획](../plans/2026-12-26-audit-followup.md) 결정 11) |
 | 호스트키 변경 | **추가 조치 불필요** — 어댑터가 연결마다 검증하므로 grant 와 무관하게 하드 실패한다 |
 
-**명시적 revoke 명령은 1-B 범위 밖이다**(YAGNI). 만료·리로드·재시작 셋이면 운영자가 창을
+**명시적 revoke 명령은 1-B 범위 밖이다**(YAGNI). 만료·거부·리로드·재시작이면 창을
 닫을 수 있다.
 
 ---
@@ -102,7 +104,7 @@ fail-closed 는 "승인이 가능한 상태" 를 요구하는 것이지 "과거�
 ## 4. 불변조건 변경 — 둘
 
 GOVERNANCE 가 진실원이며 문안 변경은 소유자 결정을 요구한다. 아래 둘은 **2026-09-10 에
-소유자가 승인했다.**
+소유자가 승인했다.** 그 뒤에 더해진 문장은 여기 옮기지 않는다 — GOVERNANCE 를 읽는다.
 
 ### 4-1. 불변조건 4 — 재작성
 
@@ -157,12 +159,12 @@ G4 가 `cwd`·`env` 를 grant 범위 밖에 두므로 5 는 글자 그대로 유
 ```
 decision.kind === 'needs-approval'
   │
-  ├─ grant 조회 (§3-2 다섯 조건)
+  ├─ grant 조회 (§3-2 의 조건)
   │    ├─ 탑승 → finalDecision = 'approved'
   │    │          via = { grantId, use: n }
   │    └─ 없음 ↓
   ├─ approver === undefined → APPROVAL_UNAVAILABLE      (불변조건 3)
-  ├─ approver.request(req + scope)  →  decline → APPROVAL_DENIED
+  ├─ approver.request(req + scope)  →  decline → 창을 닫고 APPROVAL_DENIED (§3-3)
   └─ accept → grant 발급(jti) → finalDecision = 'approved'
               via = { grantId, use: 1, minted: true }
 ```

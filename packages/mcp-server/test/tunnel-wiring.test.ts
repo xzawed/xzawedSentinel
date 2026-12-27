@@ -335,6 +335,16 @@ describe('Task 7b — 터널 배선', () => {
    * **불변조건 3** — 물어볼 수 없어도 DENY 다. ⚠ 그러나 **코드는 거부와 다르다**
    * (Task 8): 아무도 거부하지 않았는데 "거부되었다" 를 읽으면 운영자가 사람을 찾는다.
    */
+  it('터널의 거부는 exec 창을 닫지 않는다 (B-196)', async () => {
+    const s = setup()
+    const exec: GrantScope = {
+      sourceKind: 'exec', tenantId: 'local', principalId: 'local', hostId: 'db1', policyEpoch: 'p1', inventoryEpoch: 'i1',
+    }
+    const g = s.grants.mint(exec, 300_000)
+    expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline')))).toBe('APPROVAL_DENIED')
+    expect(s.grants.find(exec, 1_000)?.id).toBe(g.id)
+  })
+
   it('elicitation 자체가 실패하면 APPROVAL_UNAVAILABLE 이다 — 거부와 다르다', async () => {
     const s = setup()
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(undefined))

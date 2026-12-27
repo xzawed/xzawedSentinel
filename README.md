@@ -52,7 +52,8 @@ allowlist escalates instead of being denied. No answer, a refusal, a timeout, or
 client that cannot ask all end in **deny**. The human can also grant a session
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
 ask again, not even for `sh -c` or `sudo`. `ssh_exec_shell` and any call that sets
-`cwd` or `env` always ask, and `denied` stays denied.
+`cwd` or `env` always ask, and `denied` stays denied. Declining a command closes the
+window on that host; commands already approved keep running.
 
 **A tunnel is approved as a resource, not a command** — host, remote host, remote
 port, and duration. A port missing from `allowOpen` is refused outright rather than
