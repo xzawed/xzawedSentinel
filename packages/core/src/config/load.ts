@@ -9,12 +9,16 @@ import {
   type SentinelConfig,
 } from './schema.js'
 
+/** 서버를 띄운 폴더와 드라이브가 무엇이든 같은 파일을 가리키는가. Windows 의 `/a` 는 `isAbsolute` 지만 현재 드라이브를 따른다. */
+const isFixedPath = (p: string, platform: PathPlatform): boolean =>
+  path[platform].isAbsolute(p) && (platform === 'posix' || path.win32.parse(p).root.length > 1)
+
 /** 설정 소스는 단 하나다. 폴백 체인을 추가하지 말 것 (스펙 §6-1). */
 export function configPath(env: NodeJS.ProcessEnv, home: string, platform: PathPlatform = HOST_PLATFORM): string {
   const explicit = env['SENTINEL_SSH_CONFIG']
   if (explicit !== undefined && explicit !== '') return explicit
   // 홈이 비면 경로가 상대가 되어 **현재 폴더의** 설정과 신뢰 저장소를 읽는다 — 남이 준 프로젝트가 정책을 정한다(B-197).
-  if (!path[platform].isAbsolute(home)) {
+  if (!isFixedPath(home, platform)) {
     throw new SentinelError('CONFIG_INVALID', '설정 파일의 자리를 정할 수 없다', {
       issues: ['홈 디렉터리가 비었거나 절대 경로가 아니다 — HOME 을 바로잡거나 SENTINEL_SSH_CONFIG 로 설정 파일을 지정하라'],
     })
@@ -73,8 +77,8 @@ export function parseConfig(raw: unknown, platform: PathPlatform = HOST_PLATFORM
   }
   // 상대 경로와 `~` 는 서버를 띄운 폴더에 따라 다른 파일이거나 없는 파일이다. 첫 연결이 아니라 여기서 말한다.
   const relativeKeys = r.data.hosts.flatMap((h, i) =>
-    h.auth.kind === 'key' && !path[platform].isAbsolute(h.auth.identityFile)
-      ? [`hosts.${String(i)}.auth.identityFile: 절대 경로여야 한다 — ~ 는 펴지 않는다`]
+    h.auth.kind === 'key' && !isFixedPath(h.auth.identityFile, platform)
+      ? [`hosts.${String(i)}.auth.identityFile: 절대 경로여야 한다 — ~ 는 펴지 않고, Windows 에서는 드라이브까지 적는다`]
       : [],
   )
   if (relativeKeys.length > 0) throw new SentinelError('CONFIG_INVALID', '설정 검증 실패', { issues: relativeKeys })

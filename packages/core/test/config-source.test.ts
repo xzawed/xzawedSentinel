@@ -109,7 +109,17 @@ describe('identityFile 은 절대 경로다', () => {
     expect(at('/keys/id', 'posix')).toBe('')
     expect(at('C:\\keys\\id', 'win32')).toBe('')
     expect(at('C:/keys/id', 'win32')).toBe('')
+    expect(at('//server/share/id', 'win32')).toBe('')
     expect(at('C:\\keys\\id', 'posix')).not.toBe('')
+  })
+})
+
+/** 드라이브가 없는 Windows 경로는 서버를 띄운 드라이브에 따라 다른 파일이다(라운드121). */
+describe('Windows 의 드라이브 없는 경로는 절대 경로가 아니다', () => {
+  it.each(['/keys/id', '\\keys\\id', 'C:id'])('%s', (p) => {
+    const auth = { kind: 'key', identityFile: p }
+    expect(parsed(host({ auth }), 'win32').join()).toMatch(/^hosts\.0\.auth\.identityFile: .*드라이브/)
+    expect(issuesFrom(() => configPath({}, p, 'win32'))).toHaveLength(1)
   })
 })
 

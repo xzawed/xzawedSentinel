@@ -74,7 +74,7 @@ const RAW_CFG = {
   tenantId: 'local',
   hosts: [
     { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } },
-    { id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'key', identityFile: '/home/deploy/.ssh/id_ed25519' } },
+    { id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'key', identityFile: path.resolve('/home/deploy/.ssh/id_ed25519') } },
   ],
   policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] },
 }

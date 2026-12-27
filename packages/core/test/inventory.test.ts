@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
@@ -189,7 +190,7 @@ describe('resolve / list — 반환값이 인벤토리를 오염시키지 않는
             id: 'web1',
             hostname: '10.0.0.11',
             user: 'deploy',
-            auth: { kind: 'key', identityFile: '/home/u/.ssh/id_ed25519' },
+            auth: { kind: 'key', identityFile: path.resolve('/home/u/.ssh/id_ed25519') },
           },
         ],
         policy: { autoAllow: [] },
@@ -217,7 +218,7 @@ describe('resolve / list — 반환값이 인벤토리를 오염시키지 않는
       /* frozen */
     }
     const after = i.resolve(p, 'web1').config.auth as { identityFile?: string }
-    expect(after.identityFile).toBe('/home/u/.ssh/id_ed25519')
+    expect(after.identityFile).toBe(path.resolve('/home/u/.ssh/id_ed25519'))
   })
 
   it('list 요소를 바꿔도 인벤토리가 그대로다', () => {
