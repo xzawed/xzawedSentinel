@@ -160,6 +160,6 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
     const source = { hostId: 'web1', sourceKind: 'exec' as const, argvCanonical: ['cat', 'x'] }
     await createTunnelApprover(f.ctx, 600_000).request({ ...REQ, recentTaints: [{ id: 't7', source }] })
     expect(f.message()).toContain('신뢰 불가')
-    expect(f.message()).toContain('t7 · "web1": "cat x"')
+    expect(f.message()).toContain('t7 · "web1": "cat" "x"')
   })
 })

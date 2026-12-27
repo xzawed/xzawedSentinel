@@ -59,10 +59,23 @@ function brief(value: string): string {
   return `${forApprovalDisplay(points.slice(0, BRIEF_MAX).join(''))}…(뒤 ${String(points.length - BRIEF_MAX)}자 생략)`
 }
 
+/** 인자마다 따옴표를 친다 — 이어 붙이면 `rm -rf /tmp/x` 라는 이름 하나와 그 명령이 같아 보인다. */
+function briefArgv(argv: readonly string[]): string {
+  let room = BRIEF_MAX
+  const shown: string[] = []
+  for (const arg of argv) {
+    if (room <= 0) break
+    shown.push(brief(arg))
+    room -= length(arg) + 1
+  }
+  const left = argv.length - shown.length
+  return shown.join(' ') + (left === 0 ? '' : ` …(뒤 인자 ${String(left)}개 생략)`)
+}
+
 /** 직전에 읽은 신뢰 불가 출력. 이 요청이 거기서 유도됐는지는 사람만 판단할 수 있다. */
 export function taintLines(refs: readonly TaintRef[]): string {
   if (refs.length === 0) return ''
   const line = ({ id, source }: TaintRef): string =>
-    `  ${id} · ${brief(source.hostId)}: ${brief(source.script ?? source.argvCanonical.join(' '))}\n`
+    `  ${id} · ${brief(source.hostId)}: ${source.script === undefined ? briefArgv(source.argvCanonical) : brief(source.script)}\n`
   return `⚠ 직전에 신뢰 불가 출력을 읽었습니다 — 최근 ${String(refs.length)}건:\n${refs.map(line).join('')}`
 }

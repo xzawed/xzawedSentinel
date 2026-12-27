@@ -49,15 +49,16 @@ export function createElicitApprover(
         req.env.length === 0
           ? ''
           : `env: ${req.env.map(([k, v]) => `${forApprovalDisplay(k)}=${forApprovalDisplay(v)}`).join(', ')}\n`
-      const shown = `${req.hostId} 에서 실행: ${what}\n${cwdLine}${envLine}`
+      const host = forApprovalDisplay(req.hostId)
+      const shown = `${host} 에서 실행: ${what}\n${cwdLine}${envLine}`
       const values = [...req.argvCanonical, req.script ?? '', req.cwd ?? '', ...req.env.flat()]
       if (!fitsScreen(values, shown)) return { kind: 'unavailable', why: 'too-long' }
 
       const sessionLine =
-        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 exec 을 묻지 않고 실행합니다. ` +
+        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${host} 의 exec 을 묻지 않고 실행합니다. ` +
         `sh · sudo · env 처럼 인자를 다시 명령으로 돌리는 것으로 아는 프로그램과 ssh_exec_shell, ` +
-        `cwd · env 를 지정한 요청은 다시 묻고, ` +
-        `그동안 이 경고도 뜨지 않습니다. 이 호스트의 명령을 하나라도 거부하면 바로 닫힙니다.`
+        `cwd · env 를 지정한 요청은 다시 묻습니다. ` +
+        `묻지 않고 도는 명령에는 이런 경고도 뜨지 않습니다. 이 호스트의 명령을 하나라도 거부하면 바로 닫힙니다.`
       const repeatLine =
         (req.repeat === 'waiting' || req.repeat === 'both'
           ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 승인한 수만큼 실행됩니다\n'

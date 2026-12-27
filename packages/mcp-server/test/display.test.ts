@@ -80,8 +80,20 @@ describe('직전의 신뢰 불가 출력', () => {
 
   it('무엇을 어디서 읽었는지 한 줄씩 보인다 — 셸이면 스크립트다', () => {
     expect(taintLines([ref('t2', { sourceKind: 'shell', argvCanonical: [], script: 'id\nls' }), ref('t1')])).toBe(
-      '⚠ 직전에 신뢰 불가 출력을 읽었습니다 — 최근 2건:\n  t2 · "web1": "id\\nls"\n  t1 · "web1": "cat /var/log/x"\n',
+      '⚠ 직전에 신뢰 불가 출력을 읽었습니다 — 최근 2건:\n  t2 · "web1": "id\\nls"\n  t1 · "web1": "cat" "/var/log/x"\n',
     )
+  })
+
+  it('인자의 경계가 보인다 — 한 인자와 여러 인자가 같은 글로 보이지 않는다', () => {
+    const one = taintLines([ref('t1', { argvCanonical: ['rm -rf /tmp/x'] })])
+    expect(one).toContain(': "rm -rf /tmp/x"')
+    expect(taintLines([ref('t1', { argvCanonical: ['rm', '-rf', '/tmp/x'] })])).toContain(': "rm" "-rf" "/tmp/x"')
+  })
+
+  it('인자가 많아도 짧고, 몇 개를 뺐는지 말한다', () => {
+    const s = taintLines([ref('t1', { argvCanonical: Array.from({ length: 500 }, (_, i) => `a${String(i)}`) })])
+    expect([...s].length).toBeLessThan(400)
+    expect(s).toMatch(/…\(뒤 인자 \d+개 생략\)/)
   })
 
   /** 지난 요청의 것이라 이 요청을 나눠도 줄지 않는다 — 그래서 상한에 세지 않고 스스로 짧다. */

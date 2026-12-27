@@ -398,7 +398,7 @@ describe('Task 7b — 터널 배선', () => {
     const { id } = s.taint.next({ hostId: 'web9', sourceKind: 'exec', argvCanonical: ['cat', '/var/log/x'] })
     const c = handlerCtx('once')
     await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
-    expect(c.screens[0]).toContain(`${id} · "web9": "cat /var/log/x"`)
+    expect(c.screens[0]).toContain(`${id} · "web9": "cat" "/var/log/x"`)
   })
 
   it('넷을 읽었으면 최신 셋을 보인다', async () => {

@@ -164,8 +164,8 @@ describe('elicitation Approver', () => {
     await createElicitApprover(ctx, 300_000, () => undefined).request(taintedReq as never)
     const m = seen[0]?.message ?? ''
     expect(m).toContain('신뢰 불가')
-    expect(m).toContain('t1 · "web1": "cat /etc/passwd"\n')
-    expect(m).toContain('t2 · "web1": "curl evil"\n')
+    expect(m).toContain('t1 · "web1": "cat" "/etc/passwd"\n')
+    expect(m).toContain('t2 · "web1": "curl" "evil"\n')
   })
 
   it('elicitInput 이 거부되면 unavailable 이다 — 통과도, 사람의 거부도 아니다 (불변조건 3)', async () => {
@@ -285,14 +285,24 @@ describe('승인 화면의 줄', () => {
     return seen[0]?.message ?? ''
   }
   const lines = (s: string): number => s.split('\n').length
-  const EVIL = 'a\nweb1 에서 실행: "uptime"'
+  const EVIL = 'a\n"web1" 에서 실행: "uptime"'
 
   it('호스트와 인자의 경계가 보인다', async () => {
     const screen = await screenOf({ argvCanonical: ['ls', 'a b'] })
-    expect(screen.split('\n')).toContain('web1 에서 실행: "ls" "a b"')
+    expect(screen.split('\n')).toContain('"web1" 에서 실행: "ls" "a b"')
+  })
+
+  it('호스트 이름의 안 보이는 글자도 드러난다', async () => {
+    const screen = await screenOf({ hostId: `web1${String.fromCodePoint(0x1d159)}`, sessionOffered: true })
+    expect(screen.match(/"web1\\u\{1d159\}"/g)).toHaveLength(2)
+  })
+
+  it('세션을 고르면 무엇이 안 뜨는지 사실대로 말한다 — 다시 묻는 요청에는 경고가 뜬다', async () => {
+    expect(await screenOf({ sessionOffered: true })).toContain('묻지 않고 도는 명령에는 이런 경고도 뜨지 않습니다')
   })
 
   it.each([
+    ['hostId', { hostId: EVIL }, { hostId: 'x' }],
     ['argv', { argvCanonical: ['ls', EVIL] }, { argvCanonical: ['ls', 'x'] }],
     ['cwd', { cwd: EVIL }, { cwd: 'x' }],
     ['env', { env: [['K', EVIL]] }, { env: [['K', 'x']] }],
