@@ -807,12 +807,13 @@ export function bootFailureDetail(e: unknown): readonly string[] {
 /** 알 수 없는 인자에 보여 줄 사용법. `runCli` 가 쓰므로 여기 산다. */
 export const CLI_USAGE =
   // 전역 명령은 없다 — 적힌 순서로 설치하면 `sentinel-ssh` 링크가 안 생긴다(B-200).
-  '쓸 수 있는 것: node …/dist/cli.js trust add <hostId> [--replace] | node …/dist/cli.js trust list' +
+  '쓸 수 있는 것: node …/dist/cli.js trust add <hostId> [--replace] | node …/dist/cli.js trust list | node …/dist/cli.js audit verify' +
   '\n인자 없이 실행하면 stdio MCP 서버가 된다.\n'
 
 /** `runCli` 가 부를 실물 동작. 주입이라 테스트가 세 갈래를 전부 흔들 수 있다. */
 export type CliActions = {
   readonly runTrust: () => Promise<number>
+  readonly runAudit: () => Promise<number>
   readonly serve: () => Promise<void>
 }
 
@@ -834,11 +835,13 @@ export type CliActions = {
  * 각 갈래가 `return` 으로 끝나므로 **종료가 돌아와도 다음 갈래로 새지 않는다.**
  */
 export async function runCli(argv: readonly string[], io: BootIo, actions: CliActions): Promise<void> {
-  if (argv[0] === 'trust') {
+  const sub = argv[0] === 'trust' ? actions.runTrust : argv[0] === 'audit' ? actions.runAudit : undefined
+  if (sub !== undefined) {
     try {
-      io.exit(await actions.runTrust())
+      io.exit(await sub())
     } catch (e) {
-      reportBootFailure(io, e)
+      // `audit` 의 1 은 「체인이 깨졌다」 다. 확인하지 못한 것은 3 이다(`auditCommand`).
+      reportBootFailure(io, e, argv[0] === 'audit' ? 3 : 1)
     }
     return
   }
@@ -850,14 +853,14 @@ export async function runCli(argv: readonly string[], io: BootIo, actions: CliAc
   await actions.serve()
 }
 
-export function reportBootFailure(io: BootIo, e: unknown): never {
+export function reportBootFailure(io: BootIo, e: unknown, exitCode = 1): never {
   try {
     const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
     const message = e instanceof Error ? e.message : String(e)
     io.stderr(`[${code}] 부팅 실패: ${forAuditDetail(message, BOOT_LINE_MAX)}\n`)
     for (const line of bootFailureDetail(e)) io.stderr(`  - ${line}\n`)
   } finally {
-    io.exit(1)
+    io.exit(exitCode)
   }
 }
 
@@ -907,7 +910,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
     const built = (hooks.buildDeps ?? defaultBuildDeps)(cfg, io)
 
     /**
-     * **B-83 — 감사 체인을 부팅에서 한 번 전수로 센다 (불변조건 1).**
+     * **B-83 — 감사 체인의 지금 조각을 부팅에서 한 번 전부 센다 (불변조건 1).** 닫힌 조각은 `audit verify` 가 센다(B-175).
      *
      * 앵커(B-46)는 착지했지만 **그것을 부팅에서 부르는 코드가 없었다.** `append` 의 꼬리
      * 캐시는 파일 크기와 **마지막 한 줄**만 대조하므로, 프로세스가 죽어 있는 동안 누가
@@ -925,7 +928,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       throw new SentinelError(
         'AUDIT_WRITE_FAILED',
         `감사 체인이 깨져 있다 (${chain.reason ?? '알 수 없음'}` +
-          `${chain.brokenAt === undefined ? '' : ` · ${String(chain.brokenAt)}행`}) — ` +
+          `${chain.brokenAt === undefined ? '' : ` · seq ${String(chain.brokenAt)}`}) — ` +
           '증적을 먼저 확인하라. 체인이 거짓이면 이후 기록도 거짓 위에 쌓인다',
       )
     }

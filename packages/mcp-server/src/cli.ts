@@ -4,7 +4,8 @@ import { homedir, userInfo } from 'node:os'
 import { createInterface } from 'node:readline'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { Client } from 'ssh2'
-import { createFileTrustStore, harvestHostKey } from '@sentinel-ssh/core'
+import { auditDirOf, checkAudit, createFileTrustStore, harvestHostKey } from '@sentinel-ssh/core'
+import { auditCommand } from './audit-cli.js'
 import { bootConfig, main, runCli, type BootIo } from './server.js'
 import { connectStdio } from './stdio.js'
 import { stateDirOf, stateFileWarnings } from './state-permissions.js'
@@ -70,6 +71,14 @@ async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
   )
 }
 
+/** 서버를 띄우지 않고 상태를 읽기만 한다. `trust` 와 같이 stdout 은 쓰지 않는다. 설정은 인자를 본 뒤에 읽는다. */
+function runAudit(argv: readonly string[], bio: BootIo): number {
+  return auditCommand(argv, bio.stderr, () => {
+    const { tenantId } = bootConfig(bio)
+    return checkAudit(auditDirOf(stateDirOf(bio.env, bio.homedir())), tenantId)
+  })
+}
+
 /**
  * **통보 하나가 서버를 죽이지 않는다 (B-165 F339).** stderr 가 닫힌 뒤 쓰면 EPIPE 가 `'error'` 이벤트로
  * 온다 — 쓰는 쪽의 try/catch 는 못 잡는다. 듣는 이가 없으면 프로세스가 죽고 진행 중이던 명령의 `end` 와
@@ -125,6 +134,7 @@ const io: BootIo = {
  */
 await runCli(process.argv.slice(2), io, {
   runTrust: () => runTrust(process.argv.slice(2), io),
+  runAudit: () => Promise.resolve(runAudit(process.argv.slice(2), io)),
 
   // 등록기는 `main` 이 만든다 — 여기서 미리 만들면 가드보다 먼저 생긴다.
   serve: () =>

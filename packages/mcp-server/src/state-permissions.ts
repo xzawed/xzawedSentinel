@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { auditDirOf, auditFilesOf, checkStatePermissions, configPath, trustFileOf } from '@sentinel-ssh/core'
+import { auditDirOf, auditFilesOf, auditSegmentOf, auditSegmentsIn, checkStatePermissions, configPath, trustFileOf } from '@sentinel-ssh/core'
 
 /**
  * 상태 파일을 보는 바깥 세계. **주입**이라 시험이 플랫폼과 모드를 흔들 수 있다
@@ -16,6 +16,8 @@ export type StateFs = {
    * 판정 함수는 심링크를 따라가지 않으므로 여기서 푼다(`permissions.ts` 의 `isUnderWin32`).
    */
   readonly resolve: (p: string) => string
+  /** 디렉터리의 이름들. **없거나 못 읽으면 비어 있다** — `statMode` 와 같은 까닭이다. */
+  readonly readdir: (p: string) => readonly string[]
 }
 
 const resolveExisting = (p: string): string => {
@@ -46,6 +48,13 @@ export const realStateFs: StateFs = {
     }
   },
   resolve: resolveExisting,
+  readdir: (p) => {
+    try {
+      return fs.readdirSync(p)
+    } catch {
+      return []
+    }
+  },
 }
 
 /**
@@ -67,7 +76,7 @@ export const stateDirOf = (env: NodeJS.ProcessEnv, home: string): string =>
  * - **POSIX 는 모드로 판정**하므로 파일이 있어야 한다. 없는 파일은 아직 안 만들어진 것이고
  *   만들 때 0600 이다. 점검하려고 파일을 만들지 않는다.
  * - **Windows 는 경로로 판정**하므로 없는 파일도 본다 — 그래야 첫 부팅부터 경고한다.
- * - 대상은 §6-3 의 상태 파일 셋이다. 설정 파일은 운영자가 쓰는 것이라 대상이 아니다.
+ * - 대상은 §6-3 의 상태 파일 — 신뢰 저장소 · 감사 앵커 · 감사 체인의 모든 조각이다. 설정 파일은 운영자가 쓰는 것이라 대상이 아니다.
  */
 export function stateFileWarnings(
   env: NodeJS.ProcessEnv,
@@ -77,8 +86,11 @@ export function stateFileWarnings(
 ): string[] {
   const dir = stateDirOf(env, home)
   // 잠금 파일은 내용이 없다 — 읽혀도 새는 것이 없다.
-  const { chain, anchor } = auditFilesOf(auditDirOf(dir), tenantId)
-  const files = [trustFileOf(dir, tenantId), chain, anchor]
+  const audit = auditDirOf(dir)
+  const found = auditSegmentsIn(sfs.readdir(audit), tenantId)
+  // 하나도 없으면 아직 안 만든 것이라 첫 조각의 자리를 본다. 뒤의 것이 있는데 첫째가 없으면 운영자가 옮긴 것이다.
+  const segments = found.length === 0 ? [1] : found
+  const files = [trustFileOf(dir, tenantId), auditFilesOf(audit, tenantId).anchor, ...segments.map((n) => auditSegmentOf(audit, tenantId, n))]
   const out: string[] = []
   for (const f of files) {
     const mode = sfs.statMode(f)

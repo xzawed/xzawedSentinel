@@ -68,7 +68,9 @@ export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 export type { ApprovalAnswer } from './approve/types.js'
 
 // ── 감사 ────────────────────────────────────────────────────────────
-export { auditDirOf, auditFilesOf } from './audit/files.js'
+export { auditDirOf, auditFilesOf, auditSegmentOf, auditSegmentsIn } from './audit/files.js'
+export { checkAudit } from './audit/check.js'
+export type { AuditCheck, SegmentCheck } from './audit/check.js'
 export { GENESIS, createFileAuditSink, createMemoryAuditSink, verifyChain } from './audit/chain.js'
 export type { Anchor, AuditEvent, AuditRecord, AuditSink, Clock, TunnelGrantRef } from './audit/chain.js'
 export { REDACT_KEYS, redact } from './audit/redact.js'
