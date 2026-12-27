@@ -60,6 +60,7 @@ export { riskyArgv0Warnings, splitWordWarnings } from './policy/allowlist.js'
 
 // ── 승인 · 세션 grant ───────────────────────────────────────────────
 export { createGrantStore } from './approve/grant.js'
+export { lifetimeNow } from './approve/lifetime-clock.js'
 export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 export type { ApprovalAnswer } from './approve/types.js'
 
