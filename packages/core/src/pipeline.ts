@@ -515,6 +515,8 @@ export async function runPipeline(
   const repeatKey = canonicalJson([principal.tenantId, host.config.id, op.hash])
   /** 사람이 세션을 승인했다. 아직 열리지 않은 창이다. */
   let opening: { grants: GrantStore; scope: GrantScope; ttlMs: number; taintIds: readonly string[] } | undefined
+  /** 사람이 이 요청을 승인했다. 앞선 거부는 `begin` 이 남은 뒤에 잊는다. */
+  let accepted: (() => void) | undefined
 
   if (decision.kind === 'denied') {
     return fail(new SentinelError('POLICY_DENIED', decision.reason))
@@ -653,11 +655,7 @@ export async function runPipeline(
           new SentinelError('APPROVAL_DENIED', `승인이 거부되었다${note}`, windowsClosed === 0 ? undefined : { windowsClosed }),
         )
       }
-      try {
-        deps.grants?.accepted(scope, repeatKey)
-      } catch (e) {
-        return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
-      }
+      accepted = () => deps.grants?.accepted(scope, repeatKey)
       if (answer.session && rideable && deps.grants !== undefined) {
         // 여기서 열지 않는다 — 여는 것은 `begin` 바로 앞이다(B-168).
         opening = { grants: deps.grants, scope, ttlMs: answer.ttlMs, taintIds: recentTaints.map((t) => t.id) }
@@ -755,6 +753,11 @@ export async function runPipeline(
     throw e
   }
   deps.repeats?.ran(repeatKey)
+  try {
+    accepted?.()
+  } catch {
+    // 못 잊으면 한 번 더 물을 뿐이다. `begin` 이 남았으므로 여기서 멈추면 결말이 빠진다.
+  }
 
   /**
    * **`begin` 이후는 통째로 try 안이다 (B-2 · R37-01).**

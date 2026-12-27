@@ -1620,6 +1620,27 @@ describe('1-B — 세션 grant', () => {
       expect(await denied()).toContain('세션 창도 닫았다')
     })
 
+    it('승인했어도 begin 이 남지 않아 돌지 않았으면 거부를 잊지 않는다', async () => {
+      const audit = createMemoryAuditSink(() => new Date(0))
+      let full = false
+      const s = screens({
+        audit: {
+          ...audit,
+          append: (t, e) => {
+            if (full && e.type === 'begin') throw new Error('디스크 가득')
+            return audit.append(t, e)
+          },
+        },
+      })
+      await s.ask(x('rm'), DECLINE)
+      full = true
+      await s.ask(x('rm'), ONCE)
+      full = false
+      await s.ask(x('df'), SESSION)
+      expect(await s.ask(x('rm'), ONCE), '창을 타면 안 된다').toBe(true)
+      expect(await s.ask(x('rm'), ONCE), '돌았으면 잊는다').toBe(false)
+    })
+
     it('두 화면 — 세션 승인 뒤의 거부는 그 창을 닫는다', async () => {
       const s = screens()
       const a = codeOf(s.send(x('a')))
@@ -1700,13 +1721,13 @@ describe('1-B — 세션 grant', () => {
       expect(s.denials()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 'failed' } }])
     })
 
-    it('승인을 적다가 던지면 돌지 않고, 그 사실이 감사에 남는다', async () => {
+    it('거부를 잊다가 던져도 승인한 명령은 돌고 결말이 남는다', async () => {
       const inner = createGrantStore(() => 1_000)
       const s = screens({ grants: { ...inner, accepted: () => { throw new Error('저장소 고장') } } })
-      const p = codeOf(s.send(x('a')))
+      const p = s.send(x('a'))
       s.open[0]?.reply(ONCE)
-      expect(await p).toBe('INTERNAL')
-      expect(s.d.audit.read('local')).toMatchObject([{ type: 'security', code: 'INTERNAL' }])
+      await p
+      expect(s.d.audit.read('local').map((r) => r.type)).toEqual(['begin', 'end'])
     })
   })
 
