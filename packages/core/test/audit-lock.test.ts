@@ -176,6 +176,24 @@ describe('쓰다 만 것을 남기지 않는다', () => {
     expect(createFileAuditSink(dir, clock).verify('local')).toMatchObject({ ok: true })
   })
 
+  it('앵커가 어디를 가리키는지 확인할 수 없으면 줄을 지우지 않는다 — 앵커가 앞서면 되돌릴 길이 없다', () => {
+    const s = createFileAuditSink(dir, clock)
+    s.append('local', EV)
+    const rename = fs.renameSync
+    const read = fs.readFileSync
+    vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+      rename(a, b)
+      vi.spyOn(fs, 'readFileSync').mockImplementation(((...x: Parameters<typeof fs.readFileSync>) => {
+        if (x[0] === files().anchor) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+        return read(...x)
+      }))
+      throw Object.assign(new Error('late'), { code: 'EIO' })
+    })
+    expect(() => s.append('local', EV)).toThrow(/감사 앵커를 쓸 수 없다/)
+    vi.restoreAllMocks()
+    expect(createFileAuditSink(dir, clock).verify('local')).toMatchObject({ ok: true })
+  })
+
   it('남이 앵커를 잠깐 읽어 교체가 EPERM 이면 다시 한다 (B-198)', () => {
     const rename = fs.renameSync
     let left = 3

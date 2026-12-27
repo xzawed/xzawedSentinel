@@ -713,26 +713,26 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
     }
     /**
      * 앵커에서 던지면 체인에는 이미 줄이 있다. 호출자는 실패를 듣고 실행하지 않으므로(불변조건 1) 그 줄은 **유령**이다 —
-     * 우리가 붙인 바이트만 되돌린다. 다만 앵커가 이미 그 줄을 가리키면 기록은 끝난 것이다. 그때 자르면 앵커가 앞선다.
+     * 우리가 붙인 바이트만 되돌린다. 다만 앵커가 이미 그 줄을 가리키면 기록은 끝난 것이고, 확인할 수 없으면 줄을 남긴다 —
+     * 앵커가 앞선 체인은 되돌릴 길이 없다.
      */
     try {
       writeAnchor(t, { seq: rec.seq, hash: rec.hash })
     } catch (e) {
-      if (!anchorIs(t, rec)) {
-        rollbackOwnLine(file, tail.size, line)
-        throw e
-      }
+      const now = anchorSeq(t)
+      if (now === tail.seq) rollbackOwnLine(file, tail.size, line)
+      if (now !== rec.seq) throw e
     }
     tails.set(t, { seq: rec.seq, hash: rec.hash, prevHash: rec.prevHash, size: tail.size + Buffer.byteLength(line, 'utf8') })
     return rec
   }
 
-  const anchorIs = (t: string, rec: AuditRecord): boolean => {
+  /** 앵커가 지금 가리키는 줄. 읽지 못하면 `undefined` 다. */
+  const anchorSeq = (t: string): number | undefined => {
     try {
-      const a = readAnchor(t)
-      return a?.seq === rec.seq && a.hash === rec.hash
+      return readAnchor(t)?.seq
     } catch {
-      return false
+      return undefined
     }
   }
 
