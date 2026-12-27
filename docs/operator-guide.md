@@ -12,7 +12,7 @@
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git sentinel-ssh
 cd sentinel-ssh
-npm install --ignore-scripts   # --ignore-scripts 는 필수다 (공급망)
+npm ci --ignore-scripts        # 락파일 그대로 받는다. --ignore-scripts 는 필수다 (공급망)
 npm run typecheck              # tsc -b — dist 를 만든다
 ```
 
