@@ -926,6 +926,7 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     argvCanonical: ['df', '-h'],
     cwd: null,
     env: [],
+    sessionOffered: true,
     wireHash: 'sha256:' + 'a'.repeat(64),
     reason: '테스트',
     recentTaints: [],

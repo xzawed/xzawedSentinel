@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { createElicitApprover } from '../src/approver/elicit.js'
 
-type Captured = { message: string }
+type Captured = { message: string; grants: readonly string[] }
 const ctxWith = (action: string, content?: Record<string, unknown>) => {
   const seen: Captured[] = []
   const ctx = {
     mcpReq: {
       signal: new AbortController().signal,
-      elicitInput: (p: { message: string }) => {
-        seen.push({ message: p.message })
+      elicitInput: (p: { message: string; requestedSchema: { properties: { grant: { enum: string[] } } } }) => {
+        seen.push({ message: p.message, grants: p.requestedSchema.properties.grant.enum })
         return Promise.resolve({ action, ...(content === undefined ? {} : { content }) })
       },
     },
@@ -34,6 +34,7 @@ const req = {
   argvCanonical: ['systemctl', 'restart', 'nginx'],
   cwd: null,
   env: [],
+  sessionOffered: true,
   wireHash: 'sha256:' + 'a'.repeat(64),
   reason: 'allowlist 에 매칭되는 규칙이 없다',
   recentTaints: [],
@@ -92,6 +93,21 @@ describe('elicitation Approver', () => {
     expect(m, '창 안에서 경고가 다시 뜨지 않는다는 것을 말해야 한다').toMatch(
       /경고.*(다시.*(뜨지|않)|뜨지 않)/,
     )
+  })
+
+  it('창이 열리지 않는 요청에는 세션을 제안하지 않는다 (라운드112 S1)', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'session' })
+    const r = await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, sessionOffered: false } as never)
+    expect(seen[0]?.grants).toEqual(['once'])
+    expect(seen[0]?.message).not.toMatch(/session|세션|분간/)
+    expect(seen[0]?.message).toContain('이 요청 하나만')
+    expect(r, '제안하지 않은 것을 골랐다고 답해도 받지 않는다').toEqual({ kind: 'accept', session: false })
+  })
+
+  it('세션을 제안할 때는 둘 다 고를 수 있다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
+    expect(seen[0]?.grants).toEqual(['once', 'session'])
   })
 
   it('직전 taint 가 있으면 화면이 건수를 말한다', async () => {

@@ -69,6 +69,10 @@ export function createElicitApprover(
        * 한다.
        */
       const wireHashLine = `wireHash: ${req.wireHash}\n`
+      const sessionLine =
+        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 exec 을 ` +
+        `sh -c 나 sudo 라도 묻지 않고 실행합니다. ssh_exec_shell 과 cwd · env 를 지정한 요청만 다시 묻고, ` +
+        `그동안 이 경고도 뜨지 않습니다.`
       const message =
         wireHashLine +
         `${req.hostId} 에서 실행: ${what}\n` +
@@ -76,9 +80,7 @@ export function createElicitApprover(
         envLine +
         `사유: ${forApprovalDisplay(req.reason)}\n` +
         (taints > 0 ? `⚠ 직전에 신뢰 불가 출력을 ${String(taints)}건 읽었습니다\n` : '') +
-        `\n"session" 을 고르면 앞으로 ${String(minutes)}분간 ${req.hostId} 의 exec 을 ` +
-        `sh -c 나 sudo 라도 묻지 않고 실행합니다. ssh_exec_shell 과 cwd · env 를 지정한 요청만 다시 묻고, ` +
-        `그동안 이 경고도 뜨지 않습니다.`
+        (req.sessionOffered ? sessionLine : '\n이 요청 하나만 승인합니다.')
 
       let r: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
       try {
@@ -89,8 +91,8 @@ export function createElicitApprover(
             properties: {
               grant: {
                 type: 'string',
-                enum: ['once', 'session'],
-                enumNames: ['이번 한 번만', `${String(minutes)}분간 세션`],
+                enum: req.sessionOffered ? ['once', 'session'] : ['once'],
+                enumNames: ['이번 한 번만', ...(req.sessionOffered ? [`${String(minutes)}분간 세션`] : [])],
                 default: 'once',
               },
             },
@@ -120,7 +122,7 @@ export function createElicitApprover(
 
       // 모르면 좁은 쪽. `session` 은 사람이 **명시적으로** 골랐을 때만이다.
       const answer: ApprovalAnswer =
-        r.content?.['grant'] === 'session'
+        req.sessionOffered && r.content?.['grant'] === 'session'
           ? { kind: 'accept', session: true, ttlMs }
           : { kind: 'accept', session: false }
       return answer

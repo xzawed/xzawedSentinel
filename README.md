@@ -19,7 +19,8 @@ the wire.
 > it with AI review and nobody independent has audited it. Known gaps, each with its
 > open item in the [backlog](docs/superpowers/backlog.md) (Korean):
 >
-> - A session window covers **every** `exec` on that host, `sh -c` and `sudo` included.
+> - A session window covers every `exec` on that host that sets no `cwd` or `env` —
+>   `sh -c` and `sudo` included.
 > - The approval screen cuts a value at 4,000 characters (it says so) and does not mark
 >   long runs of spaces or every invisible character. If you cannot see it all, refuse.
 > - Two servers sharing a state directory, or a kill at the wrong moment, can leave an

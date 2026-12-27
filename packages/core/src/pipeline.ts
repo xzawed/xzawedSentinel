@@ -35,6 +35,8 @@ export type ApprovalRequest = {
    * 감사와 taint 는 남거나 모델에게 돌아가므로 여전히 `describe()` 의 이름만 받는다([B-33]).
    */
   readonly env: readonly (readonly [name: string, value: string])[]
+  /** 이 요청의 승인이 창을 열 수 있는가. 못 여는데 화면이 제안하면 사람은 없는 것을 준다(라운드112 S1). */
+  readonly sessionOffered: boolean
   readonly wireHash: string
   readonly reason: string
   readonly recentTaints: readonly TaintRef[]
@@ -199,7 +201,8 @@ function describe(intent: Intent, hostId: string): TaintSource & { cwd: string |
   }
 }
 
-/** 승인 화면이 볼 환경변수. **화면 전용이다** — 남는 곳에는 `describe().envKeys` 를 쓴다. */
+/** 승인 화면이 볼 환경변수. **화면 전용이다** — 남는 곳에는 `describe().envKeys` 를 쓴다.
+ * 스냅샷을 넘겨라 — 원본을 다시 읽으면 와이어와 갈릴 수 있다(라운드112 E1). */
 const envOf = (intent: Intent): ApprovalRequest['env'] =>
   intent.kind === 'shell' ? [] : Object.entries(intent.env ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
 
@@ -573,7 +576,8 @@ export async function runPipeline(
           argvCanonical: desc.argvCanonical,
           ...(desc.script === undefined ? {} : { script: desc.script }),
           cwd: desc.cwd,
-          env: envOf(intent),
+          env: envOf(snap),
+          sessionOffered: rideable && deps.grants !== undefined,
           wireHash: op.hash,
           reason: decision.reason,
           recentTaints,

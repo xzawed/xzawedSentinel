@@ -500,7 +500,7 @@ describe('운영자 통보는 한 번만, 보낸 뒤에 적는다 (B-165)', () =
         deps: {},
         runPipeline: async (deps: { approver: { request: (r: unknown) => Promise<unknown> } }) => {
           await deps.approver.request({
-            hostId: 'web1', sourceKind: 'exec', argvCanonical: ['id'], cwd: null, env: [],
+            hostId: 'web1', sourceKind: 'exec', argvCanonical: ['id'], cwd: null, env: [], sessionOffered: true,
             wireHash: 'h', reason: 'r', recentTaints: [],
           })
           throw new Error('여기까지면 충분하다')

@@ -1275,6 +1275,20 @@ describe('1-B — 세션 grant', () => {
     }
   })
 
+  /** 라운드112 S1 — 창이 안 열리는 요청의 화면이 창을 제안하면 사람은 없는 것을 준다. */
+  it.each([
+    [{ kind: 'exec', argv: ['a1'] }, true, true],
+    [{ kind: 'exec', argv: ['a1'] }, false, false],
+    [{ kind: 'exec', argv: ['a1'], cwd: '/srv' }, true, false],
+    [{ kind: 'exec', argv: ['a1'], env: { A: 'b' } }, true, false],
+    [{ kind: 'shell', script: 'df -h' }, true, false],
+  ])('%o (창 저장소 %s) 은 세션을 고를 수 있다고 말한다: %s', async (intent, store, offered) => {
+    const seen: ApprovalRequest[] = []
+    const approver: Approver = { request: (q) => (seen.push(q), Promise.resolve({ kind: 'decline' })) }
+    await codeOf(run(deps({ approver, ...(store ? { grants: createGrantStore(() => 1_000) } : {}) }), intent))
+    expect(seen[0]?.sessionOffered).toBe(offered)
+  })
+
   it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
     const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
     const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
@@ -1724,6 +1738,30 @@ describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
         parseConfig({ ...cfgRaw(), policy: { autoAllow: [{ argv0: 'df', args: [{ arg: '-h' }] }] } }),
       ),
     })
+
+  /** 라운드112 E1 — 화면이 원본 intent 를 다시 읽으면 사람은 실행되지 않을 값을 승인한다. */
+  it('env getter 가 승인 화면과 와이어를 갈라놓지 못한다', async () => {
+    let n = 0
+    const intent = {
+      kind: 'exec',
+      argv: ['git', 'ls-remote'],
+      env: {
+        get GIT_SSH_COMMAND(): string {
+          return n++ === 0 ? 'FIRST' : 'SECOND'
+        },
+      },
+    }
+    const seen: ApprovalRequest[] = []
+    const wires: string[] = []
+    const inner = okAdapter()
+    const d = deps({
+      approver: { request: (q) => (seen.push(q), Promise.resolve({ kind: 'accept', session: false })) },
+      adapter: { exec: (...a) => (wires.push(a[1].wire.text), inner.exec(...a)) },
+    })
+    await run(d, intent)
+    expect(seen[0]?.env).toEqual([['GIT_SSH_COMMAND', 'FIRST']])
+    expect(wires[0]).toContain('FIRST')
+  })
 
   it('argv getter 가 와이어와 정책·감사를 갈라놓지 못한다', async () => {
     const sent: string[] = []
