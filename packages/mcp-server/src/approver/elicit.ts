@@ -42,12 +42,15 @@ export function createElicitApprover(
        * 둘 다 없을 때는 줄 자체를 만들지 않는다 — 빈 `cwd:`/`env:` 줄은 소음이다.
        */
       const cwd = req.cwd === null ? '' : forApprovalDisplay(req.cwd)
-      const cwdLine = cwd === '' ? '' : `cwd: ${cwd}\n${orderLine('cwd', cwd)}`
+      const cwdLine = cwd === '' ? '' : `cwd: ${cwd}\n`
       const env = req.env.map(([k, v]) => `${forApprovalDisplay(k)}=${forApprovalDisplay(v)}`).join(', ')
-      const envLine = env === '' ? '' : `env: ${env}\n${orderLine('env', env)}`
+      const envLine = env === '' ? '' : `env: ${env}\n`
       const host = forApprovalDisplay(req.hostId)
       // 우리 글자로 시작한다 — 첫 글자가 줄의 방향을 정하는 클라이언트에서 호스트 이름이 명령까지 뒤집지 못하게.
-      const shown = `호스트 ${host} 에서 실행: ${what}\n${orderLine('호스트', host)}${whatOrder}${cwdLine}${envLine}`
+      // 순서 줄은 값 뒤에 모은다 — 길어져도 cwd 와 env 를 밀어내지 않는다.
+      const shown =
+        `호스트 ${host} 에서 실행: ${what}\n${cwdLine}${envLine}` +
+        `${orderLine('호스트', host)}${whatOrder}${orderLine('cwd', cwd)}${orderLine('env', env)}`
       const values = [...req.argvCanonical, req.script ?? '', req.cwd ?? '', ...req.env.flat()]
       if (!fitsScreen(values, shown)) return { kind: 'unavailable', why: 'too-long' }
 

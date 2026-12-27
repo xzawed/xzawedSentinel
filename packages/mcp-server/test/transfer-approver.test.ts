@@ -106,7 +106,7 @@ describe('화면이 속지 않는다', () => {
       const value = `/srv/${String.fromCodePoint(cp)}/1/2`
       const lines = (await ask({ ...DOWN, [key]: value })).message.split('\n')
       expect(lines.some((l) => l.includes(`"${value}"`)), '글자 그대로도 보인다').toBe(true)
-      expect(lines).toContain(`  ${label}의 저장된 순서: "/srv/${escaped}/1/2" — 윗줄은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다`)
+      expect(lines).toContain(`  ${label}의 저장된 순서: "/srv/${escaped}/1/2" — 위에 그린 그 값은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다`)
     }
   })
 
@@ -124,6 +124,12 @@ describe('화면이 속지 않는다', () => {
     const { answer, seen } = await ask({ ...UP, remotePath: `/srv/app/${wide}` })
     expect(answer).toEqual({ kind: 'unavailable', why: 'too-long' })
     expect(seen, '못 보여 줄 것을 물었다').toEqual([])
+  })
+
+  it.each(['hostId', 'localResolved', 'remotePath', 'remoteRoot'] as const)('%s 의 저장된 순서 줄도 상한에 센다', async (key) => {
+    const wide = (n: number): string => `/${String.fromCharCode(0x5d0).repeat(n)}`
+    expect((await ask({ ...UP, [key]: wide(700) })).answer).not.toMatchObject({ kind: 'unavailable' })
+    expect(await ask({ ...UP, [key]: wide(900) })).toMatchObject({ answer: { kind: 'unavailable', why: 'too-long' }, seen: [] })
   })
 
   it('상한을 꽉 채운 평범한 두 경로는 전부 보인다', async () => {

@@ -444,7 +444,7 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
 describe('저장된 순서 (B-205)', () => {
   const ALEF = String.fromCharCode(0x5d0)
   const ARABIC = String.fromCharCode(0x627)
-  const TAIL = ' — 윗줄은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다'
+  const TAIL = ' — 위에 그린 그 값은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다'
   const ask = async (over: object): Promise<{ message: string; answer: unknown }> => {
     const { ctx, seen } = ctxWith('decline')
     const answer = await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
@@ -470,16 +470,45 @@ describe('저장된 순서 (B-205)', () => {
     expect(message, '글자 그대로도 보인다').toMatch(/[\u05d0\u0627]/)
   })
 
-  it('셸 — 그런 글자가 있는 줄만 번호와 함께 적는다', async () => {
-    const { message } = await ask(shell(`cd /srv\necho ${ALEF}/1/2\nls\nrm ${ALEF} 9\n`))
-    const lines = message.split('\n')
-    const at = lines.findIndex((l) => l.includes('저장된 순서'))
-    expect(lines.slice(at, at + 4)).toEqual([
-      '  스크립트의 저장된 순서 — 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있는 줄만:',
-      '  2번째 줄: "echo \\u05d0/1/2"',
-      '  4번째 줄: "rm \\u05d0 9"',
-      `사유: "${req.reason}"`,
+  const LISTED = '의 저장된 순서(그런 글자가 있는 줄만 — [번호] 는 몇째 줄, … 은 값이 앞뒤 줄로 이어진다는 뜻): '
+
+  it('셸 — 그런 글자가 있는 줄만 번호와 함께, 화면의 한 줄에 적는다', async () => {
+    const { message } = await ask(shell(`cd /srv\necho ${ALEF}/1/2\nls\nrm ${ALEF} 9`))
+    expect(message.split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([
+      `  스크립트${LISTED}[2] …"echo \\u05d0/1/2\\n"… · [4] …"rm \\u05d0 9"${TAIL}`,
     ])
+  })
+
+  /** 뒤집힘은 인자의 경계를 넘는다. 여러 줄인 인자 뒤에 붙는 `"9" "8"` 도 같은 줄에 있어야 바뀐 차례가 보인다. */
+  it('여러 줄인 인자 — 뒤의 인자까지 한 토막에 적는다', async () => {
+    const { message } = await ask({ argvCanonical: ['python', '-c', `x\ny ${ALEF}`, '9', '8'] })
+    expect(message.split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([`  명령${LISTED}[2] …"y \\u05d0" "9" "8"${TAIL}`])
+  })
+
+  /** 이 줄로 확인하라고 가이드가 말한다. 잘린 인자가 온전한 인자와 같아 보이면 모델이 자를 자리를 고른다. */
+  it('잘린 인자는 온전한 인자와 다르게 보인다', async () => {
+    const order = async (...argvCanonical: string[]): Promise<string> =>
+      (await ask({ argvCanonical })).message.split('\n').find((l) => l.includes('저장된 순서')) ?? ''
+    const tail = await order('rm', '-rf', `/srv/${ALEF}`, '/srv/tmp\n/../data')
+    expect(tail).toContain('[1] "rm" "-rf" "/srv/\\u05d0" "/srv/tmp\\n"… — ')
+    expect(await order('rm', '-rf', `/srv/${ALEF}`, '/srv/tmp')).toContain('"/srv/\\u05d0" "/srv/tmp" — ')
+    expect(await order(`a\n${ALEF}`, 'b')).toContain('[2] …"\\u05d0" "b" — ')
+    // 값은 이 표시를 흉내 내지 못한다. 값 안의 따옴표는 이스케이프된다.
+    expect(await order('x\n', `${ALEF}"… · [3] …"ls`)).toContain('[2] …"" "\\u05d0\\"… · [3] …\\"ls" — ')
+  })
+
+  /** 줄 수는 모델이 고른다. 줄마다 화면의 줄을 내주면 짧은 줄 수백 개가 `cwd` · `env` · 경고를 화면 밖으로 민다. */
+  it('짧은 줄이 아무리 많아도 cwd · env 와 경고가 밀리지 않는다', async () => {
+    const over = { cwd: '/etc', env: [['LD_PRELOAD', '/tmp/x.so']] }
+    const lines = async (script: string): Promise<string[]> => (await ask({ ...shell(script), ...over })).message.split('\n')
+    const plain = await lines('#a\n'.repeat(200))
+    const many = await lines(`#${ALEF}\n`.repeat(200))
+    expect(many.length).toBe(plain.length + 1)
+    for (const label of ['cwd: ', 'env: ']) {
+      const at = (ls: string[]): number => ls.findIndex((l) => l.startsWith(label))
+      expect(at(many)).toBe(at(plain))
+    }
+    expect(many.filter((l) => l.includes('저장된 순서'))).toEqual([expect.stringContaining('[200] …')])
   })
 
   it.each<[string, object, string]>([
@@ -514,10 +543,22 @@ describe('저장된 순서 (B-205)', () => {
     expect(await ask({ argvCanonical: ['echo', ALEF + 'x'.repeat(3500)] })).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
   })
 
+  /** 값은 그대로도 이스케이프한 줄만으로도 실린다. 넘치는 것은 둘을 더했을 때다. */
+  it.each<[string, (wide: string) => object]>([
+    ['호스트', (hostId) => ({ hostId })],
+    ['cwd', (cwd) => ({ cwd })],
+    ['env 이름', (k) => ({ env: [[k, '1']] })],
+    ['env 값', (v) => ({ env: [['A', v]] })],
+  ])('%s 의 덧붙인 줄도 상한에 센다', async (_n, over) => {
+    expect((await ask(over('a'.repeat(3900)))).answer).toEqual({ kind: 'decline' })
+    expect((await ask(over(ALEF.repeat(700)))).answer).toEqual({ kind: 'decline' })
+    expect(await ask(over(ALEF.repeat(900)))).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
+  })
+
   it('그런 줄 몇 개가 든 긴 스크립트는 그대로 물을 수 있다', async () => {
     const script = `${'x'.repeat(59)}\n`.repeat(55) + `echo "${(ALEF.repeat(4) + ' ').repeat(5)}"\n`.repeat(8)
     expect([...script].length).toBeGreaterThan(3500)
     const { message } = await ask(shell(script))
-    expect(message.match(/번째 줄: /g)).toHaveLength(8)
+    expect(message.match(/\[\d+\] …"echo/g)).toHaveLength(8)
   })
 })

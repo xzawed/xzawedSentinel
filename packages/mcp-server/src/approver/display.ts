@@ -60,32 +60,39 @@ function inStoredOrder(shown: string): string | undefined {
   return fixed === shown ? undefined : fixed
 }
 
-const MAY_REORDER = '클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있'
+const MAY_REORDER = ' — 위에 그린 그 값은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다\n'
 
-/** 바로 위에 그린 글 `shown` 의 저장된 순서 한 줄. 필요 없으면 빈 글이다. 세 승인 화면이 같이 쓴다. */
+/** 앞줄 어딘가에 그린 글 `shown` 의 저장된 순서 한 줄. 필요 없으면 빈 글이다. 세 승인 화면이 같이 쓴다. */
 export function orderLine(label: string, shown: string): string {
   const order = inStoredOrder(shown)
-  return order === undefined ? '' : `  ${label}의 저장된 순서: ${order} — 윗줄은 ${MAY_REORDER}다\n`
+  return order === undefined ? '' : `  ${label}의 저장된 순서: ${order}${MAY_REORDER}`
 }
 
 /**
  * 여러 줄일 수 있는 값들의 저장된 순서. 한 줄이면 `orderLine` 이고, 여럿이면 **그런 글자가 있는 줄만** 번호와 함께 적는다 —
  * 전부 적으면 그런 글자 하나가 화면을 갑절로 늘려 긴 스크립트를 못 묻게 만든다. 줄로 갈라도 되는 까닭은 화면의 줄바꿈이 `\n`
  * 이라는 글자라서다: 왼쪽에서 오른쪽으로 쓰는 `n` 이 뒤집힘을 끊는다.
+ *
+ * - 화면에서는 한 줄이다. 줄 수는 모델이 고르므로, 줄마다 화면의 줄을 내주면 짧은 줄 수백 개가 뒤의 경고를 밀어낸다.
+ * - 잘린 자리에는 `…` 를 따옴표 **밖에** 둔다. 값 안의 따옴표는 이스케이프되므로 잘린 인자가 온전한 인자로 보일 수 없다.
  */
 export function orderLines(label: string, values: readonly string[]): string {
   const rows: string[] = []
   values.forEach((value, i) => {
-    const parts = value.split('\n').map(forApprovalDisplay)
-    if (i > 0) parts[0] = `${rows.pop() ?? ''} ${parts[0] ?? ''}`
-    for (const part of parts) rows.push(part)
+    const lines = value.split('\n')
+    lines.forEach((line, j) => {
+      const cut = j < lines.length - 1
+      const drawn = `${j === 0 ? '' : '…'}${forApprovalDisplay(cut ? `${line}\n` : line)}${cut ? '…' : ''}`
+      rows.push(i > 0 && j === 0 ? `${rows.pop() ?? ''} ${drawn}` : drawn)
+    })
   })
   if (rows.length === 1) return orderLine(label, rows[0] ?? '')
   const affected = rows.flatMap((row, i) => {
     const order = inStoredOrder(row)
-    return order === undefined ? [] : [`  ${String(i + 1)}번째 줄: ${order}\n`]
+    return order === undefined ? [] : [`[${String(i + 1)}] ${order}`]
   })
-  return affected.length === 0 ? '' : `  ${label}의 저장된 순서 — ${MAY_REORDER}는 줄만:\n${affected.join('')}`
+  if (affected.length === 0) return ''
+  return `  ${label}의 저장된 순서(그런 글자가 있는 줄만 — [번호] 는 몇째 줄, … 은 값이 앞뒤 줄로 이어진다는 뜻): ${affected.join(' · ')}${MAY_REORDER}`
 }
 
 /**
