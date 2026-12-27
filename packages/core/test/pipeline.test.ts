@@ -1365,6 +1365,47 @@ describe('1-B — 세션 grant', () => {
     expect(calls.length, 'cwd 붙은 승인이 평범한 exec 이 탈 grant 를 만들어줬다').toBe(2)
   })
 
+  /**
+   * **감사가 모르는 창은 열리지 않는다 (B-168).** 창을 여는 사건은 `begin` 이 싣는다(스펙 §7). 먼저 열면
+   * 취소된 요청이 기록 없는 창을 남기고, 다음 명령이 그것을 타고 묻지 않고 돈다.
+   */
+  it('승인하는 동안 취소된 요청은 창을 남기지 않는다', async () => {
+    const ac = new AbortController()
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({
+      approver: { request: (r) => (calls.length === 0 ? ac.abort() : undefined, approver.request(r)) },
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+    })
+    expect(await codeOf(runPipeline(d, P, 'web1', { kind: 'exec', argv: ['a1'] }, ac.signal))).toBe('ABORTED')
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, '취소된 요청이 창을 열어 두었다').toBe(2)
+  })
+
+  it('begin 을 쓰지 못하면 창도 되돌린다', async () => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const inner = createMemoryAuditSink(() => new Date(0))
+    let full = true
+    const d = deps({
+      approver,
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+      audit: {
+        append: (t, ev) => {
+          if (full && ev.type === 'begin') throw new SentinelError('AUDIT_WRITE_FAILED', '디스크 가득')
+          return inner.append(t, ev)
+        },
+        read: (t) => inner.read(t),
+        verify: (t) => inner.verify(t),
+        probeWritable: (t) => inner.probeWritable(t),
+      },
+    })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['a1'] }))).toBe('AUDIT_WRITE_FAILED')
+    full = false
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, '기록되지 않은 창을 탔다').toBe(2)
+  })
+
   it('창이 열려 있어도 approver 가 없어지면 탑승하지 못한다 (불변조건 3)', async () => {
     const grants = createGrantStore(() => 1_000)
     const withApprover = deps({

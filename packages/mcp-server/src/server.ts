@@ -18,6 +18,7 @@ import {
   newTunnelId,
   openTunnel,
   parseConfig,
+  recordTunnelRefusal,
   resolveAllowedResource,
   riskyArgv0Warnings,
   runPipeline,
@@ -244,6 +245,10 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
         try {
           return toTunnelResult(await runTunnelOp(op, ctx, args, c))
         } catch (e) {
+          if (op === 'open') {
+            const a = args as { host: string; remoteHost: string; remotePort: number }
+            recordTunnelRefusal(ctx.deps.audit, { ...callerOf(ctx), ...a }, e)
+          }
           // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
           notify(e, hostIdOf(args))
           return errorToMcpResult(e)
@@ -307,8 +312,9 @@ function runTunnelOp(
  *
  *     resolve(동결)  → 미등재면 TUNNEL_NOT_ALLOWED. **묻지 않는다**(천장)
  *     → grants.find  → 없으면 승인
- *     → session 이면 mint  (session:false 면 **민트하지 않는다** — B-121)
- *     → connect(호스트키 검증) → openTunnel → registry.add → 반환
+ *     → connect(호스트키 검증)
+ *     → session 이면 mint  (session:false 면 **민트하지 않는다** — B-121 · 연결 뒤다 — B-168)
+ *     → openTunnel → registry.add → 반환
  *
  * ⚠ **`resolve` 가 `find` 앞이다.** 뒤로 옮기면 조인 `allowOpen` 을 grant 가 뚫는다.
  * `tunnelEpoch`(B-118)이 그 의존을 없앴지만 **순서도 그대로 둔다** — 두 방어가 같은
@@ -368,9 +374,11 @@ async function openTunnelOp(
   // 3. 창이 있으면 타고, 없으면 묻는다.
   const nowMs = rt.now()
   const existing = grants.find(scope, nowMs)
-  let grant: TunnelGrantRef
+  let grant: TunnelGrantRef = { kind: 'once' }
   /** **이번 호출이 민트한 것만** 되돌린다. 타고 온 창은 남의 것이다. */
   let mintedId: string | undefined
+  /** 사람이 세션을 승인한 시각과 길이. 창은 연결이 선 뒤에 연다. */
+  let session: { readonly answeredMs: number; readonly ttlMs: number } | undefined
   /**
    * **이 터널을 허가한 창이 끝나는 시각 (라운드60 S4-1).**
    *
@@ -395,7 +403,7 @@ async function openTunnelOp(
       remoteHost: frozen.remoteHost,
       remotePort: frozen.remotePort,
       reason: `${a.host} 의 등재된 자원으로 터널을 엽니다`,
-      recentTaints: [],
+      recentTaints: ctx.deps.taint.recent(3).map((t) => t.id),
     })
     /**
      * **거부와 물어볼 수 없었던 것을 가른다 (Task 8).** 둘 다 DENY 이지만 운영자가
@@ -412,19 +420,10 @@ async function openTunnelOp(
     if (answer.kind !== 'accept') {
       throw new SentinelError('APPROVAL_DENIED', '사람이 터널 승인을 거부했다')
     }
-    if (answer.session) {
-      const rec = grants.mint(scope, answer.ttlMs)
-      mintedId = rec.id
-      grant = { kind: 'session', id: rec.id }
-      // 저장소가 자기 시계로 찍은 값을 쓴다 — 여기서 다시 더하면 둘이 갈린다.
-      windowEndsMs = rec.expMs
-    } else {
-      // **B-121** — `once` 는 창을 남기지 않는다. `{kind:'once'}` 가 일급 값이라
-      // 필드를 채우려고 민트할 이유가 없다.
-      grant = { kind: 'once' }
-      // 한 번짜리에는 창이 없다. 그래도 터널의 수명은 유계여야 하므로 같은 길이를 준다.
-      windowEndsMs = nowMs + rt.ttlMs
-    }
+    if (answer.session) session = { answeredMs: rt.now(), ttlMs: answer.ttlMs }
+    // **B-121** — `once` 는 창을 남기지 않는다(`grant` 의 초깃값). 그래도 터널의 수명은
+    // 유계여야 하므로 같은 길이를 준다. 세션이면 아래에서 창의 끝으로 바뀐다.
+    windowEndsMs = nowMs + rt.ttlMs
   }
 
   /** 실패하면 **이번에 민트한 창**을 되돌린다 — 안 하면 다음 open 이 화면을 안 본다. */
@@ -433,15 +432,21 @@ async function openTunnelOp(
   }
 
   // 4. **호스트키가 검증된 연결** (R55-A1). 커넥터가 연결마다 verifier 를 만든다.
-  let conn
-  try {
-    conn = await rt.connector.connect(host, {
-      signal: c.mcpReq.signal,
-      timeoutMs: rt.connectTimeoutMs,
-    })
-  } catch (e) {
-    undoMint()
-    throw e
+  const conn = await rt.connector.connect(host, {
+    signal: c.mcpReq.signal,
+    timeoutMs: rt.connectTimeoutMs,
+  })
+
+  /**
+   * **창은 연결이 선 뒤에 연다 (B-168).** 연결을 기다리는 동안 열려 있으면 다른 요청이 그것을 타고, 연결이
+   * 실패하면 되돌린 — 감사가 모르는 — 창으로 열린 터널이 남는다. 바로 다음이 `tunnel.open` 기록이다.
+   * 길이는 승인한 때부터 센다. 저장소가 자기 시계로 찍은 끝을 쓴다 — 여기서 다시 더하면 둘이 갈린다.
+   */
+  if (session !== undefined) {
+    const rec = grants.mint(scope, session.ttlMs - (rt.now() - session.answeredMs))
+    mintedId = rec.id
+    grant = { kind: 'session', id: rec.id }
+    windowEndsMs = rec.expMs
   }
 
   // 5. 감사 → listen → 감사 → 연결마다 forwardOut. 순서는 `openTunnel` 이 소유한다.

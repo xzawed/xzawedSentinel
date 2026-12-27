@@ -1,6 +1,8 @@
 import {
+  SentinelError,
   createGrantStore,
   createMemoryAuditSink,
+  createTaintSession,
   createTunnelRegistry,
   parseConfig,
   tunnelEpochOf,
@@ -25,8 +27,9 @@ import { GRANT_TTL_MS, main, registerAll, type HandlerCtx, type RegisterContext 
  *
  *     resolve(동결)  → 미등재면 TUNNEL_NOT_ALLOWED (천장, 묻지 않는다)
  *     → grants.find  → 없으면 승인
- *     → session 이면 mint   (session:false 면 **민트하지 않는다** — B-121)
- *     → connect(호스트키 검증) → openTunnel → registry.add → 반환
+ *     → connect(호스트키 검증)
+ *     → session 이면 mint   (session:false 면 **민트하지 않는다** — B-121 · 연결 뒤다 — B-168)
+ *     → openTunnel → registry.add → 반환
  */
 
 const RAW_CFG = {
@@ -62,17 +65,22 @@ const fakeRegistrar = (): {
 }
 
 /** elicitation 을 테스트가 답한다. `answer` 가 `undefined` 면 승인자가 던진다. */
-const handlerCtx = (answer?: 'once' | 'session' | 'decline'): HandlerCtx & { asked: number } => {
+const handlerCtx = (
+  answer?: 'once' | 'session' | 'decline',
+): HandlerCtx & { asked: number; readonly screens: readonly string[] } => {
   const state = { asked: 0 }
+  const screens: string[] = []
   return {
     asked: 0,
+    screens,
     get [Symbol.toStringTag]() {
       return 'HandlerCtx'
     },
     mcpReq: {
       signal: new AbortController().signal,
-      elicitInput: () => {
+      elicitInput: (p: { message: string }) => {
         state.asked += 1
+        screens.push(p.message)
         if (answer === undefined) return Promise.reject(new Error('전송이 끊겼다'))
         if (answer === 'decline') return Promise.resolve({ action: 'decline' as const })
         return Promise.resolve({ action: 'accept' as const, content: { grant: answer } })
@@ -81,7 +89,7 @@ const handlerCtx = (answer?: 'once' | 'session' | 'decline'): HandlerCtx & { ask
     get askedCount() {
       return state.asked
     },
-  } as unknown as HandlerCtx & { asked: number }
+  } as unknown as HandlerCtx & { asked: number; readonly screens: readonly string[] }
 }
 
 /** 페이크 리스너. 실 소켓은 `tunnel-open.test.ts` 가 잰다 — 여기 관심사는 이음매다. */
@@ -106,6 +114,7 @@ type Setup = {
   invoke: (name: string, args: unknown, c: HandlerCtx) => Promise<unknown>
   audit: ReturnType<typeof createMemoryAuditSink>
   grants: ReturnType<typeof createGrantStore>
+  taint: ReturnType<typeof createTaintSession>
   log: string[]
   warns: string[]
   ended: () => number
@@ -117,9 +126,13 @@ type Setup = {
 const setup = (
   over: {
     connect?: () => Promise<never>
+    /** 연결이 이만큼 걸린다 — 그동안 승인 창의 시계가 간다. */
+    connectTakesMs?: number
+    /** 연결하는 동안 부른다. */
+    whileConnecting?: () => Promise<void>
     addThrows?: boolean
     /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
-    auditThrowsOn?: 'tunnel.open' | 'tunnel.bound' | 'tunnel.close'
+    auditThrowsOn?: 'security' | 'tunnel.open' | 'tunnel.bound' | 'tunnel.close'
     /**
      * grant 저장소의 시계를 런타임 시계와 **어긋나게** 둔다. 부팅에서는 둘 다
      * `Date.now()` 라 같은 값이고, 그래서 "창의 끝을 grant 에서 가져오는가" 와
@@ -148,6 +161,7 @@ const setup = (
           probeWritable: (t) => inner.probeWritable(t),
         }
   const grants = createGrantStore(() => now + (over.grantClockSkewMs ?? 0))
+  const taint = createTaintSession()
   const registry = createTunnelRegistry({
     audit,
     now: () => now,
@@ -171,6 +185,7 @@ const setup = (
     policy: { epoch: 'p1' },
     audit,
     grants,
+    taint,
   } as unknown as PipelineDeps
 
   const { registrar, invoke } = fakeRegistrar()
@@ -186,8 +201,10 @@ const setup = (
       connector: {
         connect:
           over.connect ??
-          (() =>
-            Promise.resolve({
+          (async () => {
+            now += over.connectTakesMs ?? 0
+            await over.whileConnecting?.()
+            return {
               client: {
                 forwardOut: () => undefined,
                 on: () => undefined,
@@ -196,7 +213,8 @@ const setup = (
               end: () => {
                 ends += 1
               },
-            })),
+            }
+          }),
       },
       makeServer: () => fakeServer(log),
       now: () => now,
@@ -211,6 +229,7 @@ const setup = (
     invoke,
     audit,
     grants,
+    taint,
     log,
     warns,
     registry,
@@ -274,6 +293,14 @@ describe('Task 7b — 터널 배선', () => {
     )
 
     expect(codeOf(r)).toBe('TUNNEL_NOT_ALLOWED')
+    // 등재 밖을 두드린 흔적이 남는다(B-168). 무엇을 요청했는지까지 있어야 조사할 수 있다.
+    expect(s.audit.read('local')).toMatchObject([
+      {
+        type: 'security',
+        code: 'TUNNEL_NOT_ALLOWED',
+        detail: { op: 'tunnel.open', host: 'db1', remoteHost: 'FROZEN-DST', remotePort: '6379' },
+      },
+    ])
     expect((c as unknown as { askedCount: number }).askedCount, '천장인데 사람에게 물었다').toBe(0)
   })
 
@@ -283,7 +310,8 @@ describe('Task 7b — 터널 배선', () => {
 
     expect(codeOf(r)).toBe('APPROVAL_DENIED')
     expect(s.log, '거부됐는데 리스너가 열렸다').toEqual([])
-    expect(s.audit.read('local'), '거부됐는데 감사가 남았다').toHaveLength(0)
+    // exec 의 거부와 같은 한 줄이다(B-168). 열린 것이 없으므로 `tunnel.open` 은 없다.
+    expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_DENIED' }])
   })
 
   /**
@@ -296,6 +324,62 @@ describe('Task 7b — 터널 배선', () => {
 
     expect(codeOf(r)).toBe('APPROVAL_UNAVAILABLE')
     expect(s.log).toEqual([])
+    expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_UNAVAILABLE' }])
+  })
+
+  /** 중간자일 수 있는 사건이다. exec 은 `end` 에 지문을 남기는데 터널에는 `end` 가 없다. */
+  it('호스트키 불일치는 지문과 함께 감사에 남는다 (B-168)', async () => {
+    const s = setup({
+      connect: () =>
+        Promise.reject(
+          new SentinelError('HOST_KEY_MISMATCH', '다르다', { known: 'SHA256:a', offered: 'SHA256:b', keyBlob: 'x'.repeat(999) }),
+        ),
+    })
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    const rows = s.audit.read('local')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ type: 'security', code: 'HOST_KEY_MISMATCH', detail: { known: 'SHA256:a', offered: 'SHA256:b' } })
+    expect(JSON.stringify(rows[0]), '화이트리스트 밖이 실렸다').not.toContain('xxx')
+  })
+
+  it('모델이 고른 문자열은 유계로만 감사에 들어간다', async () => {
+    const s = setup()
+    await s.invoke('ssh_tunnel_open', { ...OPEN_ARGS, remoteHost: 'h'.repeat(5_000) }, handlerCtx('once'))
+    expect(JSON.stringify(s.audit.read('local')[0]).length).toBeLessThan(1_000)
+  })
+
+  it('감사가 막혀도 거부는 거부다 — 원래 코드가 나간다', async () => {
+    const s = setup({ auditThrowsOn: 'security' })
+    expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline')))).toBe('APPROVAL_DENIED')
+  })
+
+  /** 오염된 출력을 읽은 직후 모델이 여는 터널이다. 부품은 맞았고 배선이 0 을 고정하고 있었다(B-161). */
+  it('승인 화면이 직전에 읽은 신뢰 불가 출력을 말한다', async () => {
+    const s = setup()
+    s.taint.next({ hostId: 'db1', sourceKind: 'exec', argvCanonical: ['cat'] })
+    const c = handlerCtx('once')
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    expect(c.screens[0]).toContain('신뢰 불가 출력을 1건')
+  })
+
+  /** 연결이 실패하면 되돌릴 창이다. 그사이 다른 요청이 타면 감사가 모르는 창으로 터널이 열린다(B-168). */
+  it('연결하는 동안에는 창이 없다', async () => {
+    let during: unknown = '안 불렸다'
+    const s: Setup = setup({
+      whileConnecting: () => {
+        during = s.grants.find(tunnelScope(s.config), 1_000)
+        return Promise.resolve()
+      },
+    })
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    expect(during).toBeUndefined()
+    expect(s.grants.find(tunnelScope(s.config), 1_000)).toBeDefined()
+  })
+
+  it('창은 승인한 때부터 센다 — 연결에 걸린 시간만큼 늘지 않는다', async () => {
+    const s = setup({ connectTakesMs: 9_000 })
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
+    expect(structured(r)['expiresAt']).toBe(new Date(1_000 + 300_000).toISOString())
   })
 
   /** **B-121** — `once` 는 창을 남기지 않는다. 두 번째 open 이 다시 물어야 한다. */
@@ -578,6 +662,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
         policy: { epoch: 'p1' },
         audit,
         grants,
+        taint: createTaintSession(),
       } as unknown as PipelineDeps
 
       const { registrar, invoke } = fakeRegistrar()
@@ -664,6 +749,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
       policy: { epoch: 'p1' },
       audit,
       grants: createGrantStore(() => Date.now()),
+      taint: createTaintSession(),
     } as unknown as PipelineDeps
 
     const { registrar, invoke } = fakeRegistrar()
