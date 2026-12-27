@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, SentinelError } from '@sentinel-ssh/core'
+import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, SentinelError, type StructuredResult } from '@sentinel-ssh/core'
 import {
   ALL_TOOLS,
   PipelineOutputSchema,
@@ -42,7 +42,7 @@ const RESULT = {
   },
   text: '<untrusted-output-abc123abc123 host="web1">hello</untrusted-output-abc123abc123>',
 }
-const withStructured = (over: Partial<typeof RESULT.structured>) => ({
+const withStructured = (over: Partial<StructuredResult>) => ({
   ...RESULT,
   structured: { ...RESULT.structured, ...over },
 })
@@ -374,8 +374,14 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(t.content[0]?.text).toMatch(/시간/)
     // 기다리기를 멈춘 것이지 명령을 멈춘 것이 아니다(실측 F345) — 모델이 다시 보내면 두 번 돈다.
     for (const over of [{ timedOut: true }, { noExitStatus: true }]) {
-      expect(toMcpResult(withStructured(over)).content[0]?.text).toMatch(/계속 돌고 있을 수 있다/)
+      expect(toMcpResult(withStructured({ ...over, exitCode: null })).content[0]?.text).toMatch(/계속 돌고 있을 수 있다/)
     }
+  })
+
+  it('종료를 이미 봤으면 돌고 있을 수 있다고 하지 않는다 — 자식이 출력을 물고 있을 뿐이다', () => {
+    const text = toMcpResult(withStructured({ timedOut: true, exitCode: 0 })).content[0]?.text
+    expect(text).toMatch(/명령은 끝났/)
+    expect(text).not.toMatch(/계속 돌고/)
   })
 
   it('truncated·coreDumped 는 오류가 아니다 — 결과는 유효하다', () => {

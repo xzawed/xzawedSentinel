@@ -1,3 +1,5 @@
+import type { SentinelError } from '../errors.js'
+
 export type RawResult = {
   readonly stdout: Buffer
   readonly stderr: Buffer
@@ -26,6 +28,8 @@ export type RawResult = {
    * 끊긴 것이다. 명령이 끝났는지, 아직 도는지 우리는 모른다. 이 필드가 없던 때는 끊긴 명령이 정상 결과로 나갔다.
    */
   readonly noExitStatus: boolean
+  /** 실행 뒤에 드러난 실패. 결과는 감사에 싣고, 모델에게는 이 오류가 간다(판정은 파이프라인). */
+  readonly failure?: SentinelError
 }
 
 /** ssh2 `ClientChannel` 중 우리가 쓰는 표면만. 테스트에서 페이크로 대체 가능하게 좁혔다. */

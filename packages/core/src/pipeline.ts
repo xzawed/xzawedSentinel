@@ -732,7 +732,14 @@ export async function runPipeline(
      * 이미 `ABORTED` 를 던진다 — 같은 취소가 같은 코드로 끝나야 이음매가 하나다.
      * 여기서 던지면 아래 catch 가 `auditIncomplete` + `error:'ABORTED'` 로 end 를 남긴다.
      */
-    if (rawResult.aborted) throw new SentinelError('ABORTED', '수집 중 요청이 취소됐다 — 원격 명령은 계속 돌고 있을 수 있다')
+    if (rawResult.failure !== undefined) throw rawResult.failure
+    if (rawResult.aborted) {
+      const over = rawResult.exitCode !== null || rawResult.exitSignal !== null
+      throw new SentinelError(
+        'ABORTED',
+        `수집 중 요청이 취소됐다 — ${over ? '명령은 끝났다' : '원격 명령은 계속 돌고 있을 수 있다'}`,
+      )
+    }
 
     // ── 7. truncate 는 어댑터가 읽는 시점에 이미 했다. 여기서는 합산만 한다.
     const bytesRaw = rawResult.bytesRawStdout + rawResult.bytesRawStderr
@@ -777,6 +784,7 @@ export async function runPipeline(
         bytesReturned,
         truncated: rawResult.truncated,
         timedOut: rawResult.timedOut,
+        ...(rawResult.noExitStatus ? { noExitStatus: true as const } : {}),
         taintId: ref.id,
       })
     } catch (e) {
@@ -826,6 +834,7 @@ export async function runPipeline(
         executed === undefined ? 0 : executed.stdout.length + executed.stderr.length,
       truncated: executed?.truncated ?? false,
       timedOut: executed?.timedOut ?? false,
+      ...(executed?.noExitStatus === true ? { noExitStatus: true as const } : {}),
       taintId: null,
       auditIncomplete: true,
       error: codeOf(e),

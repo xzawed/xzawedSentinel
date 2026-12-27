@@ -990,7 +990,7 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 | 호스트키 | 등록 키와 불일치 | 하드 실패. 자동 갱신 없음 |
 | execute | 연결·인증 실패 | `isError`. **재시도 없음** (멱등 보장 불가) |
 | execute | 타임아웃 초과 | abort → 채널 close → `isError` + `timedOut` |
-| execute | 종료 정보 없이 닫힘 | `isError` + `noExitStatus`. 감사에는 코드 · 신호 · 시한이 모두 빈 `end` 로 남는다 |
+| execute | 종료 정보 없이 닫힘 | `isError` + `noExitStatus`. 감사 `end` 에도 같은 이름으로 남는다 |
 | execute | **exit ≠ 0** | **성공한 툴 호출로 반환.** 명령 실패는 정상 결과 |
 | audit.end | 기록 실패 (원격은 이미 실행됨) | 결과 반환 + `auditIncomplete:true` + stderr 경보 + 재시도 큐 |
 | 전역 | 예외 | stderr만. **stdout 절대 금지** |

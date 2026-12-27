@@ -214,8 +214,25 @@ describe('openChannel — 명령을 보낸 뒤 (B-167 · B-184)', () => {
     c.fire('ready')
     c.fire('ready')
     c.fire('close')
-    await expect(p).rejects.toMatchObject({ message: expect.stringContaining('실행됐을 수 있다') as string })
+    const e = await p.catch((x: unknown) => x as Error)
+    expect(e).toMatchObject({ message: expect.stringContaining('실행됐을 수 있다') as string })
+    expect((e as Error).message, '준비는 끝나 있었다').not.toContain('준비되기 전')
     expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
+  })
+
+  it('보낸 뒤 호스트키가 바뀌어 실패해도 실행됐을 수 있다고 말한다', async () => {
+    const c = fakeClient({ execNeverCalls: true })
+    const v = { kind: 'ok' } as VerifyOutcome
+    let now: VerifyOutcome = v
+    const p = open(c, { verify: () => true, outcome: () => now })
+    c.fire('ready')
+    now = { kind: 'mismatch', keyType: 't', fingerprint: 'new', knownFingerprint: 'old' }
+    c.fire('close')
+    await expect(p).rejects.toMatchObject({
+      code: 'HOST_KEY_MISMATCH',
+      detail: { offered: 'new' },
+      message: expect.stringContaining('실행됐을 수 있다') as string,
+    })
   })
 
   it('이미 포기한 연결이 뒤늦게 ready 가 돼도 보내지 않는다', async () => {

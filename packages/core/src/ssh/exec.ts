@@ -79,7 +79,6 @@ export function openChannel(
      * 이미 돌고 있을 수 있다. 모델이 안 돌았다고 믿고 다시 보내면 두 번 돈다.
      */
     let sent = false
-    const told = (what: string): string => (sent ? `${what} — 명령은 이미 보냈으므로 실행됐을 수 있다` : what)
     /**
      * **자체 시한 (B-167).** ssh2 의 `readyTimeout` 은 `ready` 에서 풀리고 수집기의 시한은 채널을 얻은 뒤에
      * 돈다. 그 사이 — 채널 열기와 exec 의 답 — 에는 시계가 없어, 인증만 해 주고 침묵하는 원격이 호출을 끝없이 붙들었다.
@@ -112,7 +111,8 @@ export function openChannel(
       } catch {
         // 이미 죽은 소켓을 destroy 하는 것은 무해하다. 원래 오류를 가리지 않는다.
       }
-      reject(e)
+      // 코드가 무엇이든 붙인다 — 호스트키 실패도 보낸 뒤에 날 수 있다(라운드114).
+      reject(sent ? new SentinelError(e.code, `${e.message} — 명령은 이미 보냈으므로 실행됐을 수 있다`, e.detail) : e)
     }
 
     const succeed = (opened: Opened): void => {
@@ -123,14 +123,14 @@ export function openChannel(
       resolve(opened)
     }
 
-    const onAbort = (): void => fail(new SentinelError('ABORTED', told('연결 중 취소됐다')))
+    const onAbort = (): void => fail(new SentinelError('ABORTED', sent ? '원격의 답을 기다리다 취소됐다' : '연결 중 취소됐다'))
 
     /**
      * 호스트키 판정을 오류 코드로 옮긴다. 판정은 이미 `verifier` 안에서 끝났다.
      * **술어는 `hostKeyErrorOf` 하나다** — 터널도 같은 것을 쓴다(1-T Task 7b).
      */
     const hostKeyError = (fallback: string, detail?: Record<string, unknown>): SentinelError =>
-      hostKeyErrorOf(verifier.outcome(), told(fallback), detail)
+      hostKeyErrorOf(verifier.outcome(), fallback, detail)
 
     /**
      * **라이브러리 원문을 모델 문안에 싣지 않는다 (B-139).**
@@ -181,9 +181,9 @@ export function openChannel(
       .on('error', ((err: Error) => fail(connectFailure(err, 'SSH 연결이 실패했다'))))
       // **R31-03.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
       .on('close', (() =>
-        fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
+        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 닫혔다' : '연결이 준비되기 전에 닫혔다'))))
       .on('end', (() =>
-        fail(hostKeyError('연결이 준비되기 전에 끝났다'))))
+        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 끝났다' : '연결이 준비되기 전에 끝났다'))))
       .connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
   })
 }
@@ -303,11 +303,13 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
         )
         /**
          * **도는 동안 키가 바뀌었으면 결과를 믿지 않는다 (B-184 · 불변조건 2).** 원격은 재키에서 다른 키를 낼 수
-         * 있다. 연결은 끊기지만, 여기서 안 보면 그 사건이 「종료 정보 없음」 으로만 남는다.
+         * 있다. 연결은 끊기지만, 여기서 안 보면 그 사건이 「종료 정보 없음」 으로만 남는다. **던지지 않고 단다** —
+         * 던지면 이미 아는 종료 코드와 바이트가 감사에서 0 이 된다(라운드114).
          */
         if (verifier.outcome()?.kind !== 'ok') {
           const e = hostKeyErrorOf(verifier.outcome(), '호스트 키를 다시 확인하지 못했다')
-          throw new SentinelError(e.code, `실행 도중에 드러났다 — 명령은 이미 돌았을 수 있다. ${e.message}`, e.detail)
+          const failure = new SentinelError(e.code, `실행 도중에 드러났다 — 명령은 이미 돌았을 수 있다. ${e.message}`, e.detail)
+          return { ...result, failure }
         }
         return result
       } finally {

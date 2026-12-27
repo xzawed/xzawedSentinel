@@ -154,6 +154,7 @@ describe('createSsh2Adapter — 실행되는 것 (불변조건 8)', () => {
     expect(seen.commands).toEqual([`'printf' '%s' 'it'\\''s $HOME'`])
     expect(seen.users.at(-1)).toBe('deploy')
     expect(r).toMatchObject({ exitCode: 3, truncated: false, timedOut: false, aborted: false })
+    expect(r.failure).toBeUndefined()
     expect([r.stdout.toString(), r.stderr.toString()]).toEqual(['OK', 'warn'])
   })
 
@@ -198,7 +199,7 @@ describe('createSsh2Adapter — 호스트키 (불변조건 2)', () => {
 })
 
 describe('createSsh2Adapter — 도는 동안 바뀐 호스트키 (B-184)', () => {
-  it('재키에서 키가 등록된 것과 다르면 결과 대신 HOST_KEY_MISMATCH 다', async () => {
+  it('재키에서 키가 등록된 것과 다르면 결과에 HOST_KEY_MISMATCH 를 단다', async () => {
     const { port } = await sshServer((ch, c) => {
       ch.write('OK')
       c.rekey()
@@ -210,8 +211,9 @@ describe('createSsh2Adapter — 도는 동안 바뀐 호스트키 (B-184)', () =
     let asked = 0
     const store = { ...same, get: (...a: Parameters<typeof same.get>) => ((asked += 1) === 1 ? same : other).get(...a) }
     const adapter = createSsh2Adapter({ store, tenantId: 'local' })
-    const e = await adapter.exec(host, vettedFor(host), live(), { timeoutMs: 3_000 }).catch((x: unknown) => x)
-    expect(e).toMatchObject({ code: 'HOST_KEY_MISMATCH', message: expect.stringContaining('이미 돌았을 수 있다') as string })
+    const r = await adapter.exec(host, vettedFor(host), live(), { timeoutMs: 3_000 })
+    expect(r.bytesRawStdout, '이미 받은 것을 버렸다').toBe(2)
+    expect(r.failure).toMatchObject({ code: 'HOST_KEY_MISMATCH', message: expect.stringContaining('이미 돌았을 수 있다') as string })
     expect(asked).toBe(2)
   }, 6_000)
 })

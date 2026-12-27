@@ -74,7 +74,13 @@ const MAX_ERROR_TEXT = 500
 export function toMcpResult(r: PipelineResult): McpToolResult {
   const s = r.structured
   const notes: string[] = []
-  if (s.timedOut) notes.push('[불완전] 시간 상한에 걸려 기다리기를 멈췄다 — 원격 명령은 계속 돌고 있을 수 있다.')
+  if (s.timedOut) {
+    // 종료를 봤는데 시한에 걸렸다면 명령이 아니라 명령이 띄운 자식이 출력을 물고 있는 것이다.
+    const over = s.exitCode !== null || s.exitSignal !== null
+    notes.push(
+      `[불완전] 시간 상한에 걸려 기다리기를 멈췄다 — ${over ? '명령은 끝났고, 그것이 띄운 프로세스가 출력을 물고 있다' : '원격 명령은 계속 돌고 있을 수 있다'}.`,
+    )
+  }
   if (s.noExitStatus) {
     notes.push('[불완전] 종료 상태 없이 연결이 닫혔다 — 명령이 끝났는지 알 수 없다. 계속 돌고 있을 수 있다.')
   }
