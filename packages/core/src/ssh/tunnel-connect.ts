@@ -1,6 +1,7 @@
 import { SentinelError } from '../errors.js'
 import type { Socket } from 'node:net'
 import { ALGORITHMS, createClient, endClient } from './client.js'
+import { connectReason } from './connect-reason.js'
 import { resolveAuth, type ConnectConfig } from './exec.js'
 import { hostKeyErrorOf, makeHostVerifier } from './host-verifier.js'
 import type { ResolvedHost } from '../inventory/types.js'
@@ -103,7 +104,7 @@ export function createSsh2TunnelConnector(deps: {
       return new Promise<TunnelConnection>((resolve, reject) => {
         let settled = false
 
-        const fail = (fallback: string): void => {
+        const fail = (err?: Error): void => {
           if (settled) return
           settled = true
           opts.signal.removeEventListener('abort', onAbort)
@@ -112,7 +113,7 @@ export function createSsh2TunnelConnector(deps: {
           } catch {
             // 이미 죽은 소켓을 destroy 하는 것은 무해하다. 원래 오류를 가리지 않는다.
           }
-          reject(hostKeyErrorOf(verifier.outcome(), fallback))
+          reject(hostKeyErrorOf(verifier.outcome(), connectReason(err), err && { why: err.message }))
         }
 
         const onAbort = (): void => {
@@ -157,13 +158,13 @@ export function createSsh2TunnelConnector(deps: {
          * 그 `close` 는 **원격이 TCP 를 놓아야** 온다. 재협상에서 키가 거절된 원격이 놓지 않으면 못 쓰는 터널이
          * 열린 것으로 남으므로 우리가 끊는다(B-169).
          */
-        client.on('error', () => {
+        client.on('error', (err?: Error) => {
           if (settled) client.destroy()
-          else fail('SSH 연결이 실패했다')
+          else fail(err)
         })
         // **R31-03 과 같은 자리.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
-        client.on('close', () => fail('연결이 준비되기 전에 닫혔다'))
-        client.on('end', () => fail('연결이 준비되기 전에 끝났다'))
+        client.on('close', () => fail())
+        client.on('end', () => fail())
 
         client.connect({
           host: host.config.hostname,

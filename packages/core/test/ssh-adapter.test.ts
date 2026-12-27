@@ -54,7 +54,7 @@ type Seen = { connections: number; users: string[]; commands: string[]; closed: 
 
 const sshServer = async (
   onExec: (ch: ServerChannel, c: Connection) => void,
-  over: { answer?: boolean; authDelayMs?: number } = {},
+  over: { answer?: boolean; authDelayMs?: number; refuse?: boolean } = {},
 ): Promise<{ port: number; seen: Seen }> => {
   const seen: Seen = { connections: 0, users: [], commands: [], closed: 0 }
   const s = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, (c) => {
@@ -63,7 +63,7 @@ const sshServer = async (
     c.on('close', () => void (seen.closed += 1))
     c.on('authentication', (a) => {
       seen.users.push(a.username)
-      setTimeout(() => a.accept(), over.authDelayMs ?? 0)
+      setTimeout(() => (over.refuse === true ? a.reject() : a.accept()), over.authDelayMs ?? 0)
     })
     c.on('ready', () => {
       c.on('session', (accept) => {
@@ -249,6 +249,23 @@ describe('createSsh2Adapter — 검증되지 않은 것은 연결조차 하지 �
       expect((e as Error).message).not.toContain('unusable')
     }
     expect(seen.connections).toBe(0)
+  })
+
+  it('로그인이 거부되면 exec 도 터널도 그렇게 말하고, 원문은 why 로만 간다 (B-194)', async () => {
+    const { port } = await sshServer((ch) => finish(ch), { refuse: true })
+    const { host } = hostsAt(port)
+    const tunnel = createSsh2TunnelConnector({ store: storeWith(port, HOST_KEY.blob), tenantId: 'local' })
+    for (const attempt of [
+      () => adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 5_000 }),
+      () => tunnel.connect(host, { signal: live(), timeoutMs: 5_000 }),
+    ]) {
+      const e: unknown = await attempt().catch((x: unknown) => x)
+      expect(e).toMatchObject({
+        code: 'SSH_CONNECT_FAILED',
+        message: expect.stringContaining('로그인') as string,
+        detail: { why: 'All configured authentication methods failed' },
+      })
+    }
   })
 
   it('개인키를 못 읽으면 연결 전에 실패한다', async () => {

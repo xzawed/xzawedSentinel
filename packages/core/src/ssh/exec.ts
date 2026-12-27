@@ -6,6 +6,7 @@ import type { HostConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
 import { collectChannel, type ChannelLike, type RawResult, latchExit, type ExitLatch } from './collect.js'
+import { connectReason } from './connect-reason.js'
 import { hostKeyErrorOf, makeHostVerifier, type HostVerifier } from './host-verifier.js'
 import type { HostKeyStore } from './trust-store.js'
 
@@ -178,12 +179,13 @@ export function openChannel(
           succeed({ channel: ch, latch: latchExit(ch) })
         })
       }))
-      .on('error', ((err: Error) => fail(connectFailure(err, 'SSH 연결이 실패했다'))))
+      .on('error', ((err: Error) =>
+        fail(sent ? connectFailure(err, '연결이 끊겼다') : hostKeyError(connectReason(err), { why: err.message }))))
       // **R31-03.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
       .on('close', (() =>
-        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 닫혔다' : '연결이 준비되기 전에 닫혔다'))))
+        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 닫혔다' : connectReason(undefined)))))
       .on('end', (() =>
-        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 끝났다' : '연결이 준비되기 전에 끝났다'))))
+        fail(hostKeyError(sent ? '원격이 답하기 전에 연결이 끝났다' : connectReason(undefined)))))
     try {
       client.connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
     } catch (e) {
@@ -244,7 +246,8 @@ export function resolveAuth(config: HostConfig): { privateKey: Buffer } | { agen
   if (sock === undefined || sock === '') {
     throw new SentinelError(
       'SSH_CONNECT_FAILED',
-      'auth.kind 가 agent 인데 SSH_AUTH_SOCK 이 없다 — 에이전트를 켜거나 auth 를 key 로 바꾸라',
+      'auth.kind 가 agent 인데 SSH_AUTH_SOCK 이 없다 — MCP 클라이언트는 이 값을 넘기지 않는다. ' +
+        '서버 항목의 env 에 적거나 auth 를 key 로 바꾸라',
     )
   }
   return { agent: sock }

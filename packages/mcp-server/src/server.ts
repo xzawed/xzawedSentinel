@@ -31,6 +31,7 @@ import {
   type PipelineDeps,
   type PipelineResult,
   type Principal,
+  type HostConfig,
   type SentinelConfig,
   type TunnelCaller,
   type TunnelConnector,
@@ -650,7 +651,7 @@ export type BootHooks = {
   readonly buildDeps?: (
     cfg: SentinelConfig,
     io: BootIo,
-  ) => { deps: PipelineDeps; trust: (id: string) => TrustState; tunnelConnector: TunnelConnector }
+  ) => { deps: PipelineDeps; trust: (host: HostConfig) => TrustState; tunnelConnector: TunnelConnector }
   /**
    * `sweep()` 스케줄러. 기본값이 진짜 타이머다 — 진입점에 두면 **아무 테스트도 그것이
    * 실제로 걸리는지 못 본다**(라운드40 R40-07 과 같은 논거).
@@ -688,7 +689,7 @@ export function onceByReason(sink: (message: string) => void): (message: string)
 export function defaultBuildDeps(
   cfg: SentinelConfig,
   io: BootIo,
-): { deps: PipelineDeps; trust: (id: string) => TrustState; tunnelConnector: TunnelConnector } {
+): { deps: PipelineDeps; trust: (host: HostConfig) => TrustState; tunnelConnector: TunnelConnector } {
   const stateDir = stateDirOf(io.env, io.homedir())
   const store = createFileTrustStore(stateDir)
   const inventory = createFileInventory(cfg)
@@ -714,10 +715,19 @@ export function defaultBuildDeps(
     // 미결 grant 를 전부 무효화하는 것은 의도된 동작이다(스펙 §3-1).
     grants: createGrantStore(() => Date.now()),
   }
-  const known = new Set(store.list(cfg.tenantId).map((e) => e.hostId))
+  // 못 읽는 저장소는 첫 요청이 아니라 부팅에서 말한다.
+  store.list(cfg.tenantId)
   return {
     deps,
-    trust: (id) => (known.has(id) ? 'ok' : 'missing'),
+    /** 실행과 같은 조회다 — 이름만 견주거나 부팅 때의 것을 들고 있으면 목록과 실행이 다른 말을 한다(B-171 F304). */
+    trust: ({ id, hostname, port }) => {
+      try {
+        return store.get(cfg.tenantId, id, hostname, port) === undefined ? 'missing' : 'ok'
+      } catch {
+        // 한 호스트의 항목이 갈렸다고 목록 전체를 잃지 않는다. 까닭은 실행이 `TRUST_STORE_UNREADABLE` 로 말한다.
+        return 'missing'
+      }
+    },
     /**
      * **터널도 같은 신뢰 저장소를 쓴다 (R55-A1).** 커넥터가 `connect` 마다 verifier 를
      * 만든다 — 여기서 만들어 넘기는 것은 **문법적으로 불가능**하고(`makeHostVerifier` 가
@@ -959,7 +969,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
       principal: localPrincipal(cfg.tenantId),
       runPipeline,
       deps: built.deps,
-      listHosts: () => cfg.hosts.map((h) => publicHostView(h, built.trust(h.id))),
+      listHosts: () => cfg.hosts.map((h) => publicHostView(h, built.trust(h))),
       // **모델만 아는 실패를 없앤다 (B-137).** 터널의 `warn` 과 같은 통로다.
       warn: (m) => io.stderr(`[실패] ${m}
 `),
