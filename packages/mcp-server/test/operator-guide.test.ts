@@ -15,6 +15,7 @@ import {
   parseConfig,
 } from '@sentinel-ssh/core'
 import { ALL_TOOLS, createFailureNotifier } from '../src/register.js'
+import { TUNNEL_CONNECT_TIMEOUT_MS } from '../src/server.js'
 
 /**
  * **운영자 가이드가 있는 것을 없다고 말하지 않는다.**
@@ -140,6 +141,13 @@ it('운영자 가이드 — 전송의 상한이 상수와 같다', () => {
   expect(body()).toContain(`파일 하나에 ${String(MAX_TRANSFER_BYTES / 1024 / 1024)} MiB까지`)
   expect(body()).toContain(`파일 전송은 한꺼번에 **${String(MAX_CONCURRENT_TRANSFERS)}개까지**`)
   expect(body()).toContain(`경로는 ${MAX_TRANSFER_PATH_CHARS.toLocaleString('en-US')}자까지`)
+})
+
+/** 클라이언트의 읽기 시한이 이보다 짧으면, 클라이언트가 포기한 뒤에 터널이 열린다. */
+it('운영자 가이드 — 읽기 시한에 더하라는 여유가 터널의 연결 시한보다 길다', () => {
+  const slack = Number(/`defaultTimeoutMs`\)에 (\d+)초를 더한 것보다/.exec(body())?.[1])
+  expect(slack * 1000).toBeGreaterThan(TUNNEL_CONNECT_TIMEOUT_MS)
+  expect(body()).toContain(`연결에만 ${String(TUNNEL_CONNECT_TIMEOUT_MS / 1000)}초까지`)
 })
 
 /** 운영자는 가이드의 글자로 stderr 를 찾는다. 통보기가 실제로 내는 줄과 대조한다 — 이름은 따옴표 안, 경로는 따옴표 없이 나온다. */
