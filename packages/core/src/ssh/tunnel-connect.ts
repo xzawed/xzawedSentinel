@@ -1,16 +1,15 @@
-import { SentinelError } from '../errors.js'
+import type { SentinelError } from '../errors.js'
 import type { Socket } from 'node:net'
-import { ALGORITHMS, createClient, endClient } from './client.js'
-import { connectReason } from './connect-reason.js'
-import { resolveAuth, type ConnectConfig } from './exec.js'
-import { hostKeyErrorOf, makeHostVerifier } from './host-verifier.js'
+import { createClient, endClient } from './client.js'
+import { connectReady } from './connect.js'
+import type { ConnectConfig } from './exec.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { ForwardingClient, Uplink } from '../tunnel/open.js'
 import type { HostKeyStore } from './trust-store.js'
 
 /**
  * ssh2 `Client` 중 터널 커넥터가 쓰는 부분. `ForwardingClient` + 연결 수명이다.
- * 테스트가 갈아끼우는 것은 **전송**이고 검증자는 아래 커넥터가 붙인다 — 그 구분이 요점이다.
+ * 테스트가 갈아끼우는 것은 **전송**이고 검증자는 `connectReady` 가 붙인다 — 그 구분이 요점이다.
  */
 export type TunnelClientLike = ForwardingClient & {
   on(event: string, cb: (...args: never[]) => void): unknown
@@ -78,7 +77,7 @@ function uplinkOf(client: TunnelClientLike): Uplink {
  * `host-verifier.ts` 가 적는다: *"하나를 여러 연결에 재사용하면 남의 결말을 읽는다."*
  * 그래서 부팅에서 한 인스턴스를 만들어 두는 안은 틀렸고, 라운드56이 그것을 짚었다 —
  * `makeHostVerifier(store, tenantId, host)` 가 `HostConfig` 를 요구하는데 **부팅에는
- * 어느 호스트인지가 없다.** 문법적으로도 불가능하다. 여기서 `connect` 마다 만든다.
+ * 어느 호스트인지가 없다.** 문법적으로도 불가능하다. `connectReady` 가 연결마다 만든다.
  *
  * ## rekey 는 재검증하지만 리스너를 닫지는 않는다
  *
@@ -94,89 +93,9 @@ export function createSsh2TunnelConnector(deps: {
   readonly makeClient?: () => TunnelClientLike
 }): TunnelConnector {
   return {
-    connect(host, opts) {
-      // **연결마다 새로 만든다.** 재사용하면 앞 연결의 `outcome()` 을 뒤가 읽는다.
-      const verifier = makeHostVerifier(deps.store, deps.tenantId, host.config)
-      // 자원을 잡기 전에 실패시킨다 — `connect({...})` 안에서 던지면 정리가 비대칭이 된다.
-      const auth = resolveAuth(host.config)
-      const client = deps.makeClient?.() ?? createClient()
-
-      return new Promise<TunnelConnection>((resolve, reject) => {
-        let settled = false
-
-        const fail = (err?: Error): void => {
-          if (settled) return
-          settled = true
-          opts.signal.removeEventListener('abort', onAbort)
-          try {
-            client.destroy()
-          } catch {
-            // 이미 죽은 소켓을 destroy 하는 것은 무해하다. 원래 오류를 가리지 않는다.
-          }
-          reject(hostKeyErrorOf(verifier.outcome(), connectReason(err), err && { why: err.message }))
-        }
-
-        const onAbort = (): void => {
-          if (settled) return
-          settled = true
-          opts.signal.removeEventListener('abort', onAbort)
-          try {
-            client.destroy()
-          } catch {
-            // 위와 같다.
-          }
-          reject(new SentinelError('ABORTED', '터널 연결 중 취소됐다'))
-        }
-
-        if (opts.signal.aborted) {
-          queueMicrotask(onAbort)
-          return
-        }
-        opts.signal.addEventListener('abort', onAbort, { once: true })
-
-        client.on('ready', () => {
-          if (settled) return
-          settled = true
-          opts.signal.removeEventListener('abort', onAbort)
-          resolve({
-            client,
-            uplink: uplinkOf(client),
-            hostKeyRefusal: () => {
-              const last = verifier.outcome()
-              return last === undefined || last.kind === 'ok' ? undefined : hostKeyErrorOf(last, '')
-            },
-            end: () => endClient(client),
-          })
-        })
-
-        /**
-         * ⚠ **`ready` 이후에도 `error` 리스너가 남아 있어야 한다.** ssh2 `Client` 는
-         * `EventEmitter` 이고, 리스너 없는 `'error'` 는 **프로세스를 죽인다.** 터널은
-         * 분 단위로 떠 있으므로 그 창이 exec 보다 훨씬 넓다. `settled` 뒤의 오류는
-         * 여기서 삼키고, 연결이 죽었다는 사실은 `'close'` 가 `openTunnel` 에 전한다.
-         *
-         * 그 `close` 는 **원격이 TCP 를 놓아야** 온다. 재협상에서 키가 거절된 원격이 놓지 않으면 못 쓰는 터널이
-         * 열린 것으로 남으므로 우리가 끊는다(B-169).
-         */
-        client.on('error', (err?: Error) => {
-          if (settled) client.destroy()
-          else fail(err)
-        })
-        // **R31-03 과 같은 자리.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
-        client.on('close', () => fail())
-        client.on('end', () => fail())
-
-        client.connect({
-          host: host.config.hostname,
-          port: host.config.port,
-          username: host.config.user,
-          // hostHash 를 설정하지 않는다 — 그래야 key 가 원본 blob Buffer 다.
-          hostVerifier: (key: Buffer) => verifier.verify(key),
-          readyTimeout: opts.timeoutMs,
-          algorithms: ALGORITHMS,
-          ...auth,
-        })
-      })
+    async connect(host, opts) {
+      const { client, hostKeyRefusal } = await connectReady<TunnelClientLike>(deps.makeClient ?? createClient, host, deps, opts)
+      return { client, uplink: uplinkOf(client), hostKeyRefusal, end: () => endClient(client) }
     },
   }
 }
