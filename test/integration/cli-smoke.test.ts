@@ -200,7 +200,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
       const q = await until('승인 질문', (m) => m.method === 'elicitation/create')
       send({ jsonrpc: '2.0', id: q.id, result: { action: 'decline' } })
       const r = await until('exec 응답', (m) => m.id === 'exec')
-      expect((r.result?.['structuredContent'] as { code?: string }).code).toBe('APPROVAL_DENIED')
+      expect((r.result?.['_meta'] as Record<string, unknown>)['sentinel-ssh/code']).toBe('APPROVAL_DENIED')
     } finally {
       p.kill()
     }

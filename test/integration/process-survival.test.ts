@@ -30,7 +30,7 @@ const keyPair = (): ReturnType<typeof ssh2.utils.generateKeyPairSync> => {
 const HOST_KEY = keyPair()
 const USER_KEY = keyPair()
 
-type Msg = { id?: unknown; method?: string; result?: { structuredContent?: Record<string, unknown> }; error?: unknown }
+type Msg = { id?: unknown; method?: string; result?: { structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> }; error?: unknown }
 type Audit = { type: string; reason?: string }
 /** ssh2 공개 타입에 없는 안쪽. 정상 API 로는 만들 수 없는 순서를 보내려면 필요하다. */
 type Inner = {
@@ -205,7 +205,11 @@ const boot = async (
         .map((l) => JSON.parse(l) as Audit),
     send,
     start: (id, name, args) => send({ id, method: 'tools/call', params: { name, arguments: args } }),
-    reply: async (id) => (await find(id)).result?.structuredContent ?? {},
+    // 성공은 `structuredContent`, 오류는 `_meta` 다(B-187). 겹치는 이름이 없다.
+    reply: async (id) => {
+      const r = (await find(id)).result
+      return { ...r?.structuredContent, ...r?._meta }
+    },
   }
 }
 
@@ -344,9 +348,9 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
     const r = await remote({ config: { algorithms: { compress: ['zlib@openssh.com'] } } })
     const s = await boot(r.port)
     s.start(1, 'ssh_exec', DF)
-    expect((await s.reply(1))['code']).toBe('SSH_CONNECT_FAILED')
+    expect((await s.reply(1))['sentinel-ssh/code']).toBe('SSH_CONNECT_FAILED')
     s.start(2, 'ssh_tunnel_open', TUNNEL)
-    expect((await s.reply(2))['code']).toBe('SSH_CONNECT_FAILED')
+    expect((await s.reply(2))['sentinel-ssh/code']).toBe('SSH_CONNECT_FAILED')
     expect(s.exit()).toBeUndefined()
   })
 

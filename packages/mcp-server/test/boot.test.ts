@@ -12,7 +12,7 @@ import {
   type PipelineDeps,
   type PipelineResult,
 } from '@sentinel-ssh/core'
-import { ALL_TOOLS, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
+import { ALL_TOOLS, ERROR_CODE_META, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
 import { stateDirOf } from '../src/state-permissions.js'
 import { execTool } from '../src/tools/exec.js'
 import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
@@ -274,11 +274,11 @@ describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
     })
     registerAll(registrar, c)
     const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
-      structuredContent: { code: string }
+      _meta: Record<string, string>
       isError: boolean
     }
     expect(r.isError).toBe(true)
-    expect(r.structuredContent.code).toBe('HOST_KEY_MISMATCH')
+    expect(r._meta[ERROR_CODE_META]).toBe('HOST_KEY_MISMATCH')
   })
 
   it('local-only 툴은 runPipeline 을 절대 부르지 않는다', async () => {
@@ -765,13 +765,13 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
     // 그 오류가 아니라 **어떤 principal 로 불렸는지**를 보기 위해 deps 를 가짜로 두고
     // 오류 응답의 코드만 확인한다 — 배선이 살아 있다는 증거다.
     const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
-      structuredContent: { code: string }
+      _meta: Record<string, string>
       isError: boolean
     }
     expect(deps).toBeDefined()
     expect(r.isError).toBe(true)
     // 가짜 deps 라 inventory 가 없다 — 그래도 예외가 SDK 로 새지 않고 코드가 붙는다.
-    expect(typeof r.structuredContent.code).toBe('string')
+    expect(typeof r._meta[ERROR_CODE_META]).toBe('string')
   })
 
   it('부팅이 stdout 가드를 건다', async () => {
@@ -1355,8 +1355,8 @@ describe('운영자 통보 — 모델만 아는 실패를 없앤다 (B-137)', ()
       'ssh_exec',
       { host: 'web1', argv: ['uptime'] },
       ctx(),
-    )) as { structuredContent: { code: string } }
-    return { code: res.structuredContent.code, errs: i.errs.join("") }
+    )) as { _meta: Record<string, string> }
+    return { code: res._meta[ERROR_CODE_META], errs: i.errs.join("") }
   }
 
   it('호스트키 불일치는 운영자에게 간다 — 불변조건 2 의 하드 실패다', async () => {

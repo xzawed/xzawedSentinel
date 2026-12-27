@@ -33,13 +33,23 @@ export const PipelineOutputSchema = z.object({
   auditIncomplete: z.boolean(),
 })
 
-/** 오류 응답의 구조화 필드. **코드를 기계가 집을 수 있어야 한다.** */
-export const ErrorOutputSchema = z.object({ code: z.string() })
+/** 오류 코드가 실리는 `_meta` 열쇠. **코드를 기계가 집을 수 있어야 한다**(R39-03) — 본문을 파싱시키지 않는다. */
+export const ERROR_CODE_META = 'sentinel-ssh/code'
 
+type Text = readonly { readonly type: 'text'; readonly text: string }[]
 export type McpToolResult = {
   readonly structuredContent: Record<string, unknown>
-  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+  readonly content: Text
   readonly isError: boolean
+}
+/**
+ * **오류에는 `structuredContent` 가 없다 (B-187).** 있으면 광고한 `outputSchema` 를 어기고, 공식 SDK 1.x 클라이언트는
+ * 오류에도 그 스키마를 대어 본문째 버린다 — 사람의 거부가 「스키마 오류」 로 모델에게 간다(실측 1.26.0).
+ */
+export type McpErrorResult = {
+  readonly _meta: Readonly<Record<string, string>>
+  readonly content: Text
+  readonly isError: true
 }
 
 /** 모델에게 가는 오류 문자열의 상한. 진단은 감사가 갖는다. */
@@ -87,6 +97,12 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
   if (s.auditIncomplete) {
     notes.push('[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.')
   }
+  /**
+   * **어떻게 끝났는지도 본문이 말한다 (B-188).** 봉투는 출력만 담아서, 본문만 읽는 모델에게는 `exit 7` 과 `exit 0` 이
+   * 같은 글이었다(실측). 봉투 **밖**에 적는다 — 원격의 말이 아니라 우리의 말이다. 신호 이름은 수집기가 걸렀다.
+   */
+  if (s.exitSignal !== null) notes.push(`[종료] 신호 ${s.exitSignal}${s.coreDumped ? ' · 코어 덤프' : ''}`)
+  else if (s.exitCode !== null && s.exitCode !== 0) notes.push(`[종료] 종료 코드 ${String(s.exitCode)}`)
   const text = notes.length === 0 ? r.text : `${notes.join('\n')}\n${r.text}`
   return {
     structuredContent: { ...s },
@@ -98,7 +114,7 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
 /**
  * 예외 → MCP 오류 응답.
  *
- * **코드를 구조화 필드로 싣는다.** 계획 스니펫은 `[${code}] ${String(e)}` 텍스트 한 줄만
+ * **코드를 `_meta` 로 싣는다.** 계획 스니펫은 `[${code}] ${String(e)}` 텍스트 한 줄만
  * 돌려줬고, 그러면 호출자가 코드를 집으려면 정규식으로 파싱해야 한다 — 스펙 §8 이 코드로
  * 등급을 가르는데 기계가 읽을 자리가 없었다(라운드39 R39-03).
  *
@@ -201,9 +217,9 @@ function detailLine(e: SentinelError): string {
   return parts.length === 0 ? '' : ` (${parts.join(' ')})`
 }
 
-export function errorToMcpResult(e: unknown): McpToolResult & { structuredContent: { code: string } } {
+export function errorToMcpResult(e: unknown): McpErrorResult {
   const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
   const message = e instanceof Error ? e.message : String(e)
   const text = `[${code}] ${forMessage(message)}`.slice(0, MAX_ERROR_TEXT)
-  return { structuredContent: { code }, content: [{ type: 'text', text }], isError: true }
+  return { _meta: { [ERROR_CODE_META]: code }, content: [{ type: 'text', text }], isError: true }
 }

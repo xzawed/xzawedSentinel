@@ -37,8 +37,8 @@ export const execShellTool: ToolDef = {
   name: 'ssh_exec_shell',
   description:
     '원시 셸 스크립트를 실행한다. **항상 사람 승인이 필요하며 세션 승인으로 건너뛸 수 없다.** ' +
-    'env 로 넘긴 값은 원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다 — ' +
-    '비밀번호·토큰·키를 env 로 넘기지 마라.',
+    '스크립트에 적은 값(SECRET=x cmd 같은 것)은 원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다 — ' +
+    '비밀번호·토큰·키를 스크립트에 적지 마라.',
   inputSchema: ExecShellArgs,
   policy: {
     mode: 'pipeline',
