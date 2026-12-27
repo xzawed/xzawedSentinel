@@ -73,10 +73,10 @@ const SENTENCE_MAX = 300
 const LEFT_MAX = 4096
 /**
  * 출력에 쓸 수 있는 한 줄의 크기. SDK 의 클라이언트는 이 상한을 넘는 줄에 **연결을 끊는다** — 명령은 이미 돌았고 그 뒤의 호출도 전부
- * 실패한다. 뺀 것은 나머지 필드와 결말의 문장의 자리다. 기본 상한(`maxOutputBytes`)의 출력은 두 번 실어도 여기 닿지 않는다.
+ * 실패한다. 뺀 것은 나머지 필드와 결말의 문장, 그리고 같은 읽기(64 KiB)에 딸려 온 다음 응답의 자리다 — 클라이언트는 줄이 아니라 버퍼를 센다. 기본 상한(`maxOutputBytes`)의 출력은 두 번 실어도 여기 닿지 않는다.
  */
-const ROOM = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024
-const ONLY_IN_BODY = '[알림] 출력이 커서 두 번 싣지 못했다 — content 에만 있다. 여기서 못 보면 출력을 줄여 다시 요청한다.'
+const ROOM = STDIO_DEFAULT_MAX_BUFFER_SIZE - 128 * 1024
+const ONLY_IN_BODY = '[알림] 출력이 커서 두 번 싣지 못했다 — content 에만 있다. 명령은 돌았다. 출력을 못 봤으면 그것을 줄이거나 원격의 파일로 돌린다.'
 const NO_ROOM = '[불완전] 출력이 한 번에 보낼 수 있는 크기를 넘어 버렸다. 명령은 돌았다. 출력을 줄이거나 원격의 파일로 돌린다.'
 const NO_ENDING = '[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.'
 

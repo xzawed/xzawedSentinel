@@ -510,7 +510,8 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     // 넷째와 여섯째는 출력만 세면 상한에 딱 드는 크기다 — 나머지 필드의 자리를 빼야 한다.
     it.each([10, 0.8 * MiB, 0.9 * MiB, (10 * MiB) / 12 - 3, 1.6 * MiB, (10 * MiB) / 6 - 3, 1.8 * MiB, 10 * MiB])('제어문자 %d 개 — 줄이 상한 안이고 스키마를 지킨다', (n) => {
       const m = big(Math.round(n), { exitCode: 7 })
-      expect(line(m)).toBeLessThan(STDIO_DEFAULT_MAX_BUFFER_SIZE)
+      // 클라이언트는 버퍼를 센다 — 마지막 읽기(64 KiB)에 다음 응답이 딸려 올 수 있다.
+      expect(line(m)).toBeLessThan(STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024)
       expect(PipelineOutputSchema.strict().safeParse(m.structuredContent).success).toBe(true)
       for (const t of [m.content[0]?.text, m.structuredContent['text']]) expect(t).toMatch(/^\[종료\] 종료 코드 7\n/)
     })
@@ -518,7 +519,7 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     it('두 번은 못 싣고 한 번은 실을 수 있으면 본문에 싣고, 구조화 필드는 거기 있다고 말한다', () => {
       const m = big(MiB)
       expect(m.content[0]?.text).toMatch(/^시작.*끝$/)
-      expect(m.structuredContent['text']).toMatch(/content 에만/)
+      expect(m.structuredContent['text']).toMatch(/content 에만 있다. 명령은 돌았다/)
       expect(m.isError).toBe(false)
     })
 
