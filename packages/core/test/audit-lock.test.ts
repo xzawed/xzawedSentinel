@@ -37,6 +37,12 @@ const node = (script: string): ChildProcess => {
   kids.push(p)
   return p
 }
+/** 끝난 코드와 stderr — 빨간 CI 에서 까닭이 보이게 한다. */
+const endOf = (p: ChildProcess): Promise<string> => {
+  let err = ''
+  p.stderr?.on('data', (b: Buffer) => (err += b.toString('utf8')))
+  return new Promise((r) => p.once('close', (c) => r(`${String(c)} ${err}`.trim())))
+}
 const exitOf = (p: ChildProcess): Promise<number | null> => new Promise((r) => p.once('exit', (c) => r(c)))
 const firstOutput = (p: ChildProcess): Promise<string> =>
   new Promise((r, j) => {
@@ -52,8 +58,7 @@ describe('프로세스 둘이 한 체인을 쓴다', () => {
       const s = createFileAuditSink(${JSON.stringify(dir)}, () => new Date(0))
       for (let i = 0; i < ${String(N)}; i++) s.append('local', { type: 'security', principalId: 'p', tenantId: 'local', code: 'OK' })
       if (!s.verify('local').ok) process.exit(7)`
-    const codes = await Promise.all([node(script), node(script), node(script)].map(exitOf))
-    expect(codes).toEqual([0, 0, 0])
+    expect(await Promise.all([node(script), node(script), node(script)].map(endOf))).toEqual(['0', '0', '0'])
     const s = createFileAuditSink(dir, clock)
     expect(s.verify('local')).toMatchObject({ ok: true })
     expect(s.read('local').map((r) => r.seq)).toEqual(Array.from({ length: 3 * N }, (_, i) => i + 1))

@@ -27,15 +27,21 @@ const busy = (): SentinelError =>
 /** Windows 의 `UV_FS_O_EXLOCK`(공유 없이 열기)과 macOS 의 `O_EXLOCK`. Node 가 이름으로 내놓지 않는다. */
 const EXLOCK: Readonly<Record<string, number>> = { win32: 0x10000000, darwin: 0x20 | fs.constants.O_NONBLOCK }
 
-const openLock =
-  (exlock: number, waitMs: number): AuditLock =>
-  (file) => {
+/**
+ * 기다리는 줄이 없는 잠금이라 놓자마자 다시 잡으면 옆 프로세스가 굶는다 — 셋이 쉬지 않고 쓸 때 한 번을 7초 넘게 기다렸다
+ * (실측). 방금 놓았으면 한 번 양보한다. `flock` 은 커널이 줄을 세우므로 필요 없다.
+ */
+const openLock = (exlock: number, waitMs: number): AuditLock => {
+  let releasedAt = -Infinity
+  return (file) => {
+    if (performance.now() - releasedAt < 5) nap(1)
     const until = Date.now() + waitMs
     for (;;) {
       try {
         const fd = fs.openSync(file, exlock | fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600)
         return () => {
           fs.closeSync(fd)
+          releasedAt = performance.now()
         }
       } catch (e) {
         if (codeOf(e) !== 'EBUSY' && codeOf(e) !== 'EAGAIN') throw fail(`감사 잠금을 열 수 없다: ${codeOf(e)}`)
@@ -44,6 +50,7 @@ const openLock =
       }
     }
   }
+}
 
 /**
  * Node 는 `flock(2)` 를 내놓지 않는다. `flock` 명령에 우리 fd 를 물려주면 잠금은 그 **열린 파일**에 걸리고, 명령이 끝나도
