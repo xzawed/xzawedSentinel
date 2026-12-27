@@ -577,7 +577,7 @@ describe('되풀이된 요청 (B-195)', () => {
 })
 
 it.each([
-  [{ kind: 'unavailable' }, /물을 수 없었다/],
+  [{ kind: 'unavailable' }, /받을 수 없었다.*끊겼을 수 있다/],
   [{ kind: 'unavailable', why: 'form' }, /양식/],
 ] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want) => {
   let ran = false

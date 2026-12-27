@@ -1,7 +1,7 @@
 /** 「방금 돌았다」 고 말하는 기간. 클라이언트가 포기하고 모델이 다시 보내는 데 걸리는 시간을 넉넉히 덮는다. */
 export const REPEAT_WINDOW_MS = 600_000
 
-/** 같은 요청이 이미 화면에 있거나(`waiting`), 방금 돌았다(`ran`). */
+/** 같은 요청이 이미 화면에 있거나(`waiting`), 방금 승인돼 나갔다(`ran` — 연결에 실패해 돌지 않은 것도 든다). */
 export type Repeat = 'waiting' | 'ran'
 
 /**
@@ -11,7 +11,7 @@ export type Repeat = 'waiting' | 'ran'
 export interface RepeatLog {
   /** 묻기 직전에 부른다. 답이 오면 `done` 을 부른다. */
   ask(key: string): { readonly repeat?: Repeat; done(): void }
-  /** 실행을 시작했다. */
+  /** 승인을 지나 실행하러 나갔다. */
   ran(key: string): void
   /** 기억하는 실행의 수. */
   readonly size: number

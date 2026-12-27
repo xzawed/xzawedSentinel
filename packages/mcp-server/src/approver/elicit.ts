@@ -76,9 +76,9 @@ export function createElicitApprover(
         `그동안 이 경고도 뜨지 않습니다.`
       const repeatLine =
         req.repeat === 'waiting'
-          ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 둘 다 승인하면 두 번 실행됩니다\n'
+          ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 승인한 수만큼 실행됩니다\n'
           : req.repeat === 'ran'
-            ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 실행됐습니다 — 승인하면 다시 실행됩니다\n`
+            ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 승인돼 나갔습니다 — 돌았을 수 있고, 승인하면 다시 실행합니다\n`
             : ''
       const message =
         wireHashLine +

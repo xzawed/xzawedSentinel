@@ -16,4 +16,4 @@ export type ApprovalAnswer =
 export const unavailableMessage = (a: { readonly why?: 'form' }): string =>
   a.why === 'form'
     ? '승인 답이 양식과 맞지 않아 받지 않았다 — 사람은 거부하지 않았다. 클라이언트가 고른 범위(grant)를 함께 보내야 한다'
-    : '승인을 물을 수 없었다 — 아무도 거부하지 않았다. MCP 클라이언트가 elicitation 을 지원하지 않거나 답을 기다리다 끊겼다'
+    : '승인을 받을 수 없었다 — 사람은 거부하지 않았다. MCP 클라이언트가 elicitation 을 지원하지 않거나, 답을 기다리다 끊겼을 수 있다'
