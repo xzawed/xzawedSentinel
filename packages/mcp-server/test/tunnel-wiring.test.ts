@@ -132,6 +132,7 @@ const setup = (
     /** 연결하는 동안 부른다. */
     whileConnecting?: () => Promise<void>
     addThrows?: boolean
+    rekeyRefused?: boolean
     /** 이 타입의 append 에서 던진다 — `openTunnel` 실패 경로를 연다. */
     auditThrowsOn?: 'security' | 'tunnel.open' | 'tunnel.bound' | 'tunnel.close'
     /**
@@ -207,6 +208,8 @@ const setup = (
             now += over.connectTakesMs ?? 0
             await over.whileConnecting?.()
             return {
+              hostKeyRefusal: () =>
+                over.rekeyRefused === true ? new SentinelError('HOST_KEY_MISMATCH', '다르다', { known: 'A', offered: 'B' }) : undefined,
               uplink: { pending: () => 0, onceDrained: () => undefined },
               client: {
                 forwardOut: () => undefined,
@@ -613,6 +616,20 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.audit.read('local').at(-1)).toMatchObject({ type: 'tunnel.close', reason: 'disconnected' })
   })
 
+  /** 키가 바뀐 것과 회선이 끊긴 것은 운영자가 할 일이 정반대다. 감사에도 갈라 남긴다(불변조건 2). */
+  it('재협상에서 키가 거절돼 끊겼으면 그 까닭이 감사와 운영자에게 간다', async () => {
+    const s = setup({ rekeyRefused: true })
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    s.sshDies()
+    const [closed, why] = s.audit.read('local').slice(-2)
+    expect(closed).toMatchObject({ type: 'tunnel.close', reason: 'disconnected' })
+    expect(why).toMatchObject({
+      type: 'security', code: 'HOST_KEY_MISMATCH',
+      detail: { op: 'tunnel.rekey', host: 'db1', remoteHost: 'FROZEN-DST', remotePort: '5432', known: 'A', offered: 'B' },
+    })
+    expect(s.warns.at(-1)).toContain('HOST_KEY_MISMATCH')
+  })
+
   it('close 는 자기 터널만 닫는다', async () => {
     const s = setup()
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
@@ -784,7 +801,7 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },
@@ -873,7 +890,7 @@ describe('라운드58 M6 — 로컬 포트는 stdout 으로 나가지 않는다 
             tunnelConnector: {
               connect: () =>
                 Promise.resolve({
-                  uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0, onceDrained: () => undefined }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
                   end: () => undefined,
                 }),
             },

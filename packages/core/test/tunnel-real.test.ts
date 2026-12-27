@@ -6,7 +6,7 @@ import ssh2, { type Connection, type ServerChannel } from 'ssh2'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { createMemoryAuditSink } from '../src/audit/chain.js'
 import type { ResolvedHost } from '../src/inventory/types.js'
-import { createSsh2TunnelConnector } from '../src/ssh/tunnel-connect.js'
+import { createSsh2TunnelConnector, type TunnelConnection } from '../src/ssh/tunnel-connect.js'
 import { createMemoryTrustStore } from '../src/ssh/trust-store.js'
 import { createNetTunnelServer } from '../src/tunnel/net-server.js'
 import { openTunnel, type OpenedTunnel } from '../src/tunnel/open.js'
@@ -50,6 +50,10 @@ type Rig = {
   /** 우리 쪽 SSH 의 TCP. 서버가 받은 소켓이다. */
   wire: () => Socket
   end: () => void
+  conn: TunnelConnection
+  /** 신뢰 저장소의 키를 다른 것으로 바꾼다. 다음 키 교환이 거절된다. */
+  distrust: () => void
+  server: Connection
 }
 
 const rig = async (onChannel: (accept: () => ServerChannel, c: Connection) => void): Promise<Rig> => {
@@ -67,10 +71,12 @@ const rig = async (onChannel: (accept: () => ServerChannel, c: Connection) => vo
   const key = ssh2.utils.parseKey(HOST_KEY.public)
   if (key instanceof Error) throw key
   const store = createMemoryTrustStore()
-  store.put('local', {
-    hostId: 'db1', hostname: '127.0.0.1', port, keyType: 'ssh-ed25519',
-    keyBlobBase64: key.getPublicSSH().toString('base64'), addedAt: 'a', addedBy: 'b',
-  })
+  const trust = (blob: Buffer): void =>
+    store.put('local', {
+      hostId: 'db1', hostname: '127.0.0.1', port, keyType: 'ssh-ed25519',
+      keyBlobBase64: blob.toString('base64'), addedAt: 'a', addedBy: 'b',
+    })
+  trust(key.getPublicSSH())
   const host = {
     id: 'db1',
     inventoryEpoch: 'i1',
@@ -104,7 +110,11 @@ const rig = async (onChannel: (accept: () => ServerChannel, c: Connection) => vo
     wire().destroy()
     s.close()
   })
-  return { tunnel, warns, wire, end: () => conn.end() }
+  const distrust = (): void => {
+    const other = ssh2.utils.parseKey(keyPair().public)
+    if (!(other instanceof Error)) trust(other.getPublicSSH())
+  }
+  return { tunnel, warns, wire, end: () => conn.end(), conn, distrust, server: server as unknown as Connection }
 }
 
 /** 정상 API 로는 못 만드는 응답을 보낸다. */
@@ -219,6 +229,36 @@ describe('끊긴 터널은 열린 것으로 남지 않는다 (B-169)', () => {
     let told = 0
     r.tunnel.onDisconnect(() => (told += 1))
     expect(told).toBe(1)
+  })
+
+  it.each(['SSH 가 끊겨도', '우리가 닫아도'])('%s 받던 로컬은 깨끗한 끝을 보지 않는다', async (kind) => {
+    const r = await rig((accept) => void accept().write(Buffer.alloc(100_000, 1)))
+    const c = local(r.tunnel)
+    let error = ''
+    c.s.on('error', (e: NodeJS.ErrnoException) => (error = e.code ?? ''))
+    await until('앞부분', () => c.got() === 100_000)
+    if (kind === '우리가 닫아도') r.tunnel.close()
+    else r.wire().destroy()
+    await until('끊김', () => c.s.destroyed || c.ended())
+    expect(c.ended(), '잘린 전송이 끝난 전송으로 보인다').toBe(false)
+    expect(error).toBe('ECONNRESET')
+  })
+
+  /** 세션 도중 키를 바꿔 끼운 원격이 TCP 만 붙들고 있으면, 신뢰를 거둔 터널이 승인 창이 끝날 때까지 살았다. */
+  it('재협상에서 호스트키가 거절되면 원격이 TCP 를 안 닫아도 바로 끊고 까닭을 준다', async () => {
+    const r = await rig((accept) => void accept())
+    let told = 0
+    r.tunnel.onDisconnect(() => (told += 1))
+    expect(r.conn.hostKeyRefusal()).toBeUndefined()
+    const w = r.wire()
+    const destroy = w.destroy.bind(w)
+    cleanups.push(() => void destroy())
+    w.end = () => w
+    w.destroy = () => w
+    r.distrust()
+    ;(r.server as unknown as { rekey: () => void }).rekey()
+    await until('끊김', () => told > 0)
+    expect(r.conn.hostKeyRefusal()).toMatchObject({ code: 'HOST_KEY_MISMATCH' })
   })
 
   it('우리가 닫은 것은 끊김이 아니다', async () => {

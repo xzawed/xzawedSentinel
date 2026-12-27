@@ -21,9 +21,15 @@ export type RefusedTunnel = {
  * exec 과 달리 무엇을 요청했는지도 싣는다. 호스트키 불일치를 담을 `end` 가 터널에는 없어서, 여기 없으면
  * 어느 호스트의 어떤 키였는지가 사라진다. 라이브러리 원문(`why`)은 싣지 않는다. 모델이 고른 문자열은 유계다.
  */
-export function recordTunnelRefusal(audit: AuditSink, req: RefusedTunnel, e: unknown): void {
+export function recordTunnelRefusal(
+  audit: AuditSink,
+  req: RefusedTunnel,
+  e: unknown,
+  /** 열린 뒤의 키 재협상에서 거절된 것이면 `tunnel.rekey` 다. */
+  op: 'tunnel.open' | 'tunnel.rekey' = 'tunnel.open',
+): void {
   const detail: Record<string, string> = {
-    op: 'tunnel.open',
+    op,
     host: forAuditDetail(req.host, 128),
     remoteHost: forAuditDetail(req.remoteHost, 128),
     remotePort: String(req.remotePort),

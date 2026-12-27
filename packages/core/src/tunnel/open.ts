@@ -1,4 +1,5 @@
 import type { AuditSink, TunnelGrantRef } from '../audit/chain.js'
+import { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { SentinelError } from '../errors.js'
 import { forMessage } from '../inventory/file-inventory.js'
@@ -234,10 +235,16 @@ export async function openTunnel(
   type Pair = { readonly socket: TunnelStream; channel?: TunnelStream }
   const live = new Set<Pair>()
 
+  /** 도중에 끊는 것은 RST 로 알린다. FIN 이면 로컬은 잘린 덤프를 끝까지 받은 것으로 안다(B-169). */
+  const cut = (s: TunnelStream): void => {
+    if (s instanceof Socket) s.resetAndDestroy()
+    else s.destroy()
+  }
+
   const cutAll = (): void => {
     for (const p of live) {
+      cut(p.socket)
       p.channel?.destroy()
-      p.socket.destroy()
     }
     live.clear()
   }
@@ -314,7 +321,7 @@ export async function openTunnel(
     const fail = (why: string): void => {
       if (!failed) deps.warn(`터널 ${tunnelId} 의 연결을 잇지 못했다: ${why}`)
       failed = true
-      socket.destroy()
+      cut(socket)
     }
     // 채널이 없는 동안은 소켓을 읽지 않아 **떠난 클라이언트도 안 보인다.** 기한이 없으면 그 자리가 안 돌아온다.
     const unanswered = setTimeout(

@@ -21,6 +21,8 @@ export type TunnelClientLike = ForwardingClient & {
 export type TunnelConnection = {
   readonly client: ForwardingClient
   readonly uplink: Uplink
+  /** 선 뒤의 키 재협상에서 호스트키가 거절됐으면 그 오류다. 그냥 끊긴 것과 가르는 유일한 자리다(불변조건 2). */
+  hostKeyRefusal(): SentinelError | undefined
   /** 터널이 닫힐 때 부른다. **터널당 한 연결**이므로 SSH 도 같이 닫는다. */
   end(): void
 }
@@ -71,7 +73,7 @@ function uplinkOf(client: TunnelClientLike): Uplink {
  *
  * ssh2 는 rekey 때 `_hostVerified = false` 로 되돌려(`kex.js:548`) 호스트키를 다시
  * 검증한다. 그러나 **실패하면 소켓만 죽고** 로컬 리스너는 살아남는다 — 그 뒤를 받는 것이
- * `openTunnel` 의 `client.on('close')` 다. 그리고 **신뢰 저장소에서 항목을 지워도 다음
+ * `openTunnel` 의 `client.on('close')` 다. 까닭은 `hostKeyRefusal()` 이 준다. 그리고 **신뢰 저장소에서 항목을 지워도 다음
  * KEX 까지는 아무 일도 일어나지 않는다.** 즉시 끊어야 하면 프로세스를 재시작한다.
  */
 export function createSsh2TunnelConnector(deps: {
@@ -128,6 +130,10 @@ export function createSsh2TunnelConnector(deps: {
           resolve({
             client,
             uplink: uplinkOf(client),
+            hostKeyRefusal: () => {
+              const last = verifier.outcome()
+              return last === undefined || last.kind === 'ok' ? undefined : hostKeyErrorOf(last, '')
+            },
             end: () => endClient(client),
           })
         })
@@ -137,8 +143,14 @@ export function createSsh2TunnelConnector(deps: {
          * `EventEmitter` 이고, 리스너 없는 `'error'` 는 **프로세스를 죽인다.** 터널은
          * 분 단위로 떠 있으므로 그 창이 exec 보다 훨씬 넓다. `settled` 뒤의 오류는
          * 여기서 삼키고, 연결이 죽었다는 사실은 `'close'` 가 `openTunnel` 에 전한다.
+         *
+         * 그 `close` 는 **원격이 TCP 를 놓아야** 온다. 재협상에서 키가 거절된 원격이 놓지 않으면 못 쓰는 터널이
+         * 열린 것으로 남으므로 우리가 끊는다(B-169).
          */
-        client.on('error', () => fail('SSH 연결이 실패했다'))
+        client.on('error', () => {
+          if (settled) client.destroy()
+          else fail('SSH 연결이 실패했다')
+        })
         // **R31-03 과 같은 자리.** 이 둘이 없으면 조용히 닫힌 소켓에서 영원히 대기한다.
         client.on('close', () => fail('연결이 준비되기 전에 닫혔다'))
         client.on('end', () => fail('연결이 준비되기 전에 끝났다'))
