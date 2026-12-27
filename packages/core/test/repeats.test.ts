@@ -37,12 +37,19 @@ describe('createRepeatLog', () => {
     const { log, pass } = setup()
     log.ran('k')
     pass(REPEAT_WINDOW_MS)
-    expect(log.ask('k').repeat).toBe('ran')
+    const a = log.ask('k')
+    expect(a.repeat).toBe('ran')
+    a.done()
     pass(1)
-    expect(log.ask('j').repeat).toBeUndefined()
-    const again = createRepeatLog(() => 0)
-    again.ran('k')
-    expect(again.ask('j').repeat).toBeUndefined()
+    expect(log.ask('k').repeat).toBeUndefined()
+  })
+
+  it('묻지 않고 도는 것만 이어져도 쌓이지 않는다', () => {
+    const { log, pass } = setup()
+    log.ran('a')
+    pass(REPEAT_WINDOW_MS + 1)
+    log.ran('b')
+    expect(log.size).toBe(1)
   })
 
   it('다시 돌면 그때부터 센다', () => {

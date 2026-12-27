@@ -537,6 +537,24 @@ describe('되풀이된 요청 (B-195)', () => {
     await Promise.all(all)
   })
 
+  it('다른 호스트나 다른 테넌트의 같은 명령은 되풀이가 아니다', async () => {
+    const repeats = createRepeatLog(() => 0)
+    const seen: ApprovalRequest['repeat'][] = []
+    const approver: Approver = {
+      request: (q) => (seen.push(q.repeat), Promise.resolve({ kind: 'accept', session: false })),
+    }
+    const ask = async (tenantId: string, host: string): Promise<void> => {
+      const c = parseConfig({ ...cfgRaw(), tenantId, hosts: [HOST, { ...HOST, id: 'web2' }] })
+      const d = deps({ inventory: createFileInventory(c), policy: createPolicyEngine(c), repeats, approver })
+      await runPipeline(d, localPrincipal(tenantId), host, DENIED, new AbortController().signal)
+    }
+    await ask('local', 'web1')
+    await ask('local', 'web2')
+    await ask('acme', 'web1')
+    await ask('local', 'web1')
+    expect(seen).toEqual([undefined, undefined, undefined, 'ran'])
+  })
+
   it('방금 돈 요청의 화면은 그것을 안다', async () => {
     const { asked, send } = setup()
     for (const want of [undefined, 'ran']) {
