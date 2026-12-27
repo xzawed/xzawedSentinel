@@ -48,14 +48,17 @@
 
 ## PR A — 전송
 
+> ⚠ **구현했다 — 실물(`stdio.ts` · `cli.ts`)이 진실원이다.** 아래는 근거용이고, 만들면서 고친 것은 「달라진 것」에 적었다.
+
 ### Task 1: `serveStdio` 로 옮긴다 — 옛 판만
 
-**고침:** `packages/mcp-server/src/stdio.ts` · `packages/mcp-server/src/cli.ts` · `packages/mcp-server/test/stdio.test.ts`
+**고침:** `packages/mcp-server/src/stdio.ts` · `packages/mcp-server/src/cli.ts` · `packages/mcp-server/test/stdio.test.ts` · `test/integration/process-survival.test.ts`
+**새로:** `packages/mcp-server/test/stdio-factory.test.ts` — SDK 의 진입점을 바꿔 끼우는 시험. 진짜 SDK 로 도는 파일과 섞지 않는다
 
 **인터페이스** — `connectStdio` 는 약속 대신 둘을 준다:
 
 ```ts
-connectStdio(servers, sinks, transport?): { readonly started: Promise<void>; hangUp(): void }
+connectStdio(server, sinks, transport?): { readonly started: Promise<void>; hangUp(): void }
 ```
 
 - `started` 는 **감싼 전송의 `start()` 약속**이다. `serveStdio` 는 그 실패를 삼킨다. `cli.ts` 의 `connect` 가 이것을 돌려준다.
@@ -63,22 +66,37 @@ connectStdio(servers, sinks, transport?): { readonly started: Promise<void>; han
 - 팩토리는 문이 `initialize` 를 넘긴 뒤의 옛 판에만 서버를 준다. 아니면 **`sinks.warn` 한 줄 뒤에** 던진다.
 - 문의 판정은 지금 그대로다 — `server/discover` 는 `-32601`, 새 판은 `-32022`.
 
-- [ ] **시험을 쓴다**
-  - `start` 가 거절하는 전송 → `started` 가 거절된다. `boot.test.ts` 의 「전송 연결이 던져도 exit(1) 한다」 와 이어진다.
+**달라진 것** — 처음 계획대로 옮기기만 하면 지금 되던 것 둘이 깨진다:
+
+- `initialize` 앞의 알림은 문이 버리고 `ping` 은 문이 답한다. 넘기면 `serveStdio` 가 옛 판으로 굳으면서 팩토리의 확인에 걸린다.
+- **새 판의 봉투를 실은 `initialize`** 는 판 주장을 떼고 넘긴다. 지금은 옛 판으로 붙는데, 그대로 넘기면 SDK 가 새 판으로 갈라 `-32603` 이 된다.
+
+설계 §8 의 표가 틀렸던 것이 하나 더 있다. 표는 `initialize` 가 거절된 **뒤의** 알림까지 버리라고 했다. 거기 붙어 온 요청이 이미 돌고 있을 수 있고, 버리면 그 취소가
+닿지 않는다 — 전처럼 넘긴다.
+
+**받아들인 차이** — `serveStdio` 는 한 덩이로 온 메시지를 하나씩 쉬어 가며 넘긴다. 요청과 취소 사이에 다른 메시지가 여럿 끼면 취소가 전보다 늦게 닿는다. 무엇이 달라지는지는
+설계 §13 이 갖는다.
+
+그리고 `serveStdio` 가 전송을 시작하지 않으면 `connectStdio` 가 던진다 — 기다릴 약속이 없는 것을 부팅 성공으로 읽지 않는다. 서버는 하나만 받는다. 둘로 바꾸는 것은
+Task 6 이다.
+
+- [x] **시험을 쓴다**
+  - `start` 가 거절하는 전송 → `started` 가 거절된다. `boot.test.ts` 의 「전송 연결이 던져도 exit(1) 한다」 와 이어진다. `cli.ts` 가 그것을 기다리는지는 실물 CLI 로 잰다.
   - 도는 요청이 있고 stdout 이 막힌 채 `hangUp()` → 그 요청의 신호가 바로 중단된다.
   - 팩토리의 두 번째 확인을 억지로 어긋나게 한다 → `warn` 에 한 줄, 요청에는 `-32603`.
   - 글자 게이트를 바꾼다: `serveStdio` 는 `stdio.ts` 에만 있고, `cli.ts` 는 `connectStdio` 를 부른다.
-- [ ] **실패를 본다 → 구현한다 → 통과를 본다.** 나머지 2025 시험(양식 · 시한 · 능력 없음 · 떠난 클라이언트 · 거부 뒤의 취소)은 **고치지 않고** 초록이어야 한다.
-- [ ] **변이** — `started` 를 `Promise.resolve()` 로 · `hangUp` 이 손잡이를 닫는다 · 팩토리의 확인을 지운다 · `warn` 없이 던진다 · 거절된 `initialize` 를 연 것으로 친다.
+- [x] **실패를 본다 → 구현한다 → 통과를 본다.** 나머지 2025 시험(양식 · 시한 · 능력 없음 · 떠난 클라이언트 · 거부 뒤의 취소)은 **고치지 않고** 초록이어야 한다.
+- [x] **변이** — `started` 를 `Promise.resolve()` 로 · `hangUp` 이 손잡이를 닫는다 · 팩토리의 확인을 지운다 · `warn` 없이 던진다 · 거절된 `initialize` 를 연 것으로 친다.
 
 ### Task 2: 진행 중인 요청 id 를 다시 쓰면 거절한다 ([B-185])
 
 **고침:** `packages/mcp-server/src/stdio.ts` · `packages/mcp-server/test/stdio.test.ts` · `docs/superpowers/backlog.md`
 
-- [ ] **시험을 쓴다** — 겹친 id 는 `-32600` 이고 툴에 닿지 않는다 · 그 뒤 stdin 을 닫으면 앞의 명령이 바로 `ABORTED` 다 · 답이 나간 id 는 다시 쓸 수 있다(오탐
-  가드) · 취소되어 답이 없는 id 는 연결이 끝날 때까지 쓴 것이다 · 문자열 `"1"` 과 숫자 `1` 은 다른 id 다.
-- [ ] **실패를 본다 → 구현한다 → 통과를 본다.**
-- [ ] **변이** — 거절을 지운다 · 답이 나가도 안 지운다 · id 를 글자로 바꿔 견준다.
+- [x] **시험을 쓴다** — 겹친 id 는 `-32600` 이고 툴에 닿지 않는다 · 그 뒤 stdin 을 닫으면 앞의 명령이 바로 `ABORTED` 다 · 답이 나간 id 는 다시 쓸 수 있다(오탐
+  가드) · 취소되어 답이 없는 id 는 연결이 끝날 때까지 쓴 것이다 · 문자열 `"1"` 과 숫자 `1` 은 다른 id 다 · 서버가 보낸 질문과 그 답의 id 는 세지 않는다(서버도 0 부터
+  센다) · 문의 거절은 앞 요청의 답이 아니다.
+- [x] **실패를 본다 → 구현한다 → 통과를 본다.**
+- [x] **변이** — 거절을 지운다 · 답이 나가도 안 지운다 · id 를 글자로 바꿔 견준다 · 문의 거절을 앞 요청의 답으로 센다 · 두 방향의 id 를 섞는다 · 취소가 id 를 푼다.
 
 **PR A 를 끝내는 조건** — `npm run check` 와 통합 시험(`process-survival` · `cli-smoke`) 초록, 변이 전부 사멸, 사후 라운드 하나(축: 전송을 닫는 순서와 문).
 

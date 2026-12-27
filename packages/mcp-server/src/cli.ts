@@ -143,9 +143,7 @@ await runCli(process.argv.slice(2), io, {
         closeTunnels = f
       },
       connect: (registrar) => {
-        const server = registrar as McpServer
-        hangUp = () => void server.close()
-        return connectStdio(server, {
+        const line = connectStdio(registrar as McpServer, {
           warn: (m) => io.stderr(`[전송] ${m}\n`),
           // **`exit` 이 아니라 종료코드만 정한다.** 바로 끝내면 진행 중이던 명령의 결말이 안 남는다.
           broken: () => {
@@ -156,6 +154,8 @@ await runCli(process.argv.slice(2), io, {
             closeTunnels()
           },
         })
+        hangUp = line.hangUp
+        return line.started
       },
     }),
 })

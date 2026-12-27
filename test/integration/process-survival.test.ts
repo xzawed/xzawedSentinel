@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { AddressInfo, Socket } from 'node:net'
@@ -449,6 +449,20 @@ describe.skipIf(process.platform === 'win32')('멈추라는 신호가 감사를 
   })
 })
 
+/** SDK 의 진입점은 이 실패를 삼킨다. 진입점이 기다리지 않으면 아무도 못 듣는 서버가 뜬 것으로 남는다(불변조건 9 · B-164). */
+describe('전송이 시작하지 못하면 부팅 실패다', () => {
+  it('까닭을 말하고 1 로 끝난다', async () => {
+    const preload = `
+      const on = process.stdin.on
+      process.stdin.on = function (name, f) {
+        if (name === 'data') throw new Error('stdin 을 못 잡았다')
+        return on.call(this, name, f)
+      }
+    `
+    await expect(boot(1, { preload })).rejects.toThrow(/exit=1\n[\s\S]*부팅 실패[\s\S]*stdin 을 못 잡았다/)
+  })
+})
+
 /** 클라이언트가 떠나거나 멈추라고 하면 하던 일의 결말을 남기고 끝난다 (B-174). */
 describe('끝날 때 닫고 기록한다 (B-174)', () => {
   it('stdin 이 닫히면 열린 터널을 닫고 기록한 뒤 0 으로 끝난다', async () => {
@@ -458,6 +472,39 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     s.p.stdin?.end()
     expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
     expect(s.audit().at(-1)).toMatchObject({ type: 'tunnel.close', reason: 'shutdown' })
+  })
+
+  /** 앞 명령의 취소 손잡이를 잃으면 클라이언트가 떠나도 명령의 시한(60초)까지 프로세스가 남는다(B-185). */
+  it('도는 명령의 id 를 다시 써도 거절되고, 떠나면 앞의 명령이 바로 끝난다', async () => {
+    let runs = 0
+    const r = await remote({ exec: () => (runs += 1) })
+    const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    await until('원격 실행', () => runs === 1)
+    s.start(1, 'ssh_exec', DF)
+    await s.reply(1)
+    s.p.stdin?.end()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    expect(runs).toBe(1)
+    expect(s.audit()).toMatchObject([{ type: 'begin' }, { type: 'end', error: 'ABORTED' }])
+  })
+
+  /** 진입점은 한 덩이를 메시지마다 쉬어 가며 넘긴다. 취소가 `begin` 뒤에 올 수는 있어도 원격보다 늦으면 안 된다(B-164). */
+  it('한 덩이로 온 명령과 취소 사이에 다른 요청이 많이 끼어도 원격에는 닿지 않고 ABORTED 가 남는다', async () => {
+    let runs = 0
+    const r = await remote({ exec: () => (runs += 1) })
+    const s = await boot(r.port)
+    const lines = [
+      { id: 1, method: 'tools/call', params: { name: 'ssh_exec', arguments: DF } },
+      ...Array.from({ length: 40 }, (_, n) => ({ id: 100 + n, method: 'ping' })),
+      { method: 'notifications/cancelled', params: { requestId: 1 } },
+    ]
+    s.p.stdin?.write(lines.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    // 연결을 닫기 전에 본다 — 닫아도 중단되므로 취소가 한 일인지 가릴 수 없다.
+    await until('취소의 기록', () => existsSync(s.auditFile) && readFileSync(s.auditFile, 'utf8').includes('ABORTED'))
+    s.p.stdin?.end()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    expect(runs).toBe(0)
   })
 
   it.each(['destroy', 'end', 'resetAndDestroy'] as const)('떠난 순간 원격이 바로 끊어도(%s) 하던 명령의 end 가 남는다', async (how) => {

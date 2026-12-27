@@ -15,7 +15,7 @@ import {
   runPipeline,
   type PipelineDeps,
 } from '@sentinel-ssh/core'
-import { McpServer } from '@modelcontextprotocol/server'
+import { McpServer, type Transport } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElicitApprover } from '../src/approver/elicit.js'
@@ -52,15 +52,22 @@ type Wire = {
   readonly failOut: (code: string) => void
   readonly notes: string[]
   readonly broken: string[]
+  /** 닫힘을 알린 때마다 한 줄 — 그때까지 중단이 전해진 툴. */
   readonly closed: string[]
   readonly server: McpServer
   readonly aborted: string[]
   readonly hangUp: () => void
+  /** 진입점이 신호를 받았을 때 부르는 끊기. */
+  readonly cut: () => void
+  /** 클라이언트가 stdout 을 읽지 않아 버퍼가 찼다. */
+  readonly jam: () => void
   readonly outEnded: () => boolean
   readonly calls: string[]
   readonly raw: (s: string) => void
   readonly send: (m: Record<string, unknown>) => void
   readonly reply: (id: unknown) => Promise<Msg>
+  /** 같은 id 로 온 답 전부. */
+  readonly replies: (id: unknown) => readonly Msg[]
   readonly request: (method: string) => Promise<Msg>
   readonly seen: (method: string) => readonly Msg[]
 }
@@ -73,8 +80,23 @@ afterEach(async () => {
   for (const s of open.splice(0)) await s.close()
 })
 
+type More = (s: McpServer, marks: { readonly calls: string[]; readonly aborted: string[] }) => void
+
+/** 중단을 받고도 안 끝나는 툴 — 끊기를 기다리는 것과 끝나기를 기다리는 것을 가른다. */
+const hang: More = (s, { calls, aborted }) => {
+  s.registerTool('hang', { description: 'x' }, (ctx) => {
+    calls.push('hang')
+    const { signal } = ctx.mcpReq
+    const mark = (): void => void aborted.push('hang')
+    // 요청과 취소가 한 덩이로 오면 부를 때 이미 중단돼 있다.
+    if (signal.aborted) mark()
+    else signal.addEventListener('abort', mark)
+    return new Promise(() => undefined)
+  })
+}
+
 /** 승인을 묻는 툴 하나를 단 서버를 띄우고 줄 단위로 말을 건다. */
-const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: McpServer) => void): Promise<Wire> => {
+const dial = async (early: readonly Record<string, unknown>[] = [], more?: More): Promise<Wire> => {
   const calls: string[] = []
   const aborted: string[] = []
   const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
@@ -93,7 +115,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     })
     return { content: [{ type: 'text', text: JSON.stringify(a) }] }
   })
-  more?.(server)
+  more?.(server, { calls, aborted })
   open.push(server)
 
   const stdin = new PassThrough()
@@ -111,11 +133,12 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
   const notes: string[] = []
   const broken: string[] = []
   const closed: string[] = []
-  await connectStdio(
+  const line = connectStdio(
     server,
-    { warn: (m) => notes.push(m), broken: () => broken.push('x'), closed: () => closed.push('x') },
+    { warn: (m) => notes.push(m), broken: () => broken.push('x'), closed: () => closed.push(aborted.join() || 'x') },
     new StdioServerTransport(stdin, stdout, { maxBufferSize: 4096 }),
   )
+  await line.started
 
   const until = async (what: string, pick: (m: Msg) => boolean): Promise<Msg> => {
     for (let n = 0; n < 200; n++) {
@@ -133,11 +156,17 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     server,
     aborted,
     hangUp: () => void stdin.end(),
+    cut: line.hangUp,
+    jam: () => {
+      stdout.pause()
+      while (stdout.write(' '.repeat(4096)));
+    },
     outEnded: () => stdin.listenerCount('data') === 0,
     calls,
     raw: (s) => void stdin.write(s),
     send: (m) => void stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`),
     reply: (id) => until(`${String(id)} 의 응답`, (m) => m.id === id && m.method === undefined),
+    replies: (id) => seen.filter((m) => m.id === id && m.method === undefined),
     request: (method) => until(method, (m) => m.method === method),
     seen: (method) => seen.filter((m) => m.method === method),
   }
@@ -309,6 +338,16 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     expect((await w.reply('call')).error?.code).toBe(-32600)
   })
 
+  /** 없는 메서드의 거절은 `initialize` 의 답보다 먼저 나간다. 그것을 첫 인사의 거절로 읽으면 문이 도로 닫힌다. */
+  it('initialize 에 붙여 보낸 요청이 거절돼도 문은 열려 있다', async () => {
+    const w = await dial()
+    w.raw([init('2025-11-25'), { id: 'x', method: 'no/such' }].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    expect((await w.reply('x')).error?.code).toBe(-32601)
+    await w.reply('init')
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
   it('클라이언트가 떠나면 답을 기다리던 툴이 중단된다', async () => {
     const w = await dial()
     w.send(init('2025-11-25'))
@@ -321,14 +360,18 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
 
   it('서버를 닫으면 전송도 닫힌다', async () => {
     const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
     await w.server.close()
-    expect(w.outEnded()).toBe(true)
+    await vi.waitFor(() => expect(w.outEnded()).toBe(true))
   })
 
   it('전송의 오류가 서버까지 올라온다', async () => {
     const w = await dial()
     const errors: string[] = []
     w.server.server.onerror = (e) => errors.push(e.message)
+    w.send(init('2025-11-25'))
+    await w.reply('init')
     w.raw('{"jsonrpc":"1.0"}\n')
     await vi.waitFor(() => expect(errors).toHaveLength(1))
   })
@@ -344,6 +387,86 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const w = await dial()
     w.send({ id: 'p', method: 'ping' })
     expect((await w.reply('p')).result).toEqual({})
+  })
+
+  /** `serveStdio` 는 봉투 없는 알림 하나로도 능력을 모르는 채 옛 판으로 굳는다. */
+  it.each([
+    { method: 'notifications/initialized' },
+    { method: 'notifications/initialized', params: ENVELOPE },
+    { id: 0, result: {} },
+  ])('initialize 앞의 알림과 떠도는 응답은 아무 일도 하지 않는다 — %j', async (m) => {
+    const w = await dial()
+    w.send(m)
+    w.send(init('2025-11-25'))
+    expect((await w.reply('init')).result?.['protocolVersion']).toBe('2025-11-25')
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+    expect(w.notes).toEqual([])
+  })
+
+  /** SDK 는 이것을 새 판의 요청으로 가른다. 그대로 넘기면 지금 붙던 클라이언트가 못 붙는다. */
+  it('새 판의 봉투를 실은 initialize 도 옛 판으로 답하고 질문이 간다', async () => {
+    const w = await dial()
+    const m = init('2025-11-25')
+    w.send({ ...m, params: { ...(m['params'] as object), ...ENVELOPE } })
+    expect((await w.reply('init')).result?.['protocolVersion']).toBe('2025-11-25')
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  it('initialize 가 거절된 뒤에도 다시 initialize 하면 이어진다', async () => {
+    const w = await dial()
+    w.send({ id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    expect((await w.reply('bad')).error).toBeDefined()
+    w.send({ id: 'p', method: 'ping' })
+    expect((await w.reply('p')).result).toEqual({})
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  /** 거절될 `initialize` 에 붙어 온 요청은 이미 돌고 있다. 문을 다시 닫으며 취소까지 막으면 멈출 길이 없다. */
+  it('initialize 가 거절된 뒤에 온 취소도 도는 요청에 닿는다', async () => {
+    const w = await dial([], hang)
+    w.send({ id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    w.send(ask('call', { name: 'hang' }))
+    expect((await w.reply('bad')).error).toBeDefined()
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send({ method: 'notifications/cancelled', params: { requestId: 'call' } })
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  /** 진입점은 한 덩이를 메시지마다 쉬어 가며 넘긴다 — 사이에 낀 것이 많으면 취소는 툴이 돌기 시작한 뒤에 온다. 그래도 닿아야 한다. */
+  it.each([0, 2, 40])('initialize 와 한 덩이로 온 요청과 그 취소도 순서대로 닿는다 — 사이에 %i 개', async (between) => {
+    const w = await dial([], hang)
+    const lines = [
+      init('2025-11-25'),
+      { method: 'notifications/initialized' },
+      ask('call', { name: 'hang' }),
+      ...Array.from({ length: between }, (_, n) => ({ id: n, method: 'ping' })),
+      { method: 'notifications/cancelled', params: { requestId: 'call' } },
+      { id: 'p', method: 'ping' },
+    ]
+    w.raw(lines.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    await w.reply('p')
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  /** 이미 열린 문은 뒤에 온 `initialize` 가 닫지 못한다. 닫히면 되던 연결이 통째로 막힌다. */
+  it.each([
+    ['따로', false],
+    ['한 덩이로', true],
+  ])('이어진 뒤 깨진 initialize 가 %s 와도 문은 열려 있다 (오탐 가드)', async (_n, together) => {
+    const w = await dial()
+    const bad = { id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } }
+    if (together) w.raw([init('2025-11-25'), bad].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    else w.send(init('2025-11-25'))
+    expect((await w.reply('init')).result).toBeDefined()
+    if (!together) w.send(bad)
+    expect((await w.reply('bad')).error).toBeDefined()
+    w.send(ask('call'))
+    await w.request('elicitation/create')
   })
 
   it('이어진 뒤의 discover 도 새 판을 광고하지 않는다', async () => {
@@ -474,7 +597,193 @@ describe('전송이 오류로 닫힐 때 (B-165)', () => {
   })
 })
 
-describe('배선 — 두 판을 함께 여는 진입점을 쓰지 않는다 (B-163)', () => {
+/**
+ * SDK 는 같은 id 가 다시 오면 앞 요청의 취소 손잡이를 덮어쓴다 — 앞의 명령은 취소해도, 클라이언트가 떠나도 `timeoutMs` 까지 돈다.
+ */
+describe('진행 중인 요청의 id 를 다시 쓰면 거절한다 (B-185)', () => {
+  const running = async (id: unknown, name = 'hang'): Promise<Wire> => {
+    const w = await dial([], hang)
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+    w.send({ ...ask('x', { name }), id })
+    await vi.waitFor(() => expect(w.calls).toEqual([name]))
+    return w
+  }
+  const list = (id: unknown): Record<string, unknown> => ({ id, method: 'tools/list', params: {} })
+
+  /** 손잡이는 메서드를 가리지 않고 덮인다. 문이 따로 다루는 메서드가 거절을 비켜 가면 같은 구멍이다. */
+  it.each([
+    ask('call'),
+    { id: 'call', method: 'ping' },
+    { ...init('2025-11-25'), id: 'call' },
+    { id: 'call', method: 'server/discover', params: ENVELOPE },
+  ])('겹친 요청($method)은 SDK 에 닿지 않고, 앞의 요청은 클라이언트가 떠날 때 중단된다', async (again) => {
+    const w = await running('call')
+    // 두 번 보낸다 — 거절의 답이 앞 요청의 답으로 읽히면 둘째가 통과한다.
+    w.send(again)
+    w.send(again)
+    await vi.waitFor(() => expect(w.replies('call')).toHaveLength(2))
+    expect(w.replies('call').map((m) => m.error?.code)).toEqual([-32600, -32600])
+    expect(w.calls).toEqual(['hang'])
+    w.hangUp()
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  it('거절된 initialize 뒤에 다시 온 initialize 도, 거기 붙어 와 도는 요청의 id 를 쓰면 거절한다', async () => {
+    const w = await dial([], hang)
+    w.send({ id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    w.send(ask('call', { name: 'hang' }))
+    expect((await w.reply('bad')).error).toBeDefined()
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send({ ...init('2025-11-25'), id: 'call' })
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    w.hangUp()
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  it('한 덩이로 온 겹침도 거절하고, 그 거절을 initialize 의 거절로 읽지 않는다', async () => {
+    const w = await dial()
+    w.raw([init('2025-11-25'), list('init')].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    await vi.waitFor(() => expect(w.replies('init')).toHaveLength(2))
+    expect(w.replies('init').map((m) => m.error?.code ?? 'ok').sort()).toEqual([-32600, 'ok'])
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  it('답이 나간 id 는 다시 쓸 수 있다 — 결과든 오류든 문의 거절이든 (오탐 가드)', async () => {
+    const w = await dial()
+    w.send(list('a'))
+    expect((await w.reply('a')).error?.code).toBe(-32600)
+    w.send({ id: 'a', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    await vi.waitFor(() => expect(w.replies('a')).toHaveLength(2))
+    w.send({ ...init('2025-11-25'), id: 'a' })
+    await vi.waitFor(() => expect(w.replies('a')).toHaveLength(3))
+    w.send(list('a'))
+    await vi.waitFor(() => expect(w.replies('a')).toHaveLength(4))
+    expect(w.replies('a')[3]?.result?.['tools']).toBeDefined()
+  })
+
+  /** SDK 는 없는 메서드에 **넘겨받은 그 자리에서** 답한다 — id 를 넘긴 뒤에 적으면 지운 다음에 적힌다. 첫 인사의 답은 이미 나갔다. */
+  it('이어진 뒤 첫 인사의 id 로 보낸 요청이 거절돼도 문은 열려 있고 그 id 를 또 쓸 수 있다 (오탐 가드)', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ id: 'init', method: 'no/such' })
+    await vi.waitFor(() => expect(w.replies('init')).toHaveLength(2))
+    expect(w.replies('init')[1]?.error?.code).toBe(-32601)
+    w.send(list('init'))
+    await vi.waitFor(() => expect(w.replies('init')).toHaveLength(3))
+    expect(w.replies('init')[2]?.result?.['tools']).toBeDefined()
+  })
+
+  /** 취소된 요청에는 답이 없어 언제 끝났는지 문이 모른다. 규격도 한 번 쓴 id 를 다시 쓰지 말라고 한다. */
+  it('취소되어 답이 없는 id 는 계속 쓴 것으로 둔다', async () => {
+    const w = await running('call')
+    w.send({ method: 'notifications/cancelled', params: { requestId: 'call' } })
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+    w.send(list('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+  })
+
+  it('숫자 1 과 문자열 "1" 은 다른 id 다', async () => {
+    const w = await running(1)
+    w.send(list('1'))
+    expect((await w.reply('1')).result?.['tools']).toBeDefined()
+    w.send(list(1))
+    expect((await w.reply(1)).error?.code).toBe(-32600)
+  })
+
+  /** 서버도 자기 요청에 0 부터 번호를 매긴다. 같은 숫자라도 방향이 다르면 다른 요청이다. */
+  it('서버가 보낸 요청과 그 답의 id 는 세지 않는다', async () => {
+    const w = await running(0, 'ask')
+    const q = await w.request('elicitation/create')
+    expect(q.id).toBe(0)
+    w.send(list(0))
+    expect((await w.reply(0)).error?.code).toBe(-32600)
+    w.send({ id: 0, result: { action: 'accept', content: { ok: 'y' } } })
+    await vi.waitFor(() => expect(w.replies(0)).toHaveLength(2))
+    expect(w.replies(0)[1]?.result?.['content']).toEqual([{ type: 'text', text: 'accept' }])
+  })
+
+  it('서버의 질문에 답한 번호로 새 요청을 보낼 수 있다 (오탐 가드)', async () => {
+    const w = await running('call', 'ask')
+    const q = await w.request('elicitation/create')
+    w.send({ id: q.id, result: { action: 'decline' } })
+    await w.reply('call')
+    w.send(list(q.id))
+    expect((await w.reply(q.id)).result?.['tools']).toBeDefined()
+  })
+})
+
+describe('시작과 끊기 — SDK 의 진입점이 대신해 주지 않는다 (B-164)', () => {
+  /** `serveStdio` 는 이 실패를 삼킨다. 버리면 아무도 못 듣는 서버가 부팅에 성공한 것으로 남는다(불변조건 9). */
+  it('전송이 시작하지 못하면 started 가 그 까닭으로 거절된다', async () => {
+    const dead: Transport = {
+      start: () => Promise.reject(new Error('stdin 을 못 잡았다')),
+      send: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    }
+    const sinks = { warn: () => undefined, broken: () => undefined, closed: () => undefined }
+    const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
+    await expect(connectStdio(server, sinks, dead).started).rejects.toThrow('stdin 을 못 잡았다')
+  })
+
+  /** 처리되지 않은 거절 하나면 Node 가 프로세스를 끝내고, 돌던 명령의 결말이 사라진다. */
+  it('문의 답을 보내지 못해도 처리되지 않은 거절을 남기지 않는다', async () => {
+    const sent: unknown[] = []
+    const broken: Transport = {
+      start: () => Promise.resolve(),
+      send: (m) => (sent.push(m), Promise.reject(new Error('못 보냈다'))),
+      close: () => Promise.resolve(),
+    }
+    const lost: unknown[] = []
+    const onLost = (e: unknown): void => void lost.push(e)
+    process.on('unhandledRejection', onLost)
+    try {
+      const sinks = { warn: () => undefined, broken: () => undefined, closed: () => undefined }
+      await connectStdio(new McpServer({ name: 'sentinel-ssh', version: '0.1.0' }), sinks, broken).started
+      broken.onmessage?.({ jsonrpc: '2.0', id: 'p', method: 'ping' })
+      await new Promise((r) => setImmediate(r))
+    } finally {
+      process.off('unhandledRejection', onLost)
+    }
+    expect(sent).toEqual([{ jsonrpc: '2.0', id: 'p', result: {} }])
+    expect(lost).toEqual([])
+  })
+
+  /**
+   * 닫힘을 알리는 쪽은 터널을 적기 시작하고 그 기록은 잠금을 기다릴 수 있다 — 명령의 중단이 먼저다(B-174).
+   * 신호를 받은 진입점의 끊기는 **부른 그 자리에서** 중단한다. 답을 기다리는 길이면 막힌 stdout 이 그것을 붙든다.
+   */
+  it.each([
+    ['클라이언트가 떠난다', (w: Wire) => w.hangUp(), []],
+    ['stdout 이 끊긴다', (w: Wire) => w.failOut('EPIPE'), []],
+    ['stdout 이 고장 난다', (w: Wire) => w.failOut('EIO'), ['x']],
+    ['진입점이 끊는다', (w: Wire) => (w.cut(), expect(w.aborted).toEqual(['hang'])), []],
+    ['stdout 이 막힌 채 진입점이 끊는다', (w: Wire) => (w.jam(), w.cut(), expect(w.aborted).toEqual(['hang'])), []],
+  ] as const)('%s — 도는 요청을 중단한 뒤 닫힘을 한 번 알린다', async (_n, leave, broken) => {
+    const w = await dial([], hang)
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send(ask('call', { name: 'hang' }))
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    leave(w)
+    await vi.waitFor(() => expect(w.outEnded()).toBe(true))
+    w.cut()
+    expect(w.closed).toEqual(['hang'])
+    expect(w.broken).toEqual(broken)
+  })
+
+  it('아무도 말을 걸지 않은 연결을 끊어도 닫힘을 알린다', async () => {
+    const w = await dial()
+    w.cut()
+    expect(w.closed).toEqual(['x'])
+    expect(w.broken).toEqual([])
+  })
+})
+
+describe('배선 — SDK 의 진입점은 문 뒤에서만 연다 (B-163 · B-164)', () => {
   /**
    * `cli.ts` 는 최상위 `await` 로 프로세스를 띄우므로 import 할 수 없다. 실물은
    * `test/integration/cli-smoke.test.ts` 가 재지만 `npm run check` 는 그것을 돌리지 않는다.
@@ -483,14 +792,16 @@ describe('배선 — 두 판을 함께 여는 진입점을 쓰지 않는다 (B-1
   const code = (f: string): string =>
     readFileSync(path.join(SRC, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
 
-  it('src 어디에도 serveStdio 호출이 없고 cli 는 connectStdio 를 부른다', () => {
+  it('serveStdio 는 stdio.ts 에만 있고 cli 는 connectStdio 의 시작을 기다린다', () => {
     const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))
     expect(files.length).toBeGreaterThan(5)
-    expect(files.filter((f) => /\bserveStdio\b/.test(code(f)))).toEqual([])
+    expect(files.filter((f) => /\bserveStdio\b/.test(code(f)))).toEqual(['stdio.ts'])
     // **통보 하나가 서버를 죽이지 않는다 (B-165 F339).** 닫힌 stderr 에 쓰면 EPIPE 가 `'error'` 로 오고,
     // 듣는 이가 없으면 진행 중이던 명령의 `end` 와 터널 닫힘까지 함께 사라진다.
     expect(code('cli.ts')).toMatch(/process\.stderr\.on\('error', /)
     expect(files.filter((f) => /\bconsole\.(error|warn)\b/.test(code(f)))).toEqual([])
-    expect(code('cli.ts')).toMatch(/connect: \(registrar\) => \{\s*const server = registrar as McpServer[^}]*return connectStdio\(server, \{/)
+    expect(code('cli.ts')).toMatch(
+      /connect: \(registrar\) => \{\s*const line = connectStdio\(registrar as McpServer, \{[\s\S]*?\n {8}\}\)\s*hangUp = line\.hangUp\s*return line\.started\s*\}/,
+    )
   })
 })
