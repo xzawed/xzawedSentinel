@@ -1555,7 +1555,7 @@ describe('1-B — 세션 grant', () => {
   /** 클라이언트가 떠나면 승인 창도 닫힌다. 사람이 거부한 것이 아니므로 감사도 그렇게 적지 않는다. */
   it('승인하는 동안 취소되면 거부가 아니라 취소로 적힌다', async () => {
     const ac = new AbortController()
-    const d = deps({ approver: { request: () => (ac.abort(), Promise.resolve({ kind: 'decline' as const })) } })
+    const d = deps({ approver: { request: () => (ac.abort(), Promise.resolve({ kind: 'unavailable' as const })) } })
     expect(await codeOf(runPipeline(d, P, 'web1', { kind: 'exec', argv: ['a1'] }, ac.signal))).toBe('ABORTED')
     expect(d.audit.read('local').map((r) => (r as { code?: string }).code)).toEqual(['ABORTED'])
   })
@@ -1653,9 +1653,22 @@ describe('1-B — 세션 grant', () => {
       const ac = new AbortController()
       const gone = codeOf(s.send({ kind: 'shell', script: 'id' }, 'web1', ac.signal))
       ac.abort()
-      s.open.at(-1)?.reply(DECLINE)
+      s.open.at(-1)?.reply({ kind: 'unavailable' })
       expect(await gone).toBe('ABORTED')
       expect(await s.ask(x('a2'), ONCE)).toBe(false)
+    })
+
+    /** 거부하고 바로 멈추면 두 알림이 붙어 온다. 답이 먼저 왔어도 취소 신호는 이 파이프라인이 깨기 전에 선다. */
+    it('거부에 바로 뒤따른 취소가 거부를 지우지 않는다', async () => {
+      const s = screens()
+      await s.ask(x('a1'), SESSION)
+      const ac = new AbortController()
+      const p = codeOf(s.send({ kind: 'shell', script: 'id' }, 'web1', ac.signal))
+      s.open.at(-1)?.reply(DECLINE)
+      ac.abort()
+      expect(await p).toBe('APPROVAL_DENIED')
+      expect(s.denials()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } }])
+      expect(await s.ask(x('a2'), ONCE)).toBe(true)
     })
 
     it('다른 호스트의 창은 그대로다', async () => {
@@ -1679,10 +1692,21 @@ describe('1-B — 세션 grant', () => {
     it('창을 닫다가 던져도 거부는 거부이고, 못 닫았다는 것이 감사에 남는다', async () => {
       const inner = createGrantStore(() => 1_000)
       const s = screens({ grants: { ...inner, decline: () => { throw new Error('저장소 고장') } } })
-      const p = codeOf(s.send(x('a')))
+      const p = s.send(x('a')).catch((e: unknown) => e)
       s.open[0]?.reply(DECLINE)
-      expect(await p).toBe('APPROVAL_DENIED')
+      const e = await p
+      expect(e).toMatchObject({ code: 'APPROVAL_DENIED' })
+      expect((e as Error).message, '못 닫은 창을 닫았다고 했다').not.toContain('창')
       expect(s.denials()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 'failed' } }])
+    })
+
+    it('승인을 적다가 던지면 돌지 않고, 그 사실이 감사에 남는다', async () => {
+      const inner = createGrantStore(() => 1_000)
+      const s = screens({ grants: { ...inner, accepted: () => { throw new Error('저장소 고장') } } })
+      const p = codeOf(s.send(x('a')))
+      s.open[0]?.reply(ONCE)
+      expect(await p).toBe('INTERNAL')
+      expect(s.d.audit.read('local')).toMatchObject([{ type: 'security', code: 'INTERNAL' }])
     })
   })
 

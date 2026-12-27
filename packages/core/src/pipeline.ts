@@ -628,8 +628,9 @@ export async function runPipeline(
       } finally {
         asking?.done()
       }
-      // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다.
-      abortCheck()
+      // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다. 거꾸로 사람이 거부했으면 바로 뒤따른
+      // 취소가 그것을 지우지 못한다 — 취소로 적으면 창이 열린 채 남는다.
+      if (answer.kind !== 'decline') abortCheck()
       if (answer.kind === 'unavailable') {
         return fail(new SentinelError('APPROVAL_UNAVAILABLE', unavailableMessage(answer)))
       }

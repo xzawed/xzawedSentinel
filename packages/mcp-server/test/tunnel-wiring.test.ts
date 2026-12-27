@@ -469,6 +469,17 @@ describe('Task 7b — 터널 배선', () => {
     expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, c))).toBe('ABORTED')
   })
 
+  it('거부에 바로 뒤따른 취소가 거부를 지우지 않는다', async () => {
+    const ac = new AbortController()
+    const s = setup()
+    const c = handlerCtx('decline')
+    ;(c.mcpReq as { signal: AbortSignal }).signal = ac.signal
+    const opened = s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    ac.abort()
+    expect(codeOf(await opened)).toBe('APPROVAL_DENIED')
+    expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_DENIED' }])
+  })
+
   it('감사가 창을 연 것과 탄 것을 가른다 — exec 의 viaGrant 와 같은 사실이다', async () => {
     const s = setup()
     await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
