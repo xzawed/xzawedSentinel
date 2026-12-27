@@ -4,7 +4,7 @@ import path from 'node:path'
 import { canonicalJson } from '../config/load.js'
 import { isValidTenantId } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
-import { auditFilesOf, type AuditFiles } from './files.js'
+import { auditFilesOf, auditSegmentOf, auditSegmentsIn, type AuditFiles } from './files.js'
 import { defaultLock, nap, type AuditLock } from './lock.js'
 import { redact } from './redact.js'
 
@@ -371,6 +371,11 @@ function build(event: AuditEvent, seq: number, prevHash: string, clock: Clock): 
 
 export type Anchor = { readonly seq: number; readonly hash: string }
 
+/** 앵커 파일이 말하는 것 — 체인의 끝(`seq` · `hash`)과 지금 조각의 번호, 그리고 그 조각이 이어받은 끝. */
+export type Head = Anchor & { readonly segment: number; readonly from: Anchor }
+const ROOT: Anchor = { seq: 0, hash: GENESIS }
+export const FIRST_HEAD: Head = { ...ROOT, segment: 1, from: ROOT }
+
 /** 레코드 하나가 그 자리에 이어지는가. 이어지지 않으면 까닭이다. */
 function linkIssue(r: AuditRecord, seq: number, prev: string, tenantId: string): string | undefined {
   if (r.seq !== seq) return 'seq'
@@ -432,11 +437,12 @@ export type VerifyResult = {
 export interface AuditSink {
   /** 실패는 조용히 넘어가지 않는다 — `SentinelError('AUDIT_WRITE_FAILED')` 를 던진다. */
   append(tenantId: string, event: AuditEvent): AuditRecord
+  /** 디렉터리에 있는 조각의 레코드를 차례대로. 옮겨 둔 조각의 것은 없다 — `seq` 가 1 에서 시작하지 않는다. 검증하지 않는다. */
   read(tenantId: string): readonly AuditRecord[]
   /**
-   * **체인 전체를 다시 센다 (B-83).** `append` 의 꼬리 캐시는 크기와 마지막 한 줄만
+   * **지금 조각 전체를 다시 센다 (B-83).** `append` 의 꼬리 캐시는 크기와 마지막 한 줄만
    * 보므로 **중간 레코드를 같은 크기로 갈아끼우면 통과한다.** 그 사각지대를 닫는
-   * 자리가 부팅 1회 전수 검증이고, 이것이 그때 불리는 함수다.
+   * 자리가 부팅 1회 검증이고, 이것이 그때 불리는 함수다. 닫힌 조각은 `checkAudit` 이 센다.
    *
    * 던지지 않고 판정을 **반환**한다 — 부르는 쪽(부팅)이 종료를 소유한다.
    */
@@ -509,20 +515,30 @@ export function rollbackOwnLine(target: string, sizeBefore: number, line: string
 }
 
 /** 체인이 **읽혔고 깨져 있다.** 읽지 못했거나 잠금을 못 잡은 것과 갈라야 부팅이 멀쩡한 체인을 깨졌다고 말하지 않는다. */
-class BrokenChain extends SentinelError {
+export class BrokenChain extends SentinelError {
   constructor(readonly verdict: VerifyResult) {
     super(
       'AUDIT_WRITE_FAILED',
-      `기존 감사 체인이 깨져 있다 (${verdict.reason ?? '알 수 없음'}${verdict.brokenAt === undefined ? '' : ` · ${String(verdict.brokenAt)}행`})`,
+      `기존 감사 체인이 깨져 있다 (${verdict.reason ?? '알 수 없음'}${verdict.brokenAt === undefined ? '' : ` · seq ${String(verdict.brokenAt)}`})`,
     )
   }
 }
 
 type Recovered = Omit<Extract<AuditEvent, { type: 'audit.recovered' }>, 'type' | 'tenantId'>
-type Settled = { readonly tail: Tail; readonly anchor: Anchor | undefined; readonly recovered?: Recovered }
+type Settled = { readonly tail: Tail; readonly anchor: Head | undefined; readonly recovered?: Recovered }
 
-type Tail = { readonly seq: number; readonly hash: string; readonly prevHash: string; readonly size: number }
-const EMPTY: Tail = { seq: 0, hash: GENESIS, prevHash: '', size: 0 }
+/** 지금 조각의 끝. `size` 는 그 조각 안의 바이트 위치이고 `seq` 는 체인 전체의 번호다. */
+export type Tail = Anchor & { readonly segment: number; readonly prevHash: string; readonly size: number }
+/** 조각의 첫 줄 앞. */
+export const startOf = (segment: number, from: Anchor): Tail => ({ segment, seq: from.seq, hash: from.hash, prevHash: '', size: 0 })
+
+/**
+ * **조각 하나의 크기.** 이만큼 찬 조각에는 더 쓰지 않는다.
+ *
+ * 부팅은 지금 조각 전체를 센다 — 이 값에서 0.7초다(실측 22ms/MiB · Windows · Node 22). 잠금 안에서 통째로 다시 세는
+ * 경우(캐시가 어긋났을 때)도 같은 시간이라, 느린 기계에서도 옆 프로세스의 잠금 대기(2초) 안에 끝나게 골랐다.
+ */
+export const ROTATE_BYTES = 32 * 1024 * 1024
 
 const NL = 0x0a
 /** 꼬리 확인이 읽는 창. 이보다 긴 줄은 확인하지 못해 전부 다시 센다 — 재검증 쪽으로 실패한다. */
@@ -539,7 +555,7 @@ const failed = (what: string, e: unknown): SentinelError => new SentinelError('A
  * 쪽(grep · SIEM · 사람)은 `evil` 을 본다. 정규형과 같기를 요구하면 여분 공백 · 키 순서까지 닫힌다.
  * **바이트로** 견준다 — 문자열로 견주면 잘못된 UTF-8 이 U+FFFD 로 접혀 통과한다.
  */
-function parseLine(bytes: Buffer, at: number): AuditRecord {
+export function parseLine(bytes: Buffer, at: number): AuditRecord {
   let row: unknown
   try {
     row = JSON.parse(bytes.toString('utf8'))
@@ -555,8 +571,11 @@ function parseLine(bytes: Buffer, at: number): AuditRecord {
   return row as AuditRecord
 }
 
-/** `from` 바이트부터 완결된 줄마다 부른다. 끝의 개행 없는 조각을 돌려준다. 조각으로 읽어 문자열 길이 상한이 없다. */
-function eachLine(file: string, from: number, onLine: (bytes: Buffer) => void): Buffer {
+/**
+ * `from` 바이트부터 완결된 줄마다 부른다. 끝의 개행 없는 반쪽을 돌려준다. 나눠 읽으므로 문자열 길이 상한이 없다.
+ * `false` 를 돌려주면 거기서 멈춘다.
+ */
+export function eachLine(file: string, from: number, onLine: (bytes: Buffer) => unknown): Buffer {
   let fd: number
   try {
     fd = fs.openSync(file, 'r')
@@ -577,7 +596,7 @@ function eachLine(file: string, from: number, onLine: (bytes: Buffer) => void): 
       const buf = Buffer.concat([rest, chunk.subarray(0, n)])
       let start = 0
       for (let i = buf.indexOf(NL); i >= 0; i = buf.indexOf(NL, start)) {
-        onLine(buf.subarray(start, i))
+        if (onLine(buf.subarray(start, i)) === false) return Buffer.alloc(0)
         start = i + 1
       }
       rest = Buffer.from(buf.subarray(start))
@@ -590,32 +609,91 @@ function eachLine(file: string, from: number, onLine: (bytes: Buffer) => void): 
   }
 }
 
-export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock = defaultLock()): AuditSink {
-  const filesOf = (t: string): AuditFiles => auditFilesOf(path.resolve(dir), t)
+/** 조각 하나에서 `from` 뒤의 줄을 전부 세어 잇는다. */
+export function scan(file: string, tenantId: string, from: Tail): { tail: Tail; torn: Buffer } {
+  let tail = from
+  const torn = eachLine(file, from.size, (bytes) => {
+    const at = tail.seq + 1
+    const row = parseLine(bytes, at)
+    const reason = linkIssue(row, at, tail.hash, tenantId)
+    if (reason !== undefined) throw new BrokenChain({ ok: false, brokenAt: at, reason })
+    tail = { segment: from.segment, seq: at, hash: row.hash, prevHash: row.prevHash, size: tail.size + bytes.length + 1 }
+  })
+  return { tail, torn }
+}
 
-  const readAnchor = (t: string): Anchor | undefined => {
-    let raw: string
-    try {
-      raw = fs.readFileSync(filesOf(t).anchor, 'utf8')
-    } catch (e) {
-      if (codeOf(e) === 'ENOENT') return undefined
-      throw failed('감사 앵커를 읽을 수 없다', e)
-    }
-    try {
-      const a = JSON.parse(raw) as Anchor
-      if (typeof a.seq !== 'number' || typeof a.hash !== 'string') throw new Error('형상')
-      return a
-    } catch (e) {
-      throw failed('감사 앵커가 손상됐다', e)
-    }
+/**
+ * **지금 조각의 끝이 앵커와 맞는가.** 기록은 체인 쓰기 → 체인 fsync → 앵커 교체 순서라, 도중에 죽으면 남는 모양은
+ * 둘뿐이다(소유자 결정 2026-12-27).
+ *
+ *     앵커와 같다 · 반쪽 줄 없음                   정상
+ *     앵커와 같다 · 개행 없는 반쪽 줄이 있다         그것을 자른다. 호출자는 성공을 듣지 못했다
+ *     앵커보다 한 줄 앞 · 그 줄이 앵커에 이어진다     앵커를 민다
+ *     그 밖                                       거부한다. 우리 쓰기로는 생기지 않는다
+ */
+export function traceOf(tail: Tail, torn: Buffer, at: Anchor): Recovered['kind'] | undefined {
+  const even = tail.seq === at.seq && tail.hash === at.hash
+  if (torn.length > 0) {
+    if (!even) throw new BrokenChain({ ok: false, brokenAt: tail.seq + 1, reason: '끝나지 않은 줄' })
+    return 'torn-tail'
   }
+  if (even) return undefined
+  if (tail.seq !== at.seq + 1 || tail.prevHash !== at.hash) throw new BrokenChain({ ok: false, reason: 'anchor' })
+  return 'anchor-behind'
+}
+
+const isAnchor = (v: unknown): v is Anchor =>
+  typeof v === 'object' && v !== null && typeof (v as Anchor).seq === 'number' && typeof (v as Anchor).hash === 'string'
+
+/** 없으면 `undefined` 다. 읽었는데 모양이 틀린 것은 깨진 것이고, 읽지 못한 것은 모르는 것이다. */
+export function readHead(file: string): Head | undefined {
+  let raw: string
+  try {
+    raw = fs.readFileSync(file, 'utf8')
+  } catch (e) {
+    if (codeOf(e) === 'ENOENT') return undefined
+    throw failed('감사 앵커를 읽을 수 없다', e)
+  }
+  let v: unknown
+  try {
+    v = JSON.parse(raw)
+  } catch {
+    // 아래의 모양 검사가 거부한다.
+  }
+  if (isAnchor(v)) return { ...FIRST_HEAD, seq: v.seq, hash: v.hash }
+  const r = (v ?? {}) as { segment?: unknown; from?: unknown; tail?: unknown }
+  if (Number.isSafeInteger(r.segment) && (r.segment as number) > 1 && isAnchor(r.from) && isAnchor(r.tail)) {
+    return { segment: r.segment as number, from: r.from, seq: r.tail.seq, hash: r.tail.hash }
+  }
+  throw new BrokenChain({ ok: false, reason: '감사 앵커가 손상됐다' })
+}
+
+/**
+ * 첫 조각의 앵커는 회전이 없던 때의 모양 그대로다 — 쓰던 설치에 옮기는 절차가 없다.
+ *
+ * ⚠ 회전한 뒤에는 `seq` 와 `hash` 를 맨 위에 두지 않는다. 회전을 모르는 옛 판은 그 둘만 읽는데, 회전 직후의 끝은 첫 조각의
+ * 끝과 같으므로 맞다고 보고 첫 조각에 이어 쓴다. 모양이 다르면 옛 판은 언제나 거부한다.
+ */
+const headText = ({ segment, from, seq, hash }: Head): string =>
+  JSON.stringify(segment === 1 ? { seq, hash } : { segment, from, tail: { seq, hash } })
+
+export function createFileAuditSink(
+  dir: string,
+  clock: Clock,
+  lock: AuditLock = defaultLock(),
+  /** 시험이 작은 조각으로 회전을 보게 연다. 설정이 아니다. */
+  rotateBytes = ROTATE_BYTES,
+): AuditSink {
+  const root = path.resolve(dir)
+  const filesOf = (t: string): AuditFiles => auditFilesOf(root, t)
+  const readAnchor = (t: string): Head | undefined => readHead(filesOf(t).anchor)
 
   /**
    * **B-46 — 앵커는 체인 밖에 산다.** 같은 파일 안에 두면 꼬리를 자를 때 같이 잘린다. 원자 교체다(tmp + fsync + rename).
    *
    * 잠금 안에서만 부르므로 우리 이름의 임시 파일은 죽은 프로세스의 것이다 — 지우고 새로 만든다.
    */
-  const writeAnchor = (t: string, a: Anchor): void => {
+  const writeAnchor = (t: string, a: Head): void => {
     const target = filesOf(t).anchor
     const tmp = `${target}.${String(process.pid)}.tmp`
     const drop = (): void => {
@@ -629,7 +707,7 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
     try {
       const fd = fs.openSync(tmp, 'wx', 0o600)
       try {
-        fs.writeFileSync(fd, `${JSON.stringify(a)}\n`)
+        fs.writeFileSync(fd, `${headText(a)}\n`)
         fs.fsyncSync(fd)
       } finally {
         fs.closeSync(fd)
@@ -641,17 +719,36 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
     }
   }
 
-  /** `from` 뒤의 줄을 전부 세어 잇는다. */
-  const scan = (t: string, from: Tail): { tail: Tail; torn: Buffer } => {
-    let tail = from
-    const torn = eachLine(filesOf(t).chain, from.size, (bytes) => {
-      const at = tail.seq + 1
-      const row = parseLine(bytes, at)
-      const reason = linkIssue(row, at, tail.hash, t)
-      if (reason !== undefined) throw new BrokenChain({ ok: false, brokenAt: at, reason })
-      tail = { seq: at, hash: row.hash, prevHash: row.prevHash, size: tail.size + bytes.length + 1 }
-    })
-    return { tail, torn }
+  /**
+   * 파일의 이름까지 디스크에 내린다 — 리눅스의 일부 파일시스템에서는 파일의 fsync 가 그 이름을 내리지 않는다. 실패는
+   * 넘긴다: Windows 는 디렉터리를 열지 못하고, 여기서 막으면 그런 파일시스템에서는 기록이 영영 안 된다.
+   */
+  const syncNames = (): void => {
+    try {
+      const fd = fs.openSync(root, 'r')
+      try {
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+    } catch {
+      // 위의 까닭.
+    }
+  }
+
+  /** 이미 있는 조각을 앵커보다 먼저 디스크에 내린다. */
+  const syncSegment = (file: string): void => {
+    try {
+      const fd = fs.openSync(file, 'r+')
+      try {
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+    } catch (e) {
+      throw failed('감사 줄을 디스크에 내릴 수 없다', e)
+    }
+    syncNames()
   }
 
   /**
@@ -660,14 +757,14 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
    * 캐시를 그냥 믿지 않는다(R33-02) — 그 자리에 **그 줄이 아직 있는지** 매번 확인하고, 그 뒤에 남이 붙인 것만 더 센다.
    *
    * ⚠ 프로세스가 살아 있는 동안의 **중간 레코드** 같은 크기 변조는 여기서 못 잡는다. 마지막 줄만 보기 때문이다. 그 자리는
-   * 부팅 1회 전수 검증(`verify`)이다 — 매 append 마다 전수 재독은 B-3 이 금지한 것이다.
+   * 부팅 1회 검증(`verify`)이다 — 매 append 마다 전수 재독은 B-3 이 금지한 것이다.
    */
   const tails = new Map<string, Tail>()
 
   const stillThere = (t: string, c: Tail): boolean => {
     if (c.size === 0) return true
     try {
-      const fd = fs.openSync(filesOf(t).chain, 'r')
+      const fd = fs.openSync(auditSegmentOf(root, t, c.segment), 'r')
       try {
         const len = Math.min(c.size, TAIL_WINDOW)
         const buf = Buffer.alloc(len)
@@ -685,14 +782,10 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
   }
 
   /**
-   * **체인의 끝을 앵커와 맞춰 본다.** 잠금 안에서만 부른다 — 밖에서는 남이 쓰는 중인 것을 깨졌다고 읽는다.
+   * **지금 조각의 끝을 앵커와 맞추고, 크래시의 흔적이면 잇는다**(판정은 `traceOf`). 잠금 안에서만 부른다 — 밖에서는 남이
+   * 쓰는 중인 것을 깨졌다고 읽는다.
    *
-   * 기록은 체인 쓰기 → 체인 fsync → 앵커 교체 순서라, 도중에 죽으면 남는 모양은 둘뿐이다(소유자 결정 2026-12-27).
-   *
-   *     앵커와 같다 · 조각 없음                      정상
-   *     앵커와 같다 · 개행 없는 조각이 있다            조각을 자른다. 호출자는 성공을 듣지 못했다
-   *     앵커보다 한 줄 앞 · 그 줄이 앵커에 이어진다     앵커를 민다
-   *     그 밖                                       거부한다. 우리 쓰기로는 생기지 않는다
+   * 앵커보다 뒤의 조각은 크래시로 생기지 않는다 — 앵커를 바꾼 뒤에야 만든다. 있으면 앵커가 옛것으로 되돌아간 것이다.
    *
    * ⚠ 대가: 상태 디렉터리에 쓸 수 있는 자가 이어지는 줄 **하나**를 덧붙이면 부팅이 받아들인다. 그 권한은 위협 모델
    * 밖이고(GOVERNANCE §2-1) 이은 사실은 체인에 남는다.
@@ -700,40 +793,34 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
   const settle = (t: string): Settled => {
     const cached = tails.get(t)
     tails.delete(t)
-    const { tail, torn } = scan(t, cached !== undefined && stillThere(t, cached) ? cached : EMPTY)
     const anchor = readAnchor(t)
     // 앵커가 없으면 0번으로 친다 — 0번 앵커를 두지 않던 판이 첫 줄에서 죽은 모양까지 같은 표가 덮는다.
-    const at = anchor ?? { seq: 0, hash: GENESIS }
-    const even = tail.seq === at.seq && tail.hash === at.hash
-    if (torn.length > 0) {
-      if (!even) throw new BrokenChain({ ok: false, brokenAt: tail.seq + 1, reason: '끝나지 않은 줄' })
+    const at = anchor ?? FIRST_HEAD
+    if (fs.existsSync(auditSegmentOf(root, t, at.segment + 1))) {
+      throw new BrokenChain({ ok: false, reason: '앵커가 가리키는 것보다 뒤의 조각이 있다' })
+    }
+    const file = auditSegmentOf(root, t, at.segment)
+    const warm = cached?.segment === at.segment && stillThere(t, cached)
+    const { tail, torn } = scan(file, t, warm ? cached : startOf(at.segment, at.from))
+    const trace = traceOf(tail, torn, at)
+    if (trace === undefined) {
+      tails.set(t, tail)
+      return { tail, anchor }
+    }
+    if (trace === 'torn-tail') {
       try {
-        fs.truncateSync(filesOf(t).chain, tail.size)
+        fs.truncateSync(file, tail.size)
       } catch (e) {
         throw failed('끝나지 않은 감사 줄을 지울 수 없다', e)
       }
       const tornSha256 = createHash('sha256').update(torn).digest('hex')
-      return { tail, anchor, recovered: { kind: 'torn-tail', tornBytes: torn.length, tornSha256 } }
+      return { tail, anchor, recovered: { kind: trace, tornBytes: torn.length, tornSha256 } }
     }
-    if (even) {
-      tails.set(t, tail)
-      return { tail, anchor }
-    }
-    if (tail.seq !== at.seq + 1 || tail.prevHash !== at.hash) throw new BrokenChain({ ok: false, reason: 'anchor' })
     // 그 줄은 fsync 전에 죽었을 수 있다. 기록할 때와 같은 순서를 지켜야 이어진 정전이 앵커를 앞세우지 못한다.
-    try {
-      const fd = fs.openSync(filesOf(t).chain, 'r+')
-      try {
-        fs.fsyncSync(fd)
-      } finally {
-        fs.closeSync(fd)
-      }
-    } catch (e) {
-      throw failed('이을 감사 줄을 디스크에 내릴 수 없다', e)
-    }
-    const moved = { seq: tail.seq, hash: tail.hash }
+    syncSegment(file)
+    const moved = { ...at, seq: tail.seq, hash: tail.hash }
     writeAnchor(t, moved)
-    return { tail, anchor: moved, recovered: { kind: 'anchor-behind' } }
+    return { tail, anchor: moved, recovered: { kind: trace } }
   }
 
   /** 맞춰 보고, 이었으면 그 사실부터 적는다. */
@@ -744,13 +831,35 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
     return { ...settle(t), recovered: st.recovered }
   }
 
-  const write = (t: string, event: AuditEvent, { tail, anchor }: Settled): AuditRecord => {
+  /**
+   * **회전은 앵커 교체 한 번이다 (B-175).** 새 조각은 파일이 없으면 빈 것이므로 중간 상태가 없다 — 바꾸기 전에 죽으면 옛
+   * 조각이고, 바꾼 뒤에 죽으면 빈 새 조각이다.
+   *
+   * 닫을 조각을 먼저 내린다 — 방금 자른 반쪽이 정전 뒤에 닫힌 조각에서 되살아나지 않게. 바꾼 이름도 바로 내린다 — 새 조각이
+   * 먼저 디스크에 닿으면 앵커보다 뒤의 조각이 되고, 부팅은 그것을 거부한다.
+   */
+  const rotate = (t: string, at: Head, tail: Tail): Head => {
+    syncSegment(auditSegmentOf(root, t, at.segment))
+    const from = { seq: tail.seq, hash: tail.hash }
+    const next: Head = { ...from, segment: at.segment + 1, from }
+    writeAnchor(t, next)
+    syncNames()
+    return next
+  }
+
+  const write = (t: string, event: AuditEvent, { tail: end, anchor }: Settled): AuditRecord => {
+    tails.delete(t)
     // 첫 줄보다 **먼저** 0번 앵커를 둔다 — 그래야 "줄은 있는데 앵커가 없다" 를 거부할 수 있다.
-    if (anchor === undefined) writeAnchor(t, { seq: 0, hash: GENESIS })
+    if (anchor === undefined) writeAnchor(t, FIRST_HEAD)
+    let at = anchor ?? FIRST_HEAD
+    let tail = end
+    if (tail.size >= rotateBytes) {
+      at = rotate(t, at, tail)
+      tail = startOf(at.segment, at.from)
+    }
     const rec = build(event, tail.seq + 1, tail.hash, clock)
     const line = `${serialize(rec)}\n`
-    const file = filesOf(t).chain
-    tails.delete(t)
+    const file = auditSegmentOf(root, t, at.segment)
     try {
       const fd = fs.openSync(file, 'a', 0o600)
       try {
@@ -761,6 +870,7 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
       } finally {
         fs.closeSync(fd)
       }
+      if (tail.size === 0) syncNames()
     } catch (e) {
       rollbackOwnLine(file, tail.size, line)
       throw failed('감사 레코드를 쓸 수 없다', e)
@@ -771,13 +881,14 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
      * 앵커가 앞선 체인은 되돌릴 길이 없다.
      */
     try {
-      writeAnchor(t, { seq: rec.seq, hash: rec.hash })
+      writeAnchor(t, { ...at, seq: rec.seq, hash: rec.hash })
     } catch (e) {
       const now = anchorSeq(t)
       if (now === tail.seq) rollbackOwnLine(file, tail.size, line)
       if (now !== rec.seq) throw e
     }
-    tails.set(t, { seq: rec.seq, hash: rec.hash, prevHash: rec.prevHash, size: tail.size + Buffer.byteLength(line, 'utf8') })
+    const size = tail.size + Buffer.byteLength(line, 'utf8')
+    tails.set(t, { segment: at.segment, seq: rec.seq, hash: rec.hash, prevHash: rec.prevHash, size })
     return rec
   }
 
@@ -840,13 +951,15 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
         )
       }
       const rows: AuditRecord[] = []
-      const torn = eachLine(filesOf(tenantId).chain, 0, (bytes) => rows.push(parseLine(bytes, rows.length + 1)))
-      if (torn.length > 0) throw new BrokenChain({ ok: false, brokenAt: rows.length + 1, reason: '끝나지 않은 줄' })
+      for (const n of auditSegmentsIn(namesIn(root), tenantId)) {
+        const torn = eachLine(auditSegmentOf(root, tenantId, n), 0, (bytes) => rows.push(parseLine(bytes, rows.length + 1)))
+        if (torn.length > 0) throw new BrokenChain({ ok: false, brokenAt: rows.length + 1, reason: '끝나지 않은 줄' })
+      }
       return rows
     },
     /**
-     * **B-83 — 부팅 1회 전수 검증.** 앞선 캐시를 버리고 처음부터 센다 — 태우면 이 함수가 막으려는 바로 그 사각지대(중간 줄
-     * 동일 크기 변조)를 자기도 못 본다.
+     * **B-83 — 부팅 1회 검증.** 지금 조각을 전부 센다. 닫힌 조각은 `checkAudit` 의 몫이다(소유자 결정 1). 앞선 캐시를 버리고
+     * 처음부터 센다 — 태우면 이 함수가 막으려는 바로 그 사각지대(중간 줄 동일 크기 변조)를 자기도 못 본다.
      *
      * 큰 체인을 세는 동안 남의 `begin` 을 막지 않도록 앞부분은 잠금 없이 세고, 나머지와 **판정**만 잠금 안에서 한다.
      */
@@ -854,7 +967,8 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
       judged(tenantId, () => {
         tails.delete(tenantId)
         try {
-          tails.set(tenantId, scan(tenantId, EMPTY).tail)
+          const at = readAnchor(tenantId) ?? FIRST_HEAD
+          tails.set(tenantId, scan(auditSegmentOf(root, tenantId, at.segment), tenantId, startOf(at.segment, at.from)).tail)
         } catch {
           // 남이 쓰는 중이었을 수 있다. 잠금 안에서 처음부터 다시 센다.
         }
@@ -876,13 +990,24 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
         locked(tenantId, () => {
           const { anchor } = ready(tenantId)
           sweepTmp(tenantId)
-          fs.closeSync(fs.openSync(filesOf(tenantId).chain, 'a', 0o600))
-          writeAnchor(tenantId, anchor ?? { seq: 0, hash: GENESIS })
+          const at = anchor ?? FIRST_HEAD
+          fs.closeSync(fs.openSync(auditSegmentOf(root, tenantId, at.segment), 'a', 0o600))
+          writeAnchor(tenantId, at)
           return { ok: true }
         }),
       ),
   }
   return Object.freeze(sink)
+}
+
+/** 디렉터리의 이름들. 디렉터리가 없으면 없다. */
+export function namesIn(dir: string): readonly string[] {
+  try {
+    return fs.readdirSync(dir)
+  } catch (e) {
+    if (codeOf(e) === 'ENOENT') return []
+    throw failed('감사 디렉터리를 읽을 수 없다', e)
+  }
 }
 
 /** Windows 는 남이 대상을 잠깐 읽는 동안의 교체를 거부한다([B-198]). 금방 풀리므로 짧게 다시 한다. */
