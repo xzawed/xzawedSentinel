@@ -52,6 +52,7 @@ export type TransferAdapter = {
 }
 
 const POSIX_RENAME = 'posix-rename@openssh.com'
+const END_OF_FILE = 1
 const NO_SUCH_FILE = 2
 /** 원격이 답한 오류에만 있는 상태 번호. 없으면 답을 **못 받은** 것이다. */
 const statusOf = (e: unknown): number | undefined => {
@@ -82,34 +83,50 @@ type Progress = {
 type Ask = <T>(send: (cb: (err: Error | undefined, value?: T) => void) => void) => Promise<T>
 
 /**
- * **답이 안 올 수 있는 요청을 약속으로 바꾼다.** ssh2 는 채널이 닫힐 때 기다리던 콜백은 불러 주지만, 닫힌 채널에
- * 보낸 요청은 조용히 버리고 콜백도 부르지 않는다. 그래서 끝을 직접 듣고 그 뒤로는 보내지 않는다.
+ * **답이 안 올 수 있는 요청을 약속으로 바꾼다.** ssh2 가 콜백을 부르지 않는 자리가 둘이다 — 닫힌 채널에 보낸 요청,
+ * 그리고 답의 몸이 깨진 요청(지운 뒤에 몸을 읽고 채널을 닫는다). 그래서 채널의 끝을 직접 듣고, 기다리던 것도 그때 끝낸다.
  */
 function askerOf(): {
   readonly gone: () => boolean
   readonly watch: (sftp: SftpWrapperLike) => void
   readonly until: (halt: AbortSignal) => Ask
 } {
-  let gone = false
+  const over = new AbortController()
+  let why = '채널이 끝났다'
   return {
-    gone: () => gone,
+    gone: () => over.signal.aborted,
     watch: (sftp) => {
-      for (const event of ['error', 'end', 'close']) sftp.on(event, () => void (gone = true))
+      for (const event of ['error', 'end', 'close']) {
+        sftp.on(event, (err?: Error) => {
+          if (err) why = err.message
+          over.abort()
+        })
+      }
     },
     until: (halt) => (send) =>
       new Promise((resolve, reject) => {
-        if (gone || halt.aborted) return reject(new Error('보내지 않았다'))
-        const onHalt = (): void => reject(new Error('기다리기를 멈췄다'))
+        if (over.signal.aborted || halt.aborted) return reject(new Error('보내지 않았다'))
+        const release = (): void => {
+          over.signal.removeEventListener('abort', onOver)
+          halt.removeEventListener('abort', onHalt)
+        }
+        const quit = (e: Error): void => {
+          release()
+          reject(e)
+        }
+        // 신호의 `reason` 을 그대로 넘기지 않는다 — 그 오류에는 번호가 있어 원격이 답한 것으로 읽힌다(`statusOf`).
+        const onOver = (): void => quit(new Error(why))
+        const onHalt = (): void => quit(new Error('기다리기를 멈췄다'))
+        over.signal.addEventListener('abort', onOver, { once: true })
         halt.addEventListener('abort', onHalt, { once: true })
         try {
           send((err, value) => {
-            halt.removeEventListener('abort', onHalt)
-            if (err) reject(err)
-            else resolve(value as never)
+            if (err) return quit(err)
+            release()
+            resolve(value as never)
           })
         } catch (e) {
-          halt.removeEventListener('abort', onHalt)
-          reject(e instanceof Error ? e : new Error(String(e)))
+          quit(e instanceof Error ? e : new Error(String(e)))
         }
       }),
   }
@@ -222,6 +239,21 @@ async function uploadIn(s: Session, grant: TicketGrant & { readonly data: Buffer
   return { remoteResolved: target, bytes: grant.data.length, sha256 }
 }
 
+/**
+ * **원격이 끝이라고 말했는가.** ssh2 는 EOF 도, 바이트 없이 성공이라고만 한 답도 0 바이트로 준다. 한 바이트를 더 청하며
+ * EOF 를 오류로 달라고 해서 가른다. 본 읽기에는 그렇게 하지 않는다 — ssh2 가 나눈 읽기의 앞 조각 길이를 잃는다.
+ */
+async function atEnd(s: Session, handle: Buffer, pos: number): Promise<boolean> {
+  try {
+    const n = await s.ask<number>((cb) => s.remote.read(handle, Buffer.alloc(1), 0, 1, pos, Object.assign(cb, { _wantEOFError: true })))
+    if (n === 0) throw malformed('바이트도 파일의 끝이라는 말도')
+    return false
+  } catch (e) {
+    if (statusOf(e) === END_OF_FILE) return true
+    throw e
+  }
+}
+
 async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone> {
   s.at.stage = 'realpath'
   const rootReal = await resolved(s, grant.remoteRoot)
@@ -244,7 +276,10 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
   for (;;) {
     const buf = Buffer.allocUnsafe(Math.min(SFTP_CHUNK_BYTES, MAX_TRANSFER_BYTES + 1 - total))
     const n = await s.ask<number>((cb) => s.remote.read(handle, buf, 0, buf.length, total, cb))
-    if (n === 0) break
+    if (n === 0) {
+      if (await atEnd(s, handle, total)) break
+      continue
+    }
     total += n
     if (total > MAX_TRANSFER_BYTES) throw tooLarge()
     chunks.push(buf.subarray(0, n))
@@ -266,7 +301,7 @@ function checkGrant(grant: TicketGrant, direction: 'upload' | 'download'): void 
 const sentenceOf = (at: Progress, e: unknown): string => {
   const status = statusOf(e)
   if (status === NO_SUCH_FILE && (at.stage === 'realpath' || at.stage === 'open')) return UNRESOLVED
-  return `원격 전송이 ${at.stage} 단계에서 실패했다 (${status === undefined ? '연결이 끊겼거나 답이 없다' : `상태 ${String(status)}`})`
+  return `원격 전송이 ${at.stage} 단계에서 실패했다 (${status === undefined ? '연결이 끊겼거나 답이 없거나 틀렸다' : `상태 ${String(status)}`})`
 }
 
 export function createSsh2TransferAdapter(deps: {
@@ -341,7 +376,7 @@ export function createSsh2TransferAdapter(deps: {
             ? new SentinelError('ABORTED', '전송이 취소됐다')
             : (ready?.hostKeyRefusal() ??
               (e instanceof SentinelError ? e : new SentinelError('TRANSFER_FAILED', sentenceOf(at, e), { why })))
-      throw new SentinelError(known.code, maybePlaced ? `${known.message}. ${MAYBE_PLACED}` : known.message, {
+      throw new SentinelError(known.code, maybePlaced ? `${known.message.replace(/\.$/, '')}. ${MAYBE_PLACED}` : known.message, {
         ...known.detail,
         stage: at.stage,
         ...(at.remoteResolved === undefined ? {} : { remoteResolved: at.remoteResolved }),

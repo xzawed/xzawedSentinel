@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
+import { getEventListeners, once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -159,6 +159,17 @@ const upon = (fs: LoopbackSshd, op: string, act: (sftp: SFTPWrapper, id: number,
 
 type Inner = { outgoing: { id: number }; _protocol: { channelData(id: number, b: Buffer): void; channelEOF(id: number): void; channelClose(id: number): void } }
 const innerOf = (sftp: SFTPWrapper): Inner => sftp as unknown as Inner
+const REPLY = { HANDLE: 102, DATA: 103, NAME: 104, ATTRS: 105 } as const
+/** 종류와 번호는 맞지만 몸이 잘린 답. ssh2 는 그 요청을 **지운 뒤에** 몸을 읽고, 콜백을 부르지 않은 채 채널을 닫는다. */
+const cutShort = (sftp: SFTPWrapper, id: number, type: keyof typeof REPLY): true => {
+  const b = Buffer.alloc(13)
+  b.writeUInt32BE(9, 0)
+  b[4] = REPLY[type]
+  b.writeUInt32BE(id, 5)
+  b.writeUInt32BE(1, 9)
+  innerOf(sftp)._protocol.channelData(innerOf(sftp).outgoing.id, b)
+  return true
+}
 const socketOf = (c: unknown): Socket => (c as { _sock: Socket })._sock
 const names = (r: Rig): string[] => r.fs.ops.map((o) => o.split(' ')[0] ?? '')
 const temps = (r: Rig): string[] => [...r.fs.nodes.keys()].filter((p) => p.includes('.sentinel-'))
@@ -240,6 +251,18 @@ describe('업로드 — 쓰기 전에 서버를 본다', () => {
       return true
     })
     expect(await refusal(r.upload('/srv/app/a.txt', NEW))).toMatchObject({ code: 'HOST_KEY_MISMATCH', detail: { stage: 'write' } })
+  })
+
+  it('rename 중에 거절된 키 — 두 문장이 마침표 하나로 이어진다', async () => {
+    const r = await rig()
+    void upon(r.fs, 'EXTENDED', () => {
+      r.trust(OTHER_KEY.blob)
+      ;(r.fs.conn as unknown as { rekey: () => void }).rekey()
+      return true
+    })
+    const e = await refusal(r.upload('/srv/app/a.txt', NEW))
+    expect(e).toMatchObject({ code: 'HOST_KEY_MISMATCH', detail: { stage: 'rename', placed: 'unknown' } })
+    expect(e.message).toMatch(/[^.]\. 이름이 이미 바뀌었을 수 있다/)
   })
 })
 
@@ -433,6 +456,50 @@ describe('업로드 — 원격의 답을 믿지 않는다', () => {
     expect(names(r)).not.toContain('WRITE')
     expect(temps(r)).toEqual([])
   })
+
+  it.each<[string, keyof typeof REPLY, string, object]>([
+    ['REALPATH', 'NAME', 'realpath', {}],
+    ['LSTAT', 'ATTRS', 'open', {}],
+    ['OPEN', 'HANDLE', 'open', { tempLeft: TEMP }],
+    ['FSTAT', 'ATTRS', 'open', { tempLeft: TEMP }],
+    ['WRITE', 'ATTRS', 'write', { tempLeft: TEMP }],
+    ['EXTENDED', 'ATTRS', 'rename', { tempLeft: TEMP, placed: 'unknown' }],
+  ])('%s 에 몸이 잘린 %s 로 답하면 시한을 기다리지 않는다', async (op, type, stage, left) => {
+    const r = await rig()
+    void upon(r.fs, op, (sftp, id) => cutShort(sftp, id, type))
+    const e = await refusal(r.upload('/srv/app/a.txt', NEW))
+    expect(e.code).toBe('TRANSFER_FAILED')
+    expect(e.message).toContain('답이 없거나 틀렸다')
+    expect(e.detail).toEqual({
+      why: `Malformed ${type} packet`, stage,
+      ...(stage === 'realpath' ? {} : { remoteResolved: '/srv/app/a.txt' }),
+      ...left,
+    })
+  })
+
+  it('정리하는 동안의 잘린 답도 정리 상한을 기다리지 않는다', async () => {
+    fakeClock() // 상한은 울리지 않는다 — 매달리면 vitest 의 시한이 잡는다
+    const r = await rig({ '/srv/app/a.txt': file('old') })
+    void upon(r.fs, 'FSETSTAT', (sftp, id) => {
+      sftp.status(id, STATUS_CODE.PERMISSION_DENIED)
+      return true
+    })
+    void upon(r.fs, 'REMOVE', (sftp, id) => cutShort(sftp, id, 'ATTRS'))
+    const e = await refusal(r.upload('/srv/app/a.txt', NEW))
+    expect(e).toMatchObject({ code: 'TRANSFER_FAILED', detail: { stage: 'write', tempLeft: TEMP } })
+    expect(e.message).toContain('상태 3')
+  })
+
+  it('경로 없는 답을 끊김이라고만 말하지 않는다', async () => {
+    const r = await rig()
+    void upon(r.fs, 'REALPATH', (sftp, id) => {
+      sftp.name(id, [])
+      return true
+    })
+    const e = await refusal(r.upload('/srv/app/a.txt', NEW))
+    expect(e).toMatchObject({ code: 'TRANSFER_FAILED', detail: { stage: 'realpath' } })
+    expect(e.message).toContain('틀렸다')
+  })
 })
 
 describe('업로드 — 부모를 풀 수 없다 (검토 초점 4)', () => {
@@ -586,6 +653,48 @@ describe('업로드 — 답하지 않는 원격 (F94)', () => {
     expect(await p).toMatchObject({ code: 'TIMEOUT', detail: { tempLeft: TEMP } })
     await vi.advanceTimersByTimeAsync(TRANSFER_CLEANUP_MS)
     expect(sock.destroyed).toBe(true)
+  })
+
+  it('이름을 놓기 직전에 취소하면 rename 을 보내지 않는다', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('old') })
+    const ac = new AbortController()
+    const beforeRename = (): Promise<void> => {
+      ac.abort()
+      return Promise.resolve()
+    }
+    const e = await refusal(r.upload('/srv/app/a.txt', NEW, { signal: ac.signal, hooks: { beforeRename } }))
+    expect(e).toMatchObject({ code: 'ABORTED', detail: { stage: 'rename' } })
+    expect(e.detail).not.toHaveProperty('placed')
+    expect(names(r)).not.toContain('EXTENDED')
+    expect(r.fs.nodes.get('/srv/app/a.txt')?.data.toString()).toBe('old')
+    expect(temps(r)).toEqual([])
+  })
+
+  /** 남은 타이머는 프로세스를 시한까지 붙들고, 남은 리스너는 요청마다 하나씩 쌓인다. */
+  it.each([
+    ['성공', false],
+    ['실패', true],
+  ])('%s 뒤에 타이머도 취소 리스너도 남지 않는다', async (_label, fails) => {
+    fakeClock()
+    const add = vi.spyOn(EventTarget.prototype, 'addEventListener')
+    cleanups.push(() => add.mockRestore())
+    const r = await rig({ '/srv/app/a.txt': file('old') })
+    if (fails) {
+      void upon(r.fs, 'FSETSTAT', (sftp, id) => {
+        sftp.status(id, STATUS_CODE.PERMISSION_DENIED)
+        return true
+      })
+    }
+    const { signal } = new AbortController()
+    const done = r.upload('/srv/app/a.txt', Buffer.alloc(SFTP_CHUNK_BYTES * 2 + 1), { signal })
+    await (fails ? refusal(done) : done)
+    const signals = new Set(add.mock.contexts.filter((c) => c instanceof AbortSignal))
+    expect(signals).toContain(signal)
+    expect(signals.size).toBeGreaterThan(1) // 안쪽 신호도 봤다
+    expect([...signals].map((s) => getEventListeners(s, 'abort').length)).toEqual([...signals].map(() => 0))
+    const sock = socketOf(r.clients[0])
+    if (!sock.closed) await once(sock, 'close')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('이미 취소된 요청은 연결하지 않는다', async () => {
@@ -808,6 +917,49 @@ describe('다운로드', () => {
       return true
     })
     expect((await r.download('/srv/app/a.txt')).data.toString()).toBe('0123456789')
+  })
+
+  /** ssh2 는 끝(EOF)도, 바이트 없이 성공이라고만 한 답도 0 바이트로 준다. */
+  it.each<[string, number, (sftp: SFTPWrapper, id: number) => void]>([
+    ['첫 읽기에 상태 OK 로', 0, (sftp, id) => sftp.status(id, STATUS_CODE.OK)],
+    ['첫 읽기에 속성으로', 0, (sftp, id) => sftp.attrs(id, { mode: 0o100644 } as Attributes)],
+    ['둘째 읽기에 상태 OK 로', SFTP_CHUNK_BYTES, (sftp, id) => sftp.status(id, STATUS_CODE.OK)],
+  ])('%s 답하면 파일의 끝으로 읽지 않는다', async (_label, from, answer) => {
+    const r = await rig({ '/srv/app/a.txt': { ...file(), data: Buffer.alloc(SFTP_CHUNK_BYTES + 3) } })
+    void upon(r.fs, 'READ', (sftp, id, op) => {
+      if (Number(/ (\d+)\+/.exec(op)?.[1]) < from) return false
+      answer(sftp, id)
+      return true
+    })
+    const e = await refusal(r.download('/srv/app/a.txt'))
+    expect(e).toMatchObject({ code: 'TRANSFER_FAILED', detail: { stage: 'open' } })
+    expect(e.message).toContain('원격의 답에')
+  })
+
+  it('READ 에 몸이 잘린 DATA 로 답하면 시한을 기다리지 않는다', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('hello') })
+    void upon(r.fs, 'READ', (sftp, id) => cutShort(sftp, id, 'DATA'))
+    expect(await refusal(r.download('/srv/app/a.txt'))).toMatchObject({ code: 'TRANSFER_FAILED', detail: { why: 'Malformed DATA packet' } })
+  })
+
+  it('끝을 확인하는 사이에 자란 파일은 자란 만큼 받는다', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('hello') })
+    let ends = 0
+    void upon(r.fs, 'READ', (sftp, id, op) => {
+      if (!op.startsWith('READ 5+') || ++ends > 1) return false
+      sftp.status(id, STATUS_CODE.EOF)
+      r.fs.nodes.get('/srv/app/a.txt')!.data = Buffer.from('hello world')
+      return true
+    })
+    expect((await r.download('/srv/app/a.txt')).data.toString()).toBe('hello world')
+  })
+
+  /** ssh2 는 이런 서버에 읽기를 31,952 로 나누고, 나눈 둘째 조각의 EOF 를 오류로 받으면 첫 조각의 길이를 잃는다. */
+  it('나눈 읽기의 경계에서 끝나는 파일도 다 받는다', async () => {
+    const data = Buffer.alloc(31_952, 'abcdefg')
+    const r = await rig({ '/srv/app/a.txt': { ...file(), data } }, '1', 'other')
+    expect((await r.download('/srv/app/a.txt')).data.equals(data)).toBe(true)
+    expect(r.fs.ops.filter((o) => o.startsWith('READ')).slice(0, 2)).toEqual(['READ 0+31952', 'READ 31952+31952'])
   })
 
   it('상한을 넘는 크기는 읽지 않는다', async () => {

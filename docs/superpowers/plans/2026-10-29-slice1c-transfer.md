@@ -1295,9 +1295,16 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
 ### ⚠ 착지했다 — **실물이 진실원이다**
 
 실물은 `packages/core/src/ssh/sftp.ts` · `transfer/limits.ts` · `audit/chain.ts` · `errors.ts` 와 `sftp-adapter.test.ts` ·
-`test/helpers/loopback-sshd.ts` 다. 스니펫과 다른 하나: 실패 뒤 `destroy` 에 **`endClient` 를 잇는다**(B-169 와 같은 자리). 원격이 FIN 만
-보내고 읽지 않으면 ssh2 의 `destroy` 가 듣지 않아, 못 보낸 바이트를 쥔 소켓이 끝없이 남았다. 시험 목록 너머의 둘: 같은 임시
-이름이 **이미 있으면** 그 파일을 지우지 않는다 · 안 된다고 답한 rename 은 임시 파일을 못 지웠어도 `placed` 가 아니다.
+`test/helpers/loopback-sshd.ts` 다. 스니펫과 다른 셋:
+
+- 실패 뒤 `destroy` 에 **`endClient` 를 잇는다**(B-169 와 같은 자리). 원격이 FIN 만 보내고 읽지 않으면 ssh2 의 `destroy` 가 듣지
+  않아, 못 보낸 바이트를 쥔 소켓이 끝없이 남았다.
+- **채널의 끝이 기다리던 요청도 끝낸다.** 스니펫의 `askerOf` 는 다음 요청만 막았다 — ssh2 는 몸이 깨진 답에는 콜백을 부르지 않으므로
+  시한까지 매달렸다. Step 1 의 "깨진 SFTP 패킷" 은 길이 0 뿐이라 이것을 못 봤다.
+- 실패 문장이 "답이 없거나 **틀렸다**" 까지 말하고, 잇는 문장의 마침표가 겹치지 않는다.
+
+시험 목록 너머의 넷: 같은 임시 이름이 **이미 있으면** 그 파일을 지우지 않는다 · 안 된다고 답한 rename 은 임시 파일을 못 지웠어도
+`placed` 가 아니다 · rename 직전의 취소는 rename 을 보내지 않는다 · 끝난 뒤에 타이머와 취소 리스너가 남지 않는다.
 
 ## Task 6: SFTP 어댑터 — 다운로드
 
@@ -1389,8 +1396,9 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
 
 ### ⚠ 착지했다 — **실물이 진실원이다**
 
-실물은 `packages/core/src/ssh/sftp.ts` · `transfer/local.ts` 와 `sftp-adapter.test.ts` · `transfer-local.test.ts` 다. 코드는 스니펫
-그대로다. 시험 목록 너머의 셋: 요청보다 짧게 답하는 서버 · 크기가 상한과 **같은** 파일(경계) · `0600` 은 넘긴 값으로도 봐서
+실물은 `packages/core/src/ssh/sftp.ts` · `transfer/local.ts` 와 `sftp-adapter.test.ts` · `transfer-local.test.ts` 다. 스니펫과
+다른 하나: 0 바이트를 곧 파일의 끝으로 읽지 않고 **원격이 EOF 라고 말했는지** 한 번 더 묻는다(`atEnd`) — ssh2 는 바이트 없이 성공이라고만 한
+답도 0 바이트로 준다. 시험 목록 너머의 넷: 나눈 읽기의 경계에서 끝나는 파일 · 요청보다 짧게 답하는 서버 · 크기가 상한과 **같은** 파일(경계) · `0600` 은 넘긴 값으로도 봐서
 Windows 에서도 mutant 가 죽는다.
 
 ## Task 7: `runTransfer` — 순서를 소유한다
