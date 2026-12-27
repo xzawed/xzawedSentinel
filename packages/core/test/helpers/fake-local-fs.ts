@@ -34,6 +34,7 @@ export type FakeOp =
   | 'realpath'
   | 'lstat'
   | 'readdir'
+  | 'open'
   | 'fstat'
   | 'read'
   | 'write'
@@ -267,6 +268,7 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
     },
     open(p, flags) {
       calls.open.push({ path: p, flags })
+      fail('open', p)
       const swap = hooks.onOpen?.(p, flags)
       const actual = swap === undefined ? p : typeof swap === 'string' ? swap : swap.path
       let inode: Inode

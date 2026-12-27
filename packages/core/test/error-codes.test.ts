@@ -27,6 +27,7 @@ import {
   writeDownloadTarget,
 } from '../src/transfer/local.js'
 import { createSsh2TransferAdapter, type SftpClientLike } from '../src/ssh/sftp.js'
+import { runTransfer } from '../src/transfer/run.js'
 import { issueTicket } from '../src/transfer/ticket.js'
 import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
 
@@ -148,7 +149,7 @@ const localWorld = (): FakeLocalFs => {
   fs.mkdir('/w/root/sub')
   return fs
 }
-const LOCAL_CEILING = { configDir: '/w/root/cfg', identityFiles: [], stateDirs: [], stateFiles: [] }
+const LOCAL_CEILING = { configDir: '/w/root/cfg', identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined }
 
 // ── 1-C Task 5 원격 전송 픽스처 ── 진짜 서버에 붙는 시험은 `sftp-adapter.test.ts` 다.
 /** `answers` 면 바로 준비되고 확장 없는 SFTP 를 연다. 아니면 아무 말도 하지 않는다. */
@@ -503,6 +504,23 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       'localRoot 가 전송 시점에 링크를 거친다',
       'CONFIG_INVALID',
       () => resolveLocalRoot(localWorld(), '/w/root/out'),
+    ],
+
+    [
+      '설정에 transfer 절이 없다',
+      'TRANSFER_DISABLED',
+      () =>
+        runTransfer(
+          {
+            ...pipeDeps(), config: pipeCfg, grants: undefined, local: localWorld(), configPath: '/w/root/cfg/config.json', stateDir: '/w/root/cfg/state',
+            approver: { request: () => Promise.resolve({ kind: 'accept' }) },
+            transferAdapter: createSsh2TransferAdapter({ store: createMemoryTrustStore(), tenantId: 'local' }),
+          },
+          localPrincipal('local'),
+          'upload',
+          { host: 'web1', localPath: 'a.txt', remotePath: '/srv/app/a' },
+          new AbortController().signal,
+        ),
     ],
 
     // 전송 원격 — 1-C Task 5.

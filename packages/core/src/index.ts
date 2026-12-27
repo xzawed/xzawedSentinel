@@ -38,6 +38,7 @@ export type { Slots } from './in-flight.js'
 export { readConfigSource } from './config/source.js'
 export { canonicalJson, configPath, deepFreeze, epochOf, parseConfig, argPatternRuleCount } from './config/load.js'
 export {
+  HOST_PLATFORM,
   MAX_TIMEOUT_MS,
   MIN_TIMEOUT_MS,
   isValidTenantId,
@@ -47,7 +48,7 @@ export {
   sameHostId,
 } from './config/schema.js'
 export { deceptiveMatcher, hasDeceptive } from './text/deceptive.js'
-export type { AllowRule, ArgRule, AuthConfig, HostConfig, SentinelConfig, TransferConfig } from './config/schema.js'
+export type { AllowRule, ArgRule, AuthConfig, HostConfig, PathPlatform, SentinelConfig, TransferConfig } from './config/schema.js'
 export { checkStatePermissions } from './config/permissions.js'
 
 export { createFileInventory, forAuditDetail, forMessage } from './inventory/file-inventory.js'
@@ -97,6 +98,25 @@ export type { RawResult } from './ssh/collect.js'
 // ── 출력 · taint ────────────────────────────────────────────────────
 export { createTaintSession } from './taint/session.js'
 export type { TaintRef, TaintSession, TaintSource } from './taint/session.js'
+
+// ── 전송 (1-C) ──────────────────────────────────────────────────────
+// `runTransfer` 가 유일한 진입점이다. `issueTicket` · `redeemTicket` 은 **export 하지 않는다**(`vet` 과 같은 까닭) —
+// 어댑터는 표 없이 연결하지 않으므로, 공개 API 만 가진 코드는 `transfer.begin` 없이 원격에 닿지 못한다.
+export { runTransfer } from './transfer/run.js'
+export type {
+  TransferApprovalAnswer,
+  TransferApprovalRequest,
+  TransferApprover,
+  TransferArgs,
+  TransferDeps,
+  TransferResult,
+} from './transfer/run.js'
+export { createSsh2TransferAdapter } from './ssh/sftp.js'
+export type { StageHooks, TransferAdapter } from './ssh/sftp.js'
+export { realLocalFs } from './transfer/local.js'
+export type { LocalFs } from './transfer/local.js'
+export { MAX_CONCURRENT_TRANSFERS, MAX_TRANSFER_BYTES, MAX_TRANSFER_PATH_CHARS } from './transfer/limits.js'
+export { localRootBootIssue } from './transfer/paths.js'
 
 // ── 타입만 ──────────────────────────────────────────────────────────
 export type { Intent, Operation, ShellFamily, WireCommand } from './types.js'

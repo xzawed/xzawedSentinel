@@ -9,6 +9,7 @@ import {
   MAX_TRANSFER_BYTES,
   MAX_TRANSFER_PATH_CHARS,
   SFTP_CHUNK_BYTES,
+  TRANSFER_ABORTED_CLEANUP_MS,
   TRANSFER_CLEANUP_MS,
   TRANSFER_ID_BYTES,
   tempNameOf,
@@ -186,5 +187,6 @@ describe('전송 상수 — 설계 §10', () => {
     expect(TRANSFER_ID_BYTES).toBe(16)
     expect(SFTP_CHUNK_BYTES).toBe(260_096)
     expect(TRANSFER_CLEANUP_MS).toBe(5_000)
+    expect(TRANSFER_ABORTED_CLEANUP_MS).toBe(1_000)
   })
 })

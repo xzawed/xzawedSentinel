@@ -34,7 +34,7 @@
 - **상수는 설계 §10 그대로다.** 전송 크기 상한 `67_108_864`(64 MiB · 설정이 아니다) · 임시 이름
   `.sentinel-<transferId>.tmp` · `transferId` = `randomBytes(16)` 의 hex 32자(인자 없는 `randomBytes()` 는 던진다) ·
   천장 트리 항목 상한 `4_096`(넘으면 **그 전송**을 `PATH_PROTECTED` — 부팅 실패가 아니다) · 시간 상한은 호스트
-  `defaultTimeoutMs` 하나가 연결 → rename 전체를 덮는다 · 재시도 없음 · 조각 260,096 · 정리 5초 · 동시 전송 2.
+  `defaultTimeoutMs` 하나가 연결 → rename 전체를 덮는다 · 재시도 없음 · 조각 260,096 · 정리 5초(취소된 뒤에는 1초) · 동시 전송 2.
 - **`(dev, ino)` 는 bigint 로만 비교한다**(`{ bigint: true }`) — number 는 Windows 에서 정밀도를 잃는다(설계 §4-4 실측).
   `realpath` 는 **`fs.realpathSync.native`** 다 — JS 구현은 8.3 짧은 이름을 펼치지 않는다(라운드95 B152-1).
 - 로컬 파일시스템 호출은 전부 주입된 `LocalFs` 를 지난다. `transfer/` 와 ssh2 를 가리키는 파일에 `readFile` ·
@@ -1303,6 +1303,9 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
   시한까지 매달렸다. Step 1 의 "깨진 SFTP 패킷" 은 길이 0 뿐이라 이것을 못 봤다.
 - 실패 문장이 "답이 없거나 **틀렸다**" 까지 말하고, 잇는 문장의 마침표가 겹치지 않는다.
 
+Task 7 과 함께 더한 것: **취소된 뒤의 정리는 1초다.** 멈추는 서버는 1.5초 뒤에 끝나므로, 5초를 기다리면 답 없는 원격의 업로드가
+`transfer.end` 도 `tempLeft` 도 없이 사라졌다.
+
 시험 목록 너머의 넷: 같은 임시 이름이 **이미 있으면** 그 파일을 지우지 않는다 · 안 된다고 답한 rename 은 임시 파일을 못 지웠어도
 `placed` 가 아니다 · rename 직전의 취소는 rename 을 보내지 않는다 · 끝난 뒤에 타이머와 취소 리스너가 남지 않는다.
 
@@ -1610,6 +1613,15 @@ it('posix-rename 을 광고하지 않는 서버 — 업로드는 OPEN 을 하나
   읽는다(바뀐 파일 시험 — 셋 중 하나가 문다: 화면 sha · `begin` sha · 쓴 조각 sha) · 결과에 `remoteResolved` 를 싣는다(키 열 개) ·
   `auditIncomplete` 고정 `false` · 동시 수 판정 제거 · `finally` 의 반납 제거 · 자리를 읽은 뒤에 잡는다 · `unknown` 을 `failed` 로 · 표를 `begin` 전에 발급(Task 8 의 쓰임 셈과 순서 로그) · 천장에서 승인자를 먼저 부른다.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/transfer/run.ts` · `audit/detail.ts` · `transfer/local.ts` 와 `transfer-run.test.ts` ·
+`transfer-loopback.test.ts` 다. 위와 다른 셋: 업로드 원본의 `open` 실패는 `transfer.begin` 보다 앞이라 `transfer.end` 가 아니라
+`security` 에 남는다 · 다 받은 뒤 로컬에서 실패한 다운로드는 `transfer.end` 에 받은 바이트 수와 sha256 도 싣는다 · 만든 뒤 설정 트리가
+상한을 넘은 것은 `PATH_PROTECTED` 가 아니라 `TRANSFER_FAILED` 다(만든 것을 비우고 남기는 쪽이 이긴다). 못 물은 까닭(`why`)은
+`approve/types.ts` 의 형을 그대로 쓴다 — `'form'` 하나가 아니다. 취소와 `inventoryEpoch` 는 `transfer.begin` 과 **같은 동기 구간**에서
+본다 — 승인 함수 안에서 보면 돌아오는 한 턴 사이의 변화를 놓친다.
+
 ## Task 8: 구조 게이트 — 설계 §11
 
 Task 4 ~ 7 의 코드가 이미 규칙을 지키므로 RED 는 **위반을 심는 mutant** 로 본다([B-157] 이 세운 방식).
@@ -1665,6 +1677,14 @@ issueTicket 쓰임               정확히 ['core/src/transfer/run.ts import', '
   `sftp.ts` 에서 `issueTicket(…)` · `sftp.ts` 에서 `inventory.resolve(…)` · `index.ts` 가 `issueTicket` 재수출 ·
   `sftp.ts` 에 `client.exec('uname', cb)` · `run.ts` 에 `import net from 'node:net'` · `connect.ts` 에 `require('node:tls')` —
   전부 `KILLED` · 원복 뒤 `git status --short` 가 빈 것.
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/test/structure-gates.test.ts` 의 「전송은 정해진 문으로만 원격에 닿는다」 다. 위에 없던 줄 하나: `src` 에 `export *` 가
+없다 — 이름을 적지 않는 재수출은 `issueTicket` 의 셈을 비켜 간다.
+
+그 밖에 더한 셋: 전송에서 `fs` 를 가리키는 파일은 `local.ts` 하나이고 그 안에서도 `readFileSync` 같은 이름은 0 이다(위의 두 이름만으로는
+동기 함수가 지나간다) · `redeemTicket` 의 쓰임 · 취소된 전송의 정리 상한이 `cli.ts` 의 `SHUTDOWN_MS` 안에 든다.
 
 ## Task 9: 전송 전용 승인 화면
 

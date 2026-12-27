@@ -4,7 +4,7 @@ import { canonicalAbsPathIssue } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { TransferStage } from '../audit/chain.js'
-import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../transfer/limits.js'
+import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_ABORTED_CLEANUP_MS, TRANSFER_CLEANUP_MS, tempNameOf } from '../transfer/limits.js'
 import { remoteUnder } from '../transfer/paths.js'
 import { redeemTicket, type TicketGrant, type TransferTicket } from '../transfer/ticket.js'
 import { createClient, endClient } from './client.js'
@@ -360,7 +360,7 @@ export function createSsh2TransferAdapter(deps: {
       // 정리하는 동안 울린 시한이 진짜 원인을 덮지 않게 먼저 적는다.
       const ended = stopped
       // 정리는 끊기 **전에** 한다 — 끊은 뒤의 unlink 는 나가지 않는다.
-      const swept = await sweep(at, sftp, asker)
+      const swept = await sweep(at, sftp, asker, signal)
       if (ready !== undefined) {
         ready.client.destroy()
         // 원격이 먼저 닫은 소켓에는 `destroy` 가 듣지 않는다. 못 보낸 것이 남았으면 이것이 끊는다(B-169).
@@ -405,6 +405,7 @@ export function createSsh2TransferAdapter(deps: {
 
 /**
  * **임시 파일을 치운다.** 채널이 살아 있을 때만 되므로 `destroy` 앞이고, 답하지 않는 원격을 끝없이 기다리지 않는다.
+ * 취소가 오면 그때부터 짧은 상한을 잰다 — 까닭은 `TRANSFER_ABORTED_CLEANUP_MS` 에 있다.
  *
  *   removed  지웠다            absent  그런 이름이 없다(만들지 않았거나 rename 이 가져갔다)
  *   left     남았거나 모른다
@@ -413,12 +414,17 @@ async function sweep(
   at: Progress,
   sftp: SftpWrapperLike | undefined,
   asker: ReturnType<typeof askerOf> | undefined,
+  signal: AbortSignal,
 ): Promise<'removed' | 'absent' | 'left'> {
   const { temp, handle } = at
   if (temp === undefined) return 'absent'
   if (sftp === undefined || asker === undefined || asker.gone()) return 'left'
   const late = new AbortController()
-  const timer = setTimeout(() => late.abort(), TRANSFER_CLEANUP_MS)
+  const giveUp = (): void => late.abort()
+  const timers = [setTimeout(giveUp, TRANSFER_CLEANUP_MS)]
+  const hurry = (): void => void timers.push(setTimeout(giveUp, TRANSFER_ABORTED_CLEANUP_MS))
+  if (signal.aborted) hurry()
+  else signal.addEventListener('abort', hurry, { once: true })
   const ask = asker.until(late.signal)
   try {
     if (handle !== undefined) void ask((cb) => sftp.close(handle, cb)).catch(() => undefined)
@@ -427,6 +433,7 @@ async function sweep(
   } catch (e) {
     return statusOf(e) === NO_SUCH_FILE ? 'absent' : 'left'
   } finally {
-    clearTimeout(timer)
+    for (const t of timers) clearTimeout(t)
+    signal.removeEventListener('abort', hurry)
   }
 }
