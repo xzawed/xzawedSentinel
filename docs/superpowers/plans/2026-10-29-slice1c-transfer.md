@@ -635,6 +635,12 @@ export function connectReady<C extends ReadyClientLike>(
   미전달 · `algorithms` 미전달 · `resolveAuth` 를 `makeClient` 뒤로 · `connect` 의 `try` 제거 · `why` 제거 — 각각 위 시험 하나가
   죽인다. 같은 mutant 를 걸었을 때 `tunnel-connect.test.ts` 도 같이 죽는지 본다(한 배선).
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/ssh/connect.ts` · `client.ts` · `tunnel-connect.ts` 와 `connect.test.ts` · `ssh-client.test.ts` 다. 위
+Step 3 은 바뀌는 동작이 취소 문장 하나라고 적었는데 하나 더 있다 — ssh2 의 `connect` 가 동기로 던지면 이제 까닭을 단
+거부이고 연결과 취소 리스너를 정리한다. 전에는 코드 없는 예외가 그대로 나갔다.
+
 ## Task 5: SFTP 어댑터 — 연결 · 확장 · 풀어 본 포함 · 업로드
 
 **Files:**
@@ -1286,6 +1292,20 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
   전에 적는다 · `statted` 의 판정과 핸들 판정을 각각 제거 · `UNRESOLVED` 의 상태 판정 제거 · `cut` 을 보지 않는다 · 거절을 `SFTP_UNSUPPORTED` 로 바꾸지 않는다 · `placed` 제거 · 지웠는데도
   `placed` · 원인을 정리 뒤에 읽는다 · `hostKeyRefusal` 을 묻지 않는다.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/ssh/sftp.ts` · `transfer/limits.ts` · `audit/chain.ts` · `errors.ts` 와 `sftp-adapter.test.ts` ·
+`test/helpers/loopback-sshd.ts` 다. 스니펫과 다른 셋:
+
+- 실패 뒤 `destroy` 에 **`endClient` 를 잇는다**(B-169 와 같은 자리). 원격이 FIN 만 보내고 읽지 않으면 ssh2 의 `destroy` 가 듣지
+  않아, 못 보낸 바이트를 쥔 소켓이 끝없이 남았다.
+- **채널의 끝이 기다리던 요청도 끝낸다.** 스니펫의 `askerOf` 는 다음 요청만 막았다 — ssh2 는 몸이 깨진 답에는 콜백을 부르지 않으므로
+  시한까지 매달렸다. Step 1 의 "깨진 SFTP 패킷" 은 길이 0 뿐이라 이것을 못 봤다.
+- 실패 문장이 "답이 없거나 **틀렸다**" 까지 말하고, 잇는 문장의 마침표가 겹치지 않는다.
+
+시험 목록 너머의 넷: 같은 임시 이름이 **이미 있으면** 그 파일을 지우지 않는다 · 안 된다고 답한 rename 은 임시 파일을 못 지웠어도
+`placed` 가 아니다 · rename 직전의 취소는 rename 을 보내지 않는다 · 끝난 뒤에 타이머와 취소 리스너가 남지 않는다.
+
 ## Task 6: SFTP 어댑터 — 다운로드
 
 **Files:**
@@ -1373,6 +1393,13 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
 - [ ] **Step 5: 커밋** — `npm run check && git add … && git commit -m "feat(1-C): SFTP 어댑터 다운로드 — 열기 전에 종류를 본다 · 상한은 fstat 과 읽은 바이트 둘로 · 로컬은 0600 (B-177 · B-199)"`
 - [ ] **Step 6: mutant** — `lstat` 판정 제거 · `beforeOpen` 을 `lstat` 앞으로 · `fstat` 종류 판정 제거 · `fstat` 크기 판정 제거 · 읽기 상한 제거 · 다운로드에 확장 판정을 넣는다(오탐 가드가
   문다) · `0o600` 제거(우분투에서 죽는다).
+
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/ssh/sftp.ts` · `transfer/local.ts` 와 `sftp-adapter.test.ts` · `transfer-local.test.ts` 다. 스니펫과
+다른 하나: 0 바이트를 곧 파일의 끝으로 읽지 않고 **원격이 EOF 라고 말했는지** 한 번 더 묻는다(`atEnd`) — ssh2 는 바이트 없이 성공이라고만 한
+답도 0 바이트로 준다. 시험 목록 너머의 넷: 나눈 읽기의 경계에서 끝나는 파일 · 요청보다 짧게 답하는 서버 · 크기가 상한과 **같은** 파일(경계) · `0600` 은 넘긴 값으로도 봐서
+Windows 에서도 mutant 가 죽는다.
 
 ## Task 7: `runTransfer` — 순서를 소유한다
 
@@ -1530,6 +1557,8 @@ expect(placed.toString()).not.toContain('CHANGED')
     대상 이름 없음 — 설계 §12-8 의 다운로드 절반).
   - 결과: 키가 정확히 열 개 · `outcome` 이 `transfer.end.outcome` 과 같다 · `localPath`·`remotePath` 는 요청 그대로 ·
     `localResolved` 는 `realpathSync.native` 가 푼 값(업로드는 원본 · 다운로드는 만든 파일 — 설계 §12-14).
+  - **감사 조각이 링크일 때**([B-199] 의 남은 것) — 회전한 조각(`auditSegmentsIn` 이 찾는 이름) 하나가 루트 안의 파일을 가리키는 링크면
+    그 실물의 업로드는 `PATH_PROTECTED` 다. `ceilingOf` 는 이름을 설정에서만 얻으므로 조각의 이름은 천장을 풀 때 감사 디렉터리에서 읽는다.
   - 인자 한 번 읽기: 두 번째 읽기부터 다른 `remotePath` 를 주는 getter 인자 → `begin.remotePath` 와 어댑터가 받은 표의
     `remotePath` 가 **첫 값**.
   - epoch: 승인 중 `inventory.epoch` 가 바뀐다 → `EPOCH_MISMATCH` · `transfer.begin` 0.

@@ -273,7 +273,8 @@ export type AuditEvent =
       readonly tenantId: string
       readonly beginSeq: number
       readonly transferId: string
-      readonly outcome: 'renamed' | 'created' | 'failed'
+      /** `unknown` 은 rename 을 보냈는데 답을 못 받은 업로드다 — 실패라고 적으면 바뀐 파일 위에 다시 올리게 된다(설계 §3-3). */
+      readonly outcome: 'renamed' | 'created' | 'failed' | 'unknown'
       /**
        * `realpath` 결과 — **얻었을 때만** 있다. 포함 판정이 거부한 전송도 이것을 받는다. 모델에게는 가지 않는다
        * (설계 §3-1) — 링크가 어디를 가리키는지는 원격 파일시스템의 정보다.
@@ -282,9 +283,9 @@ export type AuditEvent =
       /** 업로드: `write` 에 넘긴 것 · 다운로드: 받은 것. */
       readonly bytes?: number
       readonly sha256?: string
-      /** `failed` 일 때 어디서 끝났는가. */
+      /** `failed` · `unknown` 일 때 어디서 끝났는가. */
       readonly stage?: TransferStage
-      /** `failed` 일 때의 오류 코드(`SentinelErrorCode`). */
+      /** `failed` · `unknown` 일 때의 오류 코드(`SentinelErrorCode`). */
       readonly error?: string
       /** 지우지 못한 **원격** 임시 이름(설계 §3-3). */
       readonly tempLeft?: string

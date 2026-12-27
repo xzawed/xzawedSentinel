@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import ssh2, { Client, type Algorithms, type BaseAgent } from 'ssh2'
@@ -113,7 +114,9 @@ export function createClient(): Client {
     table.update = (id, channel) => {
       // 0 이면 ssh2 의 쓰기가 한 바이트도 못 나아가며 무한히 돈다. 던지면 ssh2 가 연결 오류로 끝낸다.
       if (!(channel.outgoing.packetSize > 0)) throw new Error('원격이 최대 패킷 0 으로 채널을 열었다')
-      for (const stream of [channel, channel.stderr]) {
+      // SFTP 채널의 `stderr` 는 ssh2 모듈에 하나뿐인 가짜다. 감싸면 여는 만큼 겹겹이 쌓이고 닫힌 연결까지 붙든다.
+      const streams = channel.stderr instanceof EventEmitter ? [channel, channel.stderr] : [channel]
+      for (const stream of streams) {
         stream.on('error', () => undefined)
         const push = stream.push.bind(stream)
         stream.push = (chunk) => {

@@ -440,7 +440,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 `openChannel` 은 그대로 둔다 — 합치는 것은 착지한 exec 경로를 건드리는 별 일이다([B-160]). 터널 쪽을 꺼내는 것은
 **착지한 1-T 코드**를 건드리므로 게이트 4(`tunnel-wiring.test.ts`)가 그대로 초록이어야 하고, 구현 뒤 Grok 사후
 라운드가 그 이음매를 본다(`resolveAuth` 를 꺼낸 1-T Task 7b 와 같은 논거 — 사본은 한쪽만 고쳐지는 날이 온다).
-성공이면 `sftp.end()` · `client.end()`, 실패면 `client.destroy()` 다.
+성공이면 `sftp.end()` · `client.end()`, 실패면 `client.destroy()` 와 `endClient` 다 — 원격이
+먼저 닫은 소켓에는 `destroy` 가 듣지 않는다.
 
 ## 9. 실패 경로
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createFileTrustStore, createMemoryTrustStore } from '../src/ssh/trust-store.js'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { SentinelError, type SentinelErrorCode } from '../src/errors.js'
 import { posixQuote, quoteArgv } from '../src/wire/quote.js'
 import { assemble } from '../src/wire/assemble.js'
@@ -26,6 +26,8 @@ import {
   resolveLocalRoot,
   writeDownloadTarget,
 } from '../src/transfer/local.js'
+import { createSsh2TransferAdapter, type SftpClientLike } from '../src/ssh/sftp.js'
+import { issueTicket } from '../src/transfer/ticket.js'
 import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
 
 /**
@@ -148,6 +150,26 @@ const localWorld = (): FakeLocalFs => {
 }
 const LOCAL_CEILING = { configDir: '/w/root/cfg', identityFiles: [], stateDirs: [], stateFiles: [] }
 
+// ── 1-C Task 5 원격 전송 픽스처 ── 진짜 서버에 붙는 시험은 `sftp-adapter.test.ts` 다.
+/** `answers` 면 바로 준비되고 확장 없는 SFTP 를 연다. 아니면 아무 말도 하지 않는다. */
+const uploadTo = (answers: boolean): Promise<unknown> => {
+  const listeners = new Map<string, () => void>()
+  const client = {
+    on: (event: string, listener: () => void) => void listeners.set(event, listener),
+    connect: () => void (answers && queueMicrotask(() => listeners.get('ready')?.())),
+    sftp: (cb: (err: undefined, sftp: object) => void) => void cb(undefined, { on: () => undefined }),
+    destroy: () => undefined,
+    end: () => undefined,
+  } as unknown as SftpClientLike
+  const ticket = issueTicket({
+    transferId: '0'.repeat(32), beginSeq: 1, hostId: 'web1', direction: 'upload',
+    remotePath: '/srv/app/a', remoteRoot: '/srv/app', data: Buffer.from('x'), sha256: '0'.repeat(64),
+  })
+  return createSsh2TransferAdapter({ store: createMemoryTrustStore(), tenantId: 'local', makeClient: () => client }).upload(
+    vetHost(), ticket, new AbortController().signal, { timeoutMs: 10 },
+  )
+}
+
 const freshOp = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
 const vetInput = () => ({
   principal: localPrincipal('local'),
@@ -156,6 +178,9 @@ const vetInput = () => ({
 })
 
 describe('상황 → 오류 코드 (스펙 §8)', () => {
+  // 원격 전송의 픽스처가 에이전트 인증이다 — 소켓 이름이 없으면 연결 전에 거부된다.
+  beforeAll(() => vi.stubEnv('SSH_AUTH_SOCK', 'agent.sock'))
+  afterAll(() => vi.unstubAllEnvs())
   const CASES: ReadonlyArray<readonly [string, SentinelErrorCode, () => unknown]> = [
     // 인용기 — 와이어 정의역
     ['인자에 NUL', 'UNQUOTABLE_ARG', () => posixQuote('a\0b')],
@@ -479,6 +504,10 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       'CONFIG_INVALID',
       () => resolveLocalRoot(localWorld(), '/w/root/out'),
     ],
+
+    // 전송 원격 — 1-C Task 5.
+    ['서버가 posix-rename 을 광고하지 않는다', 'SFTP_UNSUPPORTED', () => uploadTo(true)],
+    ['전송이 시한 안에 끝나지 않는다', 'TIMEOUT', () => uploadTo(false)],
 
     // 인벤토리 — 해석
     [

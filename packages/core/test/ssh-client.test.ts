@@ -16,6 +16,13 @@ import { ALGORITHMS, createClient } from '../src/ssh/client.js'
  */
 
 type Table = { _channels: Record<number, unknown>; add(v: unknown): number; update(id: number, ch: unknown): void; get(id: number): unknown }
+/** ssh2 의 키 생성기는 가끔 자기가 못 읽는 ed25519 키를 낸다(라운드110) — 읽힐 때까지 만든다. */
+const readableKey = (): string => {
+  for (;;) {
+    const k = ssh2.utils.generateKeyPairSync('ed25519')
+    if (!(ssh2.utils.parseKey(k.private) instanceof Error)) return k.private
+  }
+}
 const cleanups: (() => void)[] = []
 afterEach(() => {
   for (const f of cleanups.splice(0)) f()
@@ -162,4 +169,36 @@ it('연결이 닫힌 뒤에 이어진 에이전트 연결도 닫는다 (B-203)',
   give?.(null, stream)
   expect(got).toHaveBeenCalledWith(null, stream)
   expect(stream.destroyed).toBe(true)
+})
+
+describe('SFTP 채널 — ssh2 의 전역 객체를 감싸지 않는다 (B-199)', () => {
+  it('같은 프로세스에서 세 번 열어도 stderr.push 는 ssh2 의 것 그대로다', async () => {
+    const server = new ssh2.Server({ hostKeys: [readableKey()] }, (c) => {
+      c.on('error', () => undefined)
+      c.on('authentication', (a) => a.accept())
+      c.on('session', (accept) => accept().on('sftp', (ok) => void ok()))
+    })
+    cleanups.push(() => void server.close())
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    const { port } = server.address() as AddressInfo
+
+    const pushes = new Set<unknown>()
+    for (let i = 0; i < 3; i += 1) {
+      const client = createClient()
+      cleanups.push(() => void client.destroy())
+      pushes.add(
+        await new Promise((resolve, reject) => {
+          client.on('error', reject)
+          client.on('ready', () =>
+            client.sftp((err, sftp) => {
+              if (err === undefined) resolve((sftp as unknown as { stderr: { push: unknown } }).stderr.push)
+              else reject(err)
+            }),
+          )
+          client.connect({ host: '127.0.0.1', port, username: 'u', algorithms: ALGORITHMS })
+        }),
+      )
+    }
+    expect(pushes.size).toBe(1)
+  })
 })
