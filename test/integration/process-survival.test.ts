@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { AddressInfo, Socket } from 'node:net'
@@ -487,6 +487,24 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
     expect(runs).toBe(1)
     expect(s.audit()).toMatchObject([{ type: 'begin' }, { type: 'end', error: 'ABORTED' }])
+  })
+
+  /** 진입점은 한 덩이를 메시지마다 쉬어 가며 넘긴다. 취소가 `begin` 뒤에 올 수는 있어도 원격보다 늦으면 안 된다(B-164). */
+  it('한 덩이로 온 명령과 취소 사이에 다른 요청이 많이 끼어도 원격에는 닿지 않고 ABORTED 가 남는다', async () => {
+    let runs = 0
+    const r = await remote({ exec: () => (runs += 1) })
+    const s = await boot(r.port)
+    const lines = [
+      { id: 1, method: 'tools/call', params: { name: 'ssh_exec', arguments: DF } },
+      ...Array.from({ length: 40 }, (_, n) => ({ id: 100 + n, method: 'ping' })),
+      { method: 'notifications/cancelled', params: { requestId: 1 } },
+    ]
+    s.p.stdin?.write(lines.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    // 연결을 닫기 전에 본다 — 닫아도 중단되므로 취소가 한 일인지 가릴 수 없다.
+    await until('취소의 기록', () => existsSync(s.auditFile) && readFileSync(s.auditFile, 'utf8').includes('ABORTED'))
+    s.p.stdin?.end()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    expect(runs).toBe(0)
   })
 
   it.each(['destroy', 'end', 'resetAndDestroy'] as const)('떠난 순간 원격이 바로 끊어도(%s) 하던 명령의 end 가 남는다', async (how) => {

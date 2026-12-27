@@ -59,6 +59,8 @@ type Wire = {
   readonly hangUp: () => void
   /** 진입점이 신호를 받았을 때 부르는 끊기. */
   readonly cut: () => void
+  /** 클라이언트가 stdout 을 읽지 않아 버퍼가 찼다. */
+  readonly jam: () => void
   readonly outEnded: () => boolean
   readonly calls: string[]
   readonly raw: (s: string) => void
@@ -155,6 +157,10 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: More)
     aborted,
     hangUp: () => void stdin.end(),
     cut: line.hangUp,
+    jam: () => {
+      stdout.pause()
+      while (stdout.write(' '.repeat(4096)));
+    },
     outEnded: () => stdin.listenerCount('data') === 0,
     calls,
     raw: (s) => void stdin.write(s),
@@ -431,18 +437,36 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
   })
 
-  it('initialize 와 한 덩이로 온 요청과 그 취소도 순서대로 닿는다', async () => {
+  /** 진입점은 한 덩이를 메시지마다 쉬어 가며 넘긴다 — 사이에 낀 것이 많으면 취소는 툴이 돌기 시작한 뒤에 온다. 그래도 닿아야 한다. */
+  it.each([0, 2, 40])('initialize 와 한 덩이로 온 요청과 그 취소도 순서대로 닿는다 — 사이에 %i 개', async (between) => {
     const w = await dial([], hang)
     const lines = [
       init('2025-11-25'),
       { method: 'notifications/initialized' },
       ask('call', { name: 'hang' }),
+      ...Array.from({ length: between }, (_, n) => ({ id: n, method: 'ping' })),
       { method: 'notifications/cancelled', params: { requestId: 'call' } },
       { id: 'p', method: 'ping' },
     ]
     w.raw(lines.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
     await w.reply('p')
     await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  /** 이미 열린 문은 뒤에 온 `initialize` 가 닫지 못한다. 닫히면 되던 연결이 통째로 막힌다. */
+  it.each([
+    ['따로', false],
+    ['한 덩이로', true],
+  ])('이어진 뒤 깨진 initialize 가 %s 와도 문은 열려 있다 (오탐 가드)', async (_n, together) => {
+    const w = await dial()
+    const bad = { id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } }
+    if (together) w.raw([init('2025-11-25'), bad].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    else w.send(init('2025-11-25'))
+    expect((await w.reply('init')).result).toBeDefined()
+    if (!together) w.send(bad)
+    expect((await w.reply('bad')).error).toBeDefined()
+    w.send(ask('call'))
+    await w.request('elicitation/create')
   })
 
   it('이어진 뒤의 discover 도 새 판을 광고하지 않는다', async () => {
@@ -588,14 +612,32 @@ describe('진행 중인 요청의 id 를 다시 쓰면 거절한다 (B-185)', ()
   }
   const list = (id: unknown): Record<string, unknown> => ({ id, method: 'tools/list', params: {} })
 
-  it('겹친 요청은 툴에 닿지 않고, 앞의 요청은 클라이언트가 떠날 때 중단된다', async () => {
+  /** 손잡이는 메서드를 가리지 않고 덮인다. 문이 따로 다루는 메서드가 거절을 비켜 가면 같은 구멍이다. */
+  it.each([
+    ask('call'),
+    { id: 'call', method: 'ping' },
+    { ...init('2025-11-25'), id: 'call' },
+    { id: 'call', method: 'server/discover', params: ENVELOPE },
+  ])('겹친 요청($method)은 SDK 에 닿지 않고, 앞의 요청은 클라이언트가 떠날 때 중단된다', async (again) => {
     const w = await running('call')
     // 두 번 보낸다 — 거절의 답이 앞 요청의 답으로 읽히면 둘째가 통과한다.
-    w.send(ask('call'))
-    w.send(ask('call'))
+    w.send(again)
+    w.send(again)
     await vi.waitFor(() => expect(w.replies('call')).toHaveLength(2))
     expect(w.replies('call').map((m) => m.error?.code)).toEqual([-32600, -32600])
     expect(w.calls).toEqual(['hang'])
+    w.hangUp()
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  it('거절된 initialize 뒤에 다시 온 initialize 도, 거기 붙어 와 도는 요청의 id 를 쓰면 거절한다', async () => {
+    const w = await dial([], hang)
+    w.send({ id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    w.send(ask('call', { name: 'hang' }))
+    expect((await w.reply('bad')).error).toBeDefined()
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send({ ...init('2025-11-25'), id: 'call' })
+    expect((await w.reply('call')).error?.code).toBe(-32600)
     w.hangUp()
     await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
   })
@@ -620,6 +662,19 @@ describe('진행 중인 요청의 id 를 다시 쓰면 거절한다 (B-185)', ()
     w.send(list('a'))
     await vi.waitFor(() => expect(w.replies('a')).toHaveLength(4))
     expect(w.replies('a')[3]?.result?.['tools']).toBeDefined()
+  })
+
+  /** SDK 는 없는 메서드에 **넘겨받은 그 자리에서** 답한다 — id 를 넘긴 뒤에 적으면 지운 다음에 적힌다. 첫 인사의 답은 이미 나갔다. */
+  it('이어진 뒤 첫 인사의 id 로 보낸 요청이 거절돼도 문은 열려 있고 그 id 를 또 쓸 수 있다 (오탐 가드)', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ id: 'init', method: 'no/such' })
+    await vi.waitFor(() => expect(w.replies('init')).toHaveLength(2))
+    expect(w.replies('init')[1]?.error?.code).toBe(-32601)
+    w.send(list('init'))
+    await vi.waitFor(() => expect(w.replies('init')).toHaveLength(3))
+    expect(w.replies('init')[2]?.result?.['tools']).toBeDefined()
   })
 
   /** 취소된 요청에는 답이 없어 언제 끝났는지 문이 모른다. 규격도 한 번 쓴 id 를 다시 쓰지 말라고 한다. */
@@ -674,6 +729,29 @@ describe('시작과 끊기 — SDK 의 진입점이 대신해 주지 않는다 (
     await expect(connectStdio(server, sinks, dead).started).rejects.toThrow('stdin 을 못 잡았다')
   })
 
+  /** 처리되지 않은 거절 하나면 Node 가 프로세스를 끝내고, 돌던 명령의 결말이 사라진다. */
+  it('문의 답을 보내지 못해도 처리되지 않은 거절을 남기지 않는다', async () => {
+    const sent: unknown[] = []
+    const broken: Transport = {
+      start: () => Promise.resolve(),
+      send: (m) => (sent.push(m), Promise.reject(new Error('못 보냈다'))),
+      close: () => Promise.resolve(),
+    }
+    const lost: unknown[] = []
+    const onLost = (e: unknown): void => void lost.push(e)
+    process.on('unhandledRejection', onLost)
+    try {
+      const sinks = { warn: () => undefined, broken: () => undefined, closed: () => undefined }
+      await connectStdio(new McpServer({ name: 'sentinel-ssh', version: '0.1.0' }), sinks, broken).started
+      broken.onmessage?.({ jsonrpc: '2.0', id: 'p', method: 'ping' })
+      await new Promise((r) => setImmediate(r))
+    } finally {
+      process.off('unhandledRejection', onLost)
+    }
+    expect(sent).toEqual([{ jsonrpc: '2.0', id: 'p', result: {} }])
+    expect(lost).toEqual([])
+  })
+
   /**
    * 닫힘을 알리는 쪽은 터널을 적기 시작하고 그 기록은 잠금을 기다릴 수 있다 — 명령의 중단이 먼저다(B-174).
    * 신호를 받은 진입점의 끊기는 **부른 그 자리에서** 중단한다. 답을 기다리는 길이면 막힌 stdout 이 그것을 붙든다.
@@ -683,6 +761,7 @@ describe('시작과 끊기 — SDK 의 진입점이 대신해 주지 않는다 (
     ['stdout 이 끊긴다', (w: Wire) => w.failOut('EPIPE'), []],
     ['stdout 이 고장 난다', (w: Wire) => w.failOut('EIO'), ['x']],
     ['진입점이 끊는다', (w: Wire) => (w.cut(), expect(w.aborted).toEqual(['hang'])), []],
+    ['stdout 이 막힌 채 진입점이 끊는다', (w: Wire) => (w.jam(), w.cut(), expect(w.aborted).toEqual(['hang'])), []],
   ] as const)('%s — 도는 요청을 중단한 뒤 닫힘을 한 번 알린다', async (_n, leave, broken) => {
     const w = await dial([], hang)
     w.send(init('2025-11-25'))
