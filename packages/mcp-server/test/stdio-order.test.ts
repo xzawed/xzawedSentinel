@@ -50,8 +50,8 @@ const ticks = async (n: number): Promise<void> => {
 const play = async (order: readonly string[], together: boolean) => {
   const [stdin, stdout] = [new PassThrough(), new PassThrough()]
   const out: Seen[] = []
-  // 한 번에 한 줄씩 쓴다.
-  stdout.on('data', (d: Buffer) => out.push(JSON.parse(d.toString('utf8')) as Seen))
+  // 전송은 답을 줄째로 쓴다. 두 줄이 붙어 올 수는 있어도 한 줄이 갈리지는 않는다.
+  stdout.on('data', (d: Buffer) => out.push(...d.toString('utf8').trim().split('\n').map((l) => JSON.parse(l) as Seen)))
   const ran: string[] = []
   const [odd, notes]: [string[], string[]] = [[], []]
   const serve = (era: string): McpServer => {
@@ -75,7 +75,7 @@ const play = async (order: readonly string[], together: boolean) => {
     out.filter((m) => m.id === id || (m.method === 'notifications/subscriptions/acknowledged' && Object.values(m.params?._meta ?? {}).includes(id))).length
   const text = order.map((k, n) => `${JSON.stringify({ jsonrpc: '2.0', ...(k in REQUESTS ? { id: n, ...REQUESTS[k] } : OTHERS[k]) })}\n`)
   const settle = async (upTo: number): Promise<void> => {
-    for (let i = 0; i < 100 && order.some((k, n) => n < upTo && k in REQUESTS && answers(n) === 0); i += 1) await ticks(1)
+    for (let i = 0; i < 1000 && order.some((k, n) => n < upTo && k in REQUESTS && answers(n) === 0); i += 1) await ticks(1)
     await ticks(5)
   }
   if (together) stdin.write(text.join(''))

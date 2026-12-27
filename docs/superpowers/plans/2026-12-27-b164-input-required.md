@@ -194,25 +194,32 @@ Task 4 가 남겨 여기서 한 것 — 가운데 둘은 소유자 질문 2 의 
 
 ## PR C — 열기
 
+> ⚠ **Task 7 · 8 은 구현했다 — 실물(`stdio.ts` 의 `judge` 와 그 시험들)이 진실원이다.**
+
 ### Task 7: 문을 두 판으로
 
-**고침:** `packages/mcp-server/src/stdio.ts` · `packages/mcp-server/test/stdio.test.ts`
+**고침:** `packages/mcp-server/src/stdio.ts` · `packages/mcp-server/test/stdio.test.ts` · `stdio-factory.test.ts`(새 판의 요청은 문을 안 지나도 새 판의 서버가 받는다) ·
+`boot-modern.test.ts` 와 `helpers/modern-client.ts`(새 판도 제품의 문을 지난다)
+**새로:** `packages/mcp-server/test/stdio-order.test.ts`
 
-설계 §8 의 표가 계약이다. 판정은 SDK 의 `classifyInboundRequest` 를 부르고 **판의 이름까지** 본다.
+설계 §8 의 표가 계약이다. 판정은 SDK 의 `classifyInboundRequest` 를 부르고 **판의 이름까지** 본다. 표에서 하나를 바로잡았다: 판이 정해지기 전의 알림은 봉투를 실었어도
+버린다. 넘기면 SDK 가 그것으로 새 판에 굳는다.
 
-- [ ] **시험을 쓴다** — 표의 줄마다 하나, 그리고 여는 순서의 전수(메시지 열아홉 가지의 둘 · 셋짜리)를 문과 진짜 `serveStdio` 에 태운다. 단언은 셋이다: 답 없는 요청 0 ·
-  팩토리의 두 번째 확인에 걸린 것 0 · 능력을 모르는 채 돈 것은 깨진 `initialize` 와 한 덩이인 것뿐. 새 판을 거절하던 네 시험은 여기서 뒤집힌다.
-- [ ] **실패를 본다 → 구현한다 → 통과를 본다.** 2025 회귀 시험은 고치지 않는다.
-- [ ] **변이** — 설계 §12 의 `stdio.test.ts` 문단 전부.
+- [x] **시험을 쓴다** — 표의 줄마다 하나, 그리고 여는 순서의 전수(메시지 열아홉 가지의 둘 · 셋짜리)를 문과 진짜 `serveStdio` 에 태운다. 단언은 셋이다: 답 없는 요청 0 ·
+  팩토리의 두 번째 확인에 걸린 것 0 · 능력을 모르는 채 돈 것은 깨진 `initialize` 와 한 덩이인 것뿐. 새 판을 거절하던 네 시험은 여기서 뒤집힌다. 전부 거절하는 문도 그 셋을
+  지나므로 **두 판이 실제로 열린 순서**를 함께 단언한다.
+- [x] **실패를 본다 → 구현한다 → 통과를 본다.** 2025 회귀 시험은 고치지 않는다.
+- [x] **변이** — 설계 §12 의 `stdio.test.ts` 문단 전부.
 
 ### Task 8: 실물 CLI 로 두 판을 잰다
 
 **고침:** `test/integration/cli-smoke.test.ts` · `test/integration/process-survival.test.ts`
 
-- [ ] `discover` → 질문 → 답 · 탐침 없는 새 판 · `discover` → `initialize` → 질문.
-- [ ] 승인이 기다리는 중의 stdin 닫힘과 SIGTERM — **두 판 모두**. `ABORTED` 가 남고 정해진 코드로 끝난다.
-- [ ] 같은 상태 디렉터리로 두 프로세스를 동시에.
-- [ ] 버려진 업로드 화면 둘 → 셋째가 `TOO_MANY_IN_FLIGHT` 이고, 시한 뒤에는 묻는다.
+- [x] `discover` → 질문 → 답 · 탐침 없는 새 판 · `discover` → `initialize` → 질문.
+- [x] 승인이 기다리는 중의 stdin 닫힘과 SIGTERM — **두 판 모두**. `ABORTED` 가 남고 정해진 코드로 끝난다. SIGTERM 은 자식 안에서 낸다 — Windows 에는 처리할 수 있는
+  신호가 없다. 진짜 신호는 전부터 있던 시험이 Linux 에서 본다.
+- [x] 같은 상태 디렉터리로 두 프로세스를 동시에. 끝난 뒤 `audit verify` 가 0 이다.
+- [x] 버려진 업로드 화면 둘 → 셋째가 `TOO_MANY_IN_FLIGHT` 이고, 시한 뒤에는 묻는다.
 
 ### Task 9: 문서와 실제 클라이언트
 
