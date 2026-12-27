@@ -839,12 +839,15 @@ describe('probeWritable — 부팅이 "쓸 수 있는가" 를 묻는 자리 (라
 
   /** 파일명이 되는 값이라 `read`·`verify` 와 같은 게이트를 탄다. */
   it('탈출하는 tenantId 는 not-ok 다', () => {
-    const dir = mkDir()
+    // 한 겹 안에 둔다 — `..` 이 공용 임시 폴더면 남의 찌꺼기 하나로 계속 빨강이다(실측).
+    const root = mkDir()
+    const dir = path.join(root, 'audit')
+    fs.mkdirSync(dir)
     try {
       expect(createFileAuditSink(dir, () => new Date(0)).probeWritable('../evil').ok).toBe(false)
-      expect(fs.existsSync(path.join(dir, '..', 'evil.jsonl'))).toBe(false)
+      expect(fs.existsSync(path.join(root, 'evil.jsonl'))).toBe(false)
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 

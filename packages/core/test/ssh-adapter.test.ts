@@ -230,7 +230,9 @@ describe('createSsh2Adapter — 상한 · 시한 · 취소', () => {
 
   it('실행 중에 취소하면 취소로 끝나고 연결을 닫는다', async () => {
     const ac = new AbortController()
-    const { port, seen } = await sshServer(() => void setTimeout(() => ac.abort(), 20))
+    // 고정 시간으로 기다리지 않는다 — 리눅스에서는 채널이 열리기 전에 걸렸다(CI 실측). 수신 창(2 MiB)보다 큰 쓰기는
+    // **클라이언트가 읽기 시작해야** 끝나므로, 그 콜백이 곧 「수집 중」이다.
+    const { port, seen } = await sshServer((ch) => void ch.write(Buffer.alloc(5 * 1024 * 1024), () => ac.abort()))
     const { host } = hostsAt(port)
     const r = await adapterFor(port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 4_000 })
     expect(r).toMatchObject({ aborted: true, timedOut: false })
