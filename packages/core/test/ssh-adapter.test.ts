@@ -164,10 +164,11 @@ describe('createSsh2Adapter — 실행되는 것 (불변조건 8)', () => {
     await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
   })
 
-  it('한 번의 소켓 읽기로 끝나는 명령도 종료 코드를 잃지 않는다', async () => {
+  it('한 번의 소켓 읽기로 끝나는 명령도 종료 코드와 stderr 를 잃지 않는다', async () => {
     const { port } = await sshServer((ch, c) => {
       const { _sock } = c as unknown as { _sock: { cork(): void; uncork(): void } }
       _sock.cork()
+      ch.stderr.write('err') // 결말을 서두르면 아직 안 읽은 이것부터 사라진다(라운드113)
       finish(ch, 'x', 7)
       _sock.uncork()
     })
@@ -175,7 +176,8 @@ describe('createSsh2Adapter — 실행되는 것 (불변조건 8)', () => {
     const adapter = adapterFor(port)
     for (let i = 0; i < 5; i += 1) {
       const r = await adapter.exec(host, vettedFor(host), live(), { timeoutMs: 5_000 })
-      expect(r.exitCode).toBe(7)
+      expect(r).toMatchObject({ exitCode: 7, noExitStatus: false })
+      expect([r.stdout.toString(), r.stderr.toString()]).toEqual(['x', 'err'])
     }
   })
 })

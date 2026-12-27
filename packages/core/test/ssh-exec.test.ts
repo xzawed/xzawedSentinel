@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SentinelError } from '../src/errors.js'
 import path from 'node:path'
 import { ALGORITHMS } from '../src/ssh/client.js'
@@ -216,6 +216,31 @@ describe('openChannel — 명령을 보낸 뒤 (B-167 · B-184)', () => {
     c.fire('close')
     await expect(p).rejects.toMatchObject({ message: expect.stringContaining('실행됐을 수 있다') as string })
     expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
+  })
+
+  it('이미 포기한 연결이 뒤늦게 ready 가 돼도 보내지 않는다', async () => {
+    const c = fakeClient()
+    const ac = new AbortController()
+    const p = open(c, verifierWith({ kind: 'ok' }), { signal: ac.signal })
+    ac.abort()
+    await expect(p).rejects.toMatchObject({ code: 'ABORTED' })
+    c.fire('ready')
+    expect(c.log.filter((l) => l.startsWith('exec:'))).toEqual([])
+  })
+
+  /** 안 풀면 끝난 호출이 `timeoutMs`(최대 10분) 동안 프로세스를 붙잡는다. */
+  it.each(['ready', 'close'])('%s 로 결말이 나면 시한 타이머를 푼다', async (ev) => {
+    vi.useFakeTimers()
+    try {
+      const c = fakeClient()
+      const p = open(c, verifierWith({ kind: 'ok' })).catch(() => undefined)
+      expect(vi.getTimerCount()).toBe(1)
+      c.fire(ev)
+      await p
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('보내기 전의 실패는 실행을 말하지 않는다', async () => {
