@@ -410,7 +410,7 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
     error?: string
     tempLeft?: string               // 지우지 못한 원격 임시 이름
     localLeft?: string              // 다운로드가 실패하며 남긴 빈 로컬 파일 이름(§3-4)
-    detail?: Record<string, string> }  // 연결 실패의 까닭. 정해 둔 칸만 — known · offered · fingerprint · keyType · why
+    detail?: Record<string, string> }  // 연결이나 원격 단계가 실패한 까닭. 정해 둔 칸만 — known · offered · fingerprint · keyType · why
 ```
 
 - **`renamed` 는 "posix-rename 이 성공했다" 이다** — 그 이름 뒤의 바이트를 보증하지 않는다(§2-2 ②). `written` ·

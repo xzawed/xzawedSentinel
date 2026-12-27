@@ -8,10 +8,11 @@ import {
   MAX_TRANSFER_BYTES,
   MAX_TRANSFER_PATH_CHARS,
   MAX_TUNNELS,
+  SentinelError,
   createPolicyEngine,
   parseConfig,
 } from '@sentinel-ssh/core'
-import { ALL_TOOLS } from '../src/register.js'
+import { ALL_TOOLS, createFailureNotifier } from '../src/register.js'
 
 /**
  * **운영자 가이드가 있는 것을 없다고 말하지 않는다.**
@@ -139,6 +140,18 @@ it('운영자 가이드 — 전송의 상한이 상수와 같다', () => {
   expect(body()).toContain(`경로는 ${MAX_TRANSFER_PATH_CHARS.toLocaleString('en-US')}자까지`)
 })
 
+/** 운영자는 가이드의 글자로 stderr 를 찾는다. 통보기가 실제로 내는 줄과 대조한다 — 이름은 따옴표 안, 경로는 따옴표 없이 나온다. */
+it.each([
+  ['(operator="tree-limit")', { operator: 'tree-limit' }],
+  ['(operator="created-left" localLeft=<경로>)', { operator: 'created-left', localLeft: '<경로>' }],
+])('운영자 가이드 — stderr 의 꼬리가 통보기가 내는 모양 그대로다: %s', (tail, detail) => {
+  const lines: string[] = []
+  createFailureNotifier((m) => lines.push(m))(new SentinelError('PATH_PROTECTED', '까닭', detail), 'app1')
+  expect(lines).toHaveLength(1)
+  expect(lines[0]?.endsWith(tail), lines[0]).toBe(true)
+  expect(body()).toContain(tail)
+})
+
 /** 운영자는 stderr 의 `operator=` 값으로 이 표를 찾는다. 이름이 빠지면 할 일을 찾을 수 없다. */
 it('운영자 가이드 — 전송이 운영자에게 말하는 까닭의 이름을 전부, 그것만 적는다', () => {
   const local = readFileSync(path.join(ROOT, 'packages/core/src/transfer/local.ts'), 'utf8')
@@ -152,9 +165,17 @@ it('운영자 가이드 — 전송이 운영자에게 말하는 까닭의 이름
 /** 화면과 stderr 에서 이 글자를 찾는다. 서버의 문안이 바뀌면 가이드도 같이 틀린다. */
 it('운영자 가이드 — 전송 화면과 묻지 못했다는 줄이 서버의 문안 그대로다', () => {
   const approver = (f: string): string => readFileSync(path.join(import.meta.dirname, '../src/approver', f), 'utf8')
-  expect(body()).toContain('저장된 순서')
-  expect(approver('transfer-elicit.ts')).toContain('의 저장된 순서: ')
+  const labels = [...approver('transfer-elicit.ts').matchAll(/orderLine\('([^']+)', /g)].map((m) => m[1] ?? '')
+  expect(labels.length).toBeGreaterThan(2)
+  for (const label of labels) expect(body()).toContain(`\`${label}의 저장된 순서:\``)
+  expect(approver('transfer-elicit.ts')).toContain('${label}의 저장된 순서: ')
   expect(body()).toContain('승인을 받을 수 없어 전송하지 않았다')
   expect(approver('unavailable.ts')).toContain('`승인을 받을 수 없어 ${what}하지 않았다: ')
   expect(approver('transfer-elicit.ts')).toContain("warn, '전송')")
+})
+
+/** 이 말이 답에 있으면 다시 올리지 않고 원격부터 본다. 어댑터의 문장과 갈리면 운영자가 찾지 못한다. */
+it('운영자 가이드 — 결말을 모르는 업로드의 말이 어댑터의 문장에 있다', () => {
+  const said = /\*\*답에 "([^"]+)" 가 있으면/.exec(body())?.[1] ?? '없음'
+  expect(readFileSync(path.join(ROOT, 'packages/core/src/ssh/sftp.ts'), 'utf8')).toContain(`const MAYBE_PLACED = '${said}`)
 })

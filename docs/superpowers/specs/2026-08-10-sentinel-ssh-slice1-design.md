@@ -850,7 +850,7 @@ fingerprint comparison*).
 | `inventoryEpoch` | `sha256(canonicalJson(config.hosts))` | 부팅 시 1회 |
 | argv 인자 길이 상한 (auto-allow) | 4,096 바이트 | 초과 시 에스컬레이션 |
 | 동시에 다루는 명령 · 터널 · 전송 | `MAX_COMMANDS_IN_FLIGHT` · `MAX_TUNNELS` · `MAX_CONCURRENT_TRANSFERS` | 프로세스마다 각각 센다. 승인을 기다리는 것도 든다. 값과 근거는 `core/src/in-flight.ts`, 전송은 `core/src/transfer/limits.ts` |
-| 전송 — 파일 크기 · 경로 길이 · 천장이 걷는 항목 | 64 MiB · 1,024자 · 4,096개 | 설정이 아니다. 근거와 나머지 상수는 `core/src/transfer/limits.ts` |
+| 전송 — 파일 크기 · 경로 길이 · 천장이 걷는 항목 | `MAX_TRANSFER_BYTES` · `MAX_TRANSFER_PATH_CHARS` · `CEILING_MAX_ENTRIES` | 설정이 아니다. 값 · 근거와 나머지 상수는 `core/src/transfer/limits.ts` |
 | 봉투 nonce | 48비트 랜덤 hex, 충돌 시 최대 8회 재생성 후 실패 | |
 | `taintId` | `t1`, `t2`, … 프로세스 단위 단조 증가 | 보안 토큰이 아니라 사람이 읽는 라벨 |
 

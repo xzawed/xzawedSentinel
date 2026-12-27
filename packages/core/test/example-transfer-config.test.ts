@@ -37,6 +37,31 @@ describe('examples/transfer.config.json — 운영자가 베끼는 것', () => {
     expect(cfg.policy.autoAllow).toEqual([])
   })
 
+  /** 예시는 POSIX 경로다. Windows 에서 무엇을 바꿔야 뜨는지를 가이드가 말하므로 그 둘뿐인지 잰다. */
+  it('Windows 에서는 identityFile 과 localRoot 를 둘 다 드라이브 경로로 바꿔야 통과한다', () => {
+    const base = raw() as { hosts: { auth: { identityFile: string } }[]; transfer: { localRoot: string } }
+    const parsed = (key: string | undefined, root: string | undefined) => () => {
+      const c = structuredClone(base)
+      if (key !== undefined) for (const h of c.hosts) h.auth.identityFile = key
+      if (root !== undefined) c.transfer.localRoot = root
+      return parseConfig(c, 'win32')
+    }
+    const issuesOf = (f: () => unknown): string => {
+      try {
+        f()
+        return ''
+      } catch (e) {
+        return JSON.stringify((e as SentinelError).detail)
+      }
+    }
+    expect(issuesOf(parsed(undefined, 'C:/work/transfer'))).toContain('identityFile: 절대 경로여야 한다')
+    expect(issuesOf(parsed('C:/keys/id_ed25519', undefined))).toContain('transfer.localRoot: ')
+    expect(issuesOf(parsed('C:/keys/id_ed25519', 'C:/work/transfer'))).toBe('')
+    expect(readFileSync(path.resolve(HERE, '../../../docs/operator-guide.md'), 'utf8')).toContain(
+      'Windows 에서는 `identityFile` 과 `localRoot` 를 드라이브 경로로',
+    )
+  })
+
   /** 이 파일의 핵심이다. 루트를 하나라도 더하거나 넓히면 빨개진다. */
   it('transfer 절이 정확히 이것뿐이다', () => {
     expect(parseConfig(raw(), 'posix').transfer).toEqual({
