@@ -36,6 +36,10 @@ const RESULT = {
     truncated: false,
     bytesRaw: 5,
     bytesReturned: 5,
+    bytesRawStdout: 5,
+    bytesReturnedStdout: 5,
+    bytesRawStderr: 0,
+    bytesReturnedStderr: 0,
     taintId: 't1',
     timedOut: false,
     noExitStatus: false,
@@ -209,6 +213,13 @@ describe('exec 툴의 계약', () => {
     expect(execTool.inputSchema.safeParse({ host: 'web1', argv: ['ls'], extra: 1 }).success).toBe(
       false,
     )
+  })
+
+  it('두 실행 툴의 description 이 출력과 세션의 모양을 말한다 (B-193)', () => {
+    for (const t of [execTool, execShellTool]) {
+      for (const want of [/가운데를 뺀다/, /stderr/, /이어지지 않는다/, /표준 입력/]) expect(t.description, t.name).toMatch(want)
+    }
+    expect(execShellTool.description).toMatch(/CRLF/)
   })
 
   it('description 이 env 노출 경고를 담는다 — 모델이 읽는 유일한 계약 문서다', () => {

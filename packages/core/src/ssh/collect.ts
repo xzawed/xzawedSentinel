@@ -1,8 +1,12 @@
 import type { SentinelError } from '../errors.js'
+import { KeptOutput, shareBudget } from './kept-output.js'
 
 export type RawResult = {
   readonly stdout: Buffer
   readonly stderr: Buffer
+  /** 상한을 넘어 가운데가 빠진 자리. 앞은 처음부터, 뒤는 끝까지다. 다 담았으면 없다. */
+  readonly stdoutGapAt?: number
+  readonly stderrGapAt?: number
   readonly bytesRawStdout: number
   readonly bytesRawStderr: number
   readonly truncated: boolean
@@ -48,101 +52,6 @@ type CollectOptions = {
   readonly maxBytes: number
   readonly timeoutMs: number
   readonly signal: AbortSignal
-}
-
-/**
- * 두 스트림이 나눠 쓰는 **공유 예산** (B-45 · Grok 라운드19 R19-02).
- *
- * 초판은 `new Cap(opts.maxBytes)` 를 stdout·stderr 에 하나씩 줬다. 그러면 설정에
- * `maxOutputBytes: 102400` 을 적은 운영자가 **최대 204,800 바이트**를 받는다 —
- * 스펙 §6-5 는 상수를 하나로 규정하는데 구현이 둘로 늘렸다. 적대적 원격은 두 스트림을
- * 모두 채워 이를 확정적으로 유발할 수 있고, `bytesReturned` 가 설정 상한을 넘는 숫자로
- * 감사에 남는다.
- */
-class Budget {
-  private remaining: number
-  constructor(max: number) {
-    this.remaining = max
-  }
-  /** 이번 청크에 내줄 수 있는 바이트. 음수가 되지 않는다. */
-  take(want: number): number {
-    const give = Math.min(want, this.remaining)
-    this.remaining -= give
-    return give
-  }
-}
-
-/** 상한을 넘어도 총 바이트는 계속 센다 — 감사·봉투가 원래 크기를 보고해야 하기 때문. */
-class Cap {
-  private readonly parts: Buffer[] = []
-  private kept = 0
-  total = 0
-
-  constructor(private readonly budget: Budget) {}
-
-  push(chunk: Buffer | string): void {
-    // encoding 이 켜지면 ssh2 는 string 을 낸다. Buffer 로 정규화하지 않으면
-    // subarray 가 없어 던지고, 바이트 상한이 문자 길이로 바뀐다.
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
-    this.total += buf.length
-    const room = this.budget.take(buf.length)
-    if (room <= 0) return
-    const wanted = buf.length <= room ? buf : buf.subarray(0, room)
-    /**
-     * **R31-01 — 반드시 사본을 보관한다 (라운드31, 실측).**
-     *
-     * ssh2 의 `bufferSlice` 는 `new FastBuffer(buf.buffer, byteOffset, len)` 로
-     * **공유 ArrayBuffer 위의 뷰**를 만든다(`lib/protocol/utils.js`, 실물 확인).
-     * TCP `data` 도 풀링된 슬랩일 수 있다. 뷰를 그대로 붙잡으면 **다음 패킷이 이미
-     * 수집한 바이트를 덮는다.** 실측에서 `"hello"` 가 `"XXXXX"` 로 바뀌었다.
-     *
-     * 감사와 봉투가 **원격이 보낸 적 없는 바이트**를 보고하게 된다 —
-     * 불변조건 8("검사한 값 = 실행된 값")의 출력 쪽이다.
-     *
-     * `Buffer.concat` 시점에 복사하는 것으로는 늦다 — 그때는 이미 덮인 뒤다.
-     */
-    const slice = Buffer.from(wanted)
-    this.parts.push(slice)
-    this.kept += slice.length
-  }
-
-  get truncated(): boolean {
-    return this.total > this.kept
-  }
-
-  /**
-   * **B-1 — UTF-8 코드포인트 경계까지 후퇴시킨 뒤 돌려준다.**
-   *
-   * 바이트 `subarray` 는 멀티바이트 문자 중간에서 끊는다. 그 상태로 `toString('utf8')`
-   * 하면 U+FFFD 가 생겨 **봉투 본문의 마지막 글자가 원본과 다른 바이트**가 된다.
-   * `bytesReturned` 숫자는 맞으므로 길이만 보는 테스트는 이것을 놓친다.
-   *
-   * 후퇴로 버린 바이트는 `truncated: true` 에 이미 포함되므로 새 필드는 없다.
-   * 상한에 걸리지 않았으면 후퇴하지 않는다 — 정상 출력의 마지막 글자를 잘라내면 안 된다.
-   */
-  buffer(): Buffer {
-    const b = Buffer.concat(this.parts, this.kept)
-    return this.truncated ? b.subarray(0, utf8BoundaryBefore(b, b.length)) : b
-  }
-}
-
-/**
- * `buf` 의 `end` 위치가 UTF-8 문자 경계가 되도록 뒤로 물린 인덱스.
- *
- * UTF-8 연속 바이트는 `10xxxxxx`(0x80~0xBF)다. 선두 바이트를 만날 때까지 물린 뒤,
- * 그 문자가 통째로 들어와 있으면 그대로 두고 아니면 그 문자를 통째로 버린다.
- * 최대 3바이트만 물리므로 유계다.
- *
- * `i === 0` 은 **선두 바이트가 아예 없는 조각**이다(연속 바이트로만 시작하는 절단).
- * 그때 `end` 를 그대로 주면 `toString('utf8')` 이 U+FFFD 를 만든다 — 0 이 맞다.
- */
-function utf8BoundaryBefore(buf: Buffer, end: number): number {
-  let i = end
-  while (i > 0 && ((buf[i - 1] ?? 0) & 0xc0) === 0x80) i--
-  if (i === 0) return 0
-  const lead = buf[i - 1] ?? 0
-  const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
-  return i - 1 + need <= end ? end : i - 1
 }
 
 /**
@@ -198,10 +107,9 @@ export function latchExit(ch: ChannelLike): ExitLatch {
  */
 export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: ExitLatch): Promise<RawResult> {
   return new Promise<RawResult>((resolve) => {
-    // B-45. 예산은 **하나**다. 두 Cap 이 각자 maxBytes 를 들면 총량이 2배가 된다.
-    const budget = new Budget(opts.maxBytes)
-    const out = new Cap(budget)
-    const err = new Cap(budget)
+    // 각자 `maxBytes` 까지 쥐지만 돌려주는 합은 `maxBytes` 하나다 (B-45) — 끝에서 나눈다.
+    const out = new KeptOutput(opts.maxBytes)
+    const err = new KeptOutput(opts.maxBytes)
     // **래치가 이미 본 것을 그대로 물려받는다.** 이 대입이 없으면 부착 이전 exit 이
     // 소실되고 정상 종료가 `exitCode: null` 로 남는다(`latchExit` 주석의 실측).
     let exitCode: number | null = latch?.seen === true ? latch.code : null
@@ -262,12 +170,17 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
       settled = true
       for (const t of timers) clearTimeout(t)
       opts.signal.removeEventListener('abort', onAbort)
+      const [outShare, errShare] = shareBudget(opts.maxBytes, out.total, err.total)
+      const { bytes: stdout, gapAt: stdoutGapAt } = out.take(outShare)
+      const { bytes: stderr, gapAt: stderrGapAt } = err.take(errShare)
       resolve({
-        stdout: out.buffer(),
-        stderr: err.buffer(),
+        stdout,
+        stderr,
+        ...(stdoutGapAt === undefined ? {} : { stdoutGapAt }),
+        ...(stderrGapAt === undefined ? {} : { stderrGapAt }),
         bytesRawStdout: out.total,
         bytesRawStderr: err.total,
-        truncated: out.truncated || err.truncated,
+        truncated: stdoutGapAt !== undefined || stderrGapAt !== undefined,
         exitCode,
         exitSignal,
         coreDumped,
@@ -282,7 +195,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
      *
      * `sawExit` 는 `onEnd` 에서 "지금 끝낼까, 한 매크로태스크 더 기다릴까" 만 정한다.
      * 여기에 래치를 실으면 부착 이전 exit 경로가 **즉시 결말**로 바뀌고, 그 틱에 아직
-     * 오고 있던 stdout 이 `Cap` 에 못 들어간다(실측: 래치 경로 `bytes=0` vs 유예 경로
+     * 오고 있던 stdout 이 `KeptOutput` 에 못 들어간다(실측: 래치 경로 `bytes=0` vs 유예 경로
      * `bytes=5`). `bytesRawStdout` 은 감사 레코드에 실리므로 **조용한 바이트 손실은
      * 고치려던 결함보다 나쁘다.**
      *
@@ -296,11 +209,13 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
 
     // 결말 뒤에 도착한 청크는 버린다. 결과 버퍼는 이미 스냅샷이지만, 계속 담으면
     // 채널이 안 닫힌 경우 메모리가 무한정 는다.
+    // encoding 이 켜지면 ssh2 는 string 을 낸다 — 상한이 문자 길이로 바뀌지 않게 바이트로 바꾼다.
+    const bytesOf = (chunk: Buffer | string): Buffer => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'))
     ch.on('data', ((chunk: Buffer | string) => {
-      if (!settled) out.push(chunk)
+      if (!settled) out.push(bytesOf(chunk))
     }))
     ch.stderr.on('data', ((chunk: Buffer | string) => {
-      if (!settled) err.push(chunk)
+      if (!settled) err.push(bytesOf(chunk))
     }))
     ch.on('exit', ((code: unknown, signal: unknown, core: unknown) => {
       sawExit = true

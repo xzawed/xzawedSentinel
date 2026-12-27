@@ -35,10 +35,10 @@ describeIf('exec 의 끝 — 실물 sshd', () => {
   it('상한에서 자르고 원래 크기와 종료 코드는 그대로 말한다', async () => {
     const r = await clientFor(box, { maxOutputBytes: 2_048 }).exec({
       kind: 'shell',
-      script: 'head -c 300000 /dev/zero | tr "\\0" a; exit 5',
+      script: 'head -c 300000 /dev/zero | tr "\\0" a; printf END; printf WHY >&2; exit 5',
     })
-    expect(r).toMatchObject({ truncated: true, bytesRawStdout: 300_000, exitCode: 5, timedOut: false })
-    expect(r.stdout.toString()).toBe('a'.repeat(2_048))
+    expect(r).toMatchObject({ truncated: true, bytesRawStdout: 300_003, exitCode: 5, timedOut: false })
+    expect([r.stdout.toString(), r.stderr.toString()]).toEqual([`${'a'.repeat(2_042)}END`, 'WHY'])
   })
 
   it('출력을 전부 돌린 명령도 끝날 때까지 기다리고 종료 코드를 준다', async () => {

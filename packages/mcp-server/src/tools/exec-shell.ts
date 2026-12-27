@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, type Intent } from '@sentinel-ssh/core'
 import type { ToolDef } from '../tool-types.js'
+import { OUTPUT_CONTRACT } from './exec.js'
 
 /**
  * 스키마가 이미 검증한 모양. `extract` 는 이것만 받는다 — 등록기가 파싱한 값을 넘기므로
@@ -37,6 +38,8 @@ export const execShellTool: ToolDef = {
   name: 'ssh_exec_shell',
   description:
     '원시 셸 스크립트를 실행한다. **항상 사람 승인이 필요하며 세션 승인으로 건너뛸 수 없다.** ' +
+    OUTPUT_CONTRACT +
+    '줄바꿈은 LF 로 보낸다 — CRLF 면 줄마다 끝에 보이지 않는 CR 이 붙어 명령이 달라진다. ' +
     '스크립트에 적은 값(SECRET=x cmd 같은 것)은 원격 셸에 따라 그 머신의 프로세스 목록(ps · /proc)에 노출된다 — ' +
     '비밀번호·토큰·키를 스크립트에 적지 마라.',
   inputSchema: ExecShellArgs,

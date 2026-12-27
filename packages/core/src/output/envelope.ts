@@ -2,6 +2,11 @@ import { randomBytes } from 'node:crypto'
 import { SentinelError } from '../errors.js'
 import { deceptiveMatcher } from '../text/deceptive.js'
 
+/** 본문의 한 조각. 문자열은 원격이 낸 것이고 `note` 는 우리가 끼운 표시다 — 그 줄에만 nonce 가 붙어 원격이 흉내내지 못한다. */
+export type BodyPart = string | { readonly note: string }
+
+type StreamSize = { readonly returned: number; readonly raw: number }
+
 export type EnvelopeOptions = {
   readonly hostId: string
   readonly wireHash: string
@@ -11,19 +16,19 @@ export type EnvelopeOptions = {
   /**
    * **원격이 낸 바이트다 — 이 봉투 본문의 길이가 아니다** ([B-95] · 소유자 결정 2026-09-19).
    *
-   * `stderr` 가 비어 있지 않으면 본문은 `stdout + 개행 + stderr` 이므로 **`bytesReturned`
-   * 보다 1 크다.** 그 개행은 두 스트림을 사람이 읽게 붙이는 **표현**이고 원격이 낸
-   * 바이트가 아니다.
+   * `stderr` 가 있거나 가운데가 빠졌으면 본문에 우리 표시 줄이 끼므로 **`bytesReturned`
+   * 보다 크다.** 그 줄은 **표현**이고 원격이 낸 바이트가 아니다.
    *
    * 이 정의를 택한 이유는 **단위가 하나여야 하기 때문**이다 — `bytesRaw` 도, 예산
    * (`maxOutputBytes`)도, 감사 `end` 의 같은 이름 필드도 전부 "원격이 낸 양" 이다.
    * 본문 길이로 바꾸면 `bytes="returned/raw"` 의 두 숫자가 서로 다른 것을 세게 된다.
    *
-   * ⚠ **"봉투가 자기 본문보다 1 작은 값을 선언한다" 는 결함이 아니다.** 그렇게 읽고
+   * ⚠ **"봉투가 자기 본문보다 작은 값을 선언한다" 는 결함이 아니다.** 그렇게 읽고
    * 고치려 했던 것이 [B-95] 이고, `pipeline.test.ts` 가 두 숫자를 나란히 잠갔다.
    */
   readonly bytesReturned: number
-  readonly body: string
+  readonly streams?: { readonly stdout: StreamSize; readonly stderr: StreamSize }
+  readonly body: string | readonly BodyPart[]
   /** 테스트 주입용. 기본은 48비트 랜덤 hex. */
   readonly nonceSource?: () => string
 }
@@ -58,6 +63,9 @@ function attr(value: string): string {
     .replace(DECEPTIVE, (c) => `&#x${(c.codePointAt(0) ?? 0).toString(16)};`)
 }
 
+const sizes = ({ stdout, stderr }: NonNullable<EnvelopeOptions['streams']>): string =>
+  `stdout="${stdout.returned}/${stdout.raw}" stderr="${stderr.returned}/${stderr.raw}" `
+
 /**
  * 원격 출력을 provenance 봉투로 감싼다.
  *
@@ -80,6 +88,7 @@ function attr(value: string): string {
  * "두 번째 봉투" 서사를 만드는 것은 막지 못한다.
  */
 export function makeEnvelope(opts: EnvelopeOptions): string {
+  const parts = typeof opts.body === 'string' ? [opts.body] : opts.body
   const source = opts.nonceSource ?? (() => randomBytes(6).toString('hex'))
 
   let nonce = ''
@@ -90,7 +99,7 @@ export function makeEnvelope(opts: EnvelopeOptions): string {
     // ⚠ `candidate !== ''` 가르드가 여기 있었고 **지웠다.** 라운드36이 지적한 대로
     // 살아 있는 방어가 아니다 — `''.includes('')` 가 true 라 빈 문자열은 아래 검사가
     // 이미 거부하고, 설령 통과해도 `nonce === ''` 가 다시 잡는다. 이중 중복이다.
-    if (!opts.body.includes(candidate)) {
+    if (!parts.some((p) => typeof p === 'string' && p.includes(candidate))) {
       nonce = candidate
       break
     }
@@ -116,7 +125,8 @@ export function makeEnvelope(opts: EnvelopeOptions): string {
   const open =
     `<${tag} host="${attr(opts.hostId)}" cmd="${attr(opts.wireHash)}" ` +
     `taint="${attr(opts.taintId)}" truncated="${String(opts.truncated)}" ` +
-    `bytes="${opts.bytesReturned}/${opts.bytesRaw}" nonce="${nonce}">`
+    `bytes="${opts.bytesReturned}/${opts.bytesRaw}" ${opts.streams === undefined ? '' : sizes(opts.streams)}nonce="${nonce}">`
+  const body = parts.map((p) => (typeof p === 'string' ? p : `[${nonce} ${p.note}]`)).join('\n')
 
-  return `${open}\n${opts.body}\n</${tag}>`
+  return `${open}\n${body}\n</${tag}>`
 }
