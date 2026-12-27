@@ -111,6 +111,15 @@ function reads(s: Src, prop: string): ts.Node[] {
   return out
 }
 
+/** 이름이 나오는 자리 전부. 꺼내든 객체에 싣든 문자열 열쇠로 적든 센다. 주석과 글 속의 낱말은 세지 않는다. */
+function names(s: Src, name: string): ts.Node[] {
+  const out: ts.Node[] = []
+  walk(s.sf, (n) => {
+    if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && n.text === name) out.push(n)
+  })
+  return out
+}
+
 /**
  * `recv` 의 `prop` 을 꺼내는 자리 — 호출이든 아니든. `.call`·`.bind`·`(0, a.f)()` 는 전부 이 멤버
  * 접근 하나를 지난다. `const { prop } = recv` 도 꺼냄이다.
@@ -589,6 +598,24 @@ describe('전송은 정해진 문으로만 원격에 닿는다', () => {
 })
 
 /**
+ * **승인의 답이 드나드는 문 (B-164).** 다시 온 요청의 답을 툴 핸들러가 직접 읽으면 묻지 않은 명령이 돈다 — SDK 는 다시 온 인자가 물었던 것인지
+ * 견주지 않는다.
+ */
+describe('승인의 질문과 답은 정해진 문으로만 드나든다', () => {
+  const PARKING = 'mcp-server/src/parking.ts'
+
+  it.each(['requestState', 'inputResponses'])('%s 를 아는 파일은 parking.ts 하나다', (name) => {
+    expect(SRC.filter((f) => names(f, name).length > 0).map((f) => f.rel)).toEqual([PARKING])
+  })
+
+  it('elicitInput 을 꺼내는 자리는 승인자 셋에 하나씩이다', () => {
+    expect(SRC.flatMap((f) => reads(f, 'elicitInput').map(() => f.rel)).sort()).toEqual(
+      ['elicit', 'transfer-elicit', 'tunnel-elicit'].map((f) => `mcp-server/src/approver/${f}.ts`),
+    )
+  })
+})
+
+/**
  * **`Vetted` 위조 캐스트 (T4 넷째 줄).**
  *
  * `Vetted` 를 만드는 곳은 `vet()` 하나다(`policy/vet.ts` — WeakMap 에 등록하고 단언으로
@@ -844,6 +871,20 @@ describe('탐지기가 실제로 문다 (자기 검사)', () => {
       ].join(';\n'),
     )
     expect(lines(takes(s, 'inventory', 'resolve'), s)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  })
+
+  it('이름은 꺼내든 싣든 문자열 열쇠든 물고, 글과 주석은 안 문다 (B-164)', () => {
+    const s = fake(
+      [
+        'c.mcpReq.requestState()',
+        'const { requestState } = c.mcpReq',
+        "c.mcpReq['requestState']",
+        'f({ requestState: t })',
+        "'requestState 를 말하는 글'",
+        '/* requestState */ 0',
+      ].join(';\n'),
+    )
+    expect(lines(names(s, 'requestState'), s)).toEqual([1, 2, 3, 4])
   })
 
   it('사이트 이름이 허용 함수 안의 내부 헬퍼를 허용 함수로 본다 (FP1)', () => {

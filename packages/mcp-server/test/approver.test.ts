@@ -188,10 +188,10 @@ describe('elicitation Approver', () => {
   })
 
   it.each([
-    ['waiting', /이미 떠 있습니다.*승인한 수만큼 실행/],
+    ['waiting', /같은 요청이 이미 승인을 기다리고 있습니다.*승인한 수만큼 실행/],
     // 연결에 실패해 돌지 않은 것도 여기 든다 — 「실행됐다」 고 단정하지 않는다(라운드125).
     ['ran', /이미 승인돼 나갔습니다.*돌았을 수 있고.*다시 실행/],
-    ['both', /이미 떠 있습니다[^]*이미 승인돼 나갔습니다/],
+    ['both', /이미 승인을 기다리고 있습니다[^]*이미 승인돼 나갔습니다/],
   ])('되풀이된 요청이면 명령보다 먼저 말한다 — %s (B-195)', async (repeat, want) => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, repeat } as never)

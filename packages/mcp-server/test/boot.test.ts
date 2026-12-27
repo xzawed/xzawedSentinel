@@ -1209,7 +1209,7 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
       ],
       MAX_COMMANDS_IN_FLIGHT,
     )
-    expect(said).toMatch(/TOO_MANY_IN_FLIGHT.*명령 10개.*실행하지 않았다/)
+    expect(said).toMatch(/TOO_MANY_IN_FLIGHT.*명령 10개.*실행하지 않았다.*끝난 뒤 다시.*사람이 답하거나 화면이 만료되면\(길어야 5분\) 빈다/)
     const tunnel = await overflow([['ssh_tunnel_open', { host: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }]], MAX_TUNNELS)
     expect(tunnel).toMatch(/TOO_MANY_IN_FLIGHT.*터널 8개.*ssh_tunnel_close.*사람이 답하거나 화면이 만료/)
     const transfer = await overflow(

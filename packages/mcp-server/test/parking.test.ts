@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { PassThrough } from 'node:stream'
 import {
   APPROVAL_TIMEOUT_MS,
   MAX_COMMANDS_IN_FLIGHT,
@@ -25,13 +24,13 @@ import {
   type TransferAdapter,
 } from '@sentinel-ssh/core'
 import { McpServer } from '@modelcontextprotocol/server'
-import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio'
 import { Client } from 'ssh2'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { advertised, dir, file, keyPair, startLoopbackSshd, type LoopbackSshd } from '../../core/test/helpers/loopback-sshd.js'
 import { SETTLED_MAX, createParking } from '../src/parking.js'
 import { registerAll, type ToolRegistrar } from '../src/server.js'
+import { ESC, NO, SESSION, YES, back, codeOf, modernClient, textOf, type Reply } from './helpers/modern-client.js'
 
 /**
  * **새 판의 승인 — 첫 요청을 세우고 다시 온 요청으로 잇는다 (B-164).**
@@ -40,25 +39,10 @@ import { registerAll, type ToolRegistrar } from '../src/server.js'
  * 놓는지가 안 보이고, 이 설계의 구멍은 거기에 있었다. 원격만 페이크다.
  */
 
-const MODERN = '2026-07-28'
-const FORM: object = { elicitation: { form: {} } }
-
-type Result = {
-  readonly resultType?: string
-  readonly isError?: boolean
-  readonly content?: readonly { readonly text: string }[]
-  readonly _meta?: Record<string, string>
-  readonly requestState?: string
-  readonly inputRequests?: { readonly approval?: { readonly method: string; readonly params: { readonly message: string; readonly requestedSchema: object } } }
-}
-type Reply = { readonly id?: unknown; readonly result?: Result; readonly error?: { readonly code: number; readonly message: string } }
-
 const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-parking-')))
 afterAll(() => rmSync(base, { recursive: true, force: true }))
 const open: McpServer[] = []
 const sshds: LoopbackSshd[] = []
-/** 시계를 멈춘 시험에서도 응답은 진짜로 기다린다. */
-const realSetTimeout = setTimeout
 afterEach(async () => {
   vi.useRealTimers()
   for (const s of open.splice(0)) await s.close()
@@ -166,77 +150,28 @@ const dial = (over: Over = {}) => {
   })
   over.more?.(wrapped)
 
-  const [stdin, stdout] = [new PassThrough(), new PassThrough()]
-  const seen: Reply[] = []
-  let buf = ''
-  stdout.on('data', (d: Buffer) => {
-    buf += d.toString('utf8')
-    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
-      seen.push(JSON.parse(buf.slice(0, i)) as Reply)
-      buf = buf.slice(i + 1)
-    }
-  })
-  serveStdio(() => server, { transport: new StdioServerTransport(stdin, stdout) })
-
-  let n = 0
-  /** `extra` 는 `params` 에 덧붙는 글자 그대로의 JSON 이다 — `__proto__` 는 객체 리터럴로 적을 수 없다. */
-  const line = (name: string, args: unknown, { extra = '', caps = FORM } = {}): { readonly id: number; readonly text: string } => {
-    n += 1
-    const meta = JSON.stringify({ 'io.modelcontextprotocol/protocolVersion': MODERN, 'io.modelcontextprotocol/clientCapabilities': caps })
-    return {
-      id: n,
-      text: `{"jsonrpc":"2.0","id":${String(n)},"method":"tools/call","params":{"name":"${name}","arguments":${JSON.stringify(args)},"_meta":${meta}${extra}}}\n`,
-    }
-  }
-  const until = async <T>(what: string, pick: () => T | undefined): Promise<T> => {
-    for (let i = 0; i < 600; i += 1) {
-      const v = pick()
-      if (v !== undefined) return v
-      // 대개 바로 온다. 표 천 개를 쓰는 시험이 여기서 늙지 않게 한다.
-      await new Promise((r) => (i < 200 ? setImmediate(r) : realSetTimeout(r, 5)))
-    }
-    throw new Error(`${what} 이 오지 않았다: ${JSON.stringify(seen)} · ${JSON.stringify(audit.read('local'))}`)
-  }
-  const reply = (id: number): Promise<Reply> => until(`${String(id)} 의 응답`, () => seen.find((m) => m.id === id))
-  const call = (name: string, args: unknown, o?: Parameters<typeof line>[2]): Promise<Reply> => {
-    const m = line(name, args, o)
-    stdin.write(m.text)
-    return reply(m.id)
-  }
+  const client = modernClient(server, () => audit.read('local'))
   return {
-    call,
-    line,
-    reply,
-    send: (text: string) => void stdin.write(text),
-    /** 물었어야 한다. 표와 화면을 준다. */
-    ask: async (name: string, args: unknown, o?: Parameters<typeof line>[2]) => {
-      const { result, error } = await call(name, args, o)
-      const params = result?.inputRequests?.approval?.params
-      if (result?.requestState === undefined || params === undefined) throw new Error(`묻지 않았다: ${JSON.stringify(result ?? error)}`)
-      return { ticket: result.requestState, message: params.message, schema: params.requestedSchema }
-    },
+    ...client,
     /** 파이프라인이 적은 것이 `count` 줄이 될 때까지. */
     recorded: async (count: number) => {
-      await until(`감사 ${String(count)}줄`, () => (audit.read('local').length >= count ? true : undefined))
+      await client.until(`감사 ${String(count)}줄`, () => (audit.read('local').length >= count ? true : undefined))
       return audit.read('local')
     },
     clock,
     /** 쥐고 있는 자리. */
     busy: () => ({ live: parking.size.live, waiting: parking.size.waiting }),
-    settledDown: () => until('도는 것이 다 끝나기', () => (parking.size.live === 0 ? true : undefined)),
+    settledDown: () => client.until('도는 것이 다 끝나기', () => (parking.size.live === 0 ? true : undefined)),
     audit: () => audit.read('local'),
     parking,
     root,
     remote,
     warns,
-    seen,
   }
 }
 
-const codeOf = (r: Reply): unknown => r.result?._meta?.['sentinel-ssh/code']
-const textOf = (r: Reply): string => r.result?.content?.[0]?.text ?? ''
-const answered = (grant = 'once', state?: string): string =>
-  `,"inputResponses":{"approval":{"action":"accept","content":{"grant":"${grant}"}}}${state === undefined ? '' : `,"requestState":"${state}"`}`
+/** 표 없이 미리 실은 승인. */
+const UNASKED = `,"inputResponses":{"approval":${YES}}`
 
 describe('첫 요청 — 물을 것이 있으면 세워 두고 질문을 돌려준다', () => {
   it('원격에 닿지 않고 화면과 표를 준다 — 화면은 승인자가 만든 그것이다', async () => {
@@ -289,8 +224,8 @@ describe('첫 요청 — 물을 것이 있으면 세워 두고 질문을 돌려�
 /** 답을 읽는 핸들러라면 묻지 않은 명령이 여기서 돈다. */
 describe('물은 적 없는 답 — 첫 요청으로 다루지 않는다', () => {
   it.each([
-    ['승인', answered()],
-    ['지어낸 표', answered('session', 'nope')],
+    ['승인', UNASKED],
+    ['지어낸 표', back('nope', SESSION)],
     ['표만', ',"requestState":"nope"'],
     ['빈 답', ',"inputResponses":{}'],
     ['프로토타입으로 실은 승인', ',"inputResponses":{"__proto__":{"approval":{"action":"accept","content":{"grant":"once"}}}}'],
@@ -307,14 +242,14 @@ describe('물은 적 없는 답 — 첫 요청으로 다루지 않는다', () =>
 
   it('묻지 않아도 되는 명령도 같다 — 툴마다 예외를 두지 않는다', async () => {
     const w = dial()
-    expect(codeOf(await w.call('ssh_exec', { host: 'web1', argv: ['df'] }, { extra: answered() }))).toBe('APPROVAL_UNAVAILABLE')
-    expect(codeOf(await w.call('ssh_list_hosts', {}, { extra: answered() }))).toBe('APPROVAL_UNAVAILABLE')
+    expect(codeOf(await w.call('ssh_exec', { host: 'web1', argv: ['df'] }, { extra: UNASKED }))).toBe('APPROVAL_UNAVAILABLE')
+    expect(codeOf(await w.call('ssh_list_hosts', {}, { extra: UNASKED }))).toBe('APPROVAL_UNAVAILABLE')
     expect(w.remote).toEqual([])
   })
 
   it('감사 · 운영자 · 모델 어디에도 실어 온 표와 스크립트가 없다', async () => {
     const w = dial()
-    const r = await w.call('ssh_exec_shell', { host: 'web1', script: 'export T=hunter2' }, { extra: answered('once', 'secret-ticket') })
+    const r = await w.call('ssh_exec_shell', { host: 'web1', script: 'export T=hunter2' }, { extra: back('secret-ticket', YES) })
     const said = JSON.stringify([r, w.audit(), w.warns])
     expect(said).not.toContain('secret-ticket')
     expect(said).not.toContain('hunter2')
@@ -437,11 +372,6 @@ describe('취소와 끝', () => {
   })
 })
 
-const GRANT = (grant: string): string => `{"action":"accept","content":{"grant":"${grant}"}}`
-const [YES, NO, ESC] = [GRANT('once'), '{"action":"decline"}', '{"action":"cancel"}']
-/** 물은 요청에 답을 실어 다시 보낸다. 답은 글자 그대로의 JSON 이고, 없으면 표만 간다. */
-const back = (ticket: string, answer?: string): string =>
-  `${answer === undefined ? '' : `,"inputResponses":{"approval":${answer}}`},"requestState":"${ticket}"`
 const cancelOf = (id: number): string => `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":${String(id)}}}\n`
 type Tool = readonly [name: string, args: unknown]
 const run = (...argv: string[]): Tool => ['ssh_exec', { host: 'web1', argv }]
@@ -449,7 +379,7 @@ type World = ReturnType<typeof dial>
 const openWindow = async (w: World, host = 'web1'): Promise<void> => {
   const args = { host, argv: ['uptime'] }
   const { ticket } = await w.ask('ssh_exec', args)
-  expect((await w.call('ssh_exec', args, { extra: back(ticket, GRANT('session')) })).result?.isError, '전제: 창이 열렸다').toBe(false)
+  expect((await w.call('ssh_exec', args, { extra: back(ticket, SESSION) })).result?.isError, '전제: 창이 열렸다').toBe(false)
 }
 /** 묻지 않고 돌았나 — 창이 열려 있다는 뜻이다. */
 const rides = async (w: World, argv: readonly string[], host = 'web1'): Promise<boolean> =>
@@ -532,7 +462,7 @@ describe('다시 온 요청 — 세워 둔 것에 답을 건넨다', () => {
   ])('%s — 어느 쪽도 돌지 않고, 실어 온 툴과 호스트가 감사에 남고, 표는 쓴 것이다', async (_n, asked, sent, host) => {
     const w = dial()
     const { ticket } = await w.ask(...asked)
-    const r = await w.call(...sent, { extra: back(ticket, '{"action":"accept","content":{"grant":"session"}}') })
+    const r = await w.call(...sent, { extra: back(ticket, SESSION) })
     expect(codeOf(r)).toBe('APPROVAL_UNAVAILABLE')
     expect(textOf(r)).toMatch(/다른 요청에 실려 왔다.*아무것도 실행하지 않았/)
     expect(securityOf(w)).toMatchObject([
@@ -548,7 +478,7 @@ describe('다시 온 요청 — 세워 둔 것에 답을 건넨다', () => {
   it.each([
     ['답이 없다', (t: string) => back(t)],
     ['빈 답', (t: string) => `,"inputResponses":{},"requestState":"${t}"`],
-    ['모르는 범위', (t: string) => back(t, GRANT('forever'))],
+    ['모르는 범위', (t: string) => back(t, YES.replace('once', 'forever'))],
     ['범위가 빠졌다', (t: string) => back(t, '{"action":"accept","content":{}}')],
     ['content 가 글자다', (t: string) => back(t, '{"action":"accept","content":"once"}')],
     ['모르는 action', (t: string) => back(t, '{"action":"yes","content":{"grant":"once"}}')],
@@ -567,7 +497,7 @@ describe('다시 온 요청 — 세워 둔 것에 답을 건넨다', () => {
     const w = dial()
     const shell = ['ssh_exec_shell', { host: 'web1', script: 'id' }] as const
     const { ticket } = await w.ask(...shell)
-    await w.call(...shell, { extra: back(ticket, GRANT('session')) })
+    await w.call(...shell, { extra: back(ticket, SESSION) })
     expect([securityOf(w), w.remote]).toMatchObject([[{ approval: 'form' }], []])
   })
 
@@ -665,7 +595,7 @@ describe('시한이 지난 화면', () => {
     return { w, ticket }
   }
 
-  it.each(lateness.flatMap((how) => [[how, '승인', GRANT('session')], [how, '닫음', ESC]] as const))(
+  it.each(lateness.flatMap((how) => [[how, '승인', SESSION], [how, '닫음', ESC]] as const))(
     '%s · %s — timeout 이고 창은 그대로다', async (how, _n, answer) => {
       const { w, ticket } = await expired(how)
       expect(codeOf(await w.call(...run('reboot'), { extra: back(ticket, answer) }))).toBe('APPROVAL_UNAVAILABLE')
@@ -843,7 +773,7 @@ it('표는 감사 · 운영자 · 모델의 글 어디에도 없다', async () =
     for (const a of answers) replies.push(await w.call(...TOOL.exec, { extra: back(q.ticket, a) }))
   }
   for (const late of [false, true]) {
-    for (const first of [YES, NO, ESC, GRANT('x'), undefined]) await go(late, first, YES, NO, NO)
+    for (const first of [YES, NO, ESC, YES.replace('once', 'x'), undefined]) await go(late, first, YES, NO, NO)
   }
   const said = JSON.stringify([replies, w.audit(), w.warns])
   expect(tickets).toHaveLength(10)

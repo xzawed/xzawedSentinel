@@ -14,11 +14,10 @@ import { onceByReason } from './server.js'
  * **stdio 연결을 2025 판에 고정한다 (B-163).**
  *
  * SDK 의 두 판 진입점은 2026-07-28 을 함께 광고하고, 권장 클라이언트는 그것을 먼저 고른다.
- * 그 판에는 **서버가 사람에게 묻는 요청이 없다** — `elicitInput` 이 던지고, 승인자는 그것을
- * 거부로 접으므로(불변조건 3) 승인이 필요한 exec · 셸 · 터널이 묻지도 않고 전부 막힌다.
- * 닫힌 쪽으로 실패하지만 제품이 동작하지 않는다.
+ * 그 판에는 **서버가 사람에게 묻는 요청이 없다.** 거기서 묻는 길은 `parking.ts` 이고 그 서버도 부팅에서 만들지만,
+ * 실물 CLI 와 실제 클라이언트로 재기 전이라 아직 열지 않는다.
  *
- * 진입점은 쓴다 — 새 판을 열 수 있는 길이 stdio 에는 그것뿐이고, 여는 것은 [B-164] 가 한다. 대신
+ * 진입점은 쓴다 — 새 판을 열 수 있는 길이 stdio 에는 그것뿐이고, 여는 것은 [B-164] 의 마지막 PR 이 한다. 대신
  * **앞에 문을 세워 새 판이 진입점에 닿지 않게 한다**:
  *
  *   `server/discover`       "그런 메서드가 없다". 클라이언트는 이 답을 옛 판 서버로 읽고
@@ -168,12 +167,19 @@ export type StdioLine = {
   readonly hangUp: () => void
 }
 
-export function connectStdio(server: McpServer, sinks: StdioSinks, transport: Transport = new StdioServerTransport()): StdioLine {
+/** 부팅이 판마다 하나씩 만든 서버. */
+export type EraServers = {
+  readonly legacy: McpServer
+  /** **아직 아무에게도 주지 않는다** — 위의 문이 새 판을 거절한다. */
+  readonly modern: McpServer
+}
+
+export function connectStdio(servers: EraServers, sinks: StdioSinks, transport: Transport = new StdioServerTransport()): StdioLine {
   const warn = onceByReason(sinks.warn)
   const { gated, started, greeted } = initializeFirst(transport, { ...sinks, warn })
   serveStdio(
     ({ era }) => {
-      if (era === 'legacy' && greeted()) return server
+      if (era === 'legacy' && greeted()) return servers.legacy
       // 어느 메시지가 판을 정하는지는 SDK 안의 일이라 문과 갈릴 수 있다. SDK 는 이것을 "Internal server error" 로만 답한다.
       warn(`MCP SDK 가 문이 열지 않은 판(${era})의 서버를 달라고 해서 요청을 처리하지 않았다. 설치된 SDK 의 버전을 확인하라`)
       throw new Error('문이 열지 않은 판이다')
