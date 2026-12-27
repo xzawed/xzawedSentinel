@@ -94,8 +94,11 @@ describe('redact — 키 이름 기준 마스킹', () => {
   })
 
   it('목록이 공허하지 않다 (자기 검사)', () => {
-    expect(REDACT_KEYS.length).toBeGreaterThan(5)
-    expect(REDACT_KEYS).toContain('password')
+    // 이름을 손으로 적는다. 목록에서 유도하면 하나가 빠져도 초록이다(B-201).
+    expect([...REDACT_KEYS].sort()).toEqual([
+      'api_key', 'apikey', 'authorization', 'cookie', 'passphrase',
+      'password', 'private_key', 'privatekey', 'secret', 'token',
+    ])
   })
 
   /**
@@ -423,6 +426,25 @@ describe('createFileAuditSink', () => {
     const rows = createFileAuditSink(dir, clockFrom()).read('local')
     expect(rows).toHaveLength(2)
     expect(verifyChain(rows, undefined, 'local')).toMatchObject({ ok: true })
+  })
+
+  /** 앵커가 깨진 것과 없는 것은 다르다 — 같게 보면 꼬리를 자르고 앵커를 망가뜨린 조작이 통과한다(B-201). */
+  it.each([['반쪽 JSON', '{"seq":'], ['다른 모양', '{"seq":"3"}']])('깨진 앵커는 없는 앵커가 아니다 — %s', (_n, broken) => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    sink.append('local', endEvent())
+    const lines = fs.readFileSync(chain(), 'utf8').split(NL)
+    fs.writeFileSync(chain(), lines.slice(0, 1).join(NL) + NL)
+    fs.writeFileSync(path.join(dir, 'local.anchor.json'), broken)
+    expect(createFileAuditSink(dir, clockFrom()).verify('local').ok).toBe(false)
+  })
+
+  it('앵커를 읽지 못한 것도 없는 앵커가 아니다', () => {
+    const sink = createFileAuditSink(dir, clockFrom())
+    sink.append('local', beginEvent())
+    fs.rmSync(path.join(dir, 'local.anchor.json'))
+    fs.mkdirSync(path.join(dir, 'local.anchor.json'))
+    expect(createFileAuditSink(dir, clockFrom()).verify('local').ok).toBe(false)
   })
 
   it('없는 테넌트는 빈 체인이다 (ENOENT 만)', () => {

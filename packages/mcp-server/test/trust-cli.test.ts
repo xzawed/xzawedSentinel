@@ -55,6 +55,7 @@ const setup = (
    */
   const screens: string[] = []
   const store = createMemoryTrustStore()
+  const harvests: unknown[] = []
   const io: TrustIo = {
     isTty: () => over.tty ?? true,
     readLine: () => {
@@ -68,11 +69,14 @@ const setup = (
     trustCommand(args, io, {
       config: parseConfig(over.cfg ?? RAW_CFG),
       store,
-      harvest: () => Promise.resolve(over.key ?? KEY),
+      harvest: (at) => {
+        harvests.push(at)
+        return Promise.resolve(over.key ?? KEY)
+      },
       now: () => new Date(0),
       addedBy: 'op',
     })
-  return { run, store, errs, outs, screens, err: () => errs.join('') }
+  return { run, store, errs, outs, screens, harvests, err: () => errs.join('') }
 }
 
 describe('sentinel-ssh trust add (B-89)', () => {
@@ -107,6 +111,8 @@ describe('sentinel-ssh trust add (B-89)', () => {
     expect(await t.run(['trust', 'add', 'db1'])).toBe(0)
     expect(t.err()).toContain('10.0.0.12:2222')
     expect(t.store.get('local', 'db1', '10.0.0.12', 2222)).toBeDefined()
+    // 등록하는 자리와 키를 받아 온 자리가 같아야 한다 — 다르면 남의 키를 이 호스트의 것으로 적는다(B-201).
+    expect(t.harvests).toEqual([{ hostname: '10.0.0.12', port: 2222, username: 'deploy' }])
   })
 
   /**

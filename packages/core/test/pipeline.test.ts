@@ -16,6 +16,7 @@ import type { GrantStore } from '../src/approve/grant.js'
 import type { ApprovalAnswer } from '../src/approve/types.js'
 import type { RawResult } from '../src/ssh/collect.js'
 import type { SshAdapter } from '../src/ssh/exec.js'
+import { assemble } from '../src/wire/assemble.js'
 import { runPipeline, type ApprovalRequest, type Approver, type PipelineDeps } from '../src/pipeline.js'
 
 /**
@@ -605,6 +606,43 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(q.wireHash).toBe(b.wireHash)
     // 남는 곳에는 값이 없다 (B-33) — 감사 체인과 모델에게 돌아가는 결과.
     expect(JSON.stringify([b, endOf(d), r])).not.toContain('hunter2')
+  })
+
+  /** 누가 · 어디서 · 어느 창으로 — 기본값과 다른 값이라야 상수로 바꾼 것이 드러난다(B-201). */
+  it('begin 이 주체 · 호스트 · 창의 id 를 그대로 싣는다', async () => {
+    const grants = createGrantStore(() => 1_000)
+    const minted: string[] = []
+    const watched: GrantStore = {
+      ...grants,
+      mint: (scope, ttl) => {
+        const rec = grants.mint(scope, ttl)
+        minted.push(rec.id)
+        return rec
+      },
+    }
+    const approver = { request: () => Promise.resolve({ kind: 'accept', session: true, ttlMs: 300_000 } as const) }
+    const d = deps({ approver, grants: watched, now: () => 1_000 })
+    const who: Principal = { tenantId: 'local', id: 'ops-7', source: 'stdio-local' }
+    await runPipeline(d, who, 'db1', { kind: 'exec', argv: ['uptime'] }, new AbortController().signal)
+    expect(minted).toHaveLength(1)
+    expect(beginOf(d)).toMatchObject({ principalId: 'ops-7', hostId: 'db1', tenantId: 'local', grantId: minted[0] })
+  })
+
+  it('셸의 cwd 와 시한이 화면 · 감사 · 실행까지 간다', async () => {
+    const seen: ApprovalRequest[] = []
+    const timeouts: (number | undefined)[] = []
+    const adapter: SshAdapter = {
+      exec: (_host, _vetted, _signal, o) => {
+        timeouts.push(o.timeoutMs)
+        return Promise.resolve(raw())
+      },
+    }
+    const intent = { kind: 'shell', script: 'rm -rf ./cache', cwd: '/srv/app', timeoutMs: 7_000 } as const
+    const d = deps({ approver: accepting(seen), adapter })
+    await run(d, intent)
+    expect(first(seen).cwd).toBe('/srv/app')
+    expect(beginOf(d)).toMatchObject({ cwd: '/srv/app', wireHash: assemble(intent, 'posix-sh').hash })
+    expect(timeouts).toEqual([7_000])
   })
 
   it('성공 end 가 종료·바이트·taint 를 그대로 싣고, 잘렸어도 남는다', async () => {

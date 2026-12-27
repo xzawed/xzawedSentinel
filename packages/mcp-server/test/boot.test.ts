@@ -956,7 +956,14 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
         return r
       },
     })
-    expect(built[0]?.grants, 'grants 가 주입되지 않았다').toBeDefined()
+    const grants = built[0]?.grants
+    if (grants === undefined) throw new Error('grants 가 주입되지 않았다')
+    // 조립된 저장소의 시계가 진짜여야 창이 끝난다 — 부품 시험은 시계를 넘겨 받아 이것을 못 본다(B-201).
+    const before = Date.now()
+    const { id } = grants.mint(approvalReq.scope, GRANT_TTL_MS)
+    const after = Date.now()
+    expect(grants.find(approvalReq.scope, before + GRANT_TTL_MS - 1)?.id).toBe(id)
+    expect(grants.find(approvalReq.scope, after + GRANT_TTL_MS + 1), '창이 끝나지 않는다').toBeUndefined()
   })
 
   /**

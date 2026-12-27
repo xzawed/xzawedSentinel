@@ -142,6 +142,7 @@ const setup = (
      * 초록이었다). 어긋나게 둬야 그 계약이 시험된다.
      */
     grantClockSkewMs?: number
+    principalId?: string
   } = {},
 ): Setup => {
   const config = parseConfig(RAW_CFG)
@@ -194,7 +195,7 @@ const setup = (
   const { registrar, invoke } = fakeRegistrar()
   const ctx: RegisterContext = {
     config,
-    principal: { tenantId: 'local', id: 'local', source: 'stdio-local' },
+    principal: { tenantId: 'local', id: over.principalId ?? 'local', source: 'stdio-local' },
     runPipeline: () => Promise.reject(new Error('여기 오면 안 된다')),
     listHosts: () => [],
     warn: () => undefined,
@@ -458,6 +459,39 @@ describe('Task 7b — 터널 배선', () => {
       { kind: 'session', id, minted: true },
       { kind: 'session', id, minted: false },
     ])
+  })
+
+  /** 터널 안은 아무것도 남지 않는다. 누가 어느 터널을 어느 창으로 열고 닫았는지가 증적의 전부다(B-201). */
+  it('열고 탄 두 터널의 기록이 각각 자기 주체 · 호스트 · 터널 · 창을 싣는다', async () => {
+    const s = setup({ principalId: 'ops-7' })
+    const ids: unknown[] = []
+    for (const c of [handlerCtx('session'), handlerCtx()]) {
+      const tunnelId = structured(await s.invoke('ssh_tunnel_open', OPEN_ARGS, c))['tunnelId']
+      ids.push(tunnelId)
+      await s.invoke('ssh_tunnel_close', { tunnelId }, handlerCtx())
+    }
+    expect(new Set(ids).size).toBe(2)
+    const id = s.grants.find({ ...tunnelScope(s.config), principalId: 'ops-7' }, 1_000)?.id
+    expect(id).toBeDefined()
+    const rows = s.audit.read('local')
+    expect(rows.map((r) => r.type)).toEqual(
+      ids.flatMap(() => ['tunnel.open', 'tunnel.bound', 'tunnel.close']),
+    )
+    ids.forEach((tunnelId, i) => {
+      const [open, bound, close] = rows.slice(i * 3, i * 3 + 3)
+      const who = { principalId: 'ops-7', tenantId: 'local', tunnelId }
+      expect(open).toMatchObject({ ...who, hostId: 'db1', grant: { kind: 'session', id, minted: i === 0 } })
+      expect(bound).toMatchObject(who)
+      expect(close).toMatchObject(who)
+    })
+  })
+
+  it('승인 화면의 대상이 여는 대상이다', async () => {
+    const s = setup()
+    const c = handlerCtx('once')
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    expect(c.screens[0]).toMatch(/"?db1"? → "?FROZEN-DST"?:5432\n/)
+    expect(s.audit.read('local')[0]).toMatchObject({ hostId: 'db1', remoteHost: 'FROZEN-DST', remotePort: 5432 })
   })
 
   it('창은 승인한 때부터 센다 — 연결에 걸린 시간만큼 늘지 않는다', async () => {

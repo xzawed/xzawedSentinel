@@ -513,6 +513,16 @@ describe('위험 argv0 경고 (Grok 2라운드 치명 3)', () => {
    * 기존 테스트는 `timeout` 하나만 확인한다. 그래서 `RISKY_ARGV0` 를 `['timeout']` 으로
    * 줄여도 전부 초록이다 — 나머지 이름들이 주석과 같은 지위가 된다.
    */
+  it('목록을 손으로 적은 이름과 맞춘다 — 자기 자신과 비교하면 빠져도 초록이다 (B-201)', () => {
+    expect([...RISKY_ARGV0].sort()).toEqual(
+      (
+        'ash awk bash busybox chrt csh dash doas docker env eval find fish gawk git ionice ipython ksh lua make mawk ' +
+        'mksh nice node nodejs nohup nsenter perl php podman pypy python python3 rbash rsync ruby scp sed setsid sh ' +
+        'ssh stdbuf su sudo systemd-run tar tcsh timeout unshare xargs zip zsh'
+      ).split(' '),
+    )
+  })
+
   it.each([...RISKY_ARGV0])('%s 를 경고한다', (argv0) => {
     expect(riskyArgv0Warnings([{ argv0, args: [] }])).toHaveLength(1)
   })

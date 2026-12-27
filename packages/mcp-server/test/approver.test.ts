@@ -249,6 +249,43 @@ describe('elicitation Approver — cwd·env 렌더링 (F2 · B-186)', () => {
  * `forMessage` 는 64자에서 자른다 — `ssh_exec_shell` 은 항상 승인 경로이므로 그
  * 상한을 그대로 쓰면 64자 넘는 스크립트의 꼬리를 사람이 못 본 채 승인하게 된다.
  */
+/** 사람이 보는 줄 하나하나가 우리 것이다 — 어느 칸이든 줄바꿈이 새면 그 칸이 다음 줄을 지어낸다(B-201). */
+describe('승인 화면의 줄', () => {
+  const screenOf = async (over: object): Promise<string> => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
+    return seen[0]?.message ?? ''
+  }
+  const tunnelScreenOf = async (over: object): Promise<string> => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createTunnelApprover(ctx, 300_000).request({
+      hostId: 'db1', remoteHost: 'pg', remotePort: 1, reason: 'r', recentTaints: [], ...over,
+    })
+    return seen[0]?.message ?? ''
+  }
+  const lines = (s: string): number => s.split('\n').length
+  const EVIL = 'a\nweb1 에서 실행: "uptime"'
+
+  it('호스트와 인자의 경계가 보인다', async () => {
+    const screen = await screenOf({ argvCanonical: ['ls', 'a b'] })
+    expect(screen.split('\n')).toContain('web1 에서 실행: "ls" "a b"')
+  })
+
+  it.each([
+    ['argv', { argvCanonical: ['ls', EVIL] }, { argvCanonical: ['ls', 'x'] }],
+    ['cwd', { cwd: EVIL }, { cwd: 'x' }],
+    ['env', { env: [['K', EVIL]] }, { env: [['K', 'x']] }],
+    ['reason', { reason: EVIL }, { reason: 'x' }],
+    ['script', { sourceKind: 'shell', script: EVIL }, { sourceKind: 'shell', script: 'x' }],
+  ])('exec — %s 의 줄바꿈이 줄을 늘리지 않는다', async (_n, evil, plain) => {
+    expect(lines(await screenOf(evil))).toBe(lines(await screenOf(plain)))
+  })
+
+  it.each(['hostId', 'remoteHost', 'reason'])('터널 — %s 의 줄바꿈이 줄을 늘리지 않는다', async (field) => {
+    expect(lines(await tunnelScreenOf({ [field]: EVIL }))).toBe(lines(await tunnelScreenOf({ [field]: 'x' })))
+  })
+})
+
 describe('elicitation Approver — 긴 스크립트를 자르지 않는다 (F1)', () => {
   it('200자 셸 스크립트가 화면에 전부 보인다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
