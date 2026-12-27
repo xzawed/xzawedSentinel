@@ -26,6 +26,7 @@ import {
   readConfigSource,
   riskyArgv0Warnings,
   splitWordWarnings,
+  deniedByHuman,
   unavailableError,
   runPipeline,
   tunnelEpochOf,
@@ -421,7 +422,11 @@ async function openTunnelOp(
     if (answer.kind !== 'decline' && c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
     if (answer.kind === 'unavailable') throw unavailableError(answer)
     if (answer.kind !== 'accept') {
-      throw new SentinelError('APPROVAL_DENIED', '사람이 터널 승인을 거부했다')
+      throw deniedByHuman('사람이 터널 승인을 거부했다', grants, {
+        tenantId: ctx.principal.tenantId,
+        principalId: ctx.principal.id,
+        hostId: host.config.id,
+      })
     }
     const answeredMs = rt.now()
     if (answer.session) session = { answeredMs, ttlMs: answer.ttlMs }

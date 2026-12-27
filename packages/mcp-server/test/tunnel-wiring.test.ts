@@ -147,9 +147,10 @@ const setup = (
      */
     grantClockSkewMs?: number
     principalId?: string
+    raw?: object
   } = {},
 ): Setup => {
-  const config = parseConfig(RAW_CFG)
+  const config = parseConfig({ ...RAW_CFG, ...over.raw })
   const log: string[] = []
   const warns: string[] = []
   const deaths: (() => void)[] = []
@@ -332,20 +333,80 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_DENIED' }])
   })
 
+  /** 창이 열려 있으면 거부당한 일을 명령으로 묻지 않고 할 수 있다(2026-12-27 소유자 결정). */
+  describe('터널의 거부는 그 호스트의 exec 창을 닫는다 (B-196)', () => {
+    const exec = (over: Partial<GrantScope> = {}): GrantScope =>
+      ({
+        sourceKind: 'exec', tenantId: 'local', principalId: 'local', hostId: 'db1', policyEpoch: 'p1', inventoryEpoch: 'i1',
+        ...over,
+      }) as GrantScope
+    const live = (s: Setup, g: GrantScope): boolean => s.grants.find(g, 1_000) !== undefined
+
+    it('설정 세대와 무관하게 닫고, 감사와 모델에게 말한다', async () => {
+      const s = setup()
+      s.grants.mint(exec(), 300_000)
+      s.grants.mint(exec({ policyEpoch: 'p0' }), 300_000)
+      const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))
+      expect(codeOf(r)).toBe('APPROVAL_DENIED')
+      expect([live(s, exec()), live(s, exec({ policyEpoch: 'p0' }))]).toEqual([false, false])
+      expect(s.audit.read('local')).toMatchObject([
+        { code: 'APPROVAL_DENIED', detail: { op: 'tunnel.open', windowsClosed: 2 } },
+      ])
+      expect(JSON.stringify(r)).toContain('세션 창도 닫았다')
+    })
+
+    it('다른 호스트의 exec 창과 다른 자원의 터널 창은 그대로다', async () => {
+      const s = setup()
+      const others = [exec({ hostId: 'web9' }), { ...tunnelScope(s.config), remotePort: 1 } as GrantScope]
+      for (const g of others) s.grants.mint(g, 300_000)
+      await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))
+      expect(others.map((g) => live(s, g))).toEqual([true, true])
+    })
+
+    /** 설정은 두 표기를 같은 호스트로 받는다. 창은 `hosts[].id` 로 열린다. */
+    it('allowOpen 이 호스트를 다른 유니코드 정규형으로 적었어도 닫는다', async () => {
+      const [nfc, nfd] = [`d${String.fromCharCode(0xe9)}b`, `de${String.fromCharCode(0x301)}b`]
+      const s = setup({
+        raw: { hosts: [{ ...RAW_CFG.hosts[0], id: nfc }], tunnels: { allowOpen: [{ ...RAW_CFG.tunnels.allowOpen[0], hostId: nfd }] } },
+      })
+      s.grants.mint(exec({ hostId: nfc }), 300_000)
+      expect(codeOf(await s.invoke('ssh_tunnel_open', { ...OPEN_ARGS, host: nfc }, handlerCtx('decline')))).toBe('APPROVAL_DENIED')
+      expect(live(s, exec({ hostId: nfc }))).toBe(false)
+    })
+
+    it('닫은 창이 없으면 닫았다고 하지 않는다', async () => {
+      const s = setup()
+      const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))
+      expect(JSON.stringify(r)).not.toContain('창')
+      expect(JSON.stringify(s.audit.read('local'))).not.toContain('windowsClosed')
+    })
+
+    it.each([
+      ['답이 없었다', OPEN_ARGS, undefined],
+      ['등재 밖이라 묻지 않았다', { ...OPEN_ARGS, remotePort: 1 }, 'decline'],
+      ['승인했다', OPEN_ARGS, 'once'],
+    ] as const)('사람이 거부한 것이 아니면 닫지 않는다 — %s', async (_n, args, answer) => {
+      const s = setup()
+      s.grants.mint(exec(), 300_000)
+      await s.invoke('ssh_tunnel_open', args, handlerCtx(answer))
+      expect(live(s, exec())).toBe(true)
+    })
+
+    it('닫다가 던져도 거부는 거부이고, 못 닫았다는 것이 감사에 남는다', async () => {
+      const s = setup()
+      const broken = { ...s.grants, decline: () => { throw new Error('저장소 고장') } }
+      ;(s.ctx.deps as { grants?: unknown }).grants = broken
+      const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))
+      expect(codeOf(r)).toBe('APPROVAL_DENIED')
+      expect(JSON.stringify(r), '못 닫은 창을 닫았다고 했다').not.toContain('창')
+      expect(s.audit.read('local')).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 'failed' } }])
+    })
+  })
+
   /**
    * **불변조건 3** — 물어볼 수 없어도 DENY 다. ⚠ 그러나 **코드는 거부와 다르다**
    * (Task 8): 아무도 거부하지 않았는데 "거부되었다" 를 읽으면 운영자가 사람을 찾는다.
    */
-  it('터널의 거부는 exec 창을 닫지 않는다 (B-196)', async () => {
-    const s = setup()
-    const exec: GrantScope = {
-      sourceKind: 'exec', tenantId: 'local', principalId: 'local', hostId: 'db1', policyEpoch: 'p1', inventoryEpoch: 'i1',
-    }
-    const g = s.grants.mint(exec, 300_000)
-    expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline')))).toBe('APPROVAL_DENIED')
-    expect(s.grants.find(exec, 1_000)?.id).toBe(g.id)
-  })
-
   it('elicitation 자체가 실패하면 APPROVAL_UNAVAILABLE 이다 — 거부와 다르다', async () => {
     const s = setup()
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(undefined))
@@ -494,10 +555,11 @@ describe('Task 7b — 터널 배선', () => {
     const s = setup()
     const c = handlerCtx('decline')
     ;(c.mcpReq as { signal: AbortSignal }).signal = ac.signal
+    s.grants.mint({ ...tunnelScope(s.config), sourceKind: 'exec' }, 300_000)
     const opened = s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
     ac.abort()
     expect(codeOf(await opened)).toBe('APPROVAL_DENIED')
-    expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_DENIED' }])
+    expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } }])
   })
 
   it('감사가 창을 연 것과 탄 것을 가른다 — exec 의 viaGrant 와 같은 사실이다', async () => {

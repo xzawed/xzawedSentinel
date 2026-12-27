@@ -318,6 +318,16 @@ describe('사람이 거부하면', () => {
     expect(s.declined(scope(), 'q')).toBe(false)
   })
 
+  it('기억할 요청이 없으면 창만 닫는다 — 터널은 exec 창을 타지 않아 기억할 것이 없다', () => {
+    const s = at()
+    s.mint(scope(), 5_000)
+    expect(s.decline(scope())).toBe(1)
+    expect(s.find(scope(), 1_000)).toBeUndefined()
+    for (let i = 0; i < DECLINED_MAX; i += 1) s.decline(scope(), `n${String(i)}`)
+    s.decline(scope())
+    expect(s.declined(scope(), 'n0'), '기억할 것이 없는 거부가 옛 거부를 밀어냈다').toBe(true)
+  })
+
   it('기억은 유계이고, 다시 거부한 것은 새것으로 친다', () => {
     const s = at()
     s.decline(scope(), 'q')

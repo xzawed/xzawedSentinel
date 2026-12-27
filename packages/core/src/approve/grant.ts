@@ -69,10 +69,11 @@ export interface GrantStore {
    */
   revoke(id: string): void
   /**
-   * **사람이 `request` 를 거부했다 (B-196).** 그 사람이 그 호스트에 연 exec 창을 설정 세대와 무관하게 모두 닫고, 닫은 수를
-   * 돌려준다. 터널 창은 자원의 승인이라 닫지 않는다. 거부한 요청은 기억한다 — 화면이 둘이면 창이 거부 **뒤에** 열린다.
+   * **사람이 거부했다 (B-196).** 그 사람이 그 호스트에 연 exec 창을 설정 세대와 무관하게 모두 닫고, 닫은 수를 돌려준다.
+   * 터널 창은 자원의 승인이라 닫지 않는다. `request` 를 주면 기억한다 — 화면이 둘이면 창이 거부 **뒤에** 열린다. exec 창을
+   * 타지 않는 요청(터널)은 기억할 것이 없어 주지 않는다. 거부하는 자리는 `denial.ts` 를 거친다.
    */
-  decline(who: GrantHolder, request: string): number
+  decline(who: GrantHolder, request?: string): number
   /** 거부된 뒤 아직 승인받지 않은 요청인가. 그런 요청은 창이 열려 있어도 다시 묻는다. */
   declined(who: GrantHolder, request: string): boolean
   /** 사람이 바로 그 요청을 승인했다 — 거부를 잊는다. */
@@ -153,12 +154,14 @@ export function createGrantStore(now: () => number): GrantStore {
       if (byKey.get(k) === rec) byKey.delete(k)
     },
     decline(who, request) {
-      const r = refusalOf(who, request)
-      refused.delete(r)
-      refused.add(r)
-      for (const oldest of refused) {
-        if (refused.size <= DECLINED_MAX) break
-        refused.delete(oldest)
+      if (request !== undefined) {
+        const r = refusalOf(who, request)
+        refused.delete(r)
+        refused.add(r)
+        for (const oldest of refused) {
+          if (refused.size <= DECLINED_MAX) break
+          refused.delete(oldest)
+        }
       }
       let closed = 0
       for (const [k, { id, scope: s, expMs }] of byKey) {
