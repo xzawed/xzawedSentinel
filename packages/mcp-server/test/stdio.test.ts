@@ -465,6 +465,17 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     expect(w.calls).toEqual([])
   })
 
+  it('열린 옛 판의 연결에 다시 보낸 initialize 도 취소되지 않고 답을 받는다', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    const again = [{ id: 'again', method: 'initialize', params: {} }, { method: 'notifications/cancelled', params: { requestId: 'again' } }]
+    w.raw(again.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    expect((await w.reply('again')).error).toBeDefined()
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
   /** id `1` 과 `"1"` 은 다른 요청이다. */
   it('initialize 와 글자만 같은 id 의 취소는 도는 요청에 닿는다', async () => {
     const w = await dial([], hang)
