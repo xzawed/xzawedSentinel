@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SentinelError } from '../src/errors.js'
+import { ALGORITHMS } from '../src/ssh/client.js'
 import { harvestHostKey } from '../src/ssh/harvest.js'
 import { sha256Fingerprint } from '../src/ssh/key-blob.js'
 import type { ClientLike, ConnectConfig } from '../src/ssh/exec.js'
@@ -114,5 +115,19 @@ describe('harvestHostKey — 연결은 실패해도 키는 얻는다 (B-89)', ()
     }
     await expect(run(client, ac.signal)).rejects.toMatchObject({ code: 'ABORTED' })
     expect(connected).toBe(false)
+  })
+})
+
+describe('수확 연결 — 공용 알고리즘만 제시한다 (B-165)', () => {
+  it('ALGORITHMS 를 그대로 넘긴다 — 실행 때와 같은 것을 제시해야 등록한 키가 그대로 맞는다', async () => {
+    const { client } = fakeClient({ offer: blobOf('ssh-ed25519') })
+    let seen: ConnectConfig | undefined
+    const connect = client.connect.bind(client)
+    client.connect = (c) => {
+      seen = c
+      return connect(c)
+    }
+    await run(client)
+    expect(seen?.algorithms).toBe(ALGORITHMS)
   })
 })

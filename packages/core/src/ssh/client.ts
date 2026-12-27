@@ -1,0 +1,79 @@
+import { Client, type Algorithms } from 'ssh2'
+import { SentinelError } from '../errors.js'
+
+/**
+ * **제시하는 알고리즘. 세 연결(exec · 터널 · 수확)이 같은 것을 쓴다 (B-165).**
+ *
+ * ssh2 기본값에서 둘을 뺀다. 둘 다 **켤지를 원격이 고르고**, 고르면 이 프로세스가 통째로 멈추거나 죽는다:
+ *
+ *   압축          켜진 채 연결이 끊기면 ssh2 가 이미 해제한 zlib 핸들에 쓰다가 던진다. 우리 리스너가 닿지
+ *                 않는 자리라 프로세스가 죽는다
+ *   그룹 교환     원격이 보낸 소수를 Node 가 **메인 스레드에서** 검사한다. 고른 수에 따라 수십 초에서 수 분
+ *                 동안 타이머까지 멈춘다. 호스트키를 보기 **전**이라 중간자도 할 수 있다
+ *
+ * 대가: 압축만, 또는 그룹 교환만 허용하는 서버에는 붙지 못한다(`SSH_CONNECT_FAILED`).
+ */
+export const ALGORITHMS: Algorithms = {
+  kex: {
+    remove: ['diffie-hellman-group-exchange-sha256', 'diffie-hellman-group-exchange-sha1'],
+    append: [],
+    prepend: [],
+  },
+  compress: ['none'],
+}
+
+/** ssh2 공개 타입에 없는 안쪽. `ssh-client.test.ts` 가 실물로 잠근다. */
+type Stream = {
+  on(event: 'error', listener: () => void): unknown
+  push(chunk: unknown): boolean
+}
+type InnerChannel = Stream & {
+  readonly stderr: Stream
+  readonly incoming: { readonly window: number }
+  readonly outgoing: { readonly packetSize: number }
+}
+type ChannelTable = { update(id: number, channel: InnerChannel): void }
+
+/**
+ * **채널이 생기는 순간부터 지키는 `Client` (B-165 · 라운드110).**
+ *
+ * 채널은 원격이 여는 것에 답하면 생기지만 우리 콜백은 그보다 늦다 — exec 은 원격이 **요청에까지 답해야**
+ * 온다. 그 사이에 원격이 EOF 뒤 stderr 를 보내면 ssh2 가 닫힌 스트림에 밀어 넣어 `'error'` 가 나고, 듣는
+ * 이가 없어 프로세스가 죽는다. 콜백에서 리스너를 다는 첫 고침은 그 절반만 막았다. 공개 표면으로는 닿지
+ * 않으므로 ssh2 가 채널을 표에 올리는 자리를 감싼다.
+ *
+ * 오류를 버려도 결말은 잃지 않는다 — 그것은 `close` 와 `timeoutMs` 가 정한다.
+ */
+export function createClient(): Client {
+  const client = new Client()
+  const connect = client.connect.bind(client)
+  client.connect = (cfg) => {
+    connect(cfg)
+    const table = (client as unknown as { _chanMgr?: ChannelTable })._chanMgr
+    if (typeof table?.update !== 'function') {
+      // ssh2 가 바뀌어 지킬 자리를 잃었다. 방어 없이 붙느니 붙지 않는다.
+      client.destroy()
+      throw new SentinelError('INTERNAL', 'ssh2 의 채널 표를 찾지 못했다 — 이 ssh2 판은 쓸 수 없다')
+    }
+    const update = table.update.bind(table)
+    table.update = (id, channel) => {
+      // 0 이면 ssh2 의 쓰기가 한 바이트도 못 나아가며 무한히 돈다. 던지면 ssh2 가 연결 오류로 끝낸다.
+      if (!(channel.outgoing.packetSize > 0)) throw new Error('원격이 최대 패킷 0 으로 채널을 열었다')
+      for (const stream of [channel, channel.stderr]) {
+        stream.on('error', () => undefined)
+        const push = stream.push.bind(stream)
+        stream.push = (chunk) => {
+          // ssh2 는 창이 **정확히** 0 일 때만 버린다. 넘겨 보내는 원격은 메모리를 끝없이 채울 수 있다.
+          if (channel.incoming.window < 0) {
+            client.destroy()
+            return false
+          }
+          return push(chunk)
+        }
+      }
+      update(id, channel)
+    }
+    return client
+  }
+  return client
+}

@@ -187,6 +187,8 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
    * 찍힌다. 등록 한 판에 하나다.
    */
   const notify = createFailureNotifier(ctx.warn)
+  // 같은 이유로 한 번만 말한다 — 승인자는 요청마다 새로 생기므로 억제 상태는 여기 산다.
+  const warnUnasked = onceByReason(ctx.warn)
   for (const def of ctx.tools ?? ALL_TOOLS) {
     const policy = def.policy
     let cb: (args: unknown, c: HandlerCtx) => Promise<unknown>
@@ -203,7 +205,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
            * 부팅에서 조립된 **같은 객체**를 그대로 쓴다 — 실제 주입 의존성을 갈아끼우면
            * 감사·어댑터를 우회하게 된다.
            */
-          const deps: PipelineDeps = { ...ctx.deps, approver: createElicitApprover(c, GRANT_TTL_MS) }
+          const deps: PipelineDeps = { ...ctx.deps, approver: createElicitApprover(c, GRANT_TTL_MS, warnUnasked) }
           return toMcpResult(await ctx.runPipeline(deps, ctx.principal, host, intent, c.mcpReq.signal))
         } catch (e) {
           // 여기서 안 잡으면 SDK 가 자기 형식으로 감싸 **코드가 사라진다** (B-35).
@@ -509,10 +511,11 @@ async function openTunnelOp(
  */
 function closeTunnelOp(ctx: RegisterContext, args: unknown): TunnelView {
   const id = (args as { tunnelId: string }).tunnelId
-  if (!ctx.tunnels.registry.closeNow(callerOf(ctx), id)) {
+  const done = ctx.tunnels.registry.closeNow(callerOf(ctx), id)
+  if (done === undefined) {
     throw new SentinelError('TUNNEL_NOT_FOUND', '그런 터널이 없다')
   }
-  return { tunnelId: id, closed: true }
+  return { tunnelId: id, closed: true, ...(done.audited ? {} : { auditIncomplete: true }) }
 }
 
 /** 목록. **`localPort` 는 없다**(설계 §5-1) — 모델에게 필요한 것은 닫을 `tunnelId` 뿐이다. */
@@ -625,12 +628,13 @@ export type BootHooks = {
  *
  * 프로세스 수명이다. 재시작하면 다시 한 번 찍는다 — 그것이 의도다.
  */
-function onceByReason(sink: (message: string) => void): (message: string) => void {
+export function onceByReason(sink: (message: string) => void): (message: string) => void {
   const seen = new Set<string>()
   return (message) => {
     if (seen.has(message)) return
-    seen.add(message)
+    // **보낸 뒤에 적는다 (B-165 F344).** 먼저 적으면 실패한 통보가 보낸 것으로 남아 다시 나가지 않는다.
     sink(message)
+    seen.add(message)
   }
 }
 

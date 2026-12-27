@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { SentinelError } from '../src/errors.js'
 import path from 'node:path'
+import { ALGORITHMS } from '../src/ssh/client.js'
 import { createSsh2Adapter, openChannel, type ClientLike, type ConnectConfig, type Opened } from '../src/ssh/exec.js'
 import { assemble } from '../src/wire/assemble.js'
 import { vet } from '../src/policy/vet.js'
@@ -508,5 +509,16 @@ describe('연결 실패 문안 — 모델에게는 분류만 (B-139)', () => {
     c.fire('error', addrError('ECONNREFUSED'))
     const err = await p.then(() => undefined, (e: unknown) => e as SentinelError)
     expect(err?.code).toBe('HOST_KEY_MISMATCH')
+  })
+})
+
+/**
+ * **까닭은 `ALGORITHMS` 가 갖는다 (B-165 F340).** 여기서는 그것이 연결까지 닿는지만 본다.
+ */
+describe('openChannel — 공용 알고리즘만 제시한다 (B-165)', () => {
+  it('ALGORITHMS 를 그대로 넘긴다', () => {
+    const c = fakeClient()
+    void open(c, verifierWith(undefined)).catch(() => undefined)
+    expect(c.cfg.current?.algorithms).toBe(ALGORITHMS)
   })
 })

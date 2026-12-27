@@ -162,7 +162,6 @@ export function createFailureNotifier(warn: (message: string) => void): (e: unkn
     const where = hostId ?? '?'
     const key = `${e.code}\u0000${where}`
     if (seen.has(key)) return
-    seen.add(key)
     /**
      * **`detail` 을 여기서는 싣는다.** 모델에게 가는 응답과 달리(B-85) 이쪽은
      * 운영자의 터미널이고, 지문 없이 "다르다" 만 보면 할 수 있는 것이 없다.
@@ -170,6 +169,8 @@ export function createFailureNotifier(warn: (message: string) => void): (e: unkn
      */
     const extra = detailLine(e)
     warn(`[${e.code}] ${where}: ${forMessage(e.message)}${extra}`)
+    // 보낸 뒤에 적는다 — 실패한 통보를 보낸 것으로 치지 않는다(B-165 F344).
+    seen.add(key)
   }
 }
 

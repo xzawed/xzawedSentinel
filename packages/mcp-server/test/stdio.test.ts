@@ -33,6 +33,9 @@ type Msg = {
 }
 
 type Wire = {
+  readonly failOut: (code: string) => void
+  readonly notes: string[]
+  readonly broken: string[]
   readonly server: McpServer
   readonly aborted: string[]
   readonly hangUp: () => void
@@ -77,7 +80,13 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
       buf = buf.slice(i + 1)
     }
   })
-  await connectStdio(server, new StdioServerTransport(stdin, stdout))
+  const notes: string[] = []
+  const broken: string[] = []
+  await connectStdio(
+    server,
+    { warn: (m) => notes.push(m), broken: () => broken.push('x') },
+    new StdioServerTransport(stdin, stdout, { maxBufferSize: 4096 }),
+  )
 
   const until = async (what: string, pick: (m: Msg) => boolean): Promise<Msg> => {
     for (let n = 0; n < 200; n++) {
@@ -88,6 +97,9 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
     throw new Error(`${what} 이 오지 않았다: ${JSON.stringify(seen)}`)
   }
   return {
+    failOut: (code) => void stdout.emit('error', Object.assign(new Error(code), { code })),
+    notes,
+    broken,
     server,
     aborted,
     hangUp: () => void stdin.end(),
@@ -241,6 +253,59 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
   })
 })
 
+/**
+ * **말없이 끝나지 않는다 (B-165 F342).** 상한을 넘는 한 줄이 오면 SDK 가 전송을 닫는다. 이유를 아무도
+ * 말하지 않아 서버가 응답도 통보도 없이 종료코드 0 으로 사라졌다.
+ */
+describe('전송이 오류로 닫힐 때 (B-165)', () => {
+  it('상한을 넘는 한 줄 — 이유를 한 줄로 말하고 비정상 종료로 표시한다', async () => {
+    const w = await dial()
+    w.raw('x'.repeat(5000))
+    await vi.waitFor(() => expect(w.broken).toEqual(['x']))
+    expect(w.notes).toHaveLength(1)
+    expect(w.notes[0]).not.toContain('\n')
+  })
+
+  it('클라이언트가 정상으로 떠나면 비정상이 아니다 (오탐 가드)', async () => {
+    const w = await dial()
+    w.hangUp()
+    await vi.waitFor(() => expect(w.outEnded()).toBe(true))
+    expect(w.broken).toEqual([])
+    expect(w.notes).toEqual([])
+  })
+
+  it('쓰는 중에 클라이언트가 떠난 EPIPE 도 비정상이 아니다', async () => {
+    const w = await dial()
+    w.failOut('EPIPE')
+    await vi.waitFor(() => expect(w.outEnded()).toBe(true))
+    expect(w.broken).toEqual([])
+  })
+
+  it('그 밖의 stdout 오류는 비정상이다', async () => {
+    const w = await dial()
+    w.failOut('EIO')
+    expect(w.broken).toEqual(['x'])
+  })
+
+  it('형식이 틀린 줄은 알리되 끝낸 것으로 보지 않고, 나중의 정상 종료에 묻히지 않는다', async () => {
+    const w = await dial()
+    w.raw('{"jsonrpc":"1.0"}\n')
+    await vi.waitFor(() => expect(w.notes).toHaveLength(1))
+    expect(w.notes[0]).not.toContain('\n')
+    w.hangUp()
+    await vi.waitFor(() => expect(w.outEnded()).toBe(true))
+    expect(w.broken).toEqual([])
+  })
+
+  it('같은 이유는 한 번만 말한다', async () => {
+    const w = await dial()
+    for (let i = 0; i < 5; i++) w.raw('{"jsonrpc":"1.0"}\n')
+    w.send({ id: 'p', method: 'ping' })
+    await w.reply('p')
+    expect(w.notes).toHaveLength(1)
+  })
+})
+
 describe('배선 — 두 판을 함께 여는 진입점을 쓰지 않는다 (B-163)', () => {
   /**
    * `cli.ts` 는 최상위 `await` 로 프로세스를 띄우므로 import 할 수 없다. 실물은
@@ -254,6 +319,10 @@ describe('배선 — 두 판을 함께 여는 진입점을 쓰지 않는다 (B-1
     const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))
     expect(files.length).toBeGreaterThan(5)
     expect(files.filter((f) => /\bserveStdio\b/.test(code(f)))).toEqual([])
-    expect(code('cli.ts')).toMatch(/connect: \(registrar\) => connectStdio\(registrar as McpServer\)/)
+    // **통보 하나가 서버를 죽이지 않는다 (B-165 F339).** 닫힌 stderr 에 쓰면 EPIPE 가 `'error'` 로 오고,
+    // 듣는 이가 없으면 진행 중이던 명령의 `end` 와 터널 닫힘까지 함께 사라진다.
+    expect(code('cli.ts')).toMatch(/process\.stderr\.on\('error', /)
+    expect(files.filter((f) => /\bconsole\.(error|warn)\b/.test(code(f)))).toEqual([])
+    expect(code('cli.ts')).toMatch(/connect: \(registrar\) =>\s*connectStdio\(registrar as McpServer, \{/)
   })
 })

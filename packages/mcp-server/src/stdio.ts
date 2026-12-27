@@ -5,7 +5,9 @@ import {
   type McpServer,
   type Transport,
 } from '@modelcontextprotocol/server'
+import { forMessage } from '@sentinel-ssh/core'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
+import { onceByReason } from './server.js'
 
 /**
  * **stdio 연결을 2025 판에 고정한다 (B-163).**
@@ -41,7 +43,10 @@ function claimedVersion(m: Message): string | undefined {
  * 전송 앞에 문을 세운다. **감싼 전송이 `start` 하기 전에 문이 서 있다** — 연결이 끝난 뒤에 끼우면
  * 이미 도착해 있던 요청이 지나가는지가 SDK 의 내부 실행 순서에 달린다.
  */
-function initializeFirst(wire: Transport): Transport {
+function initializeFirst(wire: Transport, sinks: StdioSinks): Transport {
+  const warn = onceByReason(sinks.warn)
+  /** 방금 난 오류. SDK 는 치명적일 때 **같은 틱에** 이어서 닫는다 — 틱이 지나면 닫힘과 무관하다. */
+  let failing = false
   let gate: 'closed' | 'opening' | 'open' = 'closed'
   let openingId: unknown
 
@@ -71,8 +76,19 @@ function initializeFirst(wire: Transport): Transport {
 
   const gated: Transport = {
     start: () => {
-      wire.onclose = () => gated.onclose?.()
-      wire.onerror = (e) => gated.onerror?.(e)
+      wire.onclose = () => {
+        if (failing) sinks.broken()
+        gated.onclose?.()
+      }
+      wire.onerror = (e) => {
+        // EPIPE 는 읽던 쪽이 떠났다는 뜻일 뿐이다 — 정상 이탈이 쓰는 도중에 겹친 것이다.
+        failing = (e as NodeJS.ErrnoException).code !== 'EPIPE'
+        queueMicrotask(() => {
+          failing = false
+        })
+        warn(forMessage(e.message))
+        gated.onerror?.(e)
+      }
       wire.onmessage = (m, extra) => {
         const refusal = refusalOf(m)
         if (refusal === undefined) {
@@ -95,7 +111,19 @@ function initializeFirst(wire: Transport): Transport {
   return gated
 }
 
+/**
+ * 전송의 오류가 가는 곳. **필수다** — 잊으면 서버가 말없이 사라진다 (B-165 F342).
+ * SDK 는 상한을 넘는 한 줄이나 stdout 오류에 전송을 닫기만 하고 이유를 아무에게도 말하지 않는다.
+ */
+export type StdioSinks = {
+  /** 운영자에게 갈 한 줄. 같은 이유는 한 번만 온다. */
+  readonly warn: (message: string) => void
+  /** 전송이 **오류로** 닫혔다. 클라이언트가 정상으로 떠난 것은 부르지 않는다. */
+  readonly broken: () => void
+}
+
 export const connectStdio = (
   server: McpServer,
+  sinks: StdioSinks,
   transport: Transport = new StdioServerTransport(),
-): Promise<void> => server.connect(initializeFirst(transport))
+): Promise<void> => server.connect(initializeFirst(transport, sinks))

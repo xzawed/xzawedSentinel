@@ -1,5 +1,5 @@
-import { Client } from 'ssh2'
 import { SentinelError } from '../errors.js'
+import { ALGORITHMS, createClient } from './client.js'
 import { resolveAuth, type ConnectConfig } from './exec.js'
 import { hostKeyErrorOf, makeHostVerifier } from './host-verifier.js'
 import type { ResolvedHost } from '../inventory/types.js'
@@ -68,7 +68,7 @@ export function createSsh2TunnelConnector(deps: {
       const verifier = makeHostVerifier(deps.store, deps.tenantId, host.config)
       // 자원을 잡기 전에 실패시킨다 — `connect({...})` 안에서 던지면 정리가 비대칭이 된다.
       const auth = resolveAuth(host.config)
-      const client = deps.makeClient?.() ?? new Client()
+      const client = deps.makeClient?.() ?? createClient()
 
       return new Promise<TunnelConnection>((resolve, reject) => {
         let settled = false
@@ -137,6 +137,7 @@ export function createSsh2TunnelConnector(deps: {
           // hostHash 를 설정하지 않는다 — 그래야 key 가 원본 blob Buffer 다.
           hostVerifier: (key: Buffer) => verifier.verify(key),
           readyTimeout: opts.timeoutMs,
+          algorithms: ALGORITHMS,
           ...auth,
         })
       })

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SentinelError } from '../src/errors.js'
+import { ALGORITHMS } from '../src/ssh/client.js'
 import { createMemoryTrustStore } from '../src/ssh/trust-store.js'
 import { createSsh2TunnelConnector, type TunnelClientLike } from '../src/ssh/tunnel-connect.js'
 import type { ConnectConfig } from '../src/ssh/exec.js'
@@ -177,5 +178,16 @@ describe('R55-A1 — 터널 연결에 호스트키 검증이 붙는다', () => {
     const v1 = c1.cfgs[0]?.hostVerifier
     const v2 = c2.cfgs[0]?.hostVerifier
     expect(v1).not.toBe(v2)
+  })
+})
+
+describe('터널 연결 — 공용 알고리즘만 제시한다 (B-165)', () => {
+  beforeEach(() => vi.stubEnv('SSH_AUTH_SOCK', 'agent.sock'))
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('ALGORITHMS 를 그대로 넘긴다', () => {
+    const s = setup()
+    void s.connect().catch(() => undefined)
+    expect(s.client.cfgs[0]?.algorithms).toBe(ALGORITHMS)
   })
 })

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
-import { Client } from 'ssh2'
+import type { Algorithms } from 'ssh2'
 import { SentinelError } from '../errors.js'
+import { ALGORITHMS, createClient } from './client.js'
 import type { HostConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
@@ -34,6 +35,7 @@ export type ConnectConfig = {
   readonly readyTimeout?: number
   readonly privateKey?: Buffer
   readonly agent?: string
+  readonly algorithms?: Algorithms
 }
 
 /**
@@ -163,7 +165,7 @@ export function openChannel(
         fail(hostKeyError('연결이 준비되기 전에 닫혔다'))))
       .on('end', (() =>
         fail(hostKeyError('연결이 준비되기 전에 끝났다'))))
-      .connect({ ...cfg, readyTimeout: opts.timeoutMs })
+      .connect({ ...cfg, algorithms: ALGORITHMS, readyTimeout: opts.timeoutMs })
   })
 }
 
@@ -240,7 +242,7 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
        */
       const auth = resolveAuth(host.config)
 
-      const client = new Client() as unknown as ClientLike
+      const client = createClient() as unknown as ClientLike
       const { channel, latch } = await openChannel(
         client,
         {

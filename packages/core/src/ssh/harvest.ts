@@ -1,4 +1,5 @@
 import { SentinelError } from '../errors.js'
+import { ALGORITHMS } from './client.js'
 import type { ClientLike } from './exec.js'
 import { parseKeyType, sha256Fingerprint } from './key-blob.js'
 
@@ -137,6 +138,7 @@ export function harvestHostKey(
         username: cfg.username,
         hostVerifier: (key: Buffer) => harvester.verify(key),
         readyTimeout: opts.timeoutMs,
+        algorithms: ALGORITHMS,
       })
   })
 }
