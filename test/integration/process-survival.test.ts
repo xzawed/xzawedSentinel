@@ -484,17 +484,51 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     expect(types).toEqual(expect.arrayContaining(['tunnel.close', 'begin', 'end']))
   })
 
-  it.skipIf(process.platform === 'win32')('두 번째 신호는 기다리지 않는다', async () => {
-    let running = false
-    const r = await remote({ exec: () => (running = true) })
-    const s = await boot(r.port)
-    s.start(1, 'ssh_exec', DF)
-    await until('원격 실행', () => running)
-    const at = Date.now()
-    s.p.kill('SIGTERM')
-    await new Promise((ok) => setTimeout(ok, 50))
+  /** 터널의 기록이 감사 잠금을 기다려도, 그 시간이 하던 명령의 몫을 먹지 않는다(라운드135). */
+  it.skipIf(process.platform === 'win32')('터널 기록이 느려도 하던 명령의 end 가 남는다', async () => {
+    let conn: Connection | undefined
+    const r = await remote({ exec: (_ch, c) => (conn = c) })
+    const s = await boot(r.port, {
+      preload: `
+        import fs from 'node:fs'
+        import { syncBuiltinESMExports } from 'node:module'
+        const real = fs.writeSync
+        fs.writeSync = (fd, data, ...rest) => {
+          if (String(data).includes('"type":"tunnel.close"')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800)
+          return real(fd, data, ...rest)
+        }
+        syncBuiltinESMExports()
+      `,
+    })
+    await openLocal(s)
+    s.start(2, 'ssh_exec', DF)
+    innerOf(await until('원격 실행', () => conn))._sock.pause()
+    await new Promise((ok) => setTimeout(ok, 200))
     s.p.kill('SIGTERM')
     expect(await until('종료', () => s.exit() ?? undefined)).toBe(143)
-    expect(Date.now() - at).toBeLessThan(800)
+    expect(s.audit().map((a) => a.type)).toEqual(expect.arrayContaining(['tunnel.close', 'end']))
+  })
+
+  /** 닫기에 답하지 않는 원격 — 연결이 스스로 풀리는 데 오래 걸린다. */
+  it.skipIf(process.platform === 'win32').each([
+    ['신호 하나면 기록을 남기고 시한 안에 끝난다', 1, 900, 3_000, ['begin', 'end']],
+    ['두 번째 신호는 기다리지 않는다', 2, 0, 800, ['begin']],
+  ] as const)('답 없는 원격 — %s', async (_n, signals, min, max, types) => {
+    let conn: Connection | undefined
+    const r = await remote({ exec: (_ch, c) => (conn = c) })
+    const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    innerOf(await until('원격 실행', () => conn))._sock.pause()
+    await new Promise((ok) => setTimeout(ok, 200))
+    const at = Date.now()
+    for (let i = 0; i < signals; i += 1) {
+      s.p.kill('SIGTERM')
+      await new Promise((ok) => setTimeout(ok, 50))
+    }
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(143)
+    const took = Date.now() - at
+    expect(took).toBeGreaterThan(min)
+    expect(took).toBeLessThan(max)
+    expect(s.audit().map((a) => a.type)).toEqual(types)
   })
 })

@@ -81,7 +81,7 @@ process.stderr.on('error', () => undefined)
  * **멈추라는 신호는 이벤트 루프에서 받는다 (B-190).** 기본 처리는 그 자리에서 죽인다 — 감사가 줄을 붙이고
  * 앵커를 옮기기 전이면 줄과 앵커가 갈라진다. 처리기가 있으면 신호는 동기 구간이 끝난 뒤에야 온다.
  *
- * 그다음 터널을 닫고 전송을 닫는다 — 하던 명령이 중단되고 그 `end` 가 남는다(B-174). 할 일이 끝나면 저절로 끝나고,
+ * 그다음 전송과 터널을 닫는다 — 하던 명령이 중단되고 그 `end` 가 남는다(B-174). 할 일이 끝나면 저절로 끝나고,
  * `SHUTDOWN_MS` 를 넘기면 끝낸다. 클라이언트 SDK 는 신호 뒤 2초면 강제로 죽인다. 두 번째 신호는 기다리지 않는다.
  * 종료코드는 셸 관례(128 + 신호 번호)다.
  */
@@ -94,9 +94,10 @@ for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]
     if (stopping || hangUp === undefined) process.exit(code)
     stopping = true
     process.exitCode = code
-    setTimeout(() => process.exit(code), SHUTDOWN_MS).unref()
-    closeTunnels()
+    // 끊기가 먼저다 — 명령의 유예가 그때 돌기 시작한다. 시한은 터널을 다 적은 뒤에 잰다. 그 기록은 감사 잠금을 기다릴 수 있다.
     hangUp()
+    closeTunnels()
+    setTimeout(() => process.exit(code), SHUTDOWN_MS).unref()
   })
 }
 
