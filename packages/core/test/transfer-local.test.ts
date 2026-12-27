@@ -1547,6 +1547,19 @@ describe('페이크 — lstat 과 fstat 의 정체가 갈리는 Node 에서는 �
     expect(base.exists(`${ROOT}/sub/new`)).toBe(false)
     expect([base.calls.read, base.openFds()]).toEqual([0, 0])
   })
+
+  it.each(['갈림', 'EIO'])('다운로드 쓰기의 거부는 다른 천장 실패처럼 stage 를 싣는다 — %s', (how) => {
+    const base = fakeWorld()
+    const fs: LocalFs = {
+      ...base,
+      statOpenDir: (p) => {
+        if (how === 'EIO') throw Object.assign(new Error('x'), { code: 'EIO' })
+        return { ...base.statOpenDir(p), dev: 0n }
+      },
+    }
+    const e = rejection(() => writeDownloadTarget(fs, `${ROOT}/sub/new`, Buffer.from('DATA'), CEILING))
+    expect([e.code, e.detail]).toEqual(['PATH_PROTECTED', { stage: 'local' }])
+  })
 })
 
 describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityFile 전부다', () => {

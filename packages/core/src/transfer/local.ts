@@ -296,10 +296,11 @@ export function resolveLocalRoot(fs: LocalFs, localRoot: string): string {
   return real
 }
 
-function unjudgeable(e: unknown): SentinelError {
+function unjudgeable(e: unknown, detail?: Record<string, unknown>): SentinelError {
   return new SentinelError(
     'PATH_PROTECTED',
     `설정 디렉터리 트리를 읽지 못해 천장을 판정할 수 없다 (${errnoOf(e)}) — 판정할 수 없는 전송은 하지 않는다`,
+    detail,
   )
 }
 
@@ -484,7 +485,7 @@ const outermost = (trees: readonly string[], platform: PathPlatform): readonly s
 function assertIdentityHolds(fs: LocalFs, dirReal: string, detail?: Record<string, unknown>): void {
   const [named, opened] = attempt(
     () => [fs.lstat(dirReal), fs.statOpenDir(dirReal)] as const,
-    unjudgeable,
+    (e) => unjudgeable(e, detail),
   )
   if (identityKey(named) !== identityKey(opened)) throw new SentinelError('PATH_PROTECTED', IDENTITY_BROKEN_MSG, detail)
 }
