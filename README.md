@@ -23,7 +23,6 @@ the wire.
 >   `sh -c` and `sudo` included.
 > - The approval screen cuts a value at 4,000 characters (it says so) and does not mark
 >   long runs of spaces or every invisible character. If you cannot see it all, refuse.
-> - A kill at the wrong moment can leave an audit chain that refuses every later boot.
 > - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
 >   survives a newline or `!` there, so what runs can differ from what you approved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.

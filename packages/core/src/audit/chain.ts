@@ -160,6 +160,15 @@ export type AuditEvent =
       readonly code: string
       readonly detail?: Record<string, unknown>
     }
+  /** 앞선 프로세스가 기록 도중에 죽은 흔적을 이었다 (B-173). 원격에서 일어난 일이 아니라 이 파일에 일어난 일이다. */
+  | {
+      readonly type: 'audit.recovered'
+      readonly tenantId: string
+      readonly kind: 'anchor-behind' | 'torn-tail'
+      /** `torn-tail` 에서 잘라 낸 조각. 내용은 남기지 않는다 — 가리기(`redact`)를 거치지 못한 바이트다. */
+      readonly tornBytes?: number
+      readonly tornSha256?: string
+    }
   /**
    * **터널 수명주기 — `begin`/`end` 를 재사용하지 않는다 (B-114 · 라운드53 A4).**
    *
@@ -416,6 +425,8 @@ export type VerifyResult = {
   reason?: string
   /** 깨졌다는 판정이 아니다 — 읽지 못했거나 다른 프로세스가 잠금을 쥐고 있다. */
   unreadable?: true
+  /** 강제 종료의 흔적을 이었다. 체인에도 `audit.recovered` 로 남아 있다. */
+  recovered?: 'anchor-behind' | 'torn-tail'
 }
 
 export interface AuditSink {
@@ -506,6 +517,9 @@ class BrokenChain extends SentinelError {
     )
   }
 }
+
+type Recovered = Omit<Extract<AuditEvent, { type: 'audit.recovered' }>, 'type' | 'tenantId'>
+type Settled = { readonly tail: Tail; readonly anchor: Anchor | undefined; readonly recovered?: Recovered }
 
 type Tail = { readonly seq: number; readonly hash: string; readonly prevHash: string; readonly size: number }
 const EMPTY: Tail = { seq: 0, hash: GENESIS, prevHash: '', size: 0 }
@@ -670,27 +684,67 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
     }
   }
 
-  /** 체인의 끝을 앵커와 맞춰 본다. **잠금 안에서만** 부른다 — 밖에서는 남이 쓰는 중인 것을 깨졌다고 읽는다. */
-  const settle = (t: string): { tail: Tail; anchor: Anchor | undefined } => {
+  /**
+   * **체인의 끝을 앵커와 맞춰 본다.** 잠금 안에서만 부른다 — 밖에서는 남이 쓰는 중인 것을 깨졌다고 읽는다.
+   *
+   * 기록은 체인 쓰기 → 체인 fsync → 앵커 교체 순서라, 도중에 죽으면 남는 모양은 둘뿐이다(소유자 결정 2026-12-27).
+   *
+   *     앵커와 같다 · 조각 없음                      정상
+   *     앵커와 같다 · 개행 없는 조각이 있다            조각을 자른다. 호출자는 성공을 듣지 못했다
+   *     앵커보다 한 줄 앞 · 그 줄이 앵커에 이어진다     앵커를 민다
+   *     그 밖                                       거부한다. 우리 쓰기로는 생기지 않는다
+   *
+   * ⚠ 대가: 상태 디렉터리에 쓸 수 있는 자가 이어지는 줄 **하나**를 덧붙이면 부팅이 받아들인다. 그 권한은 위협 모델
+   * 밖이고(GOVERNANCE §2-1) 이은 사실은 체인에 남는다.
+   */
+  const settle = (t: string): Settled => {
     const cached = tails.get(t)
     tails.delete(t)
     const { tail, torn } = scan(t, cached !== undefined && stillThere(t, cached) ? cached : EMPTY)
-    if (torn.length > 0) throw new BrokenChain({ ok: false, brokenAt: tail.seq + 1, reason: '끝나지 않은 줄' })
-    let anchor = readAnchor(t)
-    if (anchor === undefined && tail.seq === 1) {
-      // 0번 앵커를 두지 않던 판이 첫 줄과 앵커 사이에서 죽은 모양이다. 두 줄부터는 앵커가 **지워진** 것이다.
-      anchor = { seq: 1, hash: tail.hash }
-      writeAnchor(t, anchor)
+    const anchor = readAnchor(t)
+    // 앵커가 없으면 0번으로 친다 — 0번 앵커를 두지 않던 판이 첫 줄에서 죽은 모양까지 같은 표가 덮는다.
+    const at = anchor ?? { seq: 0, hash: GENESIS }
+    const even = tail.seq === at.seq && tail.hash === at.hash
+    if (torn.length > 0) {
+      if (!even) throw new BrokenChain({ ok: false, brokenAt: tail.seq + 1, reason: '끝나지 않은 줄' })
+      try {
+        fs.truncateSync(filesOf(t).chain, tail.size)
+      } catch (e) {
+        throw failed('끝나지 않은 감사 줄을 지울 수 없다', e)
+      }
+      const tornSha256 = createHash('sha256').update(torn).digest('hex')
+      return { tail, anchor, recovered: { kind: 'torn-tail', tornBytes: torn.length, tornSha256 } }
     }
-    if (tail.seq !== (anchor?.seq ?? 0) || tail.hash !== (anchor?.hash ?? GENESIS)) {
-      throw new BrokenChain({ ok: false, reason: 'anchor' })
+    if (even) {
+      tails.set(t, tail)
+      return { tail, anchor }
     }
-    tails.set(t, tail)
-    return { tail, anchor }
+    if (tail.seq !== at.seq + 1 || tail.prevHash !== at.hash) throw new BrokenChain({ ok: false, reason: 'anchor' })
+    // 그 줄은 fsync 전에 죽었을 수 있다. 기록할 때와 같은 순서를 지켜야 이어진 정전이 앵커를 앞세우지 못한다.
+    try {
+      const fd = fs.openSync(filesOf(t).chain, 'r+')
+      try {
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+    } catch (e) {
+      throw failed('이을 감사 줄을 디스크에 내릴 수 없다', e)
+    }
+    const moved = { seq: tail.seq, hash: tail.hash }
+    writeAnchor(t, moved)
+    return { tail, anchor: moved, recovered: { kind: 'anchor-behind' } }
   }
 
-  const put = (t: string, event: AuditEvent): AuditRecord => {
-    const { tail, anchor } = settle(t)
+  /** 맞춰 보고, 이었으면 그 사실부터 적는다. */
+  const ready = (t: string): Settled => {
+    const st = settle(t)
+    if (st.recovered === undefined) return st
+    write(t, { type: 'audit.recovered', tenantId: t, ...st.recovered }, st)
+    return { ...settle(t), recovered: st.recovered }
+  }
+
+  const write = (t: string, event: AuditEvent, { tail, anchor }: Settled): AuditRecord => {
     // 첫 줄보다 **먼저** 0번 앵커를 둔다 — 그래야 "줄은 있는데 앵커가 없다" 를 거부할 수 있다.
     if (anchor === undefined) writeAnchor(t, { seq: 0, hash: GENESIS })
     const rec = build(event, tail.seq + 1, tail.hash, clock)
@@ -776,7 +830,7 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
   const sink: AuditSink = {
     append(tenantId, event) {
       assertTenant(tenantId, event)
-      return locked(tenantId, () => put(tenantId, event))
+      return locked(tenantId, () => write(tenantId, event, ready(tenantId)))
     },
     read: (tenantId) => {
       if (!isValidTenantId(tenantId)) {
@@ -805,8 +859,8 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
           // 남이 쓰는 중이었을 수 있다. 잠금 안에서 처음부터 다시 센다.
         }
         return locked(tenantId, () => {
-          settle(tenantId)
-          return { ok: true }
+          const { recovered } = ready(tenantId)
+          return recovered === undefined ? { ok: true } : { ok: true, recovered: recovered.kind }
         })
       }),
     /**
@@ -820,7 +874,7 @@ export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock =
     probeWritable: (tenantId) =>
       judged(tenantId, () =>
         locked(tenantId, () => {
-          const { anchor } = settle(tenantId)
+          const { anchor } = ready(tenantId)
           sweepTmp(tenantId)
           fs.closeSync(fs.openSync(filesOf(tenantId).chain, 'a', 0o600))
           writeAnchor(tenantId, anchor ?? { seq: 0, hash: GENESIS })
