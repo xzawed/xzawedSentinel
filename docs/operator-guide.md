@@ -203,7 +203,11 @@ claude mcp add sentinel-ssh -- node /절대경로/sentinel-ssh/packages/mcp-serv
 ```
 ssh_list_hosts  →  web1 이 trust: ok 로 나오는가
 ssh_exec        →  df -h 가 봉투와 함께 돌아오는가
+ssh_exec        →  id 처럼 allowlist 에 없는 명령을 시키면 승인 화면이 뜨는가
 ```
+
+**셋째를 빼지 마라.** 앞의 둘은 승인 경로를 타지 않아서, 승인이 전부 막힌 설치에서도 통과한다.
+화면이 안 뜨면 §6-1 의 「아무도 거부하지 않았는데 거부로 돌아온다면」을 본다.
 
 `trust: missing` 이면 §3 이 안 끝난 것이다.
 
@@ -320,7 +324,17 @@ allowlist 밖 `exec` 은 사람에게 **묻는다**. 등재되지 않은 터널 
 (`APPROVAL_UNAVAILABLE`)와 "사람이 거부했다"(`APPROVAL_DENIED`)를 가른다.
 **`ssh_exec`·`ssh_exec_shell` 은 둘 다 `APPROVAL_DENIED`** 다 — 그쪽 승인자는 아직
 그 구별을 만들지 않는다. 그러므로 exec 에서 거부를 봤는데 아무도 거부한 적이 없다면
-**코드가 아니라 클라이언트의 elicitation 지원 여부를 확인해야 한다.**
+**코드만으로는 원인을 알 수 없다.** 아래 순서로 본다.
+
+**아무도 거부하지 않았는데 거부로 돌아온다면:**
+
+1. **접속된 프로토콜 판.** 클라이언트 접속 기록의 `negotiatedProtocolVersion` 이 `2025-11-25` 나 그 이전이어야
+   한다(Claude Code 는 MCP 서버별 로그에 적는다). `2026-07-28` 이면 이 서버가 그 판을 광고하던 옛 빌드다 —
+   그 판에는 서버가 사람에게 묻는 요청이 없어 승인이 전부 막혔다. 다시 빌드하고 클라이언트를 재시작한다.
+2. **클라이언트의 elicitation 지원.** 판이 맞는데도 안 뜨면 클라이언트가 그 기능을 안 가진 것이다.
+
+이 서버는 **2025 판만** 말한다. 새 판만 말하는 클라이언트는 붙지 못하고
+`Unsupported protocol version: 2026-07-28` 을 받는다.
 
 ---
 
