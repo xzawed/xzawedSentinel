@@ -32,6 +32,9 @@ export const SFTP_CHUNK_BYTES = 260_096
 /** 실패한 뒤 임시 파일을 지우는 데 쓰는 시간. 전송의 시한과 별개다 — 시한이 끝난 뒤에 도는 일이다. */
 export const TRANSFER_CLEANUP_MS = 5_000
 
+/** 프로세스 전체에서 동시에 도는 전송 수. 업로드는 승인을 기다리는 동안에도 버퍼를 쥔다 — 둘이면 최대 128 MiB 다. */
+export const MAX_CONCURRENT_TRANSFERS = 2
+
 /**
  * `randomBytes(TRANSFER_ID_BYTES)` 의 hex 32자가 `transferId` 다. 같은 디렉터리의 다른 전송과 임시 이름이 겹치지
  * 않을 만큼 길다 — 겹치면 `wx` 가 실패하고 폴백은 없다.

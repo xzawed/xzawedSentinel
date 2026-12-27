@@ -2,7 +2,7 @@ import type { AuditSink } from '../audit/chain.js'
 import { SentinelError } from '../errors.js'
 import { forAuditDetail } from '../inventory/file-inventory.js'
 
-/** 호스트키 사건의 지문. exec 의 `end` 도 같은 집합을 쓴다(`pipeline.ts`). */
+/** 호스트키 사건의 지문. exec 의 `end` 와 전송의 `transfer.end` 도 같은 집합을 쓴다(`audit/detail.ts`). */
 export const HOST_KEY_EVIDENCE_KEYS = ['known', 'offered', 'fingerprint', 'keyType'] as const
 
 export type RefusedTunnel = {

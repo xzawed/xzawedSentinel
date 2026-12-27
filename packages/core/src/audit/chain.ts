@@ -143,7 +143,7 @@ export type AuditEvent =
        * `error` 는 코드 하나뿐이라 `HOST_KEY_MISMATCH` 가 나도 **어떤 키가
        * 제시됐는지** 복원할 수 없었다 — 중간자일 수 있는 사건인데 그렇다.
        *
-       * ⚠ **값은 문자열만이고 키는 화이트리스트다**(`pipeline.ts` 의 `END_DETAIL_KEYS`).
+       * ⚠ **값은 문자열만이고 키는 화이트리스트다**(`audit/detail.ts` 의 `END_DETAIL_KEYS`).
        * 원격이 고른 바이트가 증적에 무한정 들어가면 꼬리 캐시 창(64KiB)을 넘겨
        * 전체 재독을 강제한다. 그리고 **빈 객체는 쓰지 않는다** — `canonicalJson` 은
        * `undefined` 는 지우지만 `{}` 는 남겨 새 레코드의 해시를 이유 없이 바꾼다(실측).
@@ -303,7 +303,7 @@ export type AuditEvent =
        * 전송 연결도 중간자를 만날 수 있다. 코드(`error`)만 남기면 `HOST_KEY_MISMATCH` 에 어떤 키가 제시됐는지
        * 복원할 수 없다 — B-138 이 exec 에서 닫은 구멍이 전송에서 다시 열린다.
        *
-       * ⚠ **값은 문자열만이고 키는 화이트리스트다.** 키 집합은 exec `end` 의 것과 **같은 하나**여야 한다
+       * ⚠ **값은 문자열만이고 키는 화이트리스트다.** 키 집합은 exec `end` 와 **같은 하나**다(`audit/detail.ts`)
        * (`known` · `offered` · `fingerprint` · `keyType` · `why`) — 사본을 두면 한쪽만 넓어진다. 원격이 고른
        * 바이트가 무한정 들어가면 꼬리 캐시 창(64KiB)을 넘으므로 값에는 상한이 걸리고, 빈 객체는 쓰지 않는다.
        */

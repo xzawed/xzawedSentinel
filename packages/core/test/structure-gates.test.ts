@@ -379,12 +379,16 @@ describe('불변조건 7 — core 는 MCP 를 모른다', () => {
  *
  * 스펙은 "`pipeline.ts` 에서만 호출된다(메타테스트)" 라고 적었지만 **그 메타테스트는 없었고**,
  * 1-T 가 둘째 사이트를 더했다 — 터널 열기(`server.ts` 의 `openTunnelOp`)다. 터널은 파이프라인
- * 밖의 전용 경로라 **설계상 정당하다**(1-T Task 7b). 그래서 허용 집합은 **함수 단위로** 둘이다.
- * 셋째가 생기면 여기가 빨개진다 — 그 자리가 C1 의 "두 번째 해석 경로" 가 자라는 곳이다.
- * 1-C 의 전송이 셋째를 정당하게 더하면 **이 집합을 고치는 것이 그 PR 의 일**이다.
+ * 밖의 전용 경로라 **설계상 정당하다**(1-T Task 7b). 1-C 의 전송(`runTransfer`)이 셋째이고 까닭이 같다.
+ * 허용 집합은 **함수 단위**다. 넷째가 생기면 여기가 빨개진다 — 그 자리가 C1 의 "두 번째 해석 경로" 가
+ * 자라는 곳이다.
  */
-describe('resolve() 는 정해진 두 자리에서만 부른다', () => {
-  const ALLOWED = new Set(['core/src/pipeline.ts runInSlot', 'mcp-server/src/server.ts openTunnelOp'])
+describe('resolve() 는 정해진 세 자리에서만 부른다', () => {
+  const ALLOWED = new Set([
+    'core/src/pipeline.ts runInSlot',
+    'core/src/transfer/run.ts runTransfer',
+    'mcp-server/src/server.ts openTunnelOp',
+  ])
 
   it('inventory.resolve 를 꺼내는 자리가 허용 집합과 정확히 같다', () => {
     const sites = SRC.flatMap((f) => takes(f, 'inventory', 'resolve').map((n) => siteOf(f.rel, n, ALLOWED)))

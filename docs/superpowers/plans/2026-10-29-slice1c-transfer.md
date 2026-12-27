@@ -1610,6 +1610,14 @@ it('posix-rename 을 광고하지 않는 서버 — 업로드는 OPEN 을 하나
   읽는다(바뀐 파일 시험 — 셋 중 하나가 문다: 화면 sha · `begin` sha · 쓴 조각 sha) · 결과에 `remoteResolved` 를 싣는다(키 열 개) ·
   `auditIncomplete` 고정 `false` · 동시 수 판정 제거 · `finally` 의 반납 제거 · 자리를 읽은 뒤에 잡는다 · `unknown` 을 `failed` 로 · 표를 `begin` 전에 발급(Task 8 의 쓰임 셈과 순서 로그) · 천장에서 승인자를 먼저 부른다.
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+실물은 `packages/core/src/transfer/run.ts` · `audit/detail.ts` · `transfer/local.ts` 와 `transfer-run.test.ts` ·
+`transfer-loopback.test.ts` 다. 위와 다른 셋: 업로드 원본의 `open` 실패는 `transfer.begin` 보다 앞이라 `transfer.end` 가 아니라
+`security` 에 남는다 · 다 받은 뒤 로컬에서 실패한 다운로드는 `transfer.end` 에 받은 바이트 수와 sha256 도 싣는다 · 만든 뒤 설정 트리가
+상한을 넘은 것은 `PATH_PROTECTED` 가 아니라 `TRANSFER_FAILED` 다(만든 것을 비우고 남기는 쪽이 이긴다). 못 물은 까닭(`why`)은
+`approve/types.ts` 의 형을 그대로 쓴다 — `'form'` 하나가 아니다.
+
 ## Task 8: 구조 게이트 — 설계 §11
 
 Task 4 ~ 7 의 코드가 이미 규칙을 지키므로 RED 는 **위반을 심는 mutant** 로 본다([B-157] 이 세운 방식).

@@ -115,7 +115,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
   let cfg = ''
   let cfg2 = ''
   let home = ''
-  let ceiling: Ceiling = { configDir: '', identityFiles: [], stateDirs: [], stateFiles: [] }
+  let ceiling: Ceiling = { configDir: '', identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined }
 
   beforeAll(() => {
     base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-local-')))
@@ -149,7 +149,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
     linkTo(root, path.join(root, 'self'))
     linkTo(path.join(home, 'dotfiles', 'ssh'), path.join(home, '.ssh'))
     linkSync(path.join(outside, 'h.txt'), path.join(root, 'pub', 'h.txt'))
-    ceiling = { configDir: cfg, identityFiles: [key], stateDirs: [], stateFiles: [] }
+    ceiling = { configDir: cfg, identityFiles: [key], stateDirs: [], stateFiles: [], audit: undefined }
   })
   afterAll(() => {
     rmSync(base, { recursive: true, force: true })
@@ -368,7 +368,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
     expect(seen).toContain(path.join(cfg2, 'pub-link'))
     expect(seen.filter((p) => p.startsWith(path.join(cfg2, 'pub-link') + path.sep))).toEqual([])
     // 그래서 그 링크 너머(루트의 보통 파일)는 천장이 아니다.
-    const got = readUploadSource(realLocalFs, root, 'pub/a.txt', { configDir: cfg2, identityFiles: [], stateDirs: [], stateFiles: [] })
+    const got = readUploadSource(realLocalFs, root, 'pub/a.txt', { configDir: cfg2, identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined })
     expect(got.data.toString('utf8')).toBe('hello')
   })
 
@@ -380,7 +380,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
 
   it('없는 identityFile — 그 위 디렉터리가 링크여도(~/.ssh → dotfiles) 키 자리에 새 파일을 만들지 못한다', () => {
     // 다운로드의 목적지는 부모를 **푼** 경로다. 경로 규칙이 쓴 그대로(home/.ssh/…)만 보면 그것과 갈려 키 자리가 열린다.
-    const c: Ceiling = { configDir: cfg, identityFiles: [path.join(home, '.ssh', 'id_ed25519')], stateDirs: [], stateFiles: [] } // 없다
+    const c: Ceiling = { configDir: cfg, identityFiles: [path.join(home, '.ssh', 'id_ed25519')], stateDirs: [], stateFiles: [], audit: undefined } // 없다
     for (const rel of ['.ssh/id_ed25519', 'dotfiles/ssh/id_ed25519']) {
       const e = rejection(() => planDownloadTarget(realLocalFs, home, rel, c))
       expect(e.code).toBe('PATH_PROTECTED')
@@ -407,7 +407,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       mkdirSync(path.join(r, 'x'))
       mkdirSync(cfgDir)
       const key = path.join(r, 'keys', 'id_ed25519') // 설정됐지만 없다
-      const c: Ceiling = { configDir: cfgDir, identityFiles: [key], stateDirs: [], stateFiles: [] }
+      const c: Ceiling = { configDir: cfgDir, identityFiles: [key], stateDirs: [], stateFiles: [], audit: undefined }
       const { localResolved } = planDownloadTarget(realLocalFs, r, 'x/id_ed25519', c)
       expect(localResolved).toBe(path.join(r, 'x', 'id_ed25519')) // 전제: 계획은 키 자리가 아니라고 본다
       renameSync(path.join(r, 'x'), path.join(r, 'x.old'))
@@ -442,7 +442,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       linkTo(target, key)
       expect(realLocalFs.lstat(key).isSymbolicLink).toBe(true) // 전제: 키 자리는 링크다
       expect(() => realLocalFs.realpath(key)).toThrow() // 전제: 풀리지 않는다(대상이 없다)
-      const c: Ceiling = { configDir: cfgDir, identityFiles: [key], stateDirs: [], stateFiles: [] }
+      const c: Ceiling = { configDir: cfgDir, identityFiles: [key], stateDirs: [], stateFiles: [], audit: undefined }
       const { fs, c: n } = counting(realLocalFs)
       const plan = rejection(() => planDownloadTarget(fs, r, 'plant/id_ed25519', c))
       expect(plan.code).toBe('PATH_PROTECTED')
@@ -484,7 +484,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
         statOpenDir: (p) => zero(realLocalFs.statOpenDir(p)),
         fstat: (fd) => zero(realLocalFs.fstat(fd)),
       }
-      const c: Ceiling = { configDir: cfgDir, identityFiles: [], stateDirs: [], stateFiles: [] }
+      const c: Ceiling = { configDir: cfgDir, identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined }
       for (let i = 1; i <= 6; i += 1) {
         const { localResolved } = planDownloadTarget(ino0, r, `sub/try${String(i)}.txt`, c)
         const e = rejection(() => writeDownloadTarget(ino0, localResolved, Buffer.from('x'), c))
@@ -510,7 +510,7 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       () => planDownloadTarget(realLocalFs, root, 'pub/nope/new.txt', ceiling),
       () => resolveLocalRoot(realLocalFs, path.join(base, 'root-link')),
       () => resolveLocalRoot(realLocalFs, path.join(base, 'no-root')),
-      () => readUploadSource(realLocalFs, root, 'pub/a.txt', { configDir: path.join(base, 'no-cfg'), identityFiles: [], stateDirs: [], stateFiles: [] }),
+      () => readUploadSource(realLocalFs, root, 'pub/a.txt', { configDir: path.join(base, 'no-cfg'), identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined }),
     ].map((fn) => rejection(fn).message)
     expect(messages).toHaveLength(11)
     for (const m of messages) expect(m).not.toContain(base)
@@ -521,8 +521,8 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
 const ROOT = '/w/root'
 const CFG = '/w/cfg'
 const KEY = '/w/keys/id_ed25519'
-const CEILING: Ceiling = { configDir: CFG, identityFiles: [KEY], stateDirs: [], stateFiles: [] }
-const NO_KEYS: Ceiling = { configDir: CFG, identityFiles: [], stateDirs: [], stateFiles: [] }
+const CEILING: Ceiling = { configDir: CFG, identityFiles: [KEY], stateDirs: [], stateFiles: [], audit: undefined }
+const NO_KEYS: Ceiling = { configDir: CFG, identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined }
 
 const fakeWorld = (): FakeLocalFs => {
   const fs = createFakeLocalFs('posix')
@@ -1039,7 +1039,7 @@ describe('페이크 — 다운로드를 만든 뒤의 실패는 이름으로 지
 
 describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획이 정한 것 9 · 라운드103 F2)', () => {
   const winRoot = path.win32.normalize('C:/work')
-  const winCeiling: Ceiling = { configDir: 'C:/sentinel', identityFiles: ['C:/work/keys/id_ed25519'], stateDirs: [], stateFiles: [] } // 키는 없다
+  const winCeiling: Ceiling = { configDir: 'C:/sentinel', identityFiles: ['C:/work/keys/id_ed25519'], stateDirs: [], stateFiles: [], audit: undefined } // 키는 없다
   const winWorld = (): FakeLocalFs => {
     const fs = createFakeLocalFs('win32')
     fs.mkdir('C:/work/keys')
@@ -1078,7 +1078,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
       const fs = createFakeLocalFs('posix')
       fs.mkdir('/w/work/keys')
       fs.mkdir(CFG)
-      const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'], stateDirs: [], stateFiles: [] } // 없다
+      const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'], stateDirs: [], stateFiles: [], audit: undefined } // 없다
       const e = rejection(() => planDownloadTarget(fs, '/w/work', rel, c))
       expect(e.code).toBe('PATH_PROTECTED')
       expect(e.message).toContain('닿는다')
@@ -1090,7 +1090,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     const fs = createFakeLocalFs('posix')
     fs.mkdir('/w/work/keys')
     fs.mkdir(CFG)
-    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'], stateDirs: [], stateFiles: [] }
+    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'], stateDirs: [], stateFiles: [], audit: undefined }
     expect(planDownloadTarget(fs, '/w/work', 'keys/other.txt', c).localResolved).toBe('/w/work/keys/other.txt')
   })
 
@@ -1099,7 +1099,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     fs.mkdir(CFG)
     fs.mkdir('/w/home/dotfiles/ssh')
     fs.symlink('/w/home/.ssh', '/w/home/dotfiles/ssh')
-    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/home/.ssh/id_ed25519'], stateDirs: [], stateFiles: [] }
+    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/home/.ssh/id_ed25519'], stateDirs: [], stateFiles: [], audit: undefined }
     // 마지막 하나는 풀린 조상 자리의 대소문자 변형이다 — 그 자리도 모든 플랫폼에서 접는다(아래 시험).
     for (const rel of ['.ssh/id_ed25519', 'dotfiles/ssh/id_ed25519', 'dotfiles/ssh/ID_ED25519']) {
       expect(codeOf(() => planDownloadTarget(fs, '/w/home', rel, c))).toBe('PATH_PROTECTED')
@@ -1121,7 +1121,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     fs.mkdir(platform === 'win32' ? 'C:/work/keys' : '/w/work/keys')
     const configDir = platform === 'win32' ? 'C:/sentinel' : CFG
     fs.mkdir(configDir)
-    const c: Ceiling = { configDir, identityFiles: [key], stateDirs: [], stateFiles: [] } // 없다
+    const c: Ceiling = { configDir, identityFiles: [key], stateDirs: [], stateFiles: [], audit: undefined } // 없다
     const e = rejection(() => planDownloadTarget(fs, root, 'keys/id_ed25519', c))
     expect(e.code).toBe('PATH_PROTECTED')
     expect(e.message).toContain('닿는다')
@@ -1139,7 +1139,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     fs.mkdir('/w/work/keys')
     fs.mkdir('/w/work/x')
     const key = '/w/work/keys/id_ed25519' // 설정됐지만 없다
-    const c: Ceiling = { configDir: CFG, identityFiles: [key], stateDirs: [], stateFiles: [] }
+    const c: Ceiling = { configDir: CFG, identityFiles: [key], stateDirs: [], stateFiles: [], audit: undefined }
     const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
     expect(target).toBe('/w/work/x/id_ed25519') // 전제: 계획은 키 자리가 아니라고 본다
     fs.hooks.onOpen = (_p, flags) => (flags === 'wx' ? key : undefined) // x 가 keys 로 바뀐 경주의 대역
@@ -1168,7 +1168,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     fs.mkdir('/w/work/keys')
     fs.mkdir('/w/work/x')
     const key = '/w/work/keys/id_ed25519' // 설정됐지만 없다
-    const c: Ceiling = { configDir: CFG, identityFiles: [key], stateDirs: [], stateFiles: [] }
+    const c: Ceiling = { configDir: CFG, identityFiles: [key], stateDirs: [], stateFiles: [], audit: undefined }
     const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
     let created = false
     const blindAfterCreate: LocalFs = {
@@ -1199,7 +1199,7 @@ describe('페이크 — 없는 키 자리는 경로 규칙이 막는다 (계획�
     fs.mkdir(CFG)
     fs.mkdir('/w/work/keys')
     fs.mkdir('/w/work/x')
-    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'], stateDirs: [], stateFiles: [] }
+    const c: Ceiling = { configDir: CFG, identityFiles: ['/w/work/keys/id_ed25519'], stateDirs: [], stateFiles: [], audit: undefined }
     const target = planDownloadTarget(fs, '/w/work', 'x/id_ed25519', c).localResolved
     writeDownloadTarget(fs, target, Buffer.from('BYTES'), c)
     expect(fs.contentOf(target).toString('utf8')).toBe('BYTES')
@@ -1223,7 +1223,7 @@ describe('페이크 — 매달린 키 링크는 다운로드를 거부한다 (�
     fs.mkdir('/w/work/keys')
     fs.mkdir('/w/work/plant')
     fs.file('/w/work/a.txt', 'hello')
-    return { fs, c: { configDir: CFG, identityFiles: [KEYLINK], stateDirs: [], stateFiles: [] } }
+    return { fs, c: { configDir: CFG, identityFiles: [KEYLINK], stateDirs: [], stateFiles: [], audit: undefined } }
   }
 
   it('대상 자리로의 다운로드 — 계획도 쓰기도 PATH_PROTECTED · open(wx) 0회 · 아무것도 만들지 않는다', () => {
@@ -1277,7 +1277,7 @@ describe('페이크 — 매달린 키 링크는 다운로드를 거부한다 (�
 describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다', () => {
   it('설정 디렉터리가 풀리지 않으면 PATH_PROTECTED — 업로드도 다운로드 계획도', () => {
     const fs = fakeWorld()
-    const c: Ceiling = { configDir: '/w/no-cfg', identityFiles: [], stateDirs: [], stateFiles: [] }
+    const c: Ceiling = { configDir: '/w/no-cfg', identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined }
     expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', c))).toBe('PATH_PROTECTED')
     expect(codeOf(() => planDownloadTarget(fs, ROOT, 'sub/new', c))).toBe('PATH_PROTECTED')
   })
@@ -1289,8 +1289,8 @@ describe('페이크 — 천장을 판정할 수 없으면 전송하지 않는다
   it('다운로드 쓰기도 천장을 못 풀면 아무것도 만들지 않는다 — PATH_PROTECTED · stage local · open 0회', () => {
     const fs = fakeWorld()
     for (const c of [
-      { configDir: '/w/no-cfg', identityFiles: [], stateDirs: [], stateFiles: [] },
-      { configDir: CFG, identityFiles: [KEY], stateDirs: [], stateFiles: [] },
+      { configDir: '/w/no-cfg', identityFiles: [], stateDirs: [], stateFiles: [], audit: undefined },
+      { configDir: CFG, identityFiles: [KEY], stateDirs: [], stateFiles: [], audit: undefined },
     ] satisfies Ceiling[]) {
       if (c.identityFiles.length > 0) fs.hooks.fail = { realpath: { code: 'EACCES', path: KEY } }
       const e = rejection(() => writeDownloadTarget(fs, `${ROOT}/sub/new`, Buffer.from('DATA'), c))
@@ -1399,7 +1399,7 @@ describe('Windows 8.3 짧은 이름 — realLocalFs.realpath 는 native 다 (최
         const alias = dotSshAliasOf(home)
         skip(alias === undefined, '이 볼륨은 새 디렉터리에 8.3 짧은 이름을 만들지 않는다')
         expect(alias).not.toBe('.ssh') // 전제: 정말로 다른 철자다
-        const c: Ceiling = { configDir: cfgDir, identityFiles: [path.join(home, '.ssh', 'id_ed25519')], stateDirs: [], stateFiles: [] } // 없다
+        const c: Ceiling = { configDir: cfgDir, identityFiles: [path.join(home, '.ssh', 'id_ed25519')], stateDirs: [], stateFiles: [], audit: undefined } // 없다
         const e = rejection(() => planDownloadTarget(realLocalFs, home, `${String(alias)}/id_ed25519`, c))
         expect(e.code).toBe('PATH_PROTECTED')
         expect(e.message).toContain('닿는다')
@@ -1451,6 +1451,7 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
     identityFiles: [],
     stateDirs: [`${CFG}/state`, `${CFG}/state/audit`],
     stateFiles: [`${CFG}/config.json`, `${CFG}/state/local.json`],
+    audit: { dir: `${CFG}/state/audit`, tenantId: 'local' },
   }
   const world = (setUp: (fs: FakeLocalFs) => void): FakeLocalFs => {
     const fs = createFakeLocalFs('posix')
@@ -1501,6 +1502,46 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
     open(fs)
   })
 
+  /** 회전한 조각의 이름은 설정에 없다 — 판정할 때 감사 디렉터리에서 읽는다. */
+  describe('감사 조각 하나', () => {
+    const segment = (name: string, target = `${REAL}/kept`) =>
+      world((f) => {
+        f.file(`${CFG}/config.json`, '{}')
+        f.file(`${REAL}/kept`, 'records')
+        f.symlink(`${CFG}/state/audit/${name}`, target)
+      })
+
+    it.each(['local.jsonl', 'local+2.jsonl', 'local+13.jsonl'])('%s — 그 실물은 천장이고 옆 파일은 아니다', (name) => {
+      const fs = segment(name)
+      expect(codeOf(() => readUploadSource(fs, ROOT, 'real/kept', C))).toBe('PATH_PROTECTED')
+      open(fs)
+      // 판정 뒤에 그 실물로 바뀌어도 정체가 막는다.
+      fs.hooks.onOpen = () => `${REAL}/kept`
+      expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', C))).toBe('PATH_PROTECTED')
+    })
+
+    it('매달렸으면 다운로드를 거부하고 업로드는 된다', () => {
+      const fs = segment('local+2.jsonl', `${REAL}/gone`)
+      expect(codeOf(() => planDownloadTarget(fs, ROOT, 'real/gone', C))).toBe('PATH_PROTECTED')
+      expect(readUploadSource(fs, ROOT, 'a.txt', C).data.toString()).toBe('hello')
+    })
+
+    it('오탐 가드 — 조각이 아닌 이름의 링크는 상관없다', () => {
+      for (const name of ['other+2.jsonl', 'local+1.jsonl', 'local+2.jsonl.bak']) {
+        expect(readUploadSource(segment(name), ROOT, 'real/kept', C).data.toString(), name).toBe('records')
+      }
+    })
+
+    it('감사 디렉터리를 읽지 못하면 조각이 없다고 치지 않는다', () => {
+      const fs = segment('local+2.jsonl')
+      fs.hooks.fail = { readdir: 'EACCES' }
+      const e = rejection(() => planDownloadTarget(fs, ROOT, 'new', C))
+      expect([e.code, e.message.includes('EACCES')]).toEqual(['PATH_PROTECTED', true])
+      expect(rejection(() => writeDownloadTarget(fs, `${ROOT}/new`, Buffer.from('X'), C)).detail).toEqual({ stage: 'local' })
+      expect(fs.exists(`${ROOT}/new`)).toBe(false)
+    })
+  })
+
   it('판정 뒤의 경주도 정체로 막는다 — 읽지 않고, 만든 것은 비운 채 지운다', () => {
     const fs = world((f) => {
       f.file(`${REAL}/old.bak`, 'TRUST')
@@ -1549,7 +1590,7 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
     const fs = createFakeLocalFs('posix')
     fs.file(`${ROOT}/cfg/notes`, 'n')
     fs.symlink(`${ROOT}/cfg/state`, `${ROOT}/cfg`)
-    const c: Ceiling = { configDir: `${ROOT}/cfg`, identityFiles: [], stateDirs: [`${ROOT}/cfg/state`], stateFiles: [] }
+    const c: Ceiling = { configDir: `${ROOT}/cfg`, identityFiles: [], stateDirs: [`${ROOT}/cfg/state`], stateFiles: [], audit: undefined }
     expect(codeOf(() => readUploadSource(fs, ROOT, 'cfg/notes', c))).toBe('PATH_PROTECTED')
   })
 
@@ -1558,7 +1599,7 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
     fs.file(`${ROOT}/a.txt`, 'hello')
     fs.file('/w/big/cfg/config.json', '{}')
     fs.symlink('/w/big/cfg/state', '/w/big')
-    const c: Ceiling = { configDir: '/w/big/cfg', identityFiles: [], stateDirs: ['/w/big/cfg/state'], stateFiles: [] }
+    const c: Ceiling = { configDir: '/w/big/cfg', identityFiles: [], stateDirs: ['/w/big/cfg/state'], stateFiles: [], audit: undefined }
     fs.hooks.onOpen = (p) => (p === `${ROOT}/new` ? '/w/big/cfg/planted' : undefined)
     expect(codeOf(() => writeDownloadTarget(fs, `${ROOT}/new`, Buffer.from('X'), c))).toBe('PATH_PROTECTED')
     expect(fs.exists('/w/big/cfg/planted')).toBe(false)
@@ -1634,6 +1675,7 @@ describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityF
         path.join(state, 'audit', 'local.anchor.json'),
         path.join(state, 'audit', 'local.lock'),
       ],
+      audit: { dir: path.join(state, 'audit'), tenantId: 'local' },
     })
   })
 })

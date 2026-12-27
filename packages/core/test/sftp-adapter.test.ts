@@ -16,7 +16,7 @@ import { createSsh2TransferAdapter, type SftpClientLike, type StageHooks } from 
 import { createMemoryTrustStore, type HostKeyStore } from '../src/ssh/trust-store.js'
 import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../src/transfer/limits.js'
 import { issueTicket, redeemTicket, type TicketGrant, type TransferTicket } from '../src/transfer/ticket.js'
-import { advertised, dir, fifo, file, link, startLoopbackSshd, type LoopbackSshd, type Node } from './helpers/loopback-sshd.js'
+import { advertised, dir, fifo, file, keyPair, link, startLoopbackSshd, type LoopbackSshd, type Node } from './helpers/loopback-sshd.js'
 
 /**
  * **진짜 어댑터를 메모리 파일을 가진 진짜 ssh2 서버에 붙인다.** 단언은 서버가 받은 요청(`ops`)과 서버의 파일(`nodes`)로
@@ -28,14 +28,6 @@ import { advertised, dir, fifo, file, link, startLoopbackSshd, type LoopbackSshd
 
 const { STATUS_CODE } = ssh2.utils.sftp
 
-/** ssh2 의 키 생성기는 가끔 자기가 못 읽는 ed25519 키를 낸다(라운드110 실측) — 읽힐 때까지 만든다. */
-const keyPair = (): { private: string; blob: Buffer } => {
-  for (;;) {
-    const k = ssh2.utils.generateKeyPairSync('ed25519')
-    const parsed = ssh2.utils.parseKey(k.private)
-    if (!(parsed instanceof Error)) return { private: k.private, blob: parsed.getPublicSSH() }
-  }
-}
 const HOST_KEY = keyPair()
 const OTHER_KEY = keyPair()
 const scratch = mkdtempSync(path.join(tmpdir(), 'sentinel-sftp-'))

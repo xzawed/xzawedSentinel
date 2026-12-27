@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import nodeFs, { type BigIntStats } from 'node:fs'
 import path from 'node:path'
-import { auditDirOf, auditFilesOf } from '../audit/files.js'
+import { auditDirOf, auditFilesOf, auditSegmentsIn } from '../audit/files.js'
 import { HOST_PLATFORM, type PathPlatform, type SentinelConfig } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 import { trustFileOf } from '../ssh/trust-store.js'
@@ -164,6 +164,8 @@ export type Ceiling = {
   readonly stateDirs: readonly string[]
   /** 설정 · 신뢰 · 감사 파일. 파일 하나만 링크일 수 있다([B-199]) — `identityFile` 과 같은 규칙으로 지킨다. */
   readonly stateFiles: readonly string[]
+  /** 회전한 감사 조각의 이름은 설정에서 나오지 않는다 — 판정할 때 이 디렉터리에서 읽어 `stateFiles` 처럼 지킨다. */
+  readonly audit: { readonly dir: string; readonly tenantId: string } | undefined
 }
 
 /**
@@ -185,6 +187,7 @@ export function ceilingOf(config: SentinelConfig, at: { readonly configPath: str
       trustFileOf(at.stateDir, config.tenantId),
       ...Object.values(auditFilesOf(auditDir, config.tenantId)),
     ]),
+    audit: Object.freeze({ dir: auditDir, tenantId: config.tenantId }),
   })
 }
 
@@ -450,7 +453,7 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
     if (real !== undefined) trees.push(real)
     else if (isDanglingKeyLink(fs, dir)) danglingKeyLink = true
   }
-  for (const file of [...ceiling.identityFiles, ...ceiling.stateFiles]) {
+  for (const file of [...ceiling.identityFiles, ...ceiling.stateFiles, ...auditSegmentPathsOf(fs, ceiling, detail)]) {
     const lexical = mod.resolve(file)
     const real = realOrMissing(fs, lexical, 'identityFile 이나 설정 · 상태 파일을', detail)
     if (real !== undefined) {
@@ -466,6 +469,21 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
     missingKeyPaths.push(...positions)
   }
   return { roots: outermost(trees, fs.platform), keyPaths, keyReals, missingKeyPaths, danglingKeyLink }
+}
+
+/** 지금 있는 감사 조각들. 디렉터리가 없으면 조각도 없다 — 그 밖의 실패는 「모른다」 이므로 `PATH_PROTECTED` 다. */
+function auditSegmentPathsOf(fs: LocalFs, { audit }: Ceiling, detail?: Record<string, unknown>): readonly string[] {
+  if (audit === undefined) return []
+  const mod = pathOf(fs.platform)
+  try {
+    return fs
+      .readdir(audit.dir)
+      .filter((name) => auditSegmentsIn([name], audit.tenantId).length > 0)
+      .map((name) => mod.join(audit.dir, name))
+  } catch (e) {
+    if (MISSING_ERRNOS.has(errnoOf(e))) return []
+    throw unjudgeable(e, detail)
+  }
 }
 
 /** 풀린 자리. 없으면 `undefined` — 그 밖의 실패는 「없다」 가 아니라 「모른다」 이므로 `PATH_PROTECTED` 다. */

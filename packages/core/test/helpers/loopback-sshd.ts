@@ -45,6 +45,15 @@ class Status extends Error {
   }
 }
 
+/** ssh2 의 키 생성기는 가끔 자기가 못 읽는 ed25519 키를 낸다(라운드110 실측) — 읽힐 때까지 만든다. */
+export const keyPair = (): { private: string; blob: Buffer } => {
+  for (;;) {
+    const k = ssh2.utils.generateKeyPairSync('ed25519')
+    const parsed = ssh2.utils.parseKey(k.private)
+    if (!(parsed instanceof Error)) return { private: k.private, blob: parsed.getPublicSSH() }
+  }
+}
+
 export const file = (text = '', mode = 0o644): Node => ({ kind: 'file', mode, data: Buffer.from(text) })
 export const dir = (): Node => ({ kind: 'dir', mode: 0o755, data: Buffer.alloc(0) })
 export const link = (target: string): Node => ({ kind: 'link', mode: 0o777, data: Buffer.alloc(0), target })
