@@ -323,7 +323,11 @@ describe('CI — 필수 검사의 이름 (B-179)', () => {
     'integration (real sshd)',
   ]
 
-  /** 이 파일이 쓰는 모양만 읽는다. 모르는 모양은 던진다 — 조용히 건너뛰면 이름이 바뀐 것을 못 본다. */
+  /**
+   * 이 파일이 쓰는 모양만 읽는다. 모르는 모양은 던진다 — 조용히 건너뛰면 이름이 바뀐 것을 못 본다. 잡의 열쇠도 그렇다: `uses` 는
+   * 다른 이름을 내고, `if` 와 `needs` 는 건너뛴 잡을 초록으로 세게 한다.
+   */
+  const JOB_KEYS: readonly string[] = ['name', 'runs-on', 'timeout-minutes', 'strategy', 'steps']
   const checkNamesOf = (yaml: string): string[] => {
     const lines = yaml.split(/\r?\n/).filter((l) => !/^\s*(#|$)/.test(l))
     const from = lines.indexOf('jobs:')
@@ -338,6 +342,10 @@ describe('CI — 필수 검사의 이름 (B-179)', () => {
       else throw new Error(`읽을 수 없는 줄이다: ${line}`)
     }
     for (const { id, body } of jobs) {
+      for (const line of body) {
+        const key = /^ {4}([^ :][^:]*)/.exec(line)?.[1]
+        if (key !== undefined && !JOB_KEYS.includes(key)) throw new Error(`${id}: 모르는 열쇠다: ${line}`)
+      }
       const name = body.map((l) => /^ {4}name: (.+)$/.exec(l)?.[1]).find((n) => n !== undefined)
       const at = body.findIndex((l) => /^ {6}matrix:/.test(l))
       const axes: [string, string[]][] = []
@@ -386,6 +394,11 @@ describe('CI — 필수 검사의 이름 (B-179)', () => {
     ['이름 없는 매트릭스', "jobs:\n  a:\n    strategy:\n      matrix:\n        x: [1, 2]\n"],
     ['다른 식', "jobs:\n  a:\n    name: a ${{ github.ref }}\n"],
     ['jobs 가 없다', 'name: CI\n'],
+    // 이름은 그대로 읽히는데 GitHub 이 다른 이름을 내거나, 돌지 않고도 초록으로 센다.
+    ['다른 워크플로를 부르는 잡', 'jobs:\n  a:\n    name: a\n    uses: ./.github/workflows/b.yml\n'],
+    ['조건이 붙은 잡', 'jobs:\n  a:\n    name: a\n    if: false\n    runs-on: x\n'],
+    ['다른 잡에 매인 잡', 'jobs:\n  a:\n    name: a\n    needs: b\n    runs-on: x\n'],
+    ['따옴표 친 열쇠', 'jobs:\n  a:\n    name: a\n    "uses": ./b.yml\n'],
   ])('모르는 모양은 던진다 — %s', (_n, yaml) => {
     expect(() => checkNamesOf(yaml)).toThrow()
   })
