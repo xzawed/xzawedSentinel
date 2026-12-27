@@ -1557,6 +1557,8 @@ expect(placed.toString()).not.toContain('CHANGED')
     대상 이름 없음 — 설계 §12-8 의 다운로드 절반).
   - 결과: 키가 정확히 열 개 · `outcome` 이 `transfer.end.outcome` 과 같다 · `localPath`·`remotePath` 는 요청 그대로 ·
     `localResolved` 는 `realpathSync.native` 가 푼 값(업로드는 원본 · 다운로드는 만든 파일 — 설계 §12-14).
+  - **감사 조각이 링크일 때**([B-199] 의 남은 것) — 회전한 조각(`auditSegmentsIn` 이 찾는 이름) 하나가 루트 안의 파일을 가리키는 링크면
+    그 실물의 업로드는 `PATH_PROTECTED` 다. `ceilingOf` 는 이름을 설정에서만 얻으므로 조각의 이름은 천장을 풀 때 감사 디렉터리에서 읽는다.
   - 인자 한 번 읽기: 두 번째 읽기부터 다른 `remotePath` 를 주는 getter 인자 → `begin.remotePath` 와 어댑터가 받은 표의
     `remotePath` 가 **첫 값**.
   - epoch: 승인 중 `inventory.epoch` 가 바뀐다 → `EPOCH_MISMATCH` · `transfer.begin` 0.
