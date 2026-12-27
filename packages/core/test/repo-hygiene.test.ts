@@ -307,6 +307,91 @@ describe('공급망 — `--ignore-scripts` 를 기계가 집행한다 (라운드
 })
 
 /**
+ * **저장소 규칙이 이름으로 요구하는 검사가 실제로 나오는가 (B-179 · 소유자 결정 2026-12-27).**
+ *
+ * `main` 의 규칙은 아래 일곱 이름이 초록이어야 병합하게 한다. 규칙은 GitHub 에 있어 여기서 읽지 못한다. 잡의 이름이나 매트릭스
+ * 값이 바뀌면 옛 이름은 영원히 보고되지 않아 **모든 PR 이 막히고**, 새 이름은 아무도 요구하지 않는다.
+ */
+describe('CI — 필수 검사의 이름 (B-179)', () => {
+  const REQUIRED = [
+    'audit (deps)',
+    'audit lock (macos-latest)',
+    'audit lock (windows-latest)',
+    'check (node 20.19)',
+    'check (node 22.12)',
+    'check (node 24)',
+    'integration (real sshd)',
+  ]
+
+  /** 이 파일이 쓰는 모양만 읽는다. 모르는 모양은 던진다 — 조용히 건너뛰면 이름이 바뀐 것을 못 본다. */
+  const checkNamesOf = (yaml: string): string[] => {
+    const lines = yaml.split(/\r?\n/).filter((l) => !/^\s*(#|$)/.test(l))
+    const from = lines.indexOf('jobs:')
+    if (from < 0) throw new Error('jobs: 가 없다')
+    const names: string[] = []
+    const jobs: { id: string; body: string[] }[] = []
+    for (const line of lines.slice(from + 1)) {
+      if (!line.startsWith(' ')) break
+      const id = /^ {2}(\S.*):$/.exec(line)?.[1]
+      if (id !== undefined) jobs.push({ id, body: [] })
+      else if (/^ {4}/.test(line) && jobs.length > 0) jobs.at(-1)?.body.push(line)
+      else throw new Error(`읽을 수 없는 줄이다: ${line}`)
+    }
+    for (const { id, body } of jobs) {
+      const name = body.map((l) => /^ {4}name: (.+)$/.exec(l)?.[1]).find((n) => n !== undefined)
+      const at = body.findIndex((l) => /^ {6}matrix:/.test(l))
+      const axes: [string, string[]][] = []
+      for (const line of at < 0 ? [] : body.slice(at + 1)) {
+        if (!line.startsWith('        ')) break
+        const [, key, list] = /^ {8}([\w-]+): \[([^\]]+)\]$/.exec(line) ?? []
+        if (key === undefined || list === undefined) throw new Error(`${id}: 읽을 수 없는 매트릭스다: ${line}`)
+        axes.push([key, list.split(',').map((v) => v.trim().replace(/^(['"])(.*)\1$/, '$2'))])
+      }
+      if (at >= 0 && (axes.length === 0 || name === undefined)) throw new Error(`${id}: 매트릭스의 이름을 정할 수 없다`)
+      let made = [name ?? id]
+      for (const [key, values] of axes) {
+        const slot = `\${{ matrix.${key} }}`
+        if (!made.every((n) => n.includes(slot))) throw new Error(`${id}: 이름이 ${key} 를 쓰지 않는다`)
+        made = made.flatMap((n) => values.map((v) => n.replaceAll(slot, v)))
+      }
+      if (made.some((n) => n.includes('${{') || /^['"]/.test(n) || / #/.test(n))) throw new Error(`${id}: 이름을 읽을 수 없다: ${made.join()}`)
+      names.push(...made)
+    }
+    return names.sort()
+  }
+  const ci = (): string => readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
+
+  it('ci.yml 이 내는 검사가 정확히 그 일곱이다', () => {
+    expect(
+      checkNamesOf(ci()),
+      'CI 검사의 이름이 저장소 규칙(ruleset)이 요구하는 이름과 갈렸다 — 규칙이 옛 이름을 기다려 모든 PR 의 병합이 막힌다. 소유자가 규칙을 같이 바꾸고 이 목록도 고친다',
+    ).toEqual(REQUIRED)
+  })
+
+  it.each<[string, string, string]>([
+    ['잡의 이름', 'name: integration (real sshd)', 'name: integration'],
+    ['매트릭스 값', "'22.12', '24']", "'22.13', '24']"],
+    ['매트릭스 값을 뺀다', "['20.19', ", '['],
+    ['매트릭스 이름의 틀', 'name: audit lock (', 'name: lock ('],
+    ['새 잡', 'jobs:\n', 'jobs:\n  extra:\n    runs-on: ubuntu-latest\n'],
+  ])('탐지기가 문다 — %s', (_n, from, to) => {
+    const yaml = ci().replaceAll('\r\n', '\n')
+    expect(yaml.split(from), '바꿀 자리가 하나가 아니다').toHaveLength(2)
+    expect(checkNamesOf(yaml.replace(from, to))).not.toEqual(REQUIRED)
+  })
+
+  it.each<[string, string]>([
+    ['include', "jobs:\n  a:\n    name: a (${{ matrix.x }})\n    strategy:\n      matrix:\n        x: [1]\n        include:\n          - x: 2\n"],
+    ['쓰지 않는 축', "jobs:\n  a:\n    name: a\n    strategy:\n      matrix:\n        x: [1, 2]\n"],
+    ['이름 없는 매트릭스', "jobs:\n  a:\n    strategy:\n      matrix:\n        x: [1, 2]\n"],
+    ['다른 식', "jobs:\n  a:\n    name: a ${{ github.ref }}\n"],
+    ['jobs 가 없다', 'name: CI\n'],
+  ])('모르는 모양은 던진다 — %s', (_n, yaml) => {
+    expect(() => checkNamesOf(yaml)).toThrow()
+  })
+})
+
+/**
  * **CI 게이트의 범위를 기계가 센다 (라운드69 Q5 — 생존한 변이).**
  *
  * 공급망 작업을 끝내고 mutation 을 돌렸더니 **CI 의 dev 축 audit 줄을 지워도 전부

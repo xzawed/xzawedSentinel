@@ -87,9 +87,9 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
    겸하는 것에 대한 유일한 완화다. 사전 Grok 은 Task 7·9·11 에서 필수.
 4. **`npm run check` 없이 커밋하지 않고, `main` 에 직접 커밋하지 않는다** —
    모든 작업은 **브랜치 → PR → 병합**으로 끝난다. 예외 없다.
-   ⚠ **병합 전에 CI 초록을 눈으로 본다.** 로컬 `check` 는 **Windows 한 벌**이고 CI 는
-   우분투 × Node 3종이다. 실측: 로컬이 초록인 PR 둘을 그대로 병합했고 **둘 다 CI 에서
-   빨갰다** — `main` 이 두 커밋 동안 빨간 채로 있었다. `gh pr checks <n> --watch`.
+   ⚠ **빨간 CI 는 저장소 규칙이 병합을 막는다**(검사의 이름은 `repo-hygiene.test.ts` 가 센다). 로컬 `check` 는
+   **Windows 한 벌**이라 초록이어도 CI 는 빨갈 수 있다 — `gh pr checks <n> --watch`. **PR 에 달린 지적은
+   규칙이 보지 않는다** — 병합 전에 사람이 읽는다.
    ⚠ **파이프와 `;` 가 `check` 의 종료코드를 삼킨다** — `check | tail` 은 `tail` 의
    0 을, `check; git commit` 은 `commit` 의 것을 준다. **둘 다 실제로 빨간 채로
    커밋을 들여보냈다**(2026-09-15, 2회). `&&` 로 잇고 종료코드를 눈으로 본다 —
