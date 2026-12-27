@@ -396,10 +396,16 @@ describe('TransferResult → MCP 응답', () => {
   }
   const textOf = (r: TransferResult): string => toTransferResult(r).content[0]?.text ?? ''
 
+  /** 구조화 필드만 모델에게 주는 클라이언트가 있다(B-208). 본문에만 있는 말은 거기서 사라진다. */
+  it('증적이 온전하지 않다는 말도 구조화 필드에 있다', () => {
+    const m = toTransferResult({ ...DONE, auditIncomplete: true })
+    expect(m.structuredContent['note']).toMatch(/^\[불완전\] .*\nposix-rename 이 성공했다/)
+    expect(m.content[0]?.text.startsWith(`${String(m.structuredContent['note'])}\n{`)).toBe(true)
+  })
+
   it('결과 열 필드를 그대로 싣고, 본문에도 있다', () => {
     const m = toTransferResult(DONE)
-    expect(m.structuredContent).toEqual(DONE)
-    expect(Object.keys(m.structuredContent)).toHaveLength(10)
+    expect(m.structuredContent).toEqual({ ...DONE, note: textOf(DONE).split('\n')[0] })
     expect(m.isError).toBe(false)
     expect(JSON.parse(textOf(DONE).split('\n').slice(1).join('\n'))).toEqual(DONE)
   })
@@ -485,10 +491,24 @@ describe('list-hosts 의 투영 — 비밀은 실리지 않는다', () => {
 describe('PipelineResult → MCP 응답 (B-35)', () => {
   it('성공은 구조화 필드와 텍스트를 함께 싣는다', () => {
     const m = toMcpResult(RESULT)
-    expect(m.structuredContent).toEqual(RESULT.structured)
+    expect(m.structuredContent).toEqual({ ...RESULT.structured, text: RESULT.text })
     expect(m.content).toEqual([{ type: 'text', text: RESULT.text }])
     expect(m.isError).toBe(false)
   })
+
+  /**
+   * **어느 쪽만 읽어도 같은 것을 안다 (B-208).** Claude Code 는 `structuredContent` 가 있으면 본문을 버린다(실측 2.1.358) — 모델이
+   * 명령의 출력도 봉투도 못 봤다. 본문만 읽는 클라이언트도 있어 둘 다 싣는다.
+   */
+  it.each([{}, { timedOut: true }, { auditIncomplete: true }, { outputCut: true }, { exitCode: 7 }, { exitCode: null, exitSignal: 'SIGKILL' }])(
+    '본문의 글이 구조화 필드에 글자까지 같게 있다 — %o',
+    (over) => {
+      const m = toMcpResult(withStructured(over))
+      expect(m.structuredContent['text']).toBe(m.content[0]?.text)
+      expect(m.structuredContent['text']).toContain(RESULT.text)
+      expect(PipelineOutputSchema.strict().safeParse(m.structuredContent).success).toBe(true)
+    },
+  )
 
   it('exit ≠ 0 은 오류가 아니다 — 명령 실패는 정상 결과다', () => {
     expect(toMcpResult(withStructured({ exitCode: 1 })).isError).toBe(false)
@@ -551,11 +571,10 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(toMcpResult(withStructured({ coreDumped: true })).isError).toBe(false)
   })
 
-  it('출력 스키마가 structured 를 그대로 받는다', () => {
+  it('출력 스키마가 structured 와 본문을 그대로 받는다', () => {
     expect(Object.keys(PipelineOutputSchema.shape).sort()).toEqual(
-      Object.keys(RESULT.structured).sort(),
+      [...Object.keys(RESULT.structured), 'text'].sort(),
     )
-    expect(PipelineOutputSchema.safeParse(RESULT.structured).success).toBe(true)
   })
 })
 

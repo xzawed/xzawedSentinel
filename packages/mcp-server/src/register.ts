@@ -16,7 +16,7 @@ export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHosts
 /**
  * 스펙 §6-5 의 `structuredContent` 필드 집합.
  *
- * `core` 의 `StructuredResult` 와 **같은 집합**이어야 한다. 갈리면 모델이 보는 계약과
+ * `core` 의 `StructuredResult` 에 `text` 를 더한 집합이어야 한다. 갈리면 모델이 보는 계약과
  * 실제 값이 어긋나고, 그것을 잡아 줄 것이 없다 — 그래서 테스트가 두 키 집합을 대조한다.
  */
 export const PipelineOutputSchema = z.object({
@@ -38,12 +38,17 @@ export const PipelineOutputSchema = z.object({
   noExitStatus: z.boolean(),
   outputCut: z.boolean(),
   auditIncomplete: z.boolean(),
+  text: z.string(),
 })
 
 /** 오류 코드가 실리는 `_meta` 열쇠. **코드를 기계가 집을 수 있어야 한다**(R39-03) — 본문을 파싱시키지 않는다. */
 export const ERROR_CODE_META = 'sentinel-ssh/code'
 
 type Text = readonly { readonly type: 'text'; readonly text: string }[]
+/**
+ * **두 칸은 같은 것을 말한다 (B-208).** `structuredContent` 가 있으면 본문을 버리는 클라이언트가 있고(Claude Code 2.1.358 실측), 본문만 읽는
+ * 클라이언트도 있다. 한쪽에만 적은 말은 어느 한쪽의 모델에게 가지 않는다 — 명령의 출력과 봉투가 그렇게 사라졌다.
+ */
 export type McpToolResult = {
   readonly structuredContent: Record<string, unknown>
   readonly content: Text
@@ -120,7 +125,7 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
   else if (s.exitCode !== null && s.exitCode !== 0) notes.push(`[종료] 종료 코드 ${String(s.exitCode)}`)
   const text = notes.length === 0 ? r.text : `${notes.join('\n')}\n${r.text}`
   return {
-    structuredContent: { ...s },
+    structuredContent: { ...s, text },
     content: [{ type: 'text', text }],
     isError: s.timedOut || s.noExitStatus || s.outputCut || s.auditIncomplete,
   }
@@ -135,10 +140,10 @@ export function toTransferResult(r: TransferResult): McpToolResult {
     r.direction === 'upload'
       ? 'posix-rename 이 성공했다 — 그 이름 뒤의 바이트는 확인하지 않았다'
       : '로컬에 새 파일을 만들었다 — 원격에서 온 바이트이고 봉투가 보지 않았다'
-  const text = `${did}\n${JSON.stringify(r, null, 2)}`
+  const note = r.auditIncomplete ? `${NO_ENDING}\n${did}` : did
   return {
-    structuredContent: { ...r },
-    content: [{ type: 'text', text: r.auditIncomplete ? `${NO_ENDING}\n${text}` : text }],
+    structuredContent: { ...r, note },
+    content: [{ type: 'text', text: `${note}\n${JSON.stringify(r, null, 2)}` }],
     isError: r.auditIncomplete,
   }
 }

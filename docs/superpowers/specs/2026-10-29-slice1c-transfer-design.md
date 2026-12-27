@@ -378,7 +378,7 @@ PolicyMeta |= { mode: 'transfer'; direction: 'upload' | 'download' }
 - 핸들러는 어댑터를 주입받지 않는다 — `runTransfer(deps, principal, direction, args, signal)` 를 부를 뿐이다.
   `transfer` 절이 없어도 툴은 등록되고 `TRANSFER_DISABLED` 로 답한다(터널과 같다).
 - **출력**: `{ transferId, hostId, direction, outcome, remotePath, localPath, localResolved, bytes, sha256,
-  auditIncomplete }`. `outcome` 은 업로드면 `'renamed'`, 다운로드면 `'created'` 다 — `transfer.end` 와 **같은 말**이다
+  auditIncomplete, note }`. `note` 는 본문의 첫머리(한 일 · 증적이 온전하지 않다는 말)다 — 구조화 필드만 모델에게 주는 클라이언트가 있다([B-208]). `outcome` 은 업로드면 `'renamed'`, 다운로드면 `'created'` 다 — `transfer.end` 와 **같은 말**이다
   (라운드101 R1). `localPath`·`remotePath` 는 **요청한 그대로**다 — 풀린 원격 경로는 감사만 받는다(§3-1).
   `localResolved` 는 풀어 본 **로컬** 절대 경로다(업로드는 원본 · 다운로드는 만든 파일) — 모델이 받은 파일을 자기
   툴로 열 자리다. 파이프라인의 12필드 스키마를 재사용하지 않는다 — `wireHash`·`exitCode` 가 없는 결과에 그 필드를
