@@ -153,6 +153,51 @@ describe('옮겨 둔 조각은 조작이 아니라 「없다」 다', () => {
     expect(results()).toEqual(['missing', 'ok', 'broken', 'ok'])
   })
 
+  describe('세는 사이에 옮겼다', () => {
+    /** `file` 을 `n` 번째로 열기 직전에 옮긴다. */
+    const movedBeforeOpen = (file: string, n: number): void => {
+      const real = fs.openSync
+      let seen = 0
+      vi.spyOn(fs, 'openSync').mockImplementation(((...a: Parameters<typeof fs.openSync>) => {
+        if (a[0] === file && ++seen === n) fs.rmSync(file)
+        return real(...a)
+      }))
+    }
+
+    it('이름을 읽은 뒤 열기 전', () => {
+      seed(7)
+      movedBeforeOpen(seg(1), 1)
+      expect(results()).toEqual(['missing', 'ok', 'ok', 'ok'])
+    })
+
+    it.each([1, 2])('앞을 모르는 조각은 두 번 연다 — %i 번째 앞', (n) => {
+      seed(7)
+      fs.rmSync(seg(1))
+      movedBeforeOpen(seg(2), n)
+      expect(results()).toEqual(['missing', 'missing', 'ok', 'ok'])
+    })
+
+    it('깨진 줄을 이미 봤으면 깨진 것이다', () => {
+      seed(7)
+      put(2, linesOf(2).map((l) => l.replace('E3', 'XX')))
+      const [open, close] = [fs.openSync, fs.closeSync]
+      let fd: number | undefined
+      vi.spyOn(fs, 'openSync').mockImplementation(((...a: Parameters<typeof fs.openSync>) => {
+        const got = open(...a)
+        if (a[0] === seg(2)) fd = got
+        return got
+      }))
+      vi.spyOn(fs, 'closeSync').mockImplementation((x) => {
+        close(x)
+        if (x !== fd) return
+        fd = undefined // 번호는 다시 쓰인다
+        fs.rmSync(seg(2))
+      })
+      expect(results()).toEqual(['ok', 'broken', 'ok', 'ok'])
+      expect(fs.existsSync(seg(2)), '전제: 정말 옮겨졌다').toBe(false)
+    })
+  })
+
   it('지금 조각이 없는 것은 깨진 것이다 — 부팅도 거부한다', () => {
     seed(7)
     fs.rmSync(seg(4))

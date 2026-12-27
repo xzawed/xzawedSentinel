@@ -87,9 +87,10 @@ export function stateFileWarnings(
   const dir = stateDirOf(env, home)
   // 잠금 파일은 내용이 없다 — 읽혀도 새는 것이 없다.
   const audit = auditDirOf(dir)
-  const { chain, anchor } = auditFilesOf(audit, tenantId)
-  const rotated = auditSegmentsIn(sfs.readdir(audit), tenantId).filter((n) => n > 1)
-  const files = [trustFileOf(dir, tenantId), chain, anchor, ...rotated.map((n) => auditSegmentOf(audit, tenantId, n))]
+  const found = auditSegmentsIn(sfs.readdir(audit), tenantId)
+  // 하나도 없으면 아직 안 만든 것이라 첫 조각의 자리를 본다. 뒤의 것이 있는데 첫째가 없으면 운영자가 옮긴 것이다.
+  const segments = found.length === 0 ? [1] : found
+  const files = [trustFileOf(dir, tenantId), auditFilesOf(audit, tenantId).anchor, ...segments.map((n) => auditSegmentOf(audit, tenantId, n))]
   const out: string[] = []
   for (const f of files) {
     const mode = sfs.statMode(f)

@@ -39,8 +39,8 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
     const dir = stateDirOf(ENV, '/home/me')
     expect(seen).toEqual([
       path.join(dir, 'local.json'),
-      path.join(dir, 'audit', 'local.jsonl'),
       path.join(dir, 'audit', 'local.anchor.json'),
+      path.join(dir, 'audit', 'local.jsonl'),
     ])
   })
 
@@ -55,6 +55,12 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
     expect(seen.filter((p) => p.includes('+'))).toEqual([path.join(audit, 'local+2.jsonl'), loose])
     expect(w).toHaveLength(1)
     expect(w[0]).toContain('local+3.jsonl')
+  })
+
+  it('옮겨 둔 첫 조각의 이름으로 경고하지 않는다 — Windows 는 없는 파일도 본다 (B-175)', () => {
+    const w = stateFileWarnings(ENV, '/home/me', 'local', fakeFs({ platform: 'win32', readdir: () => ['local+2.jsonl', 'local.anchor.json'] }))
+    expect(w.filter((m) => m.includes('local+2.jsonl'))).toHaveLength(1)
+    expect(w.filter((m) => m.includes('local.jsonl'))).toEqual([])
   })
 
   it('POSIX — 느슨한 모드는 판정 함수의 문안 그대로 경고한다', () => {

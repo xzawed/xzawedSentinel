@@ -88,8 +88,6 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
 
   const closed = (n: number): void => {
     const file = fileOf(n)
-    // 이름을 읽은 뒤에 옮겼을 수 있다.
-    if (!fs.existsSync(file)) return missing(n, n)
     let from = known
     known = undefined
     try {
@@ -101,6 +99,8 @@ export function checkAudit(dir: string, tenantId: string): AuditCheck {
       done.push(report(n, from, tail))
       known = tail
     } catch (e) {
+      // 이름을 읽은 뒤에 옮겼을 수 있고, 없는 파일은 빈 파일로 읽힌다. 깨진 줄을 봤으면 그 뒤에 옮겨졌어도 깨진 것이다.
+      if (e instanceof BrokenChain && e.verdict.reason === 'empty' && !fs.existsSync(file)) return missing(n, n)
       done.push(report(n, from, undefined, e))
     }
   }
