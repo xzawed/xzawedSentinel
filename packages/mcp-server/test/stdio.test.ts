@@ -78,8 +78,23 @@ afterEach(async () => {
   for (const s of open.splice(0)) await s.close()
 })
 
+type More = (s: McpServer, marks: { readonly calls: string[]; readonly aborted: string[] }) => void
+
+/** 중단을 받고도 안 끝나는 툴 — 끊기를 기다리는 것과 끝나기를 기다리는 것을 가른다. */
+const hang: More = (s, { calls, aborted }) => {
+  s.registerTool('hang', { description: 'x' }, (ctx) => {
+    calls.push('hang')
+    const { signal } = ctx.mcpReq
+    const mark = (): void => void aborted.push('hang')
+    // 요청과 취소가 한 덩이로 오면 부를 때 이미 중단돼 있다.
+    if (signal.aborted) mark()
+    else signal.addEventListener('abort', mark)
+    return new Promise(() => undefined)
+  })
+}
+
 /** 승인을 묻는 툴 하나를 단 서버를 띄우고 줄 단위로 말을 건다. */
-const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: McpServer) => void): Promise<Wire> => {
+const dial = async (early: readonly Record<string, unknown>[] = [], more?: More): Promise<Wire> => {
   const calls: string[] = []
   const aborted: string[] = []
   const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
@@ -98,17 +113,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     })
     return { content: [{ type: 'text', text: JSON.stringify(a) }] }
   })
-  // 중단을 받고도 한참 안 끝나는 툴 — 끊기를 기다리는 것과 끝나기를 기다리는 것을 가른다.
-  server.registerTool('hang', { description: 'x' }, (ctx) => {
-    calls.push('hang')
-    const { signal } = ctx.mcpReq
-    const mark = (): void => void aborted.push('hang')
-    // 요청과 취소가 한 덩이로 오면 부를 때 이미 중단돼 있다.
-    if (signal.aborted) mark()
-    else signal.addEventListener('abort', mark)
-    return new Promise(() => undefined)
-  })
-  more?.(server)
+  more?.(server, { calls, aborted })
   open.push(server)
 
   const stdin = new PassThrough()
@@ -369,7 +374,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const w = await dial()
     w.send(init('2025-06-18'))
     w.send({ id: 'list', method: 'tools/list', params: {} })
-    expect((await w.reply('list')).result?.['tools']).toHaveLength(3)
+    expect((await w.reply('list')).result?.['tools']).toHaveLength(2)
   })
 
   it('initialize 앞의 ping 은 답한다 — 2025 규격이 허용한다 (오탐 가드)', async () => {
@@ -417,7 +422,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
 
   /** 거절될 `initialize` 에 붙어 온 요청은 이미 돌고 있다. 문을 다시 닫으며 취소까지 막으면 멈출 길이 없다. */
   it('initialize 가 거절된 뒤에 온 취소도 도는 요청에 닿는다', async () => {
-    const w = await dial()
+    const w = await dial([], hang)
     w.send({ id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
     w.send(ask('call', { name: 'hang' }))
     expect((await w.reply('bad')).error).toBeDefined()
@@ -427,7 +432,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
   })
 
   it('initialize 와 한 덩이로 온 요청과 그 취소도 순서대로 닿는다', async () => {
-    const w = await dial()
+    const w = await dial([], hang)
     const lines = [
       init('2025-11-25'),
       { method: 'notifications/initialized' },
@@ -573,7 +578,7 @@ describe('전송이 오류로 닫힐 때 (B-165)', () => {
  */
 describe('진행 중인 요청의 id 를 다시 쓰면 거절한다 (B-185)', () => {
   const running = async (id: unknown, name = 'hang'): Promise<Wire> => {
-    const w = await dial()
+    const w = await dial([], hang)
     w.send(init('2025-11-25'))
     await w.reply('init')
     w.send({ method: 'notifications/initialized' })
@@ -679,7 +684,7 @@ describe('시작과 끊기 — SDK 의 진입점이 대신해 주지 않는다 (
     ['stdout 이 고장 난다', (w: Wire) => w.failOut('EIO'), ['x']],
     ['진입점이 끊는다', (w: Wire) => (w.cut(), expect(w.aborted).toEqual(['hang'])), []],
   ] as const)('%s — 도는 요청을 중단한 뒤 닫힘을 한 번 알린다', async (_n, leave, broken) => {
-    const w = await dial()
+    const w = await dial([], hang)
     w.send(init('2025-11-25'))
     await w.reply('init')
     w.send(ask('call', { name: 'hang' }))
