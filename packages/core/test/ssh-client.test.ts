@@ -4,6 +4,7 @@ import { createServer, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import ssh2 from 'ssh2'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ALGORITHMS, createClient } from '../src/ssh/client.js'
 
@@ -135,4 +136,30 @@ describe('배선 — 지키지 않는 Client 를 만들지 않는다 (B-165)', (
       .filter((f) => /\bnew Client\(/.test(readFileSync(path.join(src, f), 'utf8')))
     expect(makers.map((f) => f.replaceAll(path.sep, '/'))).toEqual(['ssh/client.ts'])
   })
+})
+
+it('연결이 닫힌 뒤에 이어진 에이전트 연결도 닫는다 (B-203)', async () => {
+  type Give = (err: Error | null, stream?: PassThrough) => void
+  let give: Give | undefined
+  class Late extends ssh2.BaseAgent {
+    override getIdentities(): void {}
+    override sign(): void {}
+    override getStream(cb: Give): void {
+      give = cb
+    }
+  }
+  const create = vi.spyOn(ssh2, 'createAgent').mockReturnValue(new Late())
+  cleanups.push(() => create.mockRestore())
+  const client = createClient()
+  client.on('error', () => undefined)
+  client.connect({ sock: new PassThrough(), username: 'u', agent: 'agent.sock', algorithms: ALGORITHMS })
+  const got = vi.fn()
+  ;(client as unknown as { config: { agent: Late } }).config.agent.getStream(got)
+  const closed = new Promise<void>((r) => client.once('close', () => r()))
+  client.destroy()
+  await closed
+  const stream = new PassThrough()
+  give?.(null, stream)
+  expect(got).toHaveBeenCalledWith(null, stream)
+  expect(stream.destroyed).toBe(true)
 })

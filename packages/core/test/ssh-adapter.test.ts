@@ -3,7 +3,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import ssh2, { type Connection, type ServerChannel } from 'ssh2'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseConfig } from '../src/config/load.js'
 import { SentinelError } from '../src/errors.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
@@ -54,7 +54,7 @@ type Seen = { connections: number; users: string[]; commands: string[]; closed: 
 
 const sshServer = async (
   onExec: (ch: ServerChannel, c: Connection) => void,
-  over: { answer?: boolean; authDelayMs?: number; refuse?: boolean } = {},
+  over: { answer?: boolean; authDelayMs?: number; refuse?: boolean; keyOnly?: boolean } = {},
 ): Promise<{ port: number; seen: Seen }> => {
   const seen: Seen = { connections: 0, users: [], commands: [], closed: 0 }
   const s = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, (c) => {
@@ -63,6 +63,7 @@ const sshServer = async (
     c.on('close', () => void (seen.closed += 1))
     c.on('authentication', (a) => {
       seen.users.push(a.username)
+      if (over.keyOnly === true && a.method !== 'publickey') return a.reject(['publickey'])
       setTimeout(() => (over.refuse === true ? a.reject() : a.accept()), over.authDelayMs ?? 0)
     })
     c.on('ready', () => {
@@ -442,3 +443,79 @@ it('원격이 TCP 를 닫아 주지 않아도 실행이 끝난 연결은 정리�
   cleanups.push(() => clearInterval(poke))
   await until('연결 정리', () => gone, 6_000)
 }, 10_000)
+
+/** 에이전트는 우리 시한을 모른다. 답하지 않으면 ssh2 는 그 연결을 놓지 않아 호출마다 하나씩 쌓인다([B-203]). */
+describe('SSH 에이전트의 연결은 우리 연결과 함께 닫힌다 (B-203)', () => {
+  const KEY = ssh2.utils.parseKey(keyPair().private)
+  if (KEY instanceof Error) throw KEY
+
+  /** `silentAt` 에서 답을 멈추는 에이전트. 없으면 끝까지 답한다. */
+  const agentServer = async (silentAt?: 'identities' | 'sign'): Promise<{ opened: number; open: number; asked: string[] }> => {
+    const seen = { opened: 0, open: 0, asked: [] as string[] }
+    const socks = new Set<Socket>()
+    const s = createServer((sock) => {
+      seen.opened += 1
+      seen.open += 1
+      socks.add(sock)
+      sock.on('error', () => undefined).on('close', () => void (seen.open -= 1))
+      const proto = new ssh2.AgentProtocol(false)
+      proto.on('error', () => undefined)
+      proto.on('identities', (req) => {
+        seen.asked.push('identities')
+        if (silentAt !== 'identities') proto.getIdentitiesReply(req, [KEY])
+      })
+      proto.on('sign', (req, _key, data) => {
+        seen.asked.push('sign')
+        if (silentAt !== 'sign') proto.signReply(req, KEY.sign(data))
+      })
+      sock.pipe(proto).pipe(sock)
+    })
+    const at = process.platform === 'win32' ? `\\\\.\\pipe\\${path.basename(dir)}-${cleanups.length}` : path.join(dir, `agent-${cleanups.length}`)
+    await new Promise<void>((r) => s.listen(at, () => r()))
+    cleanups.push(() => {
+      for (const sock of socks) sock.destroy()
+      s.close()
+      vi.unstubAllEnvs()
+    })
+    vi.stubEnv('SSH_AUTH_SOCK', at)
+    return seen
+  }
+  const auth = { kind: 'agent' }
+
+  it('오탐 가드 — 답하는 에이전트로는 로그인하고 명령이 돈다', async () => {
+    const agent = await agentServer()
+    const { port, seen } = await sshServer((ch) => finish(ch), { keyOnly: true })
+    const { host } = hostsAt(port, { auth })
+    const r = await adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 5_000 })
+    expect([r.stdout.toString(), r.exitCode, seen.commands.length]).toEqual(['OK', 0, 1])
+    expect(agent.asked).toEqual(['identities', 'sign'])
+    await until('에이전트 연결 닫힘', () => agent.open === 0)
+  })
+
+  it.each(['identities', 'sign'] as const)('%s 에 답하지 않아도 시한이 지나면 연결이 남지 않는다 — 실행도 터널도', async (at) => {
+    const agent = await agentServer(at)
+    const { port, seen } = await sshServer((ch) => finish(ch), { keyOnly: true })
+    const { host } = hostsAt(port, { auth })
+    const tunnel = createSsh2TunnelConnector({ store: storeWith(port, HOST_KEY.blob), tenantId: 'local' })
+    const codes = await Promise.all([
+      codeOf(adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 700 })),
+      codeOf(tunnel.connect(host, { signal: live(), timeoutMs: 700 })),
+    ])
+    expect(codes).toEqual(['SSH_CONNECT_FAILED', 'SSH_CONNECT_FAILED'])
+    expect(agent.asked.filter((x) => x === at)).toHaveLength(2)
+    await until('에이전트 연결 닫힘', () => agent.open === 0)
+    expect(seen.commands).toEqual([])
+  })
+
+  it('기다리다 취소해도 남지 않는다', async () => {
+    const agent = await agentServer('identities')
+    const { port } = await sshServer((ch) => finish(ch), { keyOnly: true })
+    const { host } = hostsAt(port, { auth })
+    const ac = new AbortController()
+    const code = codeOf(adapterFor(port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 5_000 }))
+    await until('에이전트에 물음', () => agent.asked.length === 1)
+    ac.abort()
+    expect(await code).toBe('ABORTED')
+    await until('에이전트 연결 닫힘', () => agent.open === 0)
+  })
+})

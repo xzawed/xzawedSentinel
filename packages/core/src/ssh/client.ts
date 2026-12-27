@@ -1,5 +1,6 @@
 import type { Socket } from 'node:net'
-import { Client, type Algorithms } from 'ssh2'
+import type { Duplex } from 'node:stream'
+import ssh2, { Client, type Algorithms, type BaseAgent } from 'ssh2'
 import { SentinelError } from '../errors.js'
 
 /**
@@ -58,6 +59,34 @@ export function endClient(client: { end(): unknown }): void {
 }
 
 /**
+ * **에이전트로 가는 연결을 우리 연결과 함께 닫는다 (B-203).**
+ *
+ * ssh2 는 물을 때마다 에이전트에 새로 붙고 답이 와야 놓는다. 시한도 취소도 그 연결에 닿지 않아, 답하지 않는
+ * 에이전트에 부를 때마다 하나씩 쌓인다. 연결이 닫힌 뒤에 이어진 것도 바로 닫는다.
+ */
+function agentClosedWith(client: Client, socketPath: string): BaseAgent {
+  const agent = ssh2.createAgent(socketPath) as BaseAgent & {
+    getStream(cb: (err: Error | null | undefined, stream?: Duplex) => void): void
+  }
+  const open = new Set<Duplex>()
+  let closed = false
+  client.once('close', () => {
+    closed = true
+    for (const stream of open) stream.destroy()
+  })
+  const getStream = agent.getStream.bind(agent)
+  agent.getStream = (cb) =>
+    getStream((err, stream) => {
+      cb(err, stream)
+      if (stream === undefined) return
+      open.add(stream)
+      stream.once('close', () => open.delete(stream))
+      if (closed) stream.destroy()
+    })
+  return agent
+}
+
+/**
  * **채널이 생기는 순간부터 지키는 `Client` (B-165 · 라운드110).**
  *
  * 채널은 원격이 여는 것에 답하면 생기지만 우리 콜백은 그보다 늦다 — exec 은 원격이 **요청에까지 답해야**
@@ -71,7 +100,7 @@ export function createClient(): Client {
   const client = new Client()
   const connect = client.connect.bind(client)
   client.connect = (cfg) => {
-    connect(cfg)
+    connect(typeof cfg.agent === 'string' ? { ...cfg, agent: agentClosedWith(client, cfg.agent) } : cfg)
     const table = (client as unknown as { _chanMgr?: ChannelTable })._chanMgr
     if (typeof table?.update !== 'function') {
       // ssh2 가 바뀌어 지킬 자리를 잃었다. 방어 없이 붙느니 붙지 않는다.
