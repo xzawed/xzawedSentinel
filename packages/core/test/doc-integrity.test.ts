@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { APPROVAL_TIMEOUT_MS } from '../src/approve/types.js'
 
 /**
  * 문서 정합성 게이트 — **전수 유도만 한다.**
@@ -713,6 +714,15 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
       `표면 ↔ 소스 툴 집합이 갈렸다: ${JSON.stringify(drifts)} — 새 문서가 툴 일부만 다루는 ` +
         '절차라면 위 주석대로 표면을 열거·일부로 나눈다(게이트를 끄지 않는다)',
     ).toEqual([])
+  })
+
+  it('운영자 표면이 말하는 승인 기한이 상수와 같다', () => {
+    const minutes = APPROVAL_TIMEOUT_MS / 60_000
+    expect(read(KO)).toContain(`${String(minutes)}분 안에 답이 없거나`)
+    expect(read(GUIDE)).toContain(`승인을 기다리는 시간(${String(minutes)}분)`)
+    expect(read(GUIDE)).toContain(`${String(minutes)}분 안에 답이 없었다`)
+    expect(minutes, 'README.md 는 낱말로 적는다 — 값을 바꾸면 이 줄과 함께 고친다').toBe(5)
+    expect(read(EN)).toContain('no answer within five minutes')
   })
 
   it('툴 집합 탐지기가 실제로 문다 (자기 검사)', () => {

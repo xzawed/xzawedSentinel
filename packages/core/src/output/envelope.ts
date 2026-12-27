@@ -49,8 +49,7 @@ const MAX_NONCE_TRIES = 8
  * 봉투는 모델이 읽는 표시 계층이므로 **속성 위조는 곧 출처 위조**다. 그리고 개행이
  * 들어가면 여는 태그가 두 줄이 되어 그 자체로 봉투 모양이 깨진다.
  *
- * 라운드28이 `forMessage` 에서 세운 것과 같은 집합을 쓴다 — `Cc`(C0·DEL·C1) ·
- * `Cf`(BiDi·zero-width·BOM) · 줄 구분자. 손목록이 아니라 유니코드 속성으로 센다.
+ * 집합은 `text/deceptive.ts` 가 갖는다. 속성에만 쓴다 — 본문에 걸면 멀쩡한 이모지까지 깨진다.
  */
 /** 집합은 공유하고 **표기는 여기 것**이다(HTML 엔티티) — 라운드80·82. */
 const DECEPTIVE = deceptiveMatcher()

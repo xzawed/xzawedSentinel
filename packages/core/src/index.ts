@@ -62,7 +62,7 @@ export { riskyArgv0Warnings, splitWordWarnings } from './policy/allowlist.js'
 export { createGrantStore } from './approve/grant.js'
 export { lifetimeNow } from './approve/lifetime-clock.js'
 export { REPEAT_WINDOW_MS, createRepeatLog } from './approve/repeats.js'
-export { unavailableMessage } from './approve/types.js'
+export { APPROVAL_TIMEOUT_MS, SCREEN_TOTAL_MAX, SCREEN_VALUE_MAX, unavailableError } from './approve/types.js'
 export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 export type { ApprovalAnswer } from './approve/types.js'
 

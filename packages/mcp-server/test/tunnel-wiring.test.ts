@@ -12,6 +12,7 @@ import {
   type TunnelServer,
   type TunnelStream,
 } from '@sentinel-ssh/core'
+import { SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
 import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
@@ -67,7 +68,7 @@ const fakeRegistrar = (): {
 
 /** elicitation 을 테스트가 답한다. `answer` 가 `undefined` 면 승인자가 던진다. */
 const handlerCtx = (
-  answer?: 'once' | 'session' | 'decline',
+  answer?: 'once' | 'session' | 'decline' | Error,
 ): HandlerCtx & { asked: number; readonly screens: readonly string[] } => {
   const state = { asked: 0 }
   const screens: string[] = []
@@ -82,7 +83,7 @@ const handlerCtx = (
       elicitInput: (p: { message: string }) => {
         state.asked += 1
         screens.push(p.message)
-        if (answer === undefined) return Promise.reject(new Error('전송이 끊겼다'))
+        if (answer === undefined || answer instanceof Error) return Promise.reject(answer ?? new Error('전송이 끊겼다'))
         if (answer === 'decline') return Promise.resolve({ action: 'decline' as const })
         return Promise.resolve({ action: 'accept' as const, content: { grant: answer } })
       },
@@ -354,6 +355,17 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.audit.read('local')).toMatchObject([{ type: 'security', code: 'APPROVAL_UNAVAILABLE' }])
   })
 
+  it('답이 없어 만료되면 사람의 거부로 적지 않고, 감사가 까닭을 싣는다 (B-170)', async () => {
+    const s = setup()
+    const expired = new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out', { timeout: 1 })
+    const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(expired))
+    expect(codeOf(r)).toBe('APPROVAL_UNAVAILABLE')
+    expect(JSON.stringify(r)).toContain('사람은 거부하지 않았다')
+    expect(s.audit.read('local')).toMatchObject([
+      { type: 'security', code: 'APPROVAL_UNAVAILABLE', detail: { op: 'tunnel.open', approval: 'timeout' } },
+    ])
+  })
+
   /** 중간자일 수 있는 사건이다. exec 은 `end` 에 지문을 남기는데 터널에는 `end` 가 없다. */
   it('호스트키 불일치는 지문과 함께 감사에 남는다 (B-168)', async () => {
     const s = setup({
@@ -383,10 +395,18 @@ describe('Task 7b — 터널 배선', () => {
   /** 오염된 출력을 읽은 직후 모델이 여는 터널이다. 부품은 맞았고 배선이 0 을 고정하고 있었다(B-161). */
   it('승인 화면이 직전에 읽은 신뢰 불가 출력을 말한다', async () => {
     const s = setup()
-    s.taint.next({ hostId: 'db1', sourceKind: 'exec', argvCanonical: ['cat'] })
+    const { id } = s.taint.next({ hostId: 'web9', sourceKind: 'exec', argvCanonical: ['cat', '/var/log/x'] })
     const c = handlerCtx('once')
     await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
-    expect(c.screens[0]).toContain('신뢰 불가 출력을 1건')
+    expect(c.screens[0]).toContain(`${id} · "web9": "cat" "/var/log/x"`)
+  })
+
+  it('넷을 읽었으면 최신 셋을 보인다', async () => {
+    const s = setup()
+    for (const c of ['a', 'b', 'c', 'd']) s.taint.next({ hostId: 'web9', sourceKind: 'exec', argvCanonical: [c] })
+    const c = handlerCtx('once')
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    expect(c.screens[0]?.match(/^ {2}t\d/gm)).toEqual(['  t4', '  t3', '  t2'])
   })
 
   /** 연결이 실패하면 되돌릴 창이다. 그사이 다른 요청이 타면 감사가 모르는 창으로 터널이 열린다(B-168). */

@@ -74,18 +74,7 @@ export function forMessage(name: string, maxPoints = NAME_IN_MESSAGE_MAX): strin
  * U+009B 는 8비트 CSI 라 터미널에서 `ESC[` 처럼 동작하며, zero-width 는 서로 다른 두
  * 이름을 눈에 같게 만든다.
  *
- * **손목록이 아니라 유니코드 속성으로 센다.** `Cc`(C0 · DEL · C1) · `Cf`(BiDi 제어 ·
- * zero-width · BOM · soft hyphen)에 줄 구분자 U+2028 · U+2029 를 더한다. 손으로 적은
- * 집합은 다음에 생기는 코드포인트를 놓치고, 이 저장소는 그 형태로 이미 무너졌다
- * (`RISKY_ARGV0` 누락 — Grok T5-02).
- *
- * ⚠ **정의는 이미 셋이다** — 여기 · `output/envelope.ts` · `approver/display.ts`.
- * 초판은 "여기 하나뿐" 이라 적고 그 결정을 **B-39 가 가졌다**고 했는데, B-39 는 닫혔고
- * 그 본문에 이 결정이 없었다(라운드80). **닫힌 항목을 결정처로 가리키지 마라.**
- *
- * **라운드80 판정**: 술어 하나만 공용 leaf 모듈로 빼고 **이스케이퍼 셋은 각자 남긴다** —
- * 소비처의 계약이 HTML 엔티티 · 백슬래시-u · JSON 으로 감싼 백슬래시-u 로 서로 다르다.
- * 추출과 `HostSchema` 배선은 [B-129] 가 진다(그 항목이 깨지는 네 가지를 적는다).
+ * 집합과, 이스케이퍼를 소비처마다 따로 두는 까닭은 `text/deceptive.ts` 가 갖는다.
  */
 const DECEPTIVE = deceptiveMatcher()
 

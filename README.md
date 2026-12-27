@@ -19,10 +19,9 @@ the wire.
 > it with AI review and nobody independent has audited it. Known gaps, each with its
 > open item in the [backlog](docs/superpowers/backlog.md) (Korean):
 >
-> - A session window covers every `exec` on that host that sets no `cwd` or `env` —
->   `sh -c` and `sudo` included.
-> - The approval screen cuts a value at 4,000 characters (it says so) and does not mark
->   long runs of spaces or every invisible character. If you cannot see it all, refuse.
+> - A session window covers every other `exec` on that host. Known wrappers such as `sh`
+>   and `sudo` still ask, but they are recognised by name — a script that calls a shell
+>   itself, or a runner the list does not know, does not ask.
 > - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
 >   survives a newline or `!` there, so what runs can differ from what you approved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
@@ -48,12 +47,14 @@ in the taint session, and returned sealed in an untrusted-output envelope, after
 which the chain records how it ended.
 
 **Approval goes to a human over MCP elicitation.** A command that misses the
-allowlist escalates instead of being denied. No answer, a refusal, a timeout, or a
-client that cannot ask all end in **deny**. The human can also grant a session
+allowlist escalates instead of being denied. A refusal, no answer within five minutes,
+or a client that cannot ask all end in **deny** — and so does a request too long for the
+approval screen to show in full: you never approve bytes you were not shown. The human can also grant a session
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
-ask again, not even for `sh -c` or `sudo`. `ssh_exec_shell` and any call that sets
-`cwd` or `env` always ask, and `denied` stays denied. Declining a command closes the
-window on that host; commands already approved keep running.
+ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
+run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and
+`denied` stays denied. Declining a command closes the window on that host; commands
+already approved keep running.
 
 **A tunnel is approved as a resource, not a command** — host, remote host, remote
 port, and duration. A port missing from `allowOpen` is refused outright rather than

@@ -577,9 +577,11 @@ describe('되풀이된 요청 (B-195)', () => {
 })
 
 it.each([
-  [{ kind: 'unavailable' }, /받을 수 없었다.*끊겼을 수 있다/],
-  [{ kind: 'unavailable', why: 'form' }, /양식/],
-] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want) => {
+  [{ kind: 'unavailable' }, /받을 수 없었다.*끊겼을 수 있다/, undefined],
+  [{ kind: 'unavailable', why: 'form' }, /양식/, { approval: 'form' }],
+  [{ kind: 'unavailable', why: 'timeout' }, /5분 안에/, { approval: 'timeout' }],
+  [{ kind: 'unavailable', why: 'too-long' }, /4000자.*6000자.*나눠/, { approval: 'too-long' }],
+] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want, detail) => {
   let ran = false
   const d = deps({
     approver: { request: () => Promise.resolve(answer) },
@@ -590,6 +592,8 @@ it.each([
   expect((e as Error).message).toContain('거부하지 않았다')
   expect(ran).toBe(false)
   expect(types(d)).toEqual(['security'])
+  const [r] = d.audit.read('local')
+  expect(r?.type === 'security' ? r.detail : '없다', '감사가 만료와 거부와 끊김을 가른다').toEqual(detail)
 })
 
 /**
@@ -1480,11 +1484,21 @@ describe('1-B — 세션 grant', () => {
     [{ kind: 'exec', argv: ['a1'], cwd: '/srv' }, true, false],
     [{ kind: 'exec', argv: ['a1'], env: { A: 'b' } }, true, false],
     [{ kind: 'shell', script: 'df -h' }, true, false],
+    [{ kind: 'exec', argv: ['sh', '-c', 'id'] }, true, false],
+    [{ kind: 'exec', argv: ['/usr/bin/sudo', 'id'] }, true, false],
   ])('%o (창 저장소 %s) 은 세션을 고를 수 있다고 말한다: %s', async (intent, store, offered) => {
     const seen: ApprovalRequest[] = []
     const approver: Approver = { request: (q) => (seen.push(q), Promise.resolve({ kind: 'decline' })) }
     await codeOf(run(deps({ approver, ...(store ? { grants: createGrantStore(() => 1_000) } : {}) }), intent))
     expect(seen[0]?.sessionOffered).toBe(offered)
+  })
+
+  it('화면은 직전의 신뢰 불가 출력을 최신부터 셋 받는다', async () => {
+    const seen: ApprovalRequest[] = []
+    const d = deps({ approver: { request: (q) => (seen.push(q), Promise.resolve({ kind: 'decline' })) } })
+    for (const c of ['a', 'b', 'c', 'd']) d.taint.next({ hostId: 'web1', sourceKind: 'exec', argvCanonical: [c] })
+    await codeOf(run(d, DENIED))
+    expect(seen[0]?.recentTaints.map((t) => t.id)).toEqual(['t4', 't3', 't2'])
   })
 
   it('shell 은 창이 열려 있어도 매번 묻는다 (G3)', async () => {
@@ -1504,6 +1518,31 @@ describe('1-B — 세션 grant', () => {
     await run(d, { kind: 'exec', argv: ['a1'] })
     await run(d, intent)
     expect(calls.length, `${label} 가 창을 뚫었다`).toBe(2)
+  })
+
+  /**
+   * **인자를 다시 명령으로 돌리는 프로그램은 창을 타지도 열지도 못한다 (B-170 · 불변조건 4).** 타게 두면 셸 툴 ·
+   * `cwd` · `env` 를 뺀 것이 전부 우회된다 — `env -C / A=1 sh -c '…'` 는 평범한 exec 이다.
+   */
+  it.each([
+    [['sh', '-c', 'id']],
+    [['/usr/bin/sudo', 'id']],
+    [['env', '-C', '/', 'id']],
+    [['.', '/tmp/x']],
+    [['python3.12', '-c', '0']],
+    [['/bin/SH', '-c', 'id']],
+    [['printf', '-v', 'a[$(id)]', 'x']],
+    [['[', '-v', 'a[$(id)]', ']']],
+  ])('위험 argv0 %j 는 창 안에서도 다시 묻고, 세션으로 답해도 창을 열지 않는다', async (argv) => {
+    const { approver, calls } = counting({ kind: 'accept', session: true, ttlMs: 300_000 })
+    const d = deps({ approver, grants: createGrantStore(() => 1_000), now: () => 1_000 })
+    await run(d, { kind: 'exec', argv })
+    await run(d, { kind: 'exec', argv: ['a1'] })
+    expect(calls.length, '위험 argv0 의 승인이 창을 열었다').toBe(2)
+    await run(d, { kind: 'exec', argv })
+    expect(calls.length, '위험 argv0 가 창을 탔다').toBe(3)
+    await run(d, { kind: 'exec', argv: ['a2'] })
+    expect(calls.length, '전제: 창은 열려 있다').toBe(3)
   })
 
   /**

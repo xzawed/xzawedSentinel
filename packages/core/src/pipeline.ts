@@ -3,7 +3,7 @@ import type { AuditSink } from './audit/chain.js'
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import { lifetimeNow } from './approve/lifetime-clock.js'
 import type { Repeat, RepeatLog } from './approve/repeats.js'
-import { unavailableMessage, type ApprovalAnswer } from './approve/types.js'
+import { unavailableError, type ApprovalAnswer } from './approve/types.js'
 import { canonicalJson } from './config/load.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
@@ -12,6 +12,7 @@ import { HOST_KEY_EVIDENCE_KEYS } from './tunnel/refusal.js'
 import type { HostInventory, ResolvedHost } from './inventory/types.js'
 import { makeEnvelope, type BodyPart } from './output/envelope.js'
 import type { Decision, PolicyEngine } from './policy/engine.js'
+import { isRiskyArgv0 } from './policy/rules.js'
 import { vet, vetRecordOf } from './policy/vet.js'
 import type { Principal } from './principal.js'
 import type { RawResult } from './ssh/collect.js'
@@ -245,6 +246,7 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
  *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
  *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
+ *   - `approval`                ← `approve/types.ts` (`APPROVAL_UNAVAILABLE`). 왜 답이 없었는지, 정해진 낱말 셋 가운데 하나
  *   - `windowsClosed`           ← 이 파일의 거부 (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
  *
  * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
@@ -256,6 +258,7 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
   'issues',
   'vettedFor',
   'executingOn',
+  'approval',
   'windowsClosed',
 ])
 
@@ -529,6 +532,7 @@ export async function runPipeline(
      * **탑승 조건을 전부 본다**(스펙 §3-2). 하나라도 빠지면 그 축이 무방비다:
      *   sourceKind → exec 승인을 shell 이 탄다
      *   cwd/env    → 불변조건 5 가 창 크기만큼 뚫린다
+     *   위험 argv0 → `env -C / A=1 sh -c '…'` 가 위의 둘을 다 우회한다
      *   approver   → 불변조건 3 이 "과거에 승인이 있었다" 로 대체된다
      *   거부된 요청 → 방금 거부한 명령이 묻지 않고 돈다
      */
@@ -543,7 +547,10 @@ export async function runPipeline(
 
     const nowMs = (deps.now ?? lifetimeNow)()
     const rideable =
-      desc.sourceKind === 'exec' && desc.cwd === null && desc.envKeys.length === 0
+      desc.sourceKind === 'exec' &&
+      desc.cwd === null &&
+      desc.envKeys.length === 0 &&
+      !isRiskyArgv0(desc.argvCanonical[0] ?? '')
 
     /**
      * **F4 — `deps.inventory.epoch`(scope 구성) · `deps.grants.find`(조회)도
@@ -634,7 +641,7 @@ export async function runPipeline(
       // 취소가 그것을 지우지 못한다 — 취소로 적으면 창이 열린 채 남는다.
       if (answer.kind !== 'decline') abortCheck()
       if (answer.kind === 'unavailable') {
-        return fail(new SentinelError('APPROVAL_UNAVAILABLE', unavailableMessage(answer)))
+        return fail(unavailableError(answer))
       }
       if (answer.kind !== 'accept') {
         /**

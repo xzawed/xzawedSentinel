@@ -728,13 +728,9 @@ match(argv, rule):
 
 **부팅 경고 (차단이 아님)**
 
-`autoAllow`의 `argv0`가 아래에 해당하면 stderr 경고를 남긴다 — 다른 프로그램을 실행하는
-래퍼·인터프리터이므로 allowlist의 의미를 무력화하기 쉽다:
-
-```
-sh bash dash ash zsh env xargs timeout nice stdbuf nohup sudo su busybox
-find python python3 perl ruby node docker nsenter ssh scp rsync eval
-```
+`autoAllow`의 `argv0`가 `RISKY_ARGV0`(`packages/core/src/policy/rules.ts`)에 해당하면 stderr 경고를 남긴다 —
+인자를 다시 프로그램으로 실행하는 래퍼·인터프리터·셸 내장이므로 allowlist의 의미를 무력화하기 쉽다. 목록은 그 상수가 갖는다.
+같은 목록이 세션 창도 못 타게 한다([1-B 설계](2026-09-10-slice1b-approval-design.md) §3-2).
 
 차단이 아니라 경고인 이유: 이건 denylist가 아니라 **운영자에게 보내는 신호**다. 정당한
 이유가 있을 수 있고, 보안 경계는 여전히 allowlist의 정확 소비 규칙이다.
@@ -929,8 +925,8 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 4 vet      allowlist 미매칭 → NeedsApproval { tier:"unlisted" }
 5 approve  Approver.request({ principal, host, wireText,   ← ⚠ 두 번째 싱크. B-33
                               recentTaints:[{ id:"t7",
-                                source:"web1$ 'cat' '/var/log/nginx/access.log'" }],
-                              deadlineMs })
+                                source:"web1$ 'cat' '/var/log/nginx/access.log'" }] })
+              ← 기한은 요청이 아니라 상수(`APPROVAL_TIMEOUT_MS`)다. 화면에 다 못 싣는 요청은 묻지 않는다
            │
            └─ MCP elicitation 표시:
                 web1 에서 실행:  rm -rf /tmp/build
@@ -939,7 +935,9 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
            │
            ├─ accept → Grant = HMAC(principal, tenantId, hostId,
            │                        wireHash, policyEpoch, exp)   단일 사용, exp 5분
-           └─ decline · cancel · timeout · Approver 부재 → Denied
+           ├─ decline · cancel → APPROVAL_DENIED (사람의 거부)
+           └─ 만료 · 끊김 · 못 싣는 요청 · Approver 부재 → APPROVAL_UNAVAILABLE (아무도 거부하지 않았다)
+              감사의 `security` 에 까닭(`detail.approval`)이 남는다
 6 audit.begin  decision:"approved", grantId, approver, recentTaints
 7~9 동일
 ```

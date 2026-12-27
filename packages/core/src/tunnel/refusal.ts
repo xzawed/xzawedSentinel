@@ -35,7 +35,7 @@ export function recordTunnelRefusal(
     remotePort: String(req.remotePort),
   }
   const known = e instanceof SentinelError ? e.detail : undefined
-  for (const k of HOST_KEY_EVIDENCE_KEYS) {
+  for (const k of [...HOST_KEY_EVIDENCE_KEYS, 'approval']) {
     const v = known?.[k]
     if (typeof v === 'string') detail[k] = forAuditDetail(v, 128)
   }

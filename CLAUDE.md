@@ -60,7 +60,7 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 3. 승인 불가(부재·거부·타임아웃) = **DENY**
 4. allowlist 매칭 실패 = **에스컬레이션**(거부가 아니다). 자동 허용으로 강등 금지.
    **답의 범위는 사람이 고른다** — 세션 승인(호스트·기간·`exec` 한정) 시 창 안의 후속
-   `exec` 은 다시 묻지 않는다. `denied`·`shell`·`cwd`·`env` 는 예외 (1-B).
+   `exec` 은 다시 묻지 않는다. `denied`·`shell`·`cwd`·`env`·위험 argv0(`RISKY_ARGV0`)는 예외 (1-B · B-170).
    **명령을 거부하면 그 호스트의 창도 닫힌다** — 거부한 요청은 승인할 때까지 다시 묻는다 (B-196).
    **터널은 별도 문장이다** — 자원 튜플(`hostId·remoteHost·remotePort`)+기간 단위이고
    exec grant 와 키를 공유하지 않으며, `allowOpen` 미등재는 **에스컬레이션이 아니라 거부**다 (1-T)

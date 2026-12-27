@@ -166,8 +166,8 @@ export function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string
     .filter((r) => isRiskyArgv0(r.argv0))
     .map(
       (r) =>
-        `위험한 argv0 규칙: ${JSON.stringify(r.argv0)} — 이 프로그램은 인자를 다시 프로그램으로 ` +
-        `실행하는 래퍼·인터프리터다. 인자 슬롯이 느슨하면(anyOne · 넓은 argPattern) ` +
+        `위험한 argv0 규칙: ${JSON.stringify(r.argv0)} — 이 이름은 인자를 다시 프로그램으로 ` +
+        `실행할 수 있다(래퍼·인터프리터·셸 내장). 인자 슬롯이 느슨하면(anyOne · 넓은 argPattern) ` +
         `allowlist 가 임의 실행 허가증이 된다. 차단하지는 않으니 규칙을 다시 확인하라.`,
     )
 }
