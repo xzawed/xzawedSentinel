@@ -188,6 +188,7 @@ describe('elicitation Approver', () => {
     ['waiting', /이미 떠 있습니다.*승인한 수만큼 실행/],
     // 연결에 실패해 돌지 않은 것도 여기 든다 — 「실행됐다」 고 단정하지 않는다(라운드125).
     ['ran', /이미 승인돼 나갔습니다.*돌았을 수 있고.*다시 실행/],
+    ['both', /이미 떠 있습니다[^]*이미 승인돼 나갔습니다/],
   ])('되풀이된 요청이면 명령보다 먼저 말한다 — %s (B-195)', async (repeat, want) => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, repeat } as never)
@@ -208,6 +209,7 @@ describe('elicitation Approver', () => {
       .request(req as never)
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('전송 실패')
+    expect(warns[0], '아무도 거부하지 않았다').not.toContain('거부')
     expect(warns[0]).not.toContain('\n')
   })
 

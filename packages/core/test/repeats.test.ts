@@ -44,6 +44,15 @@ describe('createRepeatLog', () => {
     expect(log.ask('k').repeat).toBeUndefined()
   })
 
+  it('떠 있는 화면이 있고 방금 나가기도 했으면 둘 다 말한다 — 하나가 다른 하나를 가리지 않는다', () => {
+    const { log, pass } = setup()
+    log.ask('k')
+    log.ran('k')
+    expect(log.ask('k').repeat).toBe('both')
+    pass(REPEAT_WINDOW_MS + 1)
+    expect(log.ask('k').repeat).toBe('waiting')
+  })
+
   it('묻지 않고 도는 것만 이어져도 쌓이지 않는다', () => {
     const { log, pass } = setup()
     log.ran('a')

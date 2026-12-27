@@ -1,8 +1,8 @@
 /** 「방금 돌았다」 고 말하는 기간. 클라이언트가 포기하고 모델이 다시 보내는 데 걸리는 시간을 넉넉히 덮는다. */
 export const REPEAT_WINDOW_MS = 600_000
 
-/** 같은 요청이 이미 화면에 있거나(`waiting`), 방금 승인돼 나갔다(`ran` — 연결에 실패해 돌지 않은 것도 든다). */
-export type Repeat = 'waiting' | 'ran'
+/** 같은 요청이 이미 화면에 있거나(`waiting`), 방금 승인돼 나갔다(`ran` — 연결에 실패해 돌지 않은 것도 든다). 둘 다면 `both`. */
+export type Repeat = 'waiting' | 'ran' | 'both'
 
 /**
  * **같은 요청이 두 번 도는 것을 사람이 알게 한다 (B-195).** 읽기 시한이 지나도 취소를 보내지 않는 클라이언트가 있어,
@@ -32,7 +32,8 @@ export function createRepeatLog(now: () => number): RepeatLog {
     ask(key) {
       forget()
       const n = waiting.get(key) ?? 0
-      const repeat = n > 0 ? 'waiting' : lastRun.has(key) ? 'ran' : undefined
+      const left = lastRun.has(key)
+      const repeat = n > 0 ? (left ? 'both' : 'waiting') : left ? 'ran' : undefined
       waiting.set(key, n + 1)
       let open = true
       return {

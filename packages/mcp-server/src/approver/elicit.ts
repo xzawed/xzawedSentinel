@@ -75,11 +75,12 @@ export function createElicitApprover(
         `sh -c 나 sudo 라도 묻지 않고 실행합니다. ssh_exec_shell 과 cwd · env 를 지정한 요청만 다시 묻고, ` +
         `그동안 이 경고도 뜨지 않습니다.`
       const repeatLine =
-        req.repeat === 'waiting'
+        (req.repeat === 'waiting' || req.repeat === 'both'
           ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 승인한 수만큼 실행됩니다\n'
-          : req.repeat === 'ran'
-            ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 승인돼 나갔습니다 — 돌았을 수 있고, 승인하면 다시 실행합니다\n`
-            : ''
+          : '') +
+        (req.repeat === 'ran' || req.repeat === 'both'
+          ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 승인돼 나갔습니다 — 돌았을 수 있고, 승인하면 다시 실행합니다\n`
+          : '')
       const message =
         wireHashLine +
         repeatLine +
@@ -122,7 +123,7 @@ export function createElicitApprover(
          * 간다. **한 줄만** 낸다: 오류 객체를 통째로 찍으면 거부마다 스택이 쌓여, stderr 를 읽지
          * 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다(B-165 F343).
          */
-        if (!ctx.mcpReq.signal.aborted) warn(`승인을 받지 못해 거부로 처리했다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
+        if (!ctx.mcpReq.signal.aborted) warn(`승인을 물을 수 없어 실행하지 않았다: ${forMessage(e instanceof Error ? e.message : String(e))}`)
         return unavailable(e)
       }
 
