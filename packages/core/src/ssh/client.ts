@@ -63,6 +63,8 @@ export function endClient(client: { end(): unknown }): void {
  *
  * ssh2 는 물을 때마다 에이전트에 새로 붙고 답이 와야 놓는다. 시한도 취소도 그 연결에 닿지 않아, 답하지 않는
  * 에이전트에 부를 때마다 하나씩 쌓인다. 연결이 닫힌 뒤에 이어진 것도 바로 닫는다.
+ *
+ * 남는 것 하나: Cygwin · Git Bash 의 에이전트가 **악수 도중** 멈추면 그 소켓은 ssh2 안에만 있어 닿지 않는다(라운드127).
  */
 function agentClosedWith(client: Client, socketPath: string): BaseAgent {
   const agent = ssh2.createAgent(socketPath) as BaseAgent & {
