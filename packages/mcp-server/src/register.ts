@@ -30,6 +30,7 @@ export const PipelineOutputSchema = z.object({
   taintId: z.string().nullable(),
   timedOut: z.boolean(),
   noExitStatus: z.boolean(),
+  outputCut: z.boolean(),
   auditIncomplete: z.boolean(),
 })
 
@@ -67,6 +68,7 @@ const MAX_ERROR_TEXT = 500
  * | `truncated` · `coreDumped` | false | 결과는 유효하다. 봉투 속성이 이미 말한다 |
  * | `timedOut` | **true** | 결과가 불완전하다 |
  * | `noExitStatus` | **true** | 도중에 끊겼다 — 끝났는지 모른다 (B-167) |
+ * | `outputCut` | **true** | 출력이 오는 도중 끊겼다 — 종료 코드가 0 이어도 뒤가 없다 (B-191) |
  * | `auditIncomplete` | **true** | **결말 없는 `begin` 이 남았다** |
  *
  * 마지막 줄이 계획과 다르다. 계획은 `auditIncomplete → false · 구조화 필드로만 알린다`
@@ -93,6 +95,8 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
   }
   if (s.noExitStatus) {
     notes.push('[불완전] 종료 상태 없이 연결이 닫혔다 — 명령이 끝났는지 알 수 없다. 계속 돌고 있을 수 있다.')
+  } else if (s.outputCut) {
+    notes.push('[불완전] 출력이 오는 도중 연결이 끊겼다 — 명령은 끝났지만 뒤쪽 출력을 받지 못했다.')
   }
   if (s.auditIncomplete) {
     notes.push('[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.')
@@ -107,7 +111,7 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
   return {
     structuredContent: { ...s },
     content: [{ type: 'text', text }],
-    isError: s.timedOut || s.noExitStatus || s.auditIncomplete,
+    isError: s.timedOut || s.noExitStatus || s.outputCut || s.auditIncomplete,
   }
 }
 

@@ -182,6 +182,7 @@ describe('runPipeline — 정상 경로', () => {
       'exitSignal',
       'hostId',
       'noExitStatus',
+      'outputCut',
       'taintId',
       'timedOut',
       'truncated',
@@ -655,6 +656,20 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     const ok = deps()
     await run(ok)
     expect(endOf(ok)).not.toHaveProperty('noExitStatus')
+  })
+
+  it('출력 도중에 끊긴 것이 structured 와 감사까지 간다 — 종료 코드가 0 이어도 (B-191)', async () => {
+    const d = deps({ adapter: okAdapter({ exitCode: 0, outputCut: true }) })
+    expect((await run(d)).structured.outputCut).toBe(true)
+    expect(endOf(d).outputCut).toBe(true)
+    const failed = deps({
+      adapter: okAdapter({ outputCut: true, failure: new SentinelError('HOST_KEY_MISMATCH', '바뀌었다') }),
+    })
+    await expect(run(failed)).rejects.toThrow(SentinelError)
+    expect(endOf(failed).outputCut).toBe(true)
+    const ok = deps()
+    expect((await run(ok)).structured.outputCut).toBe(false)
+    expect(endOf(ok)).not.toHaveProperty('outputCut')
   })
 
   it('실행 뒤에 드러난 실패도 아는 결과를 감사에 싣는다 — 도는 중에 바뀐 호스트키 (라운드114)', async () => {

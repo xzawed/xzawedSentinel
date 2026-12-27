@@ -296,8 +296,17 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
         { signal, timeoutMs: opts.timeoutMs },
       )
 
+      /**
+       * 연결의 `close` 는 ssh2 가 남은 채널을 닫기 **전에** 온다. 그때 원격이 아직 출력의 끝(EOF)을 말하지 않았으면
+       * 뒤가 잘린 것이다(B-191). `incoming` 은 공개 타입에 없다 — `ssh-adapter.test.ts` 가 실물로 잠근다.
+       */
+      let cut = false
+      client.on('close', () => {
+        cut = (channel as unknown as { incoming: { state: string } }).incoming.state === 'open'
+      })
+
       try {
-        const result = await collectChannel(
+        const collected = await collectChannel(
           channel,
           {
             maxBytes: host.config.maxOutputBytes,
@@ -306,6 +315,8 @@ export function createSsh2Adapter(deps: { store: HostKeyStore; tenantId: string 
           },
           latch,
         )
+        const ours = collected.timedOut || collected.aborted
+        const result: RawResult = cut && !ours ? { ...collected, outputCut: true } : collected
         /**
          * **도는 동안 키가 바뀌었으면 결과를 믿지 않는다 (B-184 · 불변조건 2).** 원격은 재키에서 다른 키를 낼 수
          * 있다. 연결은 끊기지만, 여기서 안 보면 그 사건이 「종료 정보 없음」 으로만 남는다. **던지지 않고 단다** —

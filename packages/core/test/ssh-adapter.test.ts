@@ -313,6 +313,45 @@ describe('createSsh2Adapter — 상한 · 시한 · 취소', () => {
     expect(r).toMatchObject({ noExitStatus: true, timedOut: false, exitCode: null })
   })
 
+  /**
+   * sshd 는 자식이 끝나는 즉시 종료 코드를 보낸다 — 남은 출력은 그 **뒤에** 간다. 느린 회선에서 실측으로 7초
+   * 차이가 났다. 그 사이에 끊기면 잘린 출력이 「정상 종료 0」 이었다(B-191).
+   */
+  it.each([
+    ['종료 코드를 받은 뒤 출력 도중에 끊기면 잘렸다고 한다', false, true],
+    ['출력의 끝까지 받은 뒤에 끊기면 온전하다', true, undefined],
+  ])('%s', async (_name, eof, cut) => {
+    const { port } = await sshServer((ch, c) => {
+      const { _sock } = c as unknown as { _sock: Socket }
+      ch.write('부분')
+      ch.exit(0)
+      if (eof) ch.eof()
+      _sock.end()
+    })
+    const { host } = hostsAt(port)
+    const r = await adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 5_000 })
+    expect(r).toMatchObject({ exitCode: 0, noExitStatus: false, truncated: false })
+    expect(r.stdout.toString()).toBe('부분')
+    expect(r.outputCut).toBe(cut)
+  })
+
+  it.each(['시한', '취소'])('%s 으로 우리가 끝낸 것에는 끊겼다고 하지 않는다', async (kind) => {
+    const ac = new AbortController()
+    const { port } = await sshServer((ch, c) => {
+      ch.write('부분')
+      // 원격이 우리의 닫기에 답하지 않다가 연결째 끊는다.
+      const { _sock } = c as unknown as { _sock: Socket }
+      setTimeout(() => {
+        _sock.pause()
+        if (kind === '취소') ac.abort()
+      }, 200)
+      setTimeout(() => _sock.destroy(), 700)
+    })
+    const { host } = hostsAt(port)
+    const r = await adapterFor(port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 400 })
+    expect(r.outputCut).toBeUndefined()
+  }, 8_000)
+
   /** 붙기는 하지만 SSH 로 답하지 않는 서버. */
   const silent = async (onConnect: () => void = () => undefined) => {
     let closed = 0
