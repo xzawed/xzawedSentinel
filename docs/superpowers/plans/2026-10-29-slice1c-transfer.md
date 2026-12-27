@@ -74,7 +74,8 @@
 5. **`localRoot` 부팅 판정은 `parseConfig(raw, platform = HOST_PLATFORM)` 이 한다** — zod 스키마 뒤, 동결 전. 술어가
    플랫폼을 인자로 받아야 두 분기가 양쪽 호스트에서 시험되고(설계 §4-3), `examples/` 는 한 플랫폼의 경로만 담을 수 있다.
 6. **실패 코드 셋** — 원격 부모를 풀 수 없다 → `TRANSFER_FAILED`(stage `realpath` 나 `open` · 두 자리가 같은 문장 — 까닭은
-   설계 §4-1. 루트 밖이라고 말하지 않는다) · 다운로드할 로컬 디렉터리가 없다 → `PATH_INVALID`(디렉터리는 만들지 않는다) · 원격 대상이 디렉터리 ·
+   설계 §4-1. 루트 밖이라고 말하지 않는다. 그 문장은 원격이 상태 2 로 답했을 때만이다 — 끊김이나 권한 거부를 "폴더가 없다" 로
+   적으면 모델이 멀쩡한 경로를 고친다) · 다운로드할 로컬 디렉터리가 없다 → `PATH_INVALID`(디렉터리는 만들지 않는다) · 원격 대상이 디렉터리 ·
    링크 · 장치 → `TRANSFER_SOURCE_INVALID`(stage `open`).
 7. **표 위반(없음 · 재사용 · 호스트 불일치)은 `INTERNAL`** — 새 코드를 만들지 않는다. rename 직전 sha256 재확인 실패와 같은
    지위다(우리 불변식이 깨졌다). 호스트가 다르면 **표를 소비한 뒤** 거부한다(재시도로 맞는 호스트를 찾지 못한다).
@@ -89,7 +90,7 @@
     `fingerprint` · `keyType` · `why`). 설계 §7 에 없던 선택 필드다. 전송 연결도 중간자를 만날 수 있는데 코드만
     남기면 [B-138] 이 exec 에서 닫은 구멍이 전송에 다시 열린다. 화이트리스트는 `pipeline.ts` 에서 `audit/detail.ts` 로
     **옮겨** 둘이 부른다(사본 금지). 설계 §7 은 Task 12 가 고친다.
-11. **`SFTP_UNSUPPORTED` 를 운영자 통보 집합에 더한다** — 서버를 고쳐야 풀린다. `PATH_PROTECTED` · `TRANSFER_*` 는
+11. **`SFTP_UNSUPPORTED` 를 운영자 통보 집합에 더한다** — 서버를 고쳐야 풀린다. SFTP 자체를 열어 주지 않는 서버도 이 코드다. `PATH_PROTECTED` · `TRANSFER_*` 는
     더하지 않는다 — 제품이 제 일을 한 것이다(그 집합을 좁게 잡는 이유가 `register.ts` 주석에 있다).
 12. **터널 승인 화면의 taint 건수**([B-161])는 이 계획 밖에서 착지했다 — `openTunnelOp` 가 진실원이다.
 13. **루프백 ssh2 서버는 SFTP 확장을 광고하지 않는다** — `lib/protocol/SFTP.js` 의 `SERVER_VERSION_BUFFER` 가 확장 없는
@@ -98,7 +99,7 @@
 14. Windows 장치 이름은 설계 목록(CON PRN AUX NUL COM1-9 LPT1-9)에 Windows 문서의 `COM0` · `LPT0` · 위첨자
     `¹²³`(`\u00b9` · `\u00b2` · `\u00b3`)까지 넣는다. 더 막는 쪽이다.
 15. **구조 게이트에 설계 §11 에 없던 두 줄** — `.exec` 꺼냄(클라이언트를 다루는 파일과 `transfer/` 에서 `exec.ts` 하나) ·
-    네트워크 모듈 지정자(`net`·`tls`·`dgram`·`http`·`https`·`http2` — 지금의 두 파일만). [라운드103](../reviews/2026-10-29-grok-round103-1c-transfer-plan-pre.md)
+    네트워크 모듈 지정자(`net`·`tls`·`dgram`·`http`·`https`·`http2` — 지금의 여섯 파일만). [라운드103](../reviews/2026-10-29-grok-round103-1c-transfer-plan-pre.md)
     F1 · F3 · F4 가 보인 우회(배너 없는 원시 소켓 · `sftp()` 옆의 exec 채널 · 핸들러의 선행 다이얼)를 이름으로도 센다.
     진짜 경계는 행동 시험(루프백 서버의 원시 수락 · `execs`)이고 이름 셈은 마찰이다.
 16. **새 파일의 기본 모드는 빈 파일로 잰다** · **특수 비트는 옮기지 않는다** — 까닭과 대가는 설계 §3-3.
@@ -641,6 +642,7 @@ export function connectReady<C extends ReadyClientLike>(
 - Create: `packages/core/test/helpers/loopback-sshd.ts`
 - Modify: `packages/core/src/transfer/limits.ts`
 - Modify: `packages/core/src/audit/chain.ts`
+- Modify: `packages/core/src/errors.ts`
 - Test: `packages/core/test/sftp-adapter.test.ts`
 - Test: `packages/core/test/error-codes.test.ts`
 
@@ -663,7 +665,8 @@ export const SFTP_CHUNK_BYTES = 260_096
 export const TRANSFER_CLEANUP_MS = 5_000
 ```
 
-`chain.ts` 는 `transfer.end.outcome` 에 `'unknown'` 을 더한다(설계 §7). `sftp.ts` 전문(다운로드는 Task 6 이 더한다) — ssh2 를
+`chain.ts` 는 `transfer.end.outcome` 에 `'unknown'` 을 더한다(설계 §7). `errors.ts` 의 `SFTP_UNSUPPORTED` 주석은 "지금은 확장 없음이다" 를
+"SFTP 서브시스템이 없거나 확장이 없다" 로 고친다. `sftp.ts` 전문(다운로드는 Task 6 이 더한다) — ssh2 를
 가리키지 않는다:
 
 ```ts
@@ -728,14 +731,17 @@ const statusOf = (e: unknown): number | undefined => {
 const UNRESOLVED =
   '원격 경로를 풀 수 없다 — 파일(업로드면 부모 폴더)이 없거나, 폴더 자리에 파일이 있거나, 링크가 끊겼거나 돈다. 폴더는 만들지 않는다'
 const NOT_A_FILE = '원격 대상이 일반 파일이 아니다 — 폴더 · 장치 · FIFO 는 전송하지 않는다'
+const NO_SFTP = '서버가 SFTP 를 열어 주지 않는다 — sftp 서브시스템이 켜져 있는지 운영자가 확인해야 한다'
 const IS_LINK = '그 원격 이름은 심볼릭 링크다 — 링크가 가리키는 다른 파일이 바뀌므로 올리지 않는다. 실제 파일의 경로로 다시 부르라'
 const MAYBE_PLACED = '이름이 이미 바뀌었을 수 있다 — 원격 파일을 확인하기 전에 다시 올리지 마라'
+/** 답은 왔는데 있어야 할 것이 없다. 짐작해 이어 가지 않는다. */
+const malformed = (missing: string): SentinelError => new SentinelError('TRANSFER_FAILED', `원격의 답에 ${missing} 없다 — 전송을 멈췄다`)
 
 /** 지금 어디인가. 실패하면 이것이 그대로 `detail` 이 된다. */
 type Progress = {
   stage: TransferStage
   remoteResolved?: string
-  /** 원격에 있을 수 있는 임시 이름. 열기 **전에** 적는다 — 답을 못 받아도 파일은 생겼을 수 있다. */
+  /** 원격에 있을 수 있는 임시 이름. **보낼 때** 적는다 — 답을 못 받아도 파일은 생겼을 수 있고, 안 보냈으면 없다. */
   temp?: string
   handle?: Buffer
   /** rename 을 보냈고 아직 답을 모른다. */
@@ -778,15 +784,23 @@ function askerOf(): {
   }
 }
 
-type Session = { readonly sftp: SftpWrapperLike; readonly ask: Ask; readonly at: Progress; readonly hooks: StageHooks }
+/** `remote` 를 `sftp` 라고 부르지 않는다 — 채널을 여는 `client.sftp` 하나만 세는 구조 게이트가 흐려진다. */
+type Session = { readonly remote: SftpWrapperLike; readonly ask: Ask; readonly at: Progress; readonly hooks: StageHooks }
 
 /** `realpath` 의 답은 원격이 고른 글자다. 정규형 절대 경로가 아니면 포함 판정에 넣지 않는다. */
 async function resolved(s: Session, p: string): Promise<string> {
-  const answer = await s.ask<unknown>((cb) => s.sftp.realpath(p, cb))
+  const answer = await s.ask<unknown>((cb) => s.remote.realpath(p, cb))
   if (typeof answer !== 'string' || canonicalAbsPathIssue(answer) !== undefined) {
-    throw new SentinelError('TRANSFER_FAILED', '원격이 정규형 절대 경로가 아닌 답을 줬다 — 포함을 판정할 수 없다')
+    throw malformed('정규형 절대 경로가')
   }
   return answer
+}
+
+/** 성공이라면서 속성이 없는 답을 "그런 파일이 없다" 로 읽지 않는다 — 그러면 링크를 못 보고 그 위에 올린다. */
+async function statted(s: Session, send: (cb: Got<SftpStatsLike>) => void): Promise<SftpStatsLike & { readonly mode: number }> {
+  const st = await s.ask<SftpStatsLike | undefined>(send)
+  if (typeof st?.mode !== 'number') throw malformed('파일의 종류와 모드가')
+  return st as SftpStatsLike & { readonly mode: number }
 }
 
 async function contained(s: Session, target: string, rootReal: string): Promise<void> {
@@ -800,10 +814,12 @@ async function contained(s: Session, target: string, rootReal: string): Promise<
 }
 
 async function opened(s: Session, p: string, flags: 'wx' | 'r', attrs: { readonly mode?: number }): Promise<Buffer> {
-  if (flags === 'wx') s.at.temp = p
   try {
-    const handle = await s.ask<unknown>((cb) => s.sftp.open(p, flags, attrs, cb))
-    if (!Buffer.isBuffer(handle)) throw new Error('원격이 핸들 없이 열렸다고 답했다')
+    const handle = await s.ask<unknown>((cb) => {
+      if (flags === 'wx') s.at.temp = p
+      s.remote.open(p, flags, attrs, cb)
+    })
+    if (!Buffer.isBuffer(handle)) throw malformed('파일 핸들이')
     s.at.handle = handle
     return handle
   } catch (e) {
@@ -814,28 +830,26 @@ async function opened(s: Session, p: string, flags: 'wx' | 'r', attrs: { readonl
 }
 
 async function closed(s: Session, handle: Buffer): Promise<void> {
-  await s.ask((cb) => s.sftp.close(handle, cb))
+  await s.ask((cb) => s.remote.close(handle, cb))
   delete s.at.handle
 }
 
-const permissionsOf = (st: SftpStatsLike | undefined): number => {
-  if (typeof st?.mode !== 'number') throw new Error('원격이 파일의 모드를 답하지 않았다')
-  return st.mode & 0o777
-}
+/** `rwx` 아홉 비트. 특수 비트는 옮기지 않는다(설계 §3-3). */
+const permissionsOf = (st: { readonly mode: number }): number => st.mode & 0o777
 
 /** **이 폴더에서 새 파일이 받는 모드.** umask 를 묻는 요청은 없으므로 모드 없이 빈 파일을 만들어 읽고 지운다. */
 async function defaultMode(s: Session, temp: string): Promise<number> {
   const probe = await opened(s, temp, 'wx', {})
-  const mode = permissionsOf(await s.ask<SftpStatsLike>((cb) => s.sftp.fstat(probe, cb)))
+  const mode = permissionsOf(await statted(s, (cb) => s.remote.fstat(probe, cb)))
   await closed(s, probe)
-  await s.ask((cb) => s.sftp.unlink(temp, cb))
+  await s.ask((cb) => s.remote.unlink(temp, cb))
   delete s.at.temp
   return mode
 }
 
 async function uploadIn(s: Session, grant: TicketGrant & { readonly data: Buffer }): Promise<UploadDone> {
   s.at.stage = 'sftp'
-  if (s.sftp._extensions?.[POSIX_RENAME] !== '1') {
+  if (s.remote._extensions?.[POSIX_RENAME] !== '1') {
     throw new SentinelError('SFTP_UNSUPPORTED', `서버가 ${POSIX_RENAME} 확장을 광고하지 않는다 — 아무것도 만들지 않았다`)
   }
   s.at.stage = 'realpath'
@@ -845,12 +859,10 @@ async function uploadIn(s: Session, grant: TicketGrant & { readonly data: Buffer
   const target = posix.join(dirReal, posix.basename(grant.remotePath))
   await contained(s, target, rootReal)
 
-  const before = await s
-    .ask<SftpStatsLike>((cb) => s.sftp.lstat(target, cb))
-    .catch((e: unknown) => {
-      if (statusOf(e) === NO_SUCH_FILE) return undefined
-      throw e
-    })
+  const before = await statted(s, (cb) => s.remote.lstat(target, cb)).catch((e: unknown) => {
+    if (statusOf(e) === NO_SUCH_FILE) return undefined
+    throw e
+  })
   if (before?.isSymbolicLink()) throw new SentinelError('TRANSFER_SOURCE_INVALID', IS_LINK)
   if (before && !before.isFile()) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE)
 
@@ -861,19 +873,21 @@ async function uploadIn(s: Session, grant: TicketGrant & { readonly data: Buffer
   const sent = createHash('sha256')
   for (let pos = 0; pos < grant.data.length; pos += SFTP_CHUNK_BYTES) {
     const chunk = grant.data.subarray(pos, pos + SFTP_CHUNK_BYTES)
-    await s.ask((cb) => s.sftp.write(handle, chunk, 0, chunk.length, pos, cb))
+    await s.ask((cb) => s.remote.write(handle, chunk, 0, chunk.length, pos, cb))
     sent.update(chunk)
   }
   // 바이트를 다 쓴 뒤 · 이름을 놓기 전이다. 앞이면 쓰는 동안 남이 읽고, 뒤면 0600 인 파일이 잠깐 서비스된다.
-  await s.ask((cb) => s.sftp.fsetstat(handle, { mode }, cb))
+  await s.ask((cb) => s.remote.fsetstat(handle, { mode }, cb))
   await closed(s, handle)
 
   s.at.stage = 'rename'
   const sha256 = sent.digest('hex')
   if (sha256 !== grant.sha256) throw new SentinelError('INTERNAL', '올린 바이트가 승인된 바이트와 다르다 — 이름을 놓지 않았다')
   await s.hooks.beforeRename?.()
-  s.at.renaming = true
-  await s.ask((cb) => s.sftp.ext_openssh_rename(temp, target, cb))
+  await s.ask((cb) => {
+    s.at.renaming = true
+    s.remote.ext_openssh_rename(temp, target, cb)
+  })
   return { remoteResolved: target, bytes: grant.data.length, sha256 }
 }
 
@@ -887,9 +901,9 @@ function checkGrant(grant: TicketGrant, direction: 'upload' | 'download'): void 
 }
 
 const sentenceOf = (at: Progress, e: unknown): string => {
-  if (at.stage === 'realpath' || (at.stage === 'open' && statusOf(e) === NO_SUCH_FILE)) return UNRESOLVED
   const status = statusOf(e)
-  return `원격 전송이 ${at.stage} 단계에서 실패했다 (${status === undefined ? '답이 없다' : `상태 ${String(status)}`})`
+  if (status === NO_SUCH_FILE && (at.stage === 'realpath' || at.stage === 'open')) return UNRESOLVED
+  return `원격 전송이 ${at.stage} 단계에서 실패했다 (${status === undefined ? '연결이 끊겼거나 답이 없다' : `상태 ${String(status)}`})`
 }
 
 export function createSsh2TransferAdapter(deps: {
@@ -929,15 +943,18 @@ export function createSsh2TransferAdapter(deps: {
       asker = askerOf()
       const ask = asker.until(halt.signal)
       const { watch } = asker
+      let cut = false
+      for (const event of ['error', 'end', 'close']) client.on(event, () => void (cut = true))
       const channel = await ask<SftpWrapperLike>((cb) =>
         client.sftp((err, opened) => {
           // 콜백 **안에서** 듣는다. 약속이 풀린 뒤에 들으면 그 사이의 끝을 놓치고 다음 요청이 매달린다.
           if (err === undefined) watch(opened)
-          cb(err, opened)
+          // ssh2 는 거절에도 끊김에도 번호 없는 오류를 준다. 연결이 살아 있으면 서버가 안 된다고 한 것이다.
+          cb(err === undefined || cut ? err : new SentinelError('SFTP_UNSUPPORTED', NO_SFTP, { why: err.message }), opened)
         }),
       )
       sftp = channel
-      const result = await body({ sftp: channel, ask, at, hooks: opts.hooks ?? {} })
+      const result = await body({ remote: channel, ask, at, hooks: opts.hooks ?? {} })
       channel.end()
       endClient(client)
       return result
@@ -1223,6 +1240,8 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
   - 표 없음 · 위조 · 재사용 · 방향이 다른 표 · `data` 나 `sha256` 이 없는 업로드 표 · `transferId` 가 32 hex 가 아닌 표(`'../x'` ·
     대문자 hex) → `INTERNAL` · `barrier()` 뒤 `accepts === 1`(장벽뿐).
   - **확장 없음**(광고하지 않음 · 값이 `'2'`) → `SFTP_UNSUPPORTED` · `stage: 'sftp'` · `ops` 가 빈 배열(설계 §12-6).
+  - **SFTP 를 열어 주지 않는 서버** — 세션은 받고 `sftp` 요청을 거절한다 → `SFTP_UNSUPPORTED` · `stage: 'sftp'` · 까닭은 `detail.why`. 채널
+    자체를 거절해도 같다.
   - 다른 호스트키 → `HOST_KEY_MISMATCH` · `ops` 가 빈 배열. **전송 중 키 재협상**에서 거절(`WRITE` 를 받은 서버가 `rekey()` ·
     저장소의 키는 그 앞에 바뀐다) → `TRANSFER_FAILED` 가 아니라 `HOST_KEY_MISMATCH`.
   - **링크 이름**(F351 · 결정 6) — 루트 안의 `ln → real` 로 올린다 → `TRANSFER_SOURCE_INVALID` · `OPEN` 0회 · `real` 의 바이트와
@@ -1237,17 +1256,22 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
   - **조각**(F354 · F97) — `SFTP_CHUNK_BYTES * 2 + 1` 바이트 → 서버가 받은 `WRITE` 가 정확히 셋이다.
   - **`realpath` 의 답**(B-199 · F355) — 빈 문자열 · `srv/app` · `/srv/app/../x` · `/srv/app/` → `TRANSFER_FAILED` ·
     `stage: 'realpath'` · `LSTAT` 0회.
+  - **모양이 틀린 답** — 대상이 링크인데 `LSTAT` 에 속성 없이 상태 `OK` 로, 또는 모드 없는 속성으로 답한다 → `TRANSFER_FAILED` · `OPEN` 0회 ·
+    링크가 그대로다. 새 파일의 모드를 재는 `FSTAT` 이나 `OPEN` 에 `OK` 로만 답해도 `TRANSFER_FAILED` 다.
   - **부모를 풀 수 없다**(F355 · 검토 초점 4) — 없는 폴더 · 두 겹 없는 폴더 · 폴더 자리의 파일 · 끊긴 링크 · 도는 링크 다섯 모두
-    같은 문장(`부모 폴더`)이고 `tempLeft` 가 없다.
+    같은 문장(`부모 폴더`)이고 `tempLeft` 가 없다. **다른 까닭은 그 문장이 아니다** — `REALPATH` 를 받고 끊는다 → "연결이 끊겼거나" ·
+    `REALPATH` 에 상태 3 → `상태 3`.
   - **sha256 재확인** — `OPEN` 을 받은 순간 표의 버퍼 한 바이트를 바꾼다 → `INTERNAL` · 대상 그대로 · 임시 없음.
   - **빈 파일** → `WRITE` 0회 · sha256 `e3b0c442…b855`(검토 초점 1).
   - **답이 없는 원격**(F94) — `WRITE` · `FSETSTAT` 각각에 답하지 않는다 → `TIMEOUT` · 임시 없음 · 대상 그대로 · 연결이 닫힌다.
     `unlink` 에도 답하지 않으면 → 정리 상한 안에 끝나고 `tempLeft` 가 임시 이름이다. `OPEN` 을 처리하고 답만 안 해도 임시가 없다.
   - **정리가 원인을 덮지 않는다** — `FSETSTAT` 이 거절되고 정리 중에 시한이 울린다 → `TRANSFER_FAILED` 다(`TIMEOUT` 이 아니다).
   - **끊긴 채널**(F353) — `WRITE` 중에 연결이 끊긴다 · `WRITE` 에 답하면서 채널에 EOF / CLOSE 를 보낸다 · 연결을 끝낸다 · SFTP 를 여는
-    중에 끊긴다 · 깨진 SFTP 패킷을 보낸다 → 전부 2초 안에 `TRANSFER_FAILED` · 시한까지 매달리지 않는다.
+    중에 끊긴다(`SFTP_UNSUPPORTED` 가 아니다) · 깨진 SFTP 패킷을 보낸다 → 전부 2초 안에 `TRANSFER_FAILED` · 시한까지 매달리지 않는다.
   - **답 없는 rename**(F99) — 처리하고 끊는다 · 처리하고 답하지 않는다 → `placed: 'unknown'` · 문장에 "이미 바뀌었을 수 있다". 처리하지
     않고 답하지 않는다 → 임시를 지웠으므로 `placed` 가 없다.
+  - **보내지 않은 요청은 일어났을 수 있다고 적지 않는다** — `CLOSE` 에 답하면서 채널을 끝낸다 → `EXTENDED` 0회 · `placed` 없음 ·
+    `tempLeft` 는 있다. `LSTAT` 에 답하면서 끝낸다 → `OPEN` 0회 · `tempLeft` 없음.
   - 취소(쓰는 중 `abort`) → `ABORTED` · 임시 없음 · 연결 중의 시한 → `TIMEOUT`(`ABORTED` 가 아니다).
   - **루트 `/` 바로 아래** — `/a.txt` 의 임시 이름이 `/.sentinel-<id>.tmp` 다(`//` 가 아니다). `/` 는 정당한 전송 루트다([B-40]).
   `error-codes.test.ts` `CASES` 에 `SFTP_UNSUPPORTED` · `TIMEOUT` 한 줄씩.
@@ -1258,7 +1282,8 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
 - [ ] **Step 6: mutant** — 대상 전체를 `realpath` 로 푼다 · 링크 판정 제거 · 일반 파일 판정 제거 · 정규형 판정 제거 · 포함 판정
   제거 · 모드를 `0600` 으로 · 새 파일을 `0644` 로 고정 · 특수 비트까지 보존 · 임시를 모드 없이 연다 · `fsetstat` 제거 · 조각을
   `261_120` 으로 · sha256 재확인 제거 · 확장 판정 제거 · `checkGrant` 제거 · `halt` 를 듣지 않는다 · 채널의 끝을 듣지 않는다 ·
-  정리 상한 제거 · 정리를 `destroy` 뒤로 · 실패 뒤 `destroy` 제거 · 임시 이름을 연 뒤에 적는다 · `placed` 제거 · 지웠는데도
+  정리 상한 제거 · 정리를 `destroy` 뒤로 · 실패 뒤 `destroy` 제거 · 임시 이름을 연 뒤에 적는다 · 임시 이름과 `renaming` 을 각각 보내기
+  전에 적는다 · `statted` 의 판정과 핸들 판정을 각각 제거 · `UNRESOLVED` 의 상태 판정 제거 · `cut` 을 보지 않는다 · 거절을 `SFTP_UNSUPPORTED` 로 바꾸지 않는다 · `placed` 제거 · 지웠는데도
   `placed` · 원인을 정리 뒤에 읽는다 · `hostKeyRefusal` 을 묻지 않는다.
 
 ## Task 6: SFTP 어댑터 — 다운로드
@@ -1276,10 +1301,13 @@ export function advertised<C extends { sftp: unknown }>(client: C, value = '1'):
 - Produces: `TransferAdapter.download` · `DownloadDone`. **확장 판정을 하지 않는다** — 다운로드는 원격에 쓰지 않는다. 링크 이름은
   업로드와 달리 풀어서 따라간다 — 풀린 자리가 루트 안이어야 하고, 바뀌는 파일이 없다.
 
-`sftp.ts` 에 더한다 — `MAX_TRANSFER_BYTES` 를 `limits.js` 에서 가져온다:
+`sftp.ts` 에 더한다 — `MAX_TRANSFER_BYTES` 를 `limits.js` 에서 가져온다. `beforeOpen` 은 종류를 본 뒤에 남는 창을 시험이 밟는 자리다
+(Task 11 의 7):
 
 ```ts
 export type DownloadDone = { readonly remoteResolved: string; readonly data: Buffer; readonly sha256: string }
+// StageHooks 에
+  readonly beforeOpen?: () => Promise<void>
 // TransferAdapter 에
   download(host: ResolvedHost, ticket: TransferTicket, signal: AbortSignal, opts: TransferOpts): Promise<DownloadDone>
 
@@ -1290,10 +1318,11 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
   await contained(s, target, rootReal)
 
   // FIFO 를 열면 원격 sftp-server 가 멈추고 연결을 끊어도 남는다. 그래서 열기 전에 본다. 이 뒤에 FIFO 로 바뀐 것은 못 막는다(설계 §3-4).
-  const before = await s.ask<SftpStatsLike>((cb) => s.sftp.lstat(target, cb))
+  const before = await statted(s, (cb) => s.remote.lstat(target, cb))
   if (!before.isFile()) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE)
+  await s.hooks.beforeOpen?.()
   const handle = await opened(s, target, 'r', {})
-  const st = await s.ask<SftpStatsLike>((cb) => s.sftp.fstat(handle, cb))
+  const st = await statted(s, (cb) => s.remote.fstat(handle, cb))
   if (!st.isFile()) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE)
   const tooLarge = (): SentinelError =>
     new SentinelError('TRANSFER_TOO_LARGE', `원격 파일이 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트)을 넘는다`)
@@ -1303,7 +1332,7 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
   let total = 0
   for (;;) {
     const buf = Buffer.allocUnsafe(Math.min(SFTP_CHUNK_BYTES, MAX_TRANSFER_BYTES + 1 - total))
-    const n = await s.ask<number>((cb) => s.sftp.read(handle, buf, 0, buf.length, total, cb))
+    const n = await s.ask<number>((cb) => s.remote.read(handle, buf, 0, buf.length, total, cb))
     if (n === 0) break
     total += n
     if (total > MAX_TRANSFER_BYTES) throw tooLarge()
@@ -1331,7 +1360,9 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
 - [ ] **Step 1: 실패 시험을 쓴다**
   - 링크를 풀어 끝까지 읽는다(`SFTP_CHUNK_BYTES + 3` 바이트 · `remoteResolved` 가 풀린 이름) · 0바이트 파일 · **확장 없는
     서버에서도 된다**(오탐 가드) · 밖 → `PATH_OUTSIDE_ROOT` · 없는 이름 → `TRANSFER_FAILED`.
-  - **FIFO · 디렉터리**(F352) → `TRANSFER_SOURCE_INVALID` · **`OPEN` 0회**. `lstat` 뒤에 디렉터리로 바뀐 것은 `fstat` 이 거부한다.
+  - **FIFO · 디렉터리**(F352) → `TRANSFER_SOURCE_INVALID` · **`OPEN` 0회**. `beforeOpen` 에서 디렉터리로 바꾼 것은 `fstat` 이 거부한다.
+  - **마지막 이름을 밖의 파일로 가는 링크로 바꾼다** — `afterContain` 에서면 `TRANSFER_SOURCE_INVALID` · `OPEN` 0회, `beforeOpen` 에서면 밖의
+    바이트를 받는다(선언된 창 — GOVERNANCE §2-2).
   - `fstat` 의 크기가 상한 + 1 → `TRANSFER_TOO_LARGE` · `READ` 0회. 크기를 속이고 끝없이 보내는 서버 → `TRANSFER_TOO_LARGE` ·
     `READ` 가 정확히 `ceil((상한 + 1) / 조각)` 회.
   - `transfer-local.test.ts` — `realLocalFs.open(p, 'wx')` 로 만든 파일의 `mode & 0o777` 이 `0o600` 이다. POSIX 에서만 돈다(CI 우분투) —
@@ -1340,7 +1371,7 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
 - [ ] **Step 3: 구현한다** — 위 코드.
 - [ ] **Step 4: 통과를 본다** — 같은 명령에 `packages/core/test/transfer-local.test.ts` 를 더해 → PASS.
 - [ ] **Step 5: 커밋** — `npm run check && git add … && git commit -m "feat(1-C): SFTP 어댑터 다운로드 — 열기 전에 종류를 본다 · 상한은 fstat 과 읽은 바이트 둘로 · 로컬은 0600 (B-177 · B-199)"`
-- [ ] **Step 6: mutant** — `lstat` 판정 제거 · `fstat` 크기 판정 제거 · 읽기 상한 제거 · 다운로드에 확장 판정을 넣는다(오탐 가드가
+- [ ] **Step 6: mutant** — `lstat` 판정 제거 · `beforeOpen` 을 `lstat` 앞으로 · `fstat` 종류 판정 제거 · `fstat` 크기 판정 제거 · 읽기 상한 제거 · 다운로드에 확장 판정을 넣는다(오탐 가드가
   문다) · `0o600` 제거(우분투에서 죽는다).
 
 ## Task 7: `runTransfer` — 순서를 소유한다
@@ -1549,7 +1580,7 @@ it('posix-rename 을 광고하지 않는 서버 — 업로드는 OPEN 을 하나
 
 ## Task 8: 구조 게이트 — 설계 §11
 
-제품 코드는 이미 규칙을 지키므로 RED 는 **위반을 심는 mutant** 로 본다([B-157] 이 세운 방식).
+Task 4 ~ 7 의 코드가 이미 규칙을 지키므로 RED 는 **위반을 심는 mutant** 로 본다([B-157] 이 세운 방식).
 
 **Files:**
 - Modify: `packages/core/test/structure-gates.test.ts`
@@ -1576,13 +1607,16 @@ issueTicket 쓰임               정확히 ['core/src/transfer/run.ts import', '
 .exec 꺼냄                     클라이언트를 다루는 파일(ssh2 집합 ∪ connect.ts · sftp.ts · tunnel-connect.ts)과 core/src/transfer/ 에서 정확히 하나 —
                               core/src/ssh/exec.ts(openChannel 의 client.exec). 정규식은 .test 로 쓴다 (라운드103 F3)
 네트워크 모듈 지정자            net · tls · dgram · http · https · http2 (node: 접두 포함)를 가리키는 src 파일이 정확히
-                              {core/src/tunnel/net-server.ts · mcp-server/src/trust-cli.ts} (라운드103 F1·F4 — 원시 소켓)
+                              {core/src/config/schema.ts · core/src/ssh/client.ts · core/src/ssh/tunnel-connect.ts ·
+                              core/src/tunnel/net-server.ts · core/src/tunnel/open.ts · mcp-server/src/trust-cli.ts} —
+                              import type 도 센다(ssh2 줄과 같은 셈). 전송 파일은 하나도 없다 (라운드103 F1·F4 — 원시 소켓)
 ```
 
 뒤의 두 줄은 설계 §11 에 없던 것이다(라운드103). 기존 `takes(f, 'adapter', 'exec')` 는 `client.exec` 를 **일부러** 안 세고
 (자기 검사의 `'client.exec(cmd, cb)'` 줄), 문 목록에는 `exec` 가 없어서 전송 어댑터가 `sftp()` 옆에 exec 채널을 여는 형태가
 이름으로는 아무 데도 안 걸렸다. 지금 `src` 의 실측: ssh 파일의 `.exec` 꺼냄은 `exec.ts` 하나(`collect.ts` 의 것은 주석이다) ·
-`node:net` 은 `tunnel/net-server.ts`(`createServer`) · `trust-cli.ts`(`isIPv6`) 둘. 행동 쪽 짝은 Task 7 의 `accepts` · `execs` 다.
+`node:net` 은 여섯이다 — `createServer`(`net-server.ts`) · `Socket` 값(`tunnel/open.ts`) · `Socket` 형만(`client.ts` · `tunnel-connect.ts`) ·
+`isIPv6`(`schema.ts` · `trust-cli.ts`). 이 줄은 그 여섯 **안에서** 소켓을 더 여는 것은 못 본다. 행동 쪽 짝은 Task 7 의 `accepts` · `execs` 다.
 
 ⚠ **`server.ts` 는 `.transferAdapter` 를 꺼내지 않는다** — 부팅은 `defaultBuildDeps` 가 조립한 전송 런타임을 통째로 넘긴다
 (Task 10). `built.transferAdapter` 한 줄이면 둘째 꺼냄이 생겨 이 게이트가 빨갛다 — exec 어댑터가 `built.deps` 로만 건너가는
@@ -1795,14 +1829,17 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   6. 미리 깐 `escape → /etc` 아래 → `PATH_OUTSIDE_ROOT` · `transfer.end.remoteResolved` 는 `/etc/…` · 결과 객체에는 없다.
   7. **선언된 한계 — 열려 있음을 단언한다**(차단이 아니라 회귀 증빙 · GOVERNANCE §2-2):
      a. 중간 디렉터리 — `afterContain` 에서 `/srv/root/sub` 를 `outside` 로 가는 링크로 → 파일이 **`outside` 에 생긴다**.
-     b. 다운로드 마지막 조각 — `afterContain` 에서 대상을 `victim` 링크로 → 받은 sha256 = `victim` 의 sha256.
+     b. 다운로드 마지막 조각 — `beforeOpen` 에서 대상을 `victim` 링크로 → 받은 sha256 = `victim` 의 sha256. 같은 바꿔치기를
+        `afterContain` 에서 하면 `lstat` 이 보고 `TRANSFER_SOURCE_INVALID` 다(이쪽은 막는 것이다).
      c. rename 전 임시 이름 — `beforeRename` 에서 `tempNameOf(id)` 를 다른 바이트로 갈아 놓는다 → 결과와 `transfer.end` 가
         `renamed` · 대상 sha256 ≠ 승인 sha256 · 결과 키 열 개 그대로("그 바이트가 그 경로에 있다" 필드 없음 — 설계 §12-2).
      d. 다운로드 쪽 하드 링크 — 미리 깐 `ln victim 대상` → 밖 바이트를 읽는다.
+     e. 열기 직전의 FIFO — `beforeOpen` 에서 대상을 `mkfifo` 로 → `TIMEOUT`(호스트의 `defaultTimeoutMs` 를 짧게) · 그 세션의 `sshd` 자식이
+        남는다. 끝나면 시험이 `: > 대상` 으로 그것을 풀어 준다.
   각 한계 시험의 이름에 "선언된 한계" 를 넣는다 — 누가 그 창을 닫으면 이 시험이 빨개지고 **문서를 같이 고치라는 신호**가 된다.
 - [ ] **Step 2: 돌린다** — `npm run test:integration -- test/integration/transfer.test.ts`(Docker 필요 · 없으면 스킵) → 1~6 과 2-1~2-3 PASS ·
-  7 의 넷이 **열려 있음**으로 PASS. 하나라도 예상과 다르면 멈추고 설계 §2-2 와 대조한다 — 시험을 맞추지 않는다.
-- [ ] **Step 3: 커밋** — `npm run check && npm run test:integration && git add … && git commit -m "test(integration): 전송 실 sshd — 마지막 조각 바꿔치기 · 선언된 한계 넷의 회귀 증빙 · 확장 잠금 (B-154)"`
+  7 의 다섯이 **열려 있음**으로 PASS. 하나라도 예상과 다르면 멈추고 설계 §2-2 와 대조한다 — 시험을 맞추지 않는다.
+- [ ] **Step 3: 커밋** — `npm run check && npm run test:integration && git add … && git commit -m "test(integration): 전송 실 sshd — 마지막 조각 바꿔치기 · 선언된 한계 다섯의 회귀 증빙 · 확장 잠금 (B-154)"`
 - [ ] **Step 4: mutant** — 어댑터의 임시 이름 + rename 을 대상 직접 `open(P', 'w')` 로 바꾼다(3·4 가 `victim` 덮임으로 죽는다) ·
   `lstat` 종류 판정 제거(5 · 2-2) · 대상 전체를 `realpath` 로 푼다(2-1) · `fsetstat` 제거(2).
 
