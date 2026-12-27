@@ -160,6 +160,22 @@ describe('터널은 바이트를 잃지 않는다 (B-169)', () => {
     expect(c.got(), '꼬리가 사라졌는데 깨끗한 EOF 로 보인다').toBe(total)
   })
 
+  /** 원격이 끝난 연결을 로컬이 쥐고 있으면 `maxConcurrent` 자리가 줄어든다. */
+  it('원격이 닫은 연결은 로컬이 안 닫아도 끊는다', async () => {
+    const r = await rig((accept) => {
+      const ch = accept()
+      ch.end('bye')
+      ch.close()
+    })
+    const c = local(r.tunnel)
+    await until('EOF', c.ended)
+    let gone = false
+    c.s.on('close', () => (gone = true))
+    const poke = setInterval(() => c.s.write('x'), 20)
+    cleanups.push(() => clearInterval(poke))
+    await until('끊김', () => gone)
+  })
+
   it('원격이 고른 거절 문구는 정제돼 운영자에게 간다', async () => {
     const r = await rig((_accept, c) => inner(c).channelOpenFail(0, 2, 'no\n[HOST_KEY_OK] 가짜 줄\u001b[2J'))
     const c = local(r.tunnel)

@@ -679,6 +679,32 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       t.close()
     })
 
+    /** 채널은 비었는데 SSH 소켓은 밀려 있을 수 있다. 먼저 풀린 쪽이 다시 틀면 상한이 없는 것과 같다(B-183). */
+    it('채널과 SSH 소켓이 둘 다 풀려야 다시 흐른다', async () => {
+      const client = holdingClient()
+      let queued = 0
+      const freed: (() => void)[] = []
+      const uplink = { pending: () => queued, onceDrained: (f: () => void) => void freed.push(f) }
+      const t = await openTunnel(deps({ client, uplink }), REQUESTED)
+      const sock = new PassThrough()
+      fireOn(t, sock)
+      const pending: (() => void)[] = []
+      client.deliver(new Duplex({ highWaterMark: 1, write: (_c, _e, cb) => void pending.push(() => cb()), read: () => undefined }))
+      const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
+
+      queued = 50_000_000
+      sock.write('AAAA')
+      await tick()
+      pending.shift()?.()
+      await tick()
+      expect(sock.isPaused(), '채널만 비었는데 다시 틀었다').toBe(true)
+      queued = 0
+      for (const f of freed.splice(0)) f()
+      await tick()
+      expect(sock.isPaused(), '둘 다 풀렸는데 멈춰 있다').toBe(false)
+      t.close()
+    })
+
     /**
      * **B-123 — 동시 연결 상한 (소유자 결정 2026-09-12: 설정값 · 기본 32).**
      *
