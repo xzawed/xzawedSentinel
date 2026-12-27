@@ -128,7 +128,7 @@ npm run check                  # typecheck + lint + test
 
 | 파일 | 내용 |
 |---|---|
-| [docs/operator-guide.md](docs/operator-guide.md) | 설치 · 설정 · 호스트키 등록 · 모니터링 프리셋 |
+| [docs/operator-guide.md](docs/operator-guide.md) | 설치 · 설정 · 호스트키 등록 · 모니터링 프리셋 · 터널 · 파일 전송 |
 | [CLAUDE.md](CLAUDE.md) | 작업 규칙 · 보안 불변조건 · 현재 상태 |
 | [docs/superpowers/WORKFLOW.md](docs/superpowers/WORKFLOW.md) | 일이 흘러가는 방식 — 다섯 단계 · 각 관문의 집행 주체 · 문서별 권한 |
 | [HANDOFF.md](HANDOFF.md) | 환경 재현 — 검증된 툴체인과 셸 |

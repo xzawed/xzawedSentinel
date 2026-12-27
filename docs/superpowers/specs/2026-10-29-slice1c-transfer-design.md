@@ -6,7 +6,7 @@
 >
 > 이 문서는 **무엇을 왜 막는지**를 갖는다(WORKFLOW 1단계). 스텝·산출물 목록은 실행계획이 갖는다.
 > 빌더 점검 · 사전 라운드 둘(101 · 102) · 소유자 결정 셋(2026-10-29 — §14)을 거쳤다. **이 문서를 들인 PR 의 병합이
-> 설계 승인이다** — 그 전에는 계획도 코드도 없다.
+> 설계 승인이었다.** 전송은 착지했다 — 동작은 실물 코드가 진실원이고 이 문서는 까닭을 갖는다.
 
 ---
 
@@ -359,9 +359,8 @@ PolicyMeta |= { mode: 'transfer'; direction: 'upload' | 'download' }
 - **`pipeline` 모드가 아니다.** `extract → Intent → runPipeline` 은 exec 의미론이다 — `assemble` · allowlist · exec
   승인 화면(세션 문안) · exec grant. 전송을 거기 태우면 분기마다 exec 의 문장이 샌다. 1-T 가 같은 이유로
   `tunnel` 모드를 만들었다(라운드53 A5). 이름 분기로 등록하지 않는다 — 레퍼런스의 `ssh_db_query` 사고다.
-- **`Intent`·`Operation` 유니온을 넓히지 않는다.** `types.ts` 주석은 "C단계에서 이 유니온에 추가한다" 고 적었지만,
-  그러면 망라성 검사가 `assemble` 에 전송을 처리하게 강제한다 — 인용기가 볼 일이 없는 값이다. 전송은 자기 요청
-  타입을 갖고, 그 주석은 착지 PR 이 고친다.
+- **`Intent`·`Operation` 유니온을 넓히지 않는다.** 넓히면 망라성 검사가 `assemble` 에 전송을 처리하게
+  강제한다 — 인용기가 볼 일이 없는 값이다. 전송은 자기 요청 타입을 갖는다.
 - 핸들러는 어댑터를 주입받지 않는다 — `runTransfer(deps, principal, direction, args, signal)` 를 부를 뿐이다.
   `transfer` 절이 없어도 툴은 등록되고 `TRANSFER_DISABLED` 로 답한다(터널과 같다).
 - **출력**: `{ transferId, hostId, direction, outcome, remotePath, localPath, localResolved, bytes, sha256,
@@ -410,7 +409,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
     stage?: 'connect' | 'sftp' | 'realpath' | 'contain' | 'open' | 'write' | 'rename' | 'local'
     error?: string
     tempLeft?: string               // 지우지 못한 원격 임시 이름
-    localLeft?: string }            // 다운로드가 실패하며 남긴 빈 로컬 파일 이름(§3-4)
+    localLeft?: string              // 다운로드가 실패하며 남긴 빈 로컬 파일 이름(§3-4)
+    detail?: Record<string, string> }  // 연결 실패의 까닭. 정해 둔 칸만 — known · offered · fingerprint · keyType · why
 ```
 
 - **`renamed` 는 "posix-rename 이 성공했다" 이다** — 그 이름 뒤의 바이트를 보증하지 않는다(§2-2 ②). `written` ·
@@ -420,6 +420,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
   원격을 확인하라고 말한다.
 - `begin` 에 `decision` 이 없다 — 전송은 언제나 사람이 승인한 것이고 grant 탑승이 없다. 필드를 두면 `'allow'`
   가 들어갈 자리가 생긴다.
+- `detail` 은 exec `end` 의 것과 같은 화이트리스트다. 전송 연결도 중간자를 만날 수 있어, 코드만 남기면 어떤 키가 제시됐는지
+  체인으로 답할 수 없다([B-138] 과 같은 까닭).
 - 결말 기록 실패는 exec 과 같다 — 결과는 유효하고 `auditIncomplete: true` · 운영자 경보([B-140] 의 통로).
 - 체인 검증은 형태를 모른다(해시 연쇄다) — 새 두 형태는 기존 체인·앵커에 영향이 없다.
 
@@ -462,10 +464,9 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 
 - **시간 상한은 호스트의 `defaultTimeoutMs`** 하나가 원격 단계 전체(연결 → rename)를 덮는다. 툴 인자로 받지 않는다.
 - **재시도 없음**(스펙 §8).
-- 새 코드(제안 — 이름은 빌더 몫): `PATH_INVALID` · `PATH_PROTECTED` · `TRANSFER_TOO_LARGE` ·
+- 전송이 더한 코드(뜻과 누가 고치는지는 `errors.ts`): `PATH_INVALID` · `PATH_PROTECTED` · `TRANSFER_TOO_LARGE` ·
   `TRANSFER_TARGET_EXISTS` · `TRANSFER_SOURCE_INVALID`(일반 파일 아님 · `nlink` ≠ 1 · 디렉터리 대상) ·
-  `SFTP_UNSUPPORTED` · `TRANSFER_FAILED`. `TRANSFER_DISABLED` · `PATH_OUTSIDE_ROOT` 는 선언만 돼 있고 던지는 곳이
-  없다. `error-codes.test.ts` 가 `src` 에서 유도하므로 표에 없으면 빨갛다.
+  `SFTP_UNSUPPORTED` · `TRANSFER_FAILED`. `error-codes.test.ts` 가 `src` 에서 유도하므로 표에 없으면 빨갛다.
 
 ## 10. 상수
 
@@ -610,6 +611,5 @@ v22.18.0 · ssh2 1.17.0 · 같은 프로세스의 루프백 ssh2 서버, 클라�
 **결정이 아니라 문장의 범위를 고친 것** — GOVERNANCE §2-2 ① 에 "다운로드는 마지막 조각까지" 를 더했다(§3-4 ·
 빌더 점검 1). 결정 2 의 선언 그대로이고, 빠져 있던 같은 클래스의 한 경우다.
 
-**착지할 때 고칠 문장** — 스펙 §4-2(`SftpOperation` · `Operation.kind:'sftp'` → 이 문서) · §5-1("모든 원격 작업이
-이 단일 진입점" → exec 계열 · 터널과 전송은 전용 경로) · §6-2(다운로드는 새 파일만 · `localPath` 는 상대) ·
-§6-5(상한 행) · §10-2 T8(→ §12) · `types.ts` 의 유니온 주석 · `SECURITY.md` 범위 밖 목록에 §2-2([B-154]).
+**착지하며 고친 문장** — 스펙 §4-2 · §5-1 · §5-3~§5-5 · §6-2 · §6-5 · §9 · §10-1 · §10-2 T8 이 이 문서를 가리키고, `types.ts` 의 주석과
+`SECURITY.md` 의 범위 밖 목록(§2-2)도 맞췄다.

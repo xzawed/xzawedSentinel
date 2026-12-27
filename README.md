@@ -144,7 +144,7 @@ up on another machine are in [HANDOFF.md](HANDOFF.md).
 
 | File | Contents |
 |---|---|
-| [docs/operator-guide.md](docs/operator-guide.md) | Install, config, host-key registration, and the monitoring preset |
+| [docs/operator-guide.md](docs/operator-guide.md) | Install, config, host-key registration, the monitoring preset, tunnels, and file transfer |
 | [CLAUDE.md](CLAUDE.md) | Working rules · security invariants · current state |
 | [docs/superpowers/WORKFLOW.md](docs/superpowers/WORKFLOW.md) | How work flows — the five stages, what gates each one, and which document owns what |
 | [HANDOFF.md](HANDOFF.md) | Environment reproduction — verified toolchain and shells |

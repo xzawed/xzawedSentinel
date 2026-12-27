@@ -37,7 +37,7 @@ export type WireCommand = {
 }
 
 /**
- * `kind` 는 **실행 채널**(exec / 나중에 sftp)이지 Intent 종류가 아니다. Intent 종류는
+ * `kind` 는 **실행 채널**이지 Intent 종류가 아니다. Intent 종류는
  * `sourceKind` 가 보존한다 — 둘을 합쳐 두면 다음이 완전히 같은 Operation 이 된다:
  *
  * | Intent | wire.text | 정책 티어 |

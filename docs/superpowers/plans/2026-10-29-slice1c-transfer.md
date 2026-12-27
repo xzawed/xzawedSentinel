@@ -1970,6 +1970,15 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
   ID 를 "잔여 · 착수 · 남은 · 아직" 과 한 단락에 둔 문장을 가리키면 **그 문장을 고친다**(게이트를 끄지 않는다).
 - [ ] **Step 5: 커밋** — `npm run check && npm run test:integration && git add … && git commit -m "docs(1-C): 전송 착지 — 운영자 가이드 · 예시 · SECURITY 범위 · 스펙 문장 · 백로그 (B-153 · B-154 · B-155 · B-156 · B-159)"`
 
+### ⚠ 착지했다 — **실물이 진실원이다**
+
+계획과 다른 것만 적는다.
+
+- `types.ts` 의 `Intent` 주석은 앞 태스크가 이미 고쳤다. 여기서는 `Operation.kind` 주석의 "나중에 sftp" 만 지웠다.
+- 가이드 시험이 상한 셋 · `operator` 이름의 집합 · stderr 와 화면의 문안을 코드와 대조한다.
+- 스펙은 적힌 자리 말고도 §5-2 · §5-3 · §5-4 · §5-5 · §10-1 이 같은 사실을 옛 모양으로 적고 있어 함께 고쳤다.
+- 백로그는 PR 을 여는 쪽이 고친다 — [B-154] 는 `test/integration/transfer.test.ts` 가 통과한 뒤다.
+
 ## 완료 게이트
 
 - `npm run check` 초록 · `npm run test:integration` 초록 · PR 마다 CI 다섯 잡 초록.

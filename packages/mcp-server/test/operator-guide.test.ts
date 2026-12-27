@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { MAX_COMMANDS_IN_FLIGHT, MAX_TUNNELS, createPolicyEngine, parseConfig } from '@sentinel-ssh/core'
+import {
+  MAX_COMMANDS_IN_FLIGHT,
+  MAX_CONCURRENT_TRANSFERS,
+  MAX_TRANSFER_BYTES,
+  MAX_TRANSFER_PATH_CHARS,
+  MAX_TUNNELS,
+  createPolicyEngine,
+  parseConfig,
+} from '@sentinel-ssh/core'
 import { ALL_TOOLS } from '../src/register.js'
 
 /**
@@ -86,6 +94,10 @@ describe('운영자 가이드 — 있는 것을 없다고 말하지 않는다', 
     expect(t, 'allowOpen 이 천장이라는 것을 안 적었다').toContain('allowOpen')
     expect(t, '예시 파일을 가리키지 않는다').toContain('examples/tunnel.config.json')
   })
+
+  it('전송 설정을 설명한다', () => {
+    for (const said of ['transfer', 'localRoot', 'remoteRoots', 'examples/transfer.config.json']) expect(body()).toContain(said)
+  })
 })
 
 /** 운영자는 이 줄을 베낀다. `-` 로 시작하는 값이 맞으면 모델이 **옵션**을 승인 없이 넣는다([B-171] F123). */
@@ -119,4 +131,30 @@ it('운영자 가이드 — 이은 흔적을 알리는 줄이 서버의 문안 �
   const said = /`\[경고\] (앞선 서버가[^`]*?) …`/.exec(body())?.[1] ?? '없음'
   const server = readFileSync(path.join(import.meta.dirname, '../src/server.ts'), 'utf8')
   expect(server).toContain(said)
+})
+
+it('운영자 가이드 — 전송의 상한이 상수와 같다', () => {
+  expect(body()).toContain(`파일 하나에 ${String(MAX_TRANSFER_BYTES / 1024 / 1024)} MiB까지`)
+  expect(body()).toContain(`파일 전송은 한꺼번에 **${String(MAX_CONCURRENT_TRANSFERS)}개까지**`)
+  expect(body()).toContain(`경로는 ${MAX_TRANSFER_PATH_CHARS.toLocaleString('en-US')}자까지`)
+})
+
+/** 운영자는 stderr 의 `operator=` 값으로 이 표를 찾는다. 이름이 빠지면 할 일을 찾을 수 없다. */
+it('운영자 가이드 — 전송이 운영자에게 말하는 까닭의 이름을 전부, 그것만 적는다', () => {
+  const local = readFileSync(path.join(ROOT, 'packages/core/src/transfer/local.ts'), 'utf8')
+  const named = [...(/type OperatorCause =([^\n]*(?:\r?\n {2}\|[^\n]*)+)/.exec(local)?.[1] ?? '').matchAll(/'([a-z-]+)'/g)].map((m) => m[1])
+  expect(named.length).toBeGreaterThan(3)
+  const table = /\| `operator` \|[^\n]*\n\|[-|]+\|\r?\n((?:\|[^\n]*\n)+)/.exec(body())?.[1] ?? ''
+  const told = [...table.matchAll(/^\| `([a-z-]+)` \|/gm)].map((m) => m[1])
+  expect(told.sort()).toEqual(named.sort())
+})
+
+/** 화면과 stderr 에서 이 글자를 찾는다. 서버의 문안이 바뀌면 가이드도 같이 틀린다. */
+it('운영자 가이드 — 전송 화면과 묻지 못했다는 줄이 서버의 문안 그대로다', () => {
+  const approver = (f: string): string => readFileSync(path.join(import.meta.dirname, '../src/approver', f), 'utf8')
+  expect(body()).toContain('저장된 순서')
+  expect(approver('transfer-elicit.ts')).toContain('의 저장된 순서: ')
+  expect(body()).toContain('승인을 받을 수 없어 전송하지 않았다')
+  expect(approver('unavailable.ts')).toContain('`승인을 받을 수 없어 ${what}하지 않았다: ')
+  expect(approver('transfer-elicit.ts')).toContain("warn, '전송')")
 })
