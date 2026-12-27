@@ -73,7 +73,7 @@ export type LocalFs = {
   readdir(p: string): readonly string[]
   /** 디렉터리를 **열어서** 본 정체. `lstat` 과 같아야 정체 판정이 선다(`assertIdentityHolds`). */
   statOpenDir(p: string): LocalStat
-  /** `'r'` 은 POSIX 에서 O_NONBLOCK 으로 연다(`openFlagsFor`) — FIFO 가 열기를 막지 못한다. */
+  /** `'r'` 은 POSIX 에서 O_NONBLOCK 으로 연다(`openFlagsFor`) — FIFO 가 열기를 막지 못한다. `'wx'` 는 `0600` 으로 만든다. */
   open(p: string, flags: 'r' | 'wx'): number
   /** `fs.fstatSync(fd, { bigint: true })`. */
   fstat(fd: number): LocalStat
@@ -136,7 +136,7 @@ export const realLocalFs: LocalFs = Object.freeze({
       nodeFs.closeSync(fd)
     }
   },
-  open: (p: string, flags: 'r' | 'wx'): number => nodeFs.openSync(p, openFlagsFor(flags, HOST_PLATFORM)),
+  open: (p: string, flags: 'r' | 'wx'): number => nodeFs.openSync(p, openFlagsFor(flags, HOST_PLATFORM), 0o600),
   fstat: (fd: number): LocalStat => statOf(nodeFs.fstatSync(fd, { bigint: true })),
   read: (fd: number, buf: Buffer, offset: number, length: number): number =>
     nodeFs.readSync(fd, buf, offset, length, null),

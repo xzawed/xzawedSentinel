@@ -4,7 +4,7 @@ import { canonicalAbsPathIssue } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import type { TransferStage } from '../audit/chain.js'
-import { SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../transfer/limits.js'
+import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../transfer/limits.js'
 import { remoteUnder } from '../transfer/paths.js'
 import { redeemTicket, type TicketGrant, type TransferTicket } from '../transfer/ticket.js'
 import { createClient, endClient } from './client.js'
@@ -40,12 +40,15 @@ export type SftpClientLike = ReadyClientLike & { sftp(cb: Got<SftpWrapperLike>):
 /** 시험 전용. 제품 배선은 넘기지 않는다. */
 export type StageHooks = {
   readonly afterContain?: () => Promise<void>
+  readonly beforeOpen?: () => Promise<void>
   readonly beforeRename?: () => Promise<void>
 }
 export type TransferOpts = { readonly timeoutMs: number; readonly hooks?: StageHooks }
 export type UploadDone = { readonly remoteResolved: string; readonly bytes: number; readonly sha256: string }
+export type DownloadDone = { readonly remoteResolved: string; readonly data: Buffer; readonly sha256: string }
 export type TransferAdapter = {
   upload(host: ResolvedHost, ticket: TransferTicket, signal: AbortSignal, opts: TransferOpts): Promise<UploadDone>
+  download(host: ResolvedHost, ticket: TransferTicket, signal: AbortSignal, opts: TransferOpts): Promise<DownloadDone>
 }
 
 const POSIX_RENAME = 'posix-rename@openssh.com'
@@ -219,6 +222,38 @@ async function uploadIn(s: Session, grant: TicketGrant & { readonly data: Buffer
   return { remoteResolved: target, bytes: grant.data.length, sha256 }
 }
 
+async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone> {
+  s.at.stage = 'realpath'
+  const rootReal = await resolved(s, grant.remoteRoot)
+  const target = await resolved(s, grant.remotePath)
+  await contained(s, target, rootReal)
+
+  // FIFO 를 열면 원격 sftp-server 가 멈추고 연결을 끊어도 남는다. 그래서 열기 전에 본다. 이 뒤에 FIFO 로 바뀐 것은 못 막는다(설계 §3-4).
+  const before = await statted(s, (cb) => s.remote.lstat(target, cb))
+  if (!before.isFile()) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE)
+  await s.hooks.beforeOpen?.()
+  const handle = await opened(s, target, 'r', {})
+  const st = await statted(s, (cb) => s.remote.fstat(handle, cb))
+  if (!st.isFile()) throw new SentinelError('TRANSFER_SOURCE_INVALID', NOT_A_FILE)
+  const tooLarge = (): SentinelError =>
+    new SentinelError('TRANSFER_TOO_LARGE', `원격 파일이 전송 상한(${String(MAX_TRANSFER_BYTES)} 바이트)을 넘는다`)
+  if ((st.size ?? 0) > MAX_TRANSFER_BYTES) throw tooLarge()
+
+  const chunks: Buffer[] = []
+  let total = 0
+  for (;;) {
+    const buf = Buffer.allocUnsafe(Math.min(SFTP_CHUNK_BYTES, MAX_TRANSFER_BYTES + 1 - total))
+    const n = await s.ask<number>((cb) => s.remote.read(handle, buf, 0, buf.length, total, cb))
+    if (n === 0) break
+    total += n
+    if (total > MAX_TRANSFER_BYTES) throw tooLarge()
+    chunks.push(buf.subarray(0, n))
+  }
+  await closed(s, handle)
+  const data = Buffer.concat(chunks, total)
+  return { remoteResolved: target, data, sha256: createHash('sha256').update(data).digest('hex') }
+}
+
 /** 표가 이 방향의 것이고 재료를 갖췄는가. **연결 전에** 본다 — 표는 호스트만 묶는다. */
 function checkGrant(grant: TicketGrant, direction: 'upload' | 'download'): void {
   if (grant.direction !== direction) throw new SentinelError('INTERNAL', '전송 표의 방향이 부른 것과 다르다')
@@ -324,6 +359,11 @@ export function createSsh2TransferAdapter(deps: {
       const grant = redeemTicket(ticket, host)
       checkGrant(grant, 'upload')
       return run(host, grant, signal, opts, (s) => uploadIn(s, grant as TicketGrant & { readonly data: Buffer }))
+    },
+    async download(host: ResolvedHost, ticket: TransferTicket, signal: AbortSignal, opts: TransferOpts) {
+      const grant = redeemTicket(ticket, host)
+      checkGrant(grant, 'download')
+      return run(host, grant, signal, opts, (s) => downloadIn(s, grant))
     },
   })
 }

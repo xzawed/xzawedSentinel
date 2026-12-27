@@ -10,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -278,6 +279,20 @@ describe('실 파일시스템 — 링크 · 하드 링크 · 천장 경로 · �
       expect(flags & fsConstants.O_NONBLOCK).toBe(fsConstants.O_NONBLOCK)
     } finally {
       realLocalFs.close(fd)
+    }
+  })
+
+  /** 원격에서 `0600` 이던 것이 로컬 umask 로 남에게 읽히면 안 된다(설계 §3-4). Windows 는 모드를 흉내만 내므로 넘긴 값도 본다. */
+  it('내려받는 파일은 0600 으로 만든다 (B-199)', () => {
+    const at = path.join(root, 'pub', 'private.bin')
+    const opened = vi.spyOn(nodeFs, 'openSync')
+    try {
+      realLocalFs.close(realLocalFs.open(at, 'wx'))
+      expect(opened).toHaveBeenCalledWith(at, 'wx', 0o600)
+      if (process.platform !== 'win32') expect(statSync(at).mode & 0o777).toBe(0o600)
+    } finally {
+      opened.mockRestore()
+      rmSync(at, { force: true })
     }
   })
 

@@ -14,7 +14,7 @@ import { localPrincipal } from '../src/principal.js'
 import { createClient } from '../src/ssh/client.js'
 import { createSsh2TransferAdapter, type SftpClientLike, type StageHooks } from '../src/ssh/sftp.js'
 import { createMemoryTrustStore, type HostKeyStore } from '../src/ssh/trust-store.js'
-import { SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../src/transfer/limits.js'
+import { MAX_TRANSFER_BYTES, SFTP_CHUNK_BYTES, TRANSFER_CLEANUP_MS, tempNameOf } from '../src/transfer/limits.js'
 import { issueTicket, redeemTicket, type TicketGrant, type TransferTicket } from '../src/transfer/ticket.js'
 import { advertised, dir, fifo, file, link, startLoopbackSshd, type LoopbackSshd, type Node } from './helpers/loopback-sshd.js'
 
@@ -88,7 +88,9 @@ type Rig = {
   readonly trust: (b: Buffer) => void
   readonly clients: SftpClientLike[]
   readonly upload: (remotePath: string, data: Buffer, over?: Over) => ReturnType<ReturnType<typeof createSsh2TransferAdapter>['upload']>
+  readonly download: (remotePath: string, over?: Over) => ReturnType<ReturnType<typeof createSsh2TransferAdapter>['download']>
   readonly redeemUpload: (t: TransferTicket) => Promise<unknown>
+  readonly redeemDownload: (t: TransferTicket) => Promise<unknown>
 }
 
 const grantOf = (remotePath: string, data: Buffer, over: Partial<TicketGrant> = {}): TicketGrant => ({
@@ -115,6 +117,14 @@ const rigAt = (fs: LoopbackSshd, extension: string | null = '1'): Rig => {
     fs, host, trust, clients,
     upload: (remotePath, data, over = {}) =>
       adapter.upload(host, issueTicket(grantOf(remotePath, data, over.grant)), over.signal ?? new AbortController().signal, opts(over)),
+    download: (remotePath, over = {}) =>
+      adapter.download(
+        host,
+        issueTicket({ transferId: ID, beginSeq: 1, hostId: 'box', direction: 'download', remotePath, remoteRoot: '/srv/app', ...over.grant }),
+        over.signal ?? new AbortController().signal,
+        opts(over),
+      ),
+    redeemDownload: (t) => adapter.download(host, t, new AbortController().signal, { timeoutMs: LONG }),
     redeemUpload: (t) => adapter.upload(host, t, new AbortController().signal, { timeoutMs: LONG }),
   }
 }
@@ -699,5 +709,144 @@ describe('업로드 — 답 없는 rename (F99)', () => {
     expect(e.detail).not.toHaveProperty('placed')
     expect(e.detail?.['tempLeft']).toBe(stuck ? TEMP : undefined)
     expect(temps(r)).toEqual(stuck ? [TEMP] : [])
+  })
+})
+
+describe('다운로드', () => {
+  it('링크를 풀어 끝까지 읽고 아무것도 쓰지 않는다', async () => {
+    const data = Buffer.alloc(SFTP_CHUNK_BYTES + 3, 'abcdefg')
+    const r = await rig({ '/srv/app/log.1': { ...file(), data }, '/srv/app/log': link('log.1') })
+    const got = await r.download('/srv/app/log')
+    expect(got.remoteResolved).toBe('/srv/app/log.1')
+    expect(got.data.equals(data)).toBe(true)
+    expect(got.sha256).toBe(sha256(data))
+    expect(r.fs.ops.filter((o) => o.startsWith('OPEN'))).toEqual(['OPEN /srv/app/log.1 r -'])
+    expect(new Set(names(r))).toEqual(new Set(['REALPATH', 'LSTAT', 'OPEN', 'FSTAT', 'READ', 'CLOSE']))
+    await vi.waitFor(() => expect(r.fs.closed).toBe(1))
+  })
+
+  it('빈 파일도 받는다', async () => {
+    const r = await rig({ '/srv/app/empty': file() })
+    expect(await r.download('/srv/app/empty')).toMatchObject({ data: Buffer.alloc(0), sha256: sha256(Buffer.alloc(0)) })
+  })
+
+  it('posix-rename 이 없는 서버에서도 된다 — 원격에 쓰지 않는다 (오탐 가드)', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('hello') }, null)
+    expect((await r.download('/srv/app/a.txt')).data.toString()).toBe('hello')
+  })
+
+  it.each<[string, (r: Rig) => TransferTicket]>([
+    ['없다', () => undefined as never],
+    ['업로드의 것이다', () => issueTicket(grantOf('/srv/app/a.txt', NEW))],
+  ])('표가 %s → INTERNAL 이고 서버는 연결을 받지 않는다', async (_label, make) => {
+    const r = await rig()
+    expect(await refusal(r.redeemDownload(make(r)))).toMatchObject({ code: 'INTERNAL' })
+    await r.fs.barrier()
+    expect(r.fs.accepts).toBe(1)
+  })
+
+  it('풀린 자리가 루트 밖이면 열지 않고, 문장은 그 경로를 말하지 않는다', async () => {
+    const r = await rig({ '/etc': dir(), '/etc/secret': file('s'), '/srv/app/ln': link('/etc/secret') })
+    const e = await refusal(r.download('/srv/app/ln'))
+    expect(e).toMatchObject({ code: 'PATH_OUTSIDE_ROOT', detail: { stage: 'contain', remoteResolved: '/etc/secret' } })
+    expect(e.message).not.toContain('/etc')
+    expect(names(r)).toEqual(['REALPATH', 'REALPATH'])
+  })
+
+  it('없는 이름은 TRANSFER_FAILED 다', async () => {
+    const r = await rig()
+    const e = await refusal(r.download('/srv/app/none'))
+    expect(e).toMatchObject({ code: 'TRANSFER_FAILED', detail: { stage: 'open' } })
+    expect(e.message).toContain('원격 경로를 풀 수 없다')
+  })
+
+  it.each([
+    ['FIFO', fifo()],
+    ['디렉터리', dir()],
+  ])('%s 는 열지 않는다 — 열면 원격 sftp-server 가 멈춘다 (F352)', async (_label, node) => {
+    const r = await rig({ '/srv/app/x': node })
+    expect(await refusal(r.download('/srv/app/x'))).toMatchObject({ code: 'TRANSFER_SOURCE_INVALID', detail: { stage: 'open' } })
+    expect(names(r)).not.toContain('OPEN')
+  })
+
+  /** 정해진 자리에서 `/srv/app/a.txt` 를 바꿔치기한다. */
+  const swapped = (r: Rig, at: keyof StageHooks, node: Node): StageHooks => ({
+    [at]: () => {
+      r.fs.nodes.set('/srv/app/a.txt', node)
+      return Promise.resolve()
+    },
+  })
+
+  it('종류를 본 뒤 디렉터리로 바뀐 것은 연 파일로 다시 보고 거부한다', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('hello') })
+    const e = await refusal(r.download('/srv/app/a.txt', { hooks: swapped(r, 'beforeOpen', dir()) }))
+    expect(e).toMatchObject({ code: 'TRANSFER_SOURCE_INVALID' })
+    expect(names(r)).toContain('FSTAT')
+    expect(names(r)).not.toContain('READ')
+  })
+
+  it('포함 판정 뒤에 밖으로 가는 링크로 바뀐 것은 열지 않는다', async () => {
+    const r = await rig({ '/etc': dir(), '/etc/secret': file('밖'), '/srv/app/a.txt': file('안') })
+    const e = await refusal(r.download('/srv/app/a.txt', { hooks: swapped(r, 'afterContain', link('/etc/secret')) }))
+    expect(e).toMatchObject({ code: 'TRANSFER_SOURCE_INVALID' })
+    expect(names(r)).not.toContain('OPEN')
+  })
+
+  it('종류를 본 뒤에 바뀐 링크는 따라간다 — 선언된 창이다 (GOVERNANCE §2-2)', async () => {
+    const r = await rig({ '/etc': dir(), '/etc/secret': file('밖'), '/srv/app/a.txt': file('안') })
+    const got = await r.download('/srv/app/a.txt', { hooks: swapped(r, 'beforeOpen', link('/etc/secret')) })
+    expect(got.data.toString()).toBe('밖')
+  })
+
+  it('요청보다 짧게 답하는 서버에서도 바이트가 이어진다', async () => {
+    const data = Buffer.from('0123456789')
+    const r = await rig({ '/srv/app/a.txt': { ...file(), data } })
+    void upon(r.fs, 'READ', (sftp, id, op) => {
+      const at = Number(/ (\d+)\+/.exec(op)?.[1])
+      if (at >= data.length) return false
+      sftp.data(id, data.subarray(at, at + 3))
+      return true
+    })
+    expect((await r.download('/srv/app/a.txt')).data.toString()).toBe('0123456789')
+  })
+
+  it('상한을 넘는 크기는 읽지 않는다', async () => {
+    const r = await rig({ '/srv/app/a.txt': file('x') })
+    void upon(r.fs, 'FSTAT', (sftp, id) => {
+      sftp.attrs(id, { mode: 0o100644, size: MAX_TRANSFER_BYTES + 1 } as Attributes)
+      return true
+    })
+    expect(await refusal(r.download('/srv/app/a.txt'))).toMatchObject({ code: 'TRANSFER_TOO_LARGE' })
+    expect(names(r)).not.toContain('READ')
+  })
+
+  // 아래 둘은 64 MiB 를 실제로 옮긴다 — 느린 기계의 몫을 넉넉히 둔다.
+  it('상한과 같은 크기는 받는다 (경계)', { timeout: 30_000 }, async () => {
+    const r = await rig({ '/srv/app/a.txt': { ...file(), data: Buffer.alloc(MAX_TRANSFER_BYTES, 1) } })
+    expect((await r.download('/srv/app/a.txt')).data).toHaveLength(MAX_TRANSFER_BYTES)
+  })
+
+  it('크기를 속이고 끝없이 보내는 서버에서는 상한 하나 넘어서 멈춘다', { timeout: 30_000 }, async () => {
+    const r = await rig({ '/srv/app/a.txt': file('x') })
+    const part = Buffer.alloc(SFTP_CHUNK_BYTES)
+    void upon(r.fs, 'READ', (sftp, id, op) => {
+      sftp.data(id, part.subarray(0, Number(op.split('+')[1])))
+      return true
+    })
+    expect(await refusal(r.download('/srv/app/a.txt'))).toMatchObject({ code: 'TRANSFER_TOO_LARGE' })
+    expect(names(r).filter((n) => n === 'READ')).toHaveLength(Math.ceil((MAX_TRANSFER_BYTES + 1) / SFTP_CHUNK_BYTES))
+  })
+
+  it('읽는 중에 답이 없으면 TIMEOUT 이고 지우려는 것이 없다', async () => {
+    fakeClock()
+    const r = await rig({ '/srv/app/a.txt': file('x') })
+    const reached = upon(r.fs, 'READ', () => true)
+    const p = refusal(r.download('/srv/app/a.txt'))
+    await reached
+    vi.advanceTimersByTime(LONG)
+    const e = await p
+    expect(e).toMatchObject({ code: 'TIMEOUT', detail: { stage: 'open' } })
+    expect(e.detail).not.toHaveProperty('tempLeft')
+    expect(names(r)).not.toContain('REMOVE')
   })
 })
