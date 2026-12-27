@@ -2,6 +2,7 @@ import {
   SentinelError,
   createGrantStore,
   createMemoryAuditSink,
+  createSlots,
   createTaintSession,
   createTunnelRegistry,
   parseConfig,
@@ -148,6 +149,8 @@ const setup = (
     grantClockSkewMs?: number
     principalId?: string
     raw?: object
+    /** 동시에 열 수 있는 터널의 수. */
+    maxTunnels?: number
   } = {},
 ): Setup => {
   const config = parseConfig({ ...RAW_CFG, ...over.raw })
@@ -230,6 +233,7 @@ const setup = (
           }),
       },
       makeServer: () => listener,
+      slots: createSlots(over.maxTunnels ?? 100, '다 찼다'),
       now: () => now,
       warn: (m) => warns.push(m),
       ttlMs: 300_000,
@@ -752,6 +756,61 @@ describe('Task 7b — 터널 배선', () => {
     s.at(301_502)
     s.registry.sweep()
     expect(s.ended()).toBe(1)
+  })
+
+  describe('동시에 열려 있는 수의 상한 (B-182)', () => {
+    const tryOpen = async (s: Setup) => codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once')))
+    const FULL = 'TOO_MANY_IN_FLIGHT'
+
+    it('열린 것과 승인을 기다리는 것을 함께 센다. 넘으면 묻지 않고 거절하고 감사에 남긴다', async () => {
+      const s = setup({ maxTunnels: 2 })
+      expect(await tryOpen(s)).toBeUndefined()
+      const waiting = { mcpReq: { signal: new AbortController().signal, elicitInput: () => new Promise(() => undefined) } }
+      void s.invoke('ssh_tunnel_open', OPEN_ARGS, waiting as unknown as HandlerCtx)
+      const before = s.audit.read('local').length
+      const c = handlerCtx('once')
+      const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+      expect(codeOf(r)).toBe(FULL)
+      expect(JSON.stringify(r)).toContain('다 찼다')
+      expect(c.screens).toEqual([])
+      expect(s.audit.read('local').slice(before)).toMatchObject([
+        { type: 'security', code: FULL, detail: { op: 'tunnel.open', host: 'db1', remotePort: '5432' } },
+      ])
+    })
+
+    it('다 찼어도 목록을 보고 닫을 수 있고, 닫으면 다시 열린다', async () => {
+      const s = setup({ maxTunnels: 1 })
+      await tryOpen(s)
+      expect(await tryOpen(s)).toBe(FULL)
+      const { tunnels } = structured(await s.invoke('ssh_tunnel_list', {}, handlerCtx())) as { tunnels: { tunnelId: string }[] }
+      const closed = await s.invoke('ssh_tunnel_close', { tunnelId: tunnels[0]?.tunnelId }, handlerCtx())
+      expect(structured(closed)['closed']).toBe(true)
+      expect(await tryOpen(s)).toBeUndefined()
+      expect(await tryOpen(s), '닫은 하나가 자리 둘을 비웠다').toBe(FULL)
+    })
+
+    it.each<[string, (s: Setup) => void]>([
+      ['창이 끝나 유예 뒤에', (s) => { s.at(302_000); s.registry.sweep(); expect(s.registry.list({ tenantId: 'local', principalId: 'local' })).toHaveLength(1); s.at(303_000); s.registry.sweep() }],
+      ['SSH 가 끊겨', (s) => { s.sshDies() }],
+    ])('%s 닫힌 터널도 자리를 놓는다', async (_n, die) => {
+      const s = setup({ maxTunnels: 1 })
+      await tryOpen(s)
+      die(s)
+      expect(await tryOpen(s)).toBeUndefined()
+    })
+
+    it.each<[string, Parameters<typeof setup>[0], 'once' | 'decline' | undefined, string]>([
+      ['거부', {}, 'decline', 'APPROVAL_DENIED'],
+      ['물을 수 없음', {}, undefined, 'APPROVAL_UNAVAILABLE'],
+      ['연결 실패', { connect: () => Promise.reject(new SentinelError('SSH_CONNECT_FAILED', 'x')) }, 'once', 'SSH_CONNECT_FAILED'],
+      ['감사 실패', { auditThrowsOn: 'tunnel.open' }, 'once', 'UNKNOWN'],
+      ['등록 실패', { addThrows: true }, 'once', 'UNKNOWN'],
+    ])('열지 못했으면 자리를 놓는다 — %s', async (_n, over, answer, code) => {
+      const s = setup({ ...over, maxTunnels: 1 })
+      for (let i = 0; i < 2; i += 1) {
+        expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(answer)))).toBe(code)
+      }
+    })
   })
 
   it('SSH 가 끊기면 목록에서 바로 사라지고 까닭이 남는다 (B-169)', async () => {

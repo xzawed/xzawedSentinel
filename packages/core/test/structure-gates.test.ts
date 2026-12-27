@@ -384,7 +384,7 @@ describe('불변조건 7 — core 는 MCP 를 모른다', () => {
  * 1-C 의 전송이 셋째를 정당하게 더하면 **이 집합을 고치는 것이 그 PR 의 일**이다.
  */
 describe('resolve() 는 정해진 두 자리에서만 부른다', () => {
-  const ALLOWED = new Set(['core/src/pipeline.ts runPipeline', 'mcp-server/src/server.ts openTunnelOp'])
+  const ALLOWED = new Set(['core/src/pipeline.ts runInSlot', 'mcp-server/src/server.ts openTunnelOp'])
 
   it('inventory.resolve 를 꺼내는 자리가 허용 집합과 정확히 같다', () => {
     const sites = SRC.flatMap((f) => takes(f, 'inventory', 'resolve').map((n) => siteOf(f.rel, n, ALLOWED)))

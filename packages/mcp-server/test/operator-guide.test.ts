@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { createPolicyEngine, parseConfig } from '@sentinel-ssh/core'
+import { MAX_COMMANDS_IN_FLIGHT, MAX_TUNNELS, createPolicyEngine, parseConfig } from '@sentinel-ssh/core'
 import { ALL_TOOLS } from '../src/register.js'
 
 /**
@@ -107,6 +107,11 @@ describe('운영자 가이드 — "좋다" 고 적은 패턴은 옵션을 자동
     expect(['1', 'a'].map((v) => decide(p, v)), '아무것도 안 맞는 패턴은 이 시험을 공허하게 만든다').toContain('allow')
     for (const opt of ['-c', '--config', '-1']) expect(decide(p, opt), opt).toBe('needs-approval')
   })
+})
+
+it('운영자 가이드 — 동시에 다루는 수가 상수와 같다 (B-182)', () => {
+  expect(body()).toContain(`명령은 한꺼번에 ${String(MAX_COMMANDS_IN_FLIGHT)}개까지`)
+  expect(body()).toContain(`터널은 한꺼번에 **${String(MAX_TUNNELS)}개까지**`)
 })
 
 /** 강제 종료 뒤 운영자가 찾아볼 줄이다. 서버의 문안이 바뀌면 가이드의 표도 같이 틀린다. */

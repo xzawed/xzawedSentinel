@@ -47,6 +47,11 @@ export type SentinelErrorCode =
   /** 요청의 `timeoutMs` 가 정의역 밖이다 (B-24). 설정의 `defaultTimeoutMs` 와 같은 범위다. */
   | 'TIMEOUT_OUT_OF_RANGE'
   | 'ABORTED'
+  /**
+   * 동시에 다루는 수가 상한에 닿았다 — 종류마다 따로 센다(`in-flight.ts`). 묻지도 실행하지도 않았다.
+   * **모델이 고친다** — 하나가 끝난 뒤 다시 보낸다. 무엇이 찼는지는 문장이 말한다.
+   */
+  | 'TOO_MANY_IN_FLIGHT'
   | 'TRANSFER_DISABLED'
   | 'PATH_OUTSIDE_ROOT'
   /**

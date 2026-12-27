@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MAX_TUNNELS } from '@sentinel-ssh/core'
 import type { ToolDef } from '../tool-types.js'
 
 /**
@@ -30,7 +31,8 @@ export const tunnelOpenTool: ToolDef = {
     '값을 읽는 것이 목적이면 터널이 아니라 `ssh_exec [curl, -s, localhost:9090/metrics]` 로 ' +
     '원격에서 실행하라 — 그 경로는 allowlist · 정책 · 감사 · 봉투가 전부 작동한다. ' +
     '터널은 그 중 아무것도 작동하지 않으므로 설정에 등재된 자원만 열리고 승인이 필요하다. ' +
-    '로컬 포트는 돌려주지 않는다(운영자에게만 보인다).',
+    '로컬 포트는 돌려주지 않는다(운영자에게만 보인다). ' +
+    `열린 것과 승인을 기다리는 것을 합쳐 ${String(MAX_TUNNELS)}개까지다. 넘으면 TOO_MANY_IN_FLIGHT 로 거절한다 — 안 쓰는 터널을 ssh_tunnel_close 로 닫는다.`,
   inputSchema: z
     .object({
       host: z.string().min(1).describe('설정의 hosts[].id'),

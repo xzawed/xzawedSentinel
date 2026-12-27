@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
 import {
+  MAX_COMMANDS_IN_FLIGHT,
+  MAX_TUNNELS,
   SentinelError,
   checkStatePermissions,
   parseConfig,
@@ -56,6 +58,7 @@ const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
   makeServer: () => {
     throw new Error('이 파일은 리스너를 열지 않는다')
   },
+  slots: { take: () => () => undefined },
   now: () => 1_000,
   warn: () => undefined,
   ttlMs: GRANT_TTL_MS,
@@ -1096,6 +1099,47 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     const after = Date.now()
     expect(grants.find(approvalReq.scope, before + GRANT_TTL_MS - 1)?.id).toBe(id)
     expect(grants.find(approvalReq.scope, after + GRANT_TTL_MS + 1), '창이 끝나지 않는다').toBeUndefined()
+  })
+
+  /** 요청마다 새로 만들면 아무것도 묶지 못한다. 명령 둘은 자리를 나눠 쓰고, 터널은 따로다(B-182). */
+  it('부팅이 만든 자리를 요청들이 나눠 쓴다 — 명령과 터널이 각각 상한에서 거절된다', async () => {
+    const { registrar, invoke } = fakeRegistrar()
+    const cfg = {
+      tenantId: 'local',
+      hosts: [{ id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'agent' } }],
+      policy: { autoAllow: [] },
+      tunnels: { allowOpen: [{ hostId: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }] },
+    }
+    await main(io({ readFile: () => JSON.stringify(cfg) }), { registrar, connect: () => Promise.resolve() })
+
+    let screens = 0
+    const pending = {
+      mcpReq: {
+        signal: new AbortController().signal,
+        elicitInput: () => {
+          screens += 1
+          return new Promise(() => undefined)
+        },
+      },
+    } as unknown as HandlerCtx
+    const overflow = async (tools: [string, Record<string, unknown>][], max: number): Promise<string> => {
+      screens = 0
+      for (let i = 0; i < max; i += 1) void invoke(...(tools[i % tools.length] as [string, unknown]), pending)
+      await vi.waitFor(() => expect(screens).toBe(max))
+      const r = (await invoke(...(tools[0] as [string, unknown]), pending)) as { content: { text: string }[] }
+      expect(screens, '상한을 넘었는데 화면이 더 떴다').toBe(max)
+      return r.content[0]?.text ?? ''
+    }
+    const said = await overflow(
+      [
+        ['ssh_exec', { host: 'db1', argv: ['id'] }],
+        ['ssh_exec_shell', { host: 'db1', script: 'id' }],
+      ],
+      MAX_COMMANDS_IN_FLIGHT,
+    )
+    expect(said).toMatch(/TOO_MANY_IN_FLIGHT.*명령 10개.*실행하지 않았다/)
+    const tunnel = await overflow([['ssh_tunnel_open', { host: 'db1', remoteHost: '127.0.0.1', remotePort: 5432 }]], MAX_TUNNELS)
+    expect(tunnel).toMatch(/TOO_MANY_IN_FLIGHT.*터널 8개.*ssh_tunnel_close/)
   })
 
   /** 저장소와 파이프라인이 다른 시계를 쓰면 벽시계가 뒤로 간 뒤의 창이 태어나자마자 죽거나 끝없이 산다(B-202). */
