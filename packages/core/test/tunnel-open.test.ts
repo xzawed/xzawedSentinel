@@ -902,6 +902,21 @@ describe('Task 8 — 채널 실패를 운영자 언어로 옮긴다', () => {
     }
   })
 
+  it('닫은 터널은 나중에 그 말을 하지 않는다', async () => {
+    vi.useFakeTimers()
+    try {
+      const warns: string[] = []
+      const t = await openTunnel(deps({ warn: (m) => warns.push(m) }), REQUESTED)
+      ;(t.server as TunnelServer & { fire: () => void }).fire()
+      t.close()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(warns).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('이어진 연결에는 그 기한이 없다', async () => {
     vi.useFakeTimers()
     try {
