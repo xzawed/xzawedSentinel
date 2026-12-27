@@ -20,10 +20,10 @@ export function connectReason(err: Error | undefined): string {
     case 'agent':
       return `SSH 에이전트를 쓸 수 없다 (${errno}) — 에이전트가 떠 있는지, MCP 서버 항목의 env 에 적은 SSH_AUTH_SOCK 이 맞는지 확인하라`
     case 'client-timeout':
-      return '시한 안에 연결되지 않았다 — 주소와 포트, 방화벽을 확인하라'
+      return '시한 안에 로그인까지 마치지 못했다 — 주소와 포트, 방화벽을 확인하라. 맞다면 서버가 느리거나 멈춘 것이다'
     case 'handshake':
     case 'protocol':
-      return 'SSH 협상을 하지 못했다 — 그 포트가 SSH 서버가 아니거나 서로 맞는 알고리즘이 없다'
+      return 'SSH 협상을 하지 못했다 — 그 포트가 SSH 서버가 아니거나, 서로 맞는 알고리즘이 없거나, 오가던 데이터가 깨졌다'
     default:
       if (errno === 'ECONNRESET' || errno === 'EPIPE') return `${CUT} (${errno})`
       return `서버에 연결하지 못했다 (${errno}) — 주소와 포트, 방화벽을 확인하라`

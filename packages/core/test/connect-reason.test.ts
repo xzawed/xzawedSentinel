@@ -16,8 +16,8 @@ describe('connectReason — 갈래마다 할 일이 다르다', () => {
   const cases: readonly (readonly [string, Error | undefined, RegExp])[] = [
     ['로그인 거부', err({ level: 'client-authentication' }), /로그인.*거부.*되풀이/],
     ['에이전트', err({ level: 'agent', code: 'ENOENT' }), /에이전트.*ENOENT.*env/],
-    ['시한', err({ level: 'client-timeout' }), /시한/],
-    ['협상', err({ level: 'handshake' }), /협상/],
+    ['시한', err({ level: 'client-timeout' }), /시한.*로그인까지.*주소.*서버가 느리/],
+    ['협상', err({ level: 'handshake' }), /협상.*알고리즘.*깨졌다/],
     ['SSH 가 아닌 것', err({ level: 'protocol' }), /협상/],
     ['거절된 포트', err({ level: 'client-socket', code: 'ECONNREFUSED' }), /ECONNREFUSED.*포트/],
     ['없는 이름', err({ level: 'client-socket', code: 'ENOTFOUND' }), /ENOTFOUND.*주소/],

@@ -725,7 +725,7 @@ export function defaultBuildDeps(
         return store.get(cfg.tenantId, id, hostname, port) === undefined ? 'missing' : 'ok'
       } catch {
         // 한 호스트의 항목이 갈렸다고 목록 전체를 잃지 않는다. 까닭은 실행이 `TRUST_STORE_UNREADABLE` 로 말한다.
-        return 'missing'
+        return 'unreadable'
       }
     },
     /**

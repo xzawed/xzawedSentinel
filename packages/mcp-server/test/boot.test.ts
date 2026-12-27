@@ -956,7 +956,10 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
     expect(await rowOf(invoke)).toBe('ok')
     // 같은 호스트에 다른 키가 둘이면 실행은 거부된다. 목록도 ok 라고 하지 않는다.
     writeFileSync(file, JSON.stringify([...entries, ...entries.map((e) => ({ ...e, keyBlobBase64: 'BBBB' }))]))
-    expect(await rowOf(invoke)).toBe('missing')
+    expect(await rowOf(invoke)).toBe('unreadable')
+    // 뜬 뒤에 깨진 저장소를 missing 이라 하면 `trust add` 를 시키게 된다 — 고칠 것은 저장소다(라운드122).
+    writeFileSync(file, '{')
+    expect(await rowOf(invoke)).toBe('unreadable')
   })
 
   it('신뢰 저장소 파일이 없으면 전부 missing 이다 — ok 로 실패하지 않는다', async () => {
