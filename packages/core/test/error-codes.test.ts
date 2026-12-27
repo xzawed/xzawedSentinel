@@ -144,7 +144,7 @@ const localWorld = (): FakeLocalFs => {
   fs.mkdir('/w/root/sub')
   return fs
 }
-const LOCAL_CEILING = { configDir: '/w/root/cfg', identityFiles: [] }
+const LOCAL_CEILING = { configDir: '/w/root/cfg', identityFiles: [], stateDirs: [], stateFiles: [] }
 
 const freshOp = () => assemble({ kind: 'exec', argv: ['df', '-h'] }, 'posix-sh')
 const vetInput = () => ({

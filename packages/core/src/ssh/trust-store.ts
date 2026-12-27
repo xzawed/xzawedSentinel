@@ -135,11 +135,14 @@ const TrustEntrySchema = z
 
 const TrustFileSchema = z.array(TrustEntrySchema)
 
+/** 신뢰 파일의 자리. 전송의 천장도 이것을 부른다. */
+export const trustFileOf = (dir: string, tenantId: string): string => path.join(dir, `${tenantId}.json`)
+
 /** `<dir>/<tenantId>.json` 에 배열로 저장한다. 파일 모드 0600 (POSIX 한정). */
 export function createFileTrustStore(dir: string): HostKeyStore {
   const file = (t: string): string => {
     assertTenantId(t)
-    const full = path.resolve(dir, `${t}.json`)
+    const full = path.resolve(trustFileOf(dir, t))
     // 술어가 이미 구분자·`..`·비ASCII 를 막으므로 여기 도달하는 값은 안전한 한 조각이다.
     // 그래도 남기는 이유는 **경로 조립이 술어와 갈리는 날**을 위해서다 — 비용이 두 줄이다.
     const rel = path.relative(path.resolve(dir), full)

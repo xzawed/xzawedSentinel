@@ -4,6 +4,7 @@ import path from 'node:path'
 import { canonicalJson } from '../config/load.js'
 import { isValidTenantId } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
+import { auditFilesOf } from './files.js'
 import { redact } from './redact.js'
 
 export type Clock = () => Date
@@ -489,8 +490,8 @@ export function rollbackOwnLine(target: string, sizeBefore: number, line: string
 }
 
 export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
-  const chainFile = (t: string): string => path.resolve(dir, `${t}.jsonl`)
-  const anchorFile = (t: string): string => path.resolve(dir, `${t}.anchor.json`)
+  const chainFile = (t: string): string => path.resolve(auditFilesOf(dir, t).chain)
+  const anchorFile = (t: string): string => path.resolve(auditFilesOf(dir, t).anchor)
 
   const readAnchor = (t: string): Anchor | undefined => {
     let raw: string

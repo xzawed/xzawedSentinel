@@ -1,6 +1,6 @@
-import path from 'node:path'
 import {
   SentinelError,
+  auditDirOf,
   configPath,
   createFileAuditSink,
   createFileInventory,
@@ -702,7 +702,7 @@ export function defaultBuildDeps(
     // 어댑터가 저장소와 테넌트를 받아 **자기 안에서** verifier 를 만든다 — 우리가
     // 만들어 넘기면 검증자를 갈아끼울 자리가 하나 더 생긴다.
     adapter: createSsh2Adapter({ store, tenantId: cfg.tenantId }),
-    audit: createFileAuditSink(path.join(stateDir, 'audit'), () => new Date()),
+    audit: createFileAuditSink(auditDirOf(stateDir), () => new Date()),
     taint: createTaintSession(),
     /**
      * **결말 기록 실패를 운영자에게 (B-140).** 억제는 **여기**가 갖는다 — `core` 는

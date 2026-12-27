@@ -67,6 +67,7 @@ export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 export type { ApprovalAnswer } from './approve/types.js'
 
 // ── 감사 ────────────────────────────────────────────────────────────
+export { auditDirOf, auditFilesOf } from './audit/files.js'
 export { GENESIS, createFileAuditSink, createMemoryAuditSink, verifyChain } from './audit/chain.js'
 export type { Anchor, AuditEvent, AuditRecord, AuditSink, Clock, TunnelGrantRef } from './audit/chain.js'
 export { REDACT_KEYS, redact } from './audit/redact.js'
@@ -76,7 +77,7 @@ export { REDACT_KEYS, redact } from './audit/redact.js'
 // `exec` 가 `Vetted` 를 요구하므로, 공개 API 만 가진 코드는 넘길 값을 만들지 못한다.
 export { createSsh2Adapter } from './ssh/exec.js'
 export type { SshAdapter } from './ssh/exec.js'
-export { createFileTrustStore, createMemoryTrustStore } from './ssh/trust-store.js'
+export { createFileTrustStore, createMemoryTrustStore, trustFileOf } from './ssh/trust-store.js'
 export type { HostKeyStore, TrustEntry } from './ssh/trust-store.js'
 export { makeHostVerifier } from './ssh/host-verifier.js'
 export type { HostVerifier, VerifyOutcome } from './ssh/host-verifier.js'
