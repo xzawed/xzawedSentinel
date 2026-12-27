@@ -339,9 +339,13 @@ describe('createSsh2Adapter — 상한 · 시한 · 취소', () => {
     const ac = new AbortController()
     const { port } = await sshServer((ch, c) => {
       ch.write('부분')
-      // 우리가 채널을 닫으면 원격이 연결째 끊는다.
-      ch.on('close', () => void (c as unknown as { _sock: Socket })._sock.destroy())
-      if (kind === '취소') setTimeout(() => ac.abort(), 100)
+      // 원격이 우리의 닫기에 답하지 않다가 연결째 끊는다.
+      const { _sock } = c as unknown as { _sock: Socket }
+      setTimeout(() => {
+        _sock.pause()
+        if (kind === '취소') ac.abort()
+      }, 200)
+      setTimeout(() => _sock.destroy(), 700)
     })
     const { host } = hostsAt(port)
     const r = await adapterFor(port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 400 })

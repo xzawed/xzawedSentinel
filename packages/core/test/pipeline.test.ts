@@ -662,6 +662,11 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     const d = deps({ adapter: okAdapter({ exitCode: 0, outputCut: true }) })
     expect((await run(d)).structured.outputCut).toBe(true)
     expect(endOf(d).outputCut).toBe(true)
+    const failed = deps({
+      adapter: okAdapter({ outputCut: true, failure: new SentinelError('HOST_KEY_MISMATCH', '바뀌었다') }),
+    })
+    await expect(run(failed)).rejects.toThrow(SentinelError)
+    expect(endOf(failed).outputCut).toBe(true)
     const ok = deps()
     expect((await run(ok)).structured.outputCut).toBe(false)
     expect(endOf(ok)).not.toHaveProperty('outputCut')
