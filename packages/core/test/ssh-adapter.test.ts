@@ -1,0 +1,295 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import ssh2, { type Connection, type ServerChannel } from 'ssh2'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { parseConfig } from '../src/config/load.js'
+import { SentinelError } from '../src/errors.js'
+import { createFileInventory } from '../src/inventory/file-inventory.js'
+import type { ResolvedHost } from '../src/inventory/types.js'
+import { vet, type Vetted } from '../src/policy/vet.js'
+import { localPrincipal } from '../src/principal.js'
+import { createSsh2Adapter } from '../src/ssh/exec.js'
+import { createMemoryTrustStore } from '../src/ssh/trust-store.js'
+import { createSsh2TunnelConnector } from '../src/ssh/tunnel-connect.js'
+import { assemble } from '../src/wire/assemble.js'
+
+/**
+ * **실물 어댑터를 진짜 ssh2 서버에 붙인다 (B-166).**
+ *
+ * `ssh-exec.test.ts` 는 `openChannel` 을 페이크로 시험하고 `createSsh2Adapter` 의 본문은 아무도 안 봤다.
+ * 그래서 호스트키 검증을 "무조건 수락" 으로, 와이어를 다른 문자열로, `vetRecordOf` 를 없는 것으로 바꿔도
+ * `npm run check` 가 초록이었다 — 불변조건 2 · 8 이 Docker 에만 기댔다. 여기는 Docker 가 필요 없다.
+ *
+ * ⚠ 서버 쪽 값으로 단언한다. "거부했다" 는 오류 코드만이 아니라 **서버가 명령을 받지 못했다**여야 한다.
+ */
+
+/** ssh2 의 키 생성기는 가끔 자기가 못 읽는 ed25519 키를 낸다(라운드110 실측) — 읽힐 때까지 만든다. */
+const keyPair = (): { private: string; blob: Buffer } => {
+  for (;;) {
+    const k = ssh2.utils.generateKeyPairSync('ed25519')
+    const parsed = ssh2.utils.parseKey(k.private)
+    if (!(parsed instanceof Error)) return { private: k.private, blob: parsed.getPublicSSH() }
+  }
+}
+const HOST_KEY = keyPair()
+const OTHER_KEY = keyPair()
+
+let dir: string
+let identityFile: string
+beforeAll(() => {
+  dir = mkdtempSync(path.join(tmpdir(), 'sentinel-adapter-'))
+  identityFile = path.join(dir, 'id')
+  writeFileSync(identityFile, keyPair().private, { mode: 0o600 })
+})
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  for (const f of cleanups.splice(0).reverse()) f()
+})
+
+type Seen = { connections: number; users: string[]; commands: string[]; closed: number }
+
+const sshServer = async (onExec: (ch: ServerChannel, c: Connection) => void): Promise<{ port: number; seen: Seen }> => {
+  const seen: Seen = { connections: 0, users: [], commands: [], closed: 0 }
+  const s = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, (c) => {
+    seen.connections += 1
+    c.on('error', () => undefined)
+    c.on('close', () => void (seen.closed += 1))
+    c.on('authentication', (a) => {
+      seen.users.push(a.username)
+      a.accept()
+    })
+    c.on('ready', () => {
+      c.on('session', (accept) => {
+        accept().on('exec', (ok, _refuse, info) => {
+          seen.commands.push(info.command)
+          onExec(ok(), c)
+        })
+      })
+    })
+    cleanups.push(() => void c.end())
+  })
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
+  cleanups.push(() => void s.close())
+  return { port: (s.address() as AddressInfo).port, seen }
+}
+
+const finish = (ch: ServerChannel, out = 'OK', code = 0): void => {
+  ch.write(out)
+  ch.exit(code)
+  ch.end()
+}
+
+const principal = localPrincipal('local')
+const hostsAt = (port: number, over: Record<string, unknown> = {}): { host: ResolvedHost; other: ResolvedHost } => {
+  const auth = { kind: 'key', identityFile }
+  const inventory = createFileInventory(
+    parseConfig({
+      tenantId: 'local',
+      hosts: [
+        { id: 'box', hostname: '127.0.0.1', port, user: 'deploy', auth, ...over },
+        { id: 'other', hostname: '127.0.0.1', port, user: 'root', auth },
+      ],
+      policy: { autoAllow: [] },
+    }),
+  )
+  return { host: inventory.resolve(principal, 'box'), other: inventory.resolve(principal, 'other') }
+}
+
+const storeWith = (port: number, blob: Buffer | undefined, tenantId = 'local') => {
+  const store = createMemoryTrustStore()
+  if (blob !== undefined) {
+    store.put(tenantId, {
+      hostId: 'box', hostname: '127.0.0.1', port, keyType: 'ssh-ed25519',
+      keyBlobBase64: blob.toString('base64'), addedAt: 'a', addedBy: 'b',
+    })
+  }
+  return store
+}
+
+const ARGV = ['printf', '%s', "it's $HOME"]
+const operation = () => assemble({ kind: 'exec', argv: ARGV }, 'posix-sh')
+const vettedFor = (host: ResolvedHost): Vetted =>
+  vet(operation(), host, { principal, decision: 'allow', policyEpoch: 'test' })
+
+const adapterFor = (port: number, blob: Buffer | undefined = HOST_KEY.blob, tenantId?: string) =>
+  createSsh2Adapter({ store: storeWith(port, blob, tenantId), tenantId: 'local' })
+
+const codeOf = async (p: Promise<unknown>): Promise<string> => {
+  try {
+    await p
+  } catch (e) {
+    if (e instanceof SentinelError) return e.code
+    throw e
+  }
+  return '거부되지 않았다'
+}
+
+const until = async (what: string, f: () => boolean): Promise<void> => {
+  const end = Date.now() + 3_000
+  while (!f()) {
+    if (Date.now() > end) throw new Error(`기다렸지만 오지 않았다: ${what}`)
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
+const live = (): AbortSignal => new AbortController().signal
+
+describe('createSsh2Adapter — 실행되는 것 (불변조건 8)', () => {
+  it('서버가 받은 명령은 검증된 와이어와 바이트까지 같고, 결과가 돌아온다', async () => {
+    const { port, seen } = await sshServer((ch) => {
+      ch.stderr.write('warn')
+      finish(ch, 'OK', 3)
+    })
+    const { host } = hostsAt(port)
+    const vetted = vettedFor(host)
+    const r = await adapterFor(port).exec(host, vetted, live(), { timeoutMs: 5_000 })
+    expect(seen.commands).toEqual([vetted.wire.text])
+    expect(seen.commands).toEqual([`'printf' '%s' 'it'\\''s $HOME'`])
+    expect(seen.users.at(-1)).toBe('deploy')
+    expect(r).toMatchObject({ exitCode: 3, truncated: false, timedOut: false, aborted: false })
+    expect([r.stdout.toString(), r.stderr.toString()]).toEqual(['OK', 'warn'])
+  })
+
+  it('끝나면 연결을 닫는다 — 호출마다 새로 열므로 안 닫으면 호출 수만큼 샌다', async () => {
+    const { port, seen } = await sshServer((ch) => finish(ch))
+    const { host } = hostsAt(port)
+    await adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 5_000 })
+    await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
+  })
+
+  it('한 번의 소켓 읽기로 끝나는 명령도 종료 코드를 잃지 않는다', async () => {
+    const { port } = await sshServer((ch, c) => {
+      const { _sock } = c as unknown as { _sock: { cork(): void; uncork(): void } }
+      _sock.cork()
+      finish(ch, 'x', 7)
+      _sock.uncork()
+    })
+    const { host } = hostsAt(port)
+    const adapter = adapterFor(port)
+    for (let i = 0; i < 5; i += 1) {
+      const r = await adapter.exec(host, vettedFor(host), live(), { timeoutMs: 5_000 })
+      expect(r.exitCode).toBe(7)
+    }
+  })
+})
+
+describe('createSsh2Adapter — 호스트키 (불변조건 2)', () => {
+  it.each([
+    ['등록되지 않았으면', undefined, 'local', 'HOST_KEY_UNKNOWN'],
+    ['다른 키가 등록돼 있으면', OTHER_KEY.blob, 'local', 'HOST_KEY_MISMATCH'],
+    ['다른 테넌트에만 등록돼 있으면', HOST_KEY.blob, 'elsewhere', 'HOST_KEY_UNKNOWN'],
+  ])('%s 인증도 명령도 보내지 않는다', async (_name, blob, tenantId, code) => {
+    const { port, seen } = await sshServer((ch) => finish(ch))
+    const { host } = hostsAt(port)
+    const adapter = createSsh2Adapter({ store: storeWith(port, blob, tenantId), tenantId: 'local' })
+    expect(await codeOf(adapter.exec(host, vettedFor(host), live(), { timeoutMs: 5_000 }))).toBe(code)
+    await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
+    expect([seen.users, seen.commands]).toEqual([[], []])
+  })
+})
+
+describe('createSsh2Adapter — 검증되지 않은 것은 연결조차 하지 않는다', () => {
+  it.each([
+    ['vet 을 거치지 않은 Operation', () => operation() as unknown as Vetted],
+    ['다른 호스트로 검증된 것', (other: ResolvedHost) => vettedFor(other)],
+  ])('%s', async (_name, make) => {
+    const { port, seen } = await sshServer((ch) => finish(ch))
+    const { host, other } = hostsAt(port)
+    expect(await codeOf(adapterFor(port).exec(host, make(other), live(), { timeoutMs: 5_000 }))).toBe('NOT_VETTED')
+    expect(seen.connections).toBe(0)
+  })
+
+  it('개인키를 못 읽으면 연결 전에 실패한다', async () => {
+    const { port, seen } = await sshServer((ch) => finish(ch))
+    const { host } = hostsAt(port, { auth: { kind: 'key', identityFile: path.join(dir, 'none') } })
+    expect(await codeOf(adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 5_000 }))).toBe('SSH_CONNECT_FAILED')
+    expect(seen.connections).toBe(0)
+  })
+})
+
+describe('createSsh2Adapter — 상한 · 시한 · 취소', () => {
+  it('호스트의 maxOutputBytes 에서 자르고 원래 크기는 센다', async () => {
+    const { port } = await sshServer((ch) => finish(ch, 'a'.repeat(9_000)))
+    const { host } = hostsAt(port, { maxOutputBytes: 1_024 })
+    const r = await adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 5_000 })
+    expect([r.stdout.length, r.bytesRawStdout, r.truncated]).toEqual([1_024, 9_000, true])
+  })
+
+  it('끝나지 않는 명령은 timeoutMs 에 끝내고 연결을 닫는다', async () => {
+    const { port, seen } = await sshServer((ch) => void ch.write('부분'))
+    const { host } = hostsAt(port)
+    const r = await adapterFor(port).exec(host, vettedFor(host), live(), { timeoutMs: 400 })
+    expect(r).toMatchObject({ timedOut: true, aborted: false, exitCode: null })
+    expect(r.stdout.toString()).toBe('부분')
+    await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
+  }, 8_000)
+
+  it('실행 중에 취소하면 취소로 끝나고 연결을 닫는다', async () => {
+    const ac = new AbortController()
+    const { port, seen } = await sshServer(() => void setTimeout(() => ac.abort(), 20))
+    const { host } = hostsAt(port)
+    const r = await adapterFor(port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 4_000 })
+    expect(r).toMatchObject({ aborted: true, timedOut: false })
+    await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
+  }, 8_000)
+
+  /** 붙기는 하지만 SSH 로 답하지 않는 서버. */
+  const silent = async (onConnect: () => void = () => undefined) => {
+    let closed = 0
+    const s = createServer((c) => {
+      c.on('error', () => undefined)
+      c.on('close', () => void (closed += 1))
+      c.resume()
+      cleanups.push(() => void c.destroy())
+      onConnect()
+    })
+    await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
+    cleanups.push(() => void s.close())
+    return { port: (s.address() as AddressInfo).port, closed: () => closed }
+  }
+
+  it('답하지 않는 서버는 timeoutMs 에 포기한다', async () => {
+    const s = await silent()
+    const { host } = hostsAt(s.port)
+    expect(await codeOf(adapterFor(s.port).exec(host, vettedFor(host), live(), { timeoutMs: 300 }))).toBe('SSH_CONNECT_FAILED')
+    await until('소켓 닫힘', () => s.closed() === 1)
+  }, 4_000)
+
+  it('연결 중에 취소하면 ABORTED 이고 소켓이 남지 않는다', async () => {
+    const ac = new AbortController()
+    const s = await silent(() => ac.abort())
+    const { host } = hostsAt(s.port)
+    expect(await codeOf(adapterFor(s.port).exec(host, vettedFor(host), ac.signal, { timeoutMs: 3_000 }))).toBe('ABORTED')
+    await until('소켓 닫힘', () => s.closed() === 1)
+  }, 4_000)
+})
+
+describe('createSsh2TunnelConnector — 기본 Client 로도 같은 규칙이다 (불변조건 2)', () => {
+  const connect = (port: number, blob: Buffer | undefined) =>
+    createSsh2TunnelConnector({ store: storeWith(port, blob), tenantId: 'local' }).connect(hostsAt(port).host, {
+      signal: live(),
+      timeoutMs: 5_000,
+    })
+
+  it.each([
+    ['등록되지 않았으면', undefined, 'HOST_KEY_UNKNOWN'],
+    ['다른 키가 등록돼 있으면', OTHER_KEY.blob, 'HOST_KEY_MISMATCH'],
+  ])('%s 인증 전에 끊는다', async (_name, blob, code) => {
+    const { port, seen } = await sshServer((ch) => finish(ch))
+    expect(await codeOf(connect(port, blob))).toBe(code)
+    await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
+    expect(seen.users).toEqual([])
+  })
+
+  it('등록된 키면 붙고, end() 가 연결을 닫는다', async () => {
+    const { port, seen } = await sshServer((ch) => finish(ch))
+    const c = await connect(port, HOST_KEY.blob)
+    expect([seen.users.at(-1), seen.closed]).toEqual(['deploy', 0])
+    c.end()
+    await until('서버 쪽 연결 닫힘', () => seen.closed === 1)
+  })
+})

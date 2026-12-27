@@ -2533,10 +2533,11 @@ PR A 의 로컬 천장(`transfer/local.ts`)이 닫지 않았거나 판정하지 
 착지: `packages/core/src/ssh/client.ts`(채널이 생기는 순간의 방어 · 제시 알고리즘) · 터널 닫기의 기록 실패 · 닫힌 stderr · 전송 오류 · 통보 억제 순서. 실물은 `test/integration/process-survival.test.ts` 가 잰다. 등록부 일곱 줄의 처분은 라운드110 이 갖는다.
 잔여(소유자 결정): **마지막 그물.** 모르는 자리에서 예외가 나면 지금은 Node 기본 동작대로 종료 1 이고 `begin` · `tunnel.open` 만 남는다. 그물이 결말을 대신 적으면 "크래시는 open 만 남기는 것이 정직하다"(터널 설계 §7)를 바꾸는 일이다.
 
-### B-166 · 감사 후속 · 실 SSH 어댑터를 지키는 유닛 시험이 없다
+### B-166 · 감사 후속 · `DONE` · 실 SSH 어댑터를 지키는 유닛 시험이 없다
 호스트키 검증을 무조건 수락으로, 와이어를 다른 문자열로, `vetRecordOf` 를 없는 것으로 바꿔도 `npm run check` 가 초록이다 — 불변조건 2 · 8 이 Docker 에만 기댄다.
 처리: `ssh2.Server` 를 상대로 거부 키 · 와이어 바이트 · 상한 · 취소 · 시한 · 연결 종료 · 위조 `Vetted` 를 단언하는 유닛 시험 파일.
 테스트: 위 세 mutant 와 등록부의 아홉이 전부 죽는가.
+착지: `packages/core/test/ssh-adapter.test.ts`(ssh2 서버 · Docker 불필요 — 터널 연결도 같이 잰다) · `test/integration/exec-limits.test.ts`(시한 · 취소 · 절단 · 신호를 OpenSSH 로).
 
 ### B-167 · 감사 후속 · exec 의 시한 · 끊김 · 원격 값이 사실과 다르게 보고된다
 인증 뒤 원격이 침묵하면 `timeoutMs` 가 듣지 않고, 도중에 끊긴 명령은 정상 결과로 나오며, 원격이 정한 `exitSignal` 이 봉투 밖으로 나간다.

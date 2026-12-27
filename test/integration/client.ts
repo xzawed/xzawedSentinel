@@ -26,14 +26,14 @@ import type { Sshd } from '../docker/harness.js'
 
 export type Client = {
   readonly host: ResolvedHost
-  exec(intent: Intent, opts?: { timeoutMs?: number }): Promise<RawResult>
+  exec(intent: Intent, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<RawResult>
   /** 조립만 하고 실행하지 않는다 — 와이어 바이트를 보기 위해. */
   wireOf(intent: Intent): string
 }
 
 export function clientFor(
   box: Sshd,
-  opts: { trust?: 'register' | 'empty' | { blob: Buffer; type: string }; hostId?: string } = {},
+  opts: { trust?: 'register' | 'empty' | { blob: Buffer; type: string }; hostId?: string; maxOutputBytes?: number } = {},
 ): Client {
   const hostId = opts.hostId ?? 'box'
   const cfg = parseConfig({
@@ -47,7 +47,7 @@ export function clientFor(
         auth: { kind: 'key', identityFile: box.identityFile },
         // 큰 코퍼스 항목이 잘리지 않게 넉넉히. 잘리면 왕복 비교가 **잘림 때문에** 깨지고
         // 인용기 결함과 구별되지 않는다.
-        maxOutputBytes: 1_048_576,
+        maxOutputBytes: opts.maxOutputBytes ?? 1_048_576,
       },
     ],
     policy: { autoAllow: [] },
@@ -90,7 +90,7 @@ export function clientFor(
       // `vet` 이 돌려주는 값을 쓴다 — 브랜드는 WeakMap 이 경계이고 타입은 마찰이지만,
       // 그 마찰이 "검증 안 된 Operation 을 넘겼다" 를 컴파일에서 잡는다.
       const vetted = vet(op, host, { principal, decision: 'allow', policyEpoch: 'integration' })
-      return adapter.exec(host, vetted, new AbortController().signal, {
+      return adapter.exec(host, vetted, o.signal ?? new AbortController().signal, {
         timeoutMs: o.timeoutMs ?? 30_000,
       })
     },
