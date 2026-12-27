@@ -124,6 +124,45 @@ describe('parseConfig', () => {
     expect(() => parseConfig({ ...minimal, hosts: [] })).toThrow(SentinelError)
   })
 
+  /**
+   * **객체 자리마다 모르는 키를 하나씩 넣는다 (B-201).** 자리를 손으로 적지 않고 설정을 훑어 얻는다 — `strict()` 를
+   * 빠뜨린 절은 오타를 조용히 받아, 운영자가 적은 제한이 없는 채로 뜬다.
+   */
+  it('어느 절이든 모르는 키는 거부한다', () => {
+    const full = {
+      ...minimal,
+      hosts: [
+        ...minimal.hosts,
+        { id: 'web2', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'key', identityFile: '/keys/id' } },
+      ],
+      policy: {
+        autoAllow: [
+          { argv0: 'x', args: [{ arg: 'a' }, { argPattern: '[a-z]' }, { pathUnder: '/var/log' }, { anyOne: true }] },
+        ],
+      },
+      transfer: { localRoot: '/out', remoteRoots: ['/srv/app'] },
+      tunnels: { allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }] },
+    }
+    expect(issuesOf(full, 'posix'), '통제군').toEqual([])
+    const places: string[] = []
+    const accepted: string[] = []
+    const walk = (node: unknown, where: string, root: unknown): void => {
+      if (typeof node !== 'object' || node === null) return
+      if (!Array.isArray(node)) {
+        places.push(where)
+        const o = node as Record<string, unknown>
+        o['zzUnknown'] = 1
+        if (issuesOf(root, 'posix').length === 0) accepted.push(where)
+        delete o['zzUnknown']
+      }
+      for (const [k, v] of Object.entries(node)) walk(v, `${where}.${k}`, root)
+    }
+    const copy: unknown = structuredClone(full)
+    walk(copy, '', copy)
+    expect(places.length, '훑기가 비었다').toBeGreaterThan(12)
+    expect(accepted).toEqual([])
+  })
+
   it('중첩된 알 수 없는 키도 거부한다', () => {
     const bad = { ...minimal, hosts: [{ ...minimal.hosts[0], extra: 1 }] }
     expect(() => parseConfig(bad)).toThrow(SentinelError)

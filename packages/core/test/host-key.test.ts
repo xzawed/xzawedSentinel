@@ -165,8 +165,12 @@ describe('makeHostVerifier — 판정', () => {
   })
 
   it('미등록은 하드 실패다 — 자동 TOFU 없음', () => {
-    const v = makeHostVerifier(createMemoryTrustStore(), 'local', host())
+    const store = createMemoryTrustStore()
+    const v = makeHostVerifier(store, 'local', host())
     expect(v.verify(blobOf('ssh-ed25519'))).toBe(false)
+    // 거부한 키를 저장소에 적으면 다음 연결이 통과한다 — 한 번 거부하는 척하는 TOFU 다(B-201).
+    expect(store.list('local'), '거부한 키를 등록했다').toEqual([])
+    expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(false)
     const o = v.outcome()
     expect(o?.kind).toBe('unknown')
     if (o?.kind === 'unknown') {
