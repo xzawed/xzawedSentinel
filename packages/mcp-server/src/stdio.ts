@@ -58,12 +58,20 @@ function initializeFirst(wire: Transport, sinks: StdioSinks) {
   let gate: 'closed' | 'opening' | 'open' | 'refused' = 'closed'
   let openingId: unknown
   let started: Promise<void> | undefined
+  /**
+   * SDK 에 넘겼고 아직 답이 안 나간 요청의 id (B-185). 겹치면 SDK 가 앞 요청의 취소 손잡이를 덮어써, 그 명령은 취소해도 클라이언트가
+   * 떠나도 멈추지 않는다. 취소된 요청에는 답이 나가지 않으므로 그 id 는 연결이 끝날 때까지 남는다 — 규격도 다시 쓰지 말라고 한다.
+   */
+  const inFlight = new Set<Id>()
 
   /** `pass` 는 넘기고 `reply` 는 문이 답한다. 버리면 `undefined`. */
   const judge = (m: Message): { pass: Message } | { id: Id; reply: Reply } | undefined => {
     // 거절된 뒤에는 넘긴다 — 그 `initialize` 에 붙어 온 요청이 돌고 있을 수 있고, 취소가 거기 닿아야 한다.
     if (!isJSONRPCRequest(m)) return gate === 'closed' ? undefined : { pass: m }
     const { id } = m
+    if (inFlight.has(id)) {
+      return { id, reply: { error: { code: ProtocolErrorCode.InvalidRequest, message: '진행 중인 요청의 id 를 다시 썼다' } } }
+    }
     if (m.method === 'server/discover') {
       return { id, reply: { error: { code: ProtocolErrorCode.MethodNotFound, message: 'Method not found' } } }
     }
@@ -113,18 +121,22 @@ function initializeFirst(wire: Transport, sinks: StdioSinks) {
         const verdict = judge(m)
         if (verdict === undefined) return
         if ('pass' in verdict) {
+          if (isJSONRPCRequest(m)) inFlight.add(m.id)
           gated.onmessage?.(verdict.pass, extra)
           return
         }
-        // 못 보내면 전송이 닫힌 것이고 그 처리는 전송이 한다.
+        // 못 보내면 전송이 닫힌 것이고 그 처리는 전송이 한다. 문의 답은 `gated.send` 를 지나지 않는다 — 앞 요청의 답이 아니다.
         wire.send({ jsonrpc: '2.0', id: verdict.id, ...verdict.reply }).catch(() => undefined)
       }
       started = wire.start()
       return started
     },
     send: (m, opts) => {
-      // 거절된 `initialize` 는 없던 일이다 — 열어 두면 클라이언트 능력을 모르는 채 툴이 돈다.
-      if (gate === 'opening' && !('method' in m) && m.id === openingId) gate = 'error' in m ? 'refused' : 'open'
+      if (!('method' in m)) {
+        if (m.id !== undefined) inFlight.delete(m.id)
+        // 거절된 `initialize` 는 없던 일이다 — 열어 두면 클라이언트 능력을 모르는 채 툴이 돈다.
+        if (gate === 'opening' && m.id === openingId) gate = 'error' in m ? 'refused' : 'open'
+      }
       return wire.send(m, opts)
     },
     close: () => wire.close(),

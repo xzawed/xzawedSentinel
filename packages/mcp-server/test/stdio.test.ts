@@ -64,6 +64,8 @@ type Wire = {
   readonly raw: (s: string) => void
   readonly send: (m: Record<string, unknown>) => void
   readonly reply: (id: unknown) => Promise<Msg>
+  /** 같은 id 로 온 답 전부. */
+  readonly replies: (id: unknown) => readonly Msg[]
   readonly request: (method: string) => Promise<Msg>
   readonly seen: (method: string) => readonly Msg[]
 }
@@ -153,6 +155,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     raw: (s) => void stdin.write(s),
     send: (m) => void stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`),
     reply: (id) => until(`${String(id)} 의 응답`, (m) => m.id === id && m.method === undefined),
+    replies: (id) => seen.filter((m) => m.id === id && m.method === undefined),
     request: (method) => until(method, (m) => m.method === method),
     seen: (method) => seen.filter((m) => m.method === method),
   }
@@ -322,6 +325,16 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await w.reply('init')
     w.send(ask('call'))
     expect((await w.reply('call')).error?.code).toBe(-32600)
+  })
+
+  /** 없는 메서드의 거절은 `initialize` 의 답보다 먼저 나간다. 그것을 첫 인사의 거절로 읽으면 문이 도로 닫힌다. */
+  it('initialize 에 붙여 보낸 요청이 거절돼도 문은 열려 있다', async () => {
+    const w = await dial()
+    w.raw([init('2025-11-25'), { id: 'x', method: 'no/such' }].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    expect((await w.reply('x')).error?.code).toBe(-32601)
+    await w.reply('init')
+    w.send(ask('call'))
+    await w.request('elicitation/create')
   })
 
   it('클라이언트가 떠나면 답을 기다리던 툴이 중단된다', async () => {
@@ -552,6 +565,94 @@ describe('전송이 오류로 닫힐 때 (B-165)', () => {
     w.send({ id: 'p', method: 'ping' })
     await w.reply('p')
     expect(w.notes).toHaveLength(1)
+  })
+})
+
+/**
+ * SDK 는 같은 id 가 다시 오면 앞 요청의 취소 손잡이를 덮어쓴다 — 앞의 명령은 취소해도, 클라이언트가 떠나도 `timeoutMs` 까지 돈다.
+ */
+describe('진행 중인 요청의 id 를 다시 쓰면 거절한다 (B-185)', () => {
+  const running = async (id: unknown, name = 'hang'): Promise<Wire> => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+    w.send({ ...ask('x', { name }), id })
+    await vi.waitFor(() => expect(w.calls).toEqual([name]))
+    return w
+  }
+  const list = (id: unknown): Record<string, unknown> => ({ id, method: 'tools/list', params: {} })
+
+  it('겹친 요청은 툴에 닿지 않고, 앞의 요청은 클라이언트가 떠날 때 중단된다', async () => {
+    const w = await running('call')
+    // 두 번 보낸다 — 거절의 답이 앞 요청의 답으로 읽히면 둘째가 통과한다.
+    w.send(ask('call'))
+    w.send(ask('call'))
+    await vi.waitFor(() => expect(w.replies('call')).toHaveLength(2))
+    expect(w.replies('call').map((m) => m.error?.code)).toEqual([-32600, -32600])
+    expect(w.calls).toEqual(['hang'])
+    w.hangUp()
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  it('한 덩이로 온 겹침도 거절하고, 그 거절을 initialize 의 거절로 읽지 않는다', async () => {
+    const w = await dial()
+    w.raw([init('2025-11-25'), list('init')].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    await vi.waitFor(() => expect(w.replies('init')).toHaveLength(2))
+    expect(w.replies('init').map((m) => m.error?.code ?? 'ok').sort()).toEqual([-32600, 'ok'])
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  it('답이 나간 id 는 다시 쓸 수 있다 — 결과든 오류든 문의 거절이든 (오탐 가드)', async () => {
+    const w = await dial()
+    w.send(list('a'))
+    expect((await w.reply('a')).error?.code).toBe(-32600)
+    w.send({ id: 'a', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    await vi.waitFor(() => expect(w.replies('a')).toHaveLength(2))
+    w.send({ ...init('2025-11-25'), id: 'a' })
+    await vi.waitFor(() => expect(w.replies('a')).toHaveLength(3))
+    w.send(list('a'))
+    await vi.waitFor(() => expect(w.replies('a')).toHaveLength(4))
+    expect(w.replies('a')[3]?.result?.['tools']).toBeDefined()
+  })
+
+  /** 취소된 요청에는 답이 없어 언제 끝났는지 문이 모른다. 규격도 한 번 쓴 id 를 다시 쓰지 말라고 한다. */
+  it('취소되어 답이 없는 id 는 계속 쓴 것으로 둔다', async () => {
+    const w = await running('call')
+    w.send({ method: 'notifications/cancelled', params: { requestId: 'call' } })
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+    w.send(list('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+  })
+
+  it('숫자 1 과 문자열 "1" 은 다른 id 다', async () => {
+    const w = await running(1)
+    w.send(list('1'))
+    expect((await w.reply('1')).result?.['tools']).toBeDefined()
+    w.send(list(1))
+    expect((await w.reply(1)).error?.code).toBe(-32600)
+  })
+
+  /** 서버도 자기 요청에 0 부터 번호를 매긴다. 같은 숫자라도 방향이 다르면 다른 요청이다. */
+  it('서버가 보낸 요청과 그 답의 id 는 세지 않는다', async () => {
+    const w = await running(0, 'ask')
+    const q = await w.request('elicitation/create')
+    expect(q.id).toBe(0)
+    w.send(list(0))
+    expect((await w.reply(0)).error?.code).toBe(-32600)
+    w.send({ id: 0, result: { action: 'accept', content: { ok: 'y' } } })
+    await vi.waitFor(() => expect(w.replies(0)).toHaveLength(2))
+    expect(w.replies(0)[1]?.result?.['content']).toEqual([{ type: 'text', text: 'accept' }])
+  })
+
+  it('서버의 질문에 답한 번호로 새 요청을 보낼 수 있다 (오탐 가드)', async () => {
+    const w = await running('call', 'ask')
+    const q = await w.request('elicitation/create')
+    w.send({ id: q.id, result: { action: 'decline' } })
+    await w.reply('call')
+    w.send(list(q.id))
+    expect((await w.reply(q.id)).result?.['tools']).toBeDefined()
   })
 })
 

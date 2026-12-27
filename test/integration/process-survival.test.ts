@@ -460,6 +460,21 @@ describe('끝날 때 닫고 기록한다 (B-174)', () => {
     expect(s.audit().at(-1)).toMatchObject({ type: 'tunnel.close', reason: 'shutdown' })
   })
 
+  /** 앞 명령의 취소 손잡이를 잃으면 클라이언트가 떠나도 명령의 시한(60초)까지 프로세스가 남는다(B-185). */
+  it('도는 명령의 id 를 다시 써도 거절되고, 떠나면 앞의 명령이 바로 끝난다', async () => {
+    let runs = 0
+    const r = await remote({ exec: () => (runs += 1) })
+    const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    await until('원격 실행', () => runs === 1)
+    s.start(1, 'ssh_exec', DF)
+    await s.reply(1)
+    s.p.stdin?.end()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    expect(runs).toBe(1)
+    expect(s.audit()).toMatchObject([{ type: 'begin' }, { type: 'end', error: 'ABORTED' }])
+  })
+
   it.each(['destroy', 'end', 'resetAndDestroy'] as const)('떠난 순간 원격이 바로 끊어도(%s) 하던 명령의 end 가 남는다', async (how) => {
     let conn: Connection | undefined
     const r = await remote({ exec: (_ch, c) => (conn = c) })
