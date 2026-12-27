@@ -2,6 +2,10 @@
 const CUT =
   '로그인이 끝나기 전에 서버가 연결을 끊었다 — 동시 연결 한도나 이 주소의 일시 차단일 수 있다. 겹쳐 부르지 말고 잠시 뒤에 다시 하라'
 
+/** 실행의 자체 시한도 이것을 쓴다 — ssh2 의 시한과 같은 때에 먼저 울린다. */
+export const TIMED_OUT =
+  '시한 안에 연결을 마치지 못했다 — 주소와 포트, 방화벽을 확인하라. 맞다면 서버가 느리거나 멈춘 것이다'
+
 /**
  * **연결이 왜 실패했는지를 고정된 문장으로 옮긴다 (B-194).** ssh2 가 오류에 붙이는 `level` 과 errno 만 본다.
  *
@@ -20,7 +24,7 @@ export function connectReason(err: Error | undefined): string {
     case 'agent':
       return `SSH 에이전트를 쓸 수 없다 (${errno}) — 에이전트가 떠 있는지, MCP 서버 항목의 env 에 적은 SSH_AUTH_SOCK 이 맞는지 확인하라`
     case 'client-timeout':
-      return '시한 안에 로그인까지 마치지 못했다 — 주소와 포트, 방화벽을 확인하라. 맞다면 서버가 느리거나 멈춘 것이다'
+      return TIMED_OUT
     case 'handshake':
     case 'protocol':
       return 'SSH 협상을 하지 못했다 — 그 포트가 SSH 서버가 아니거나, 서로 맞는 알고리즘이 없거나, 오가던 데이터가 깨졌다'

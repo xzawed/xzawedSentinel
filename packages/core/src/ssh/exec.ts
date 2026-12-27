@@ -6,7 +6,7 @@ import type { HostConfig } from '../config/schema.js'
 import type { ResolvedHost } from '../inventory/types.js'
 import { vetRecordOf, type Vetted } from '../policy/vet.js'
 import { collectChannel, type ChannelLike, type RawResult, latchExit, type ExitLatch } from './collect.js'
-import { connectReason } from './connect-reason.js'
+import { TIMED_OUT, connectReason } from './connect-reason.js'
 import { hostKeyErrorOf, makeHostVerifier, type HostVerifier } from './host-verifier.js'
 import type { HostKeyStore } from './trust-store.js'
 
@@ -85,7 +85,7 @@ export function openChannel(
      * 돈다. 그 사이 — 채널 열기와 exec 의 답 — 에는 시계가 없어, 인증만 해 주고 침묵하는 원격이 호출을 끝없이 붙들었다.
      */
     const deadline = setTimeout(
-      () => fail(hostKeyError(sent ? '시한 안에 원격이 답하지 않았다' : '시한 안에 연결하지 못했다')),
+      () => fail(hostKeyError(sent ? '시한 안에 원격이 답하지 않았다' : TIMED_OUT)),
       opts.timeoutMs,
     )
 

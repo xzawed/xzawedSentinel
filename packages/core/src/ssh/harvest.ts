@@ -1,6 +1,7 @@
 import { SentinelError } from '../errors.js'
 import { ALGORITHMS } from './client.js'
 import { connectReason } from './connect-reason.js'
+import { hostKeyErrorOf } from './host-verifier.js'
 import type { ClientLike } from './exec.js'
 import { parseKeyType, sha256Fingerprint } from './key-blob.js'
 
@@ -15,6 +16,8 @@ export interface HostKeyHarvester {
   /** **항상 false 다.** 아래 주석을 읽을 것. */
   verify(key: Buffer): boolean
   harvested(): HarvestedKey | undefined
+  /** 키를 받았지만 해석하지 못했다. */
+  malformed(): boolean
 }
 
 /**
@@ -37,6 +40,7 @@ export interface HostKeyHarvester {
  */
 export function makeHostKeyHarvester(): HostKeyHarvester {
   let first: HarvestedKey | undefined
+  let malformed = false
 
   return Object.freeze({
     verify(key: Buffer): boolean {
@@ -51,12 +55,15 @@ export function makeHostKeyHarvester(): HostKeyHarvester {
             fingerprint: sha256Fingerprint(key),
             keyBlobBase64: key.toString('base64'),
           })
+        } else {
+          malformed = true
         }
       }
       // ⚠ 항상 false. 위 주석을 읽을 것.
       return false
     },
     harvested: () => first,
+    malformed: () => malformed,
   })
 }
 
@@ -98,8 +105,8 @@ export function harvestHostKey(
       const key = harvester.harvested()
       if (key === undefined) {
         reject(
-          new SentinelError(
-            'SSH_CONNECT_FAILED',
+          hostKeyErrorOf(
+            harvester.malformed() ? { kind: 'malformed' } : undefined,
             `호스트 키를 받지 못했다 — ${connectReason(err)}`,
             err && { why: err.message },
           ),
