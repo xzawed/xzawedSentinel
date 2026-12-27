@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { AddressInfo, Socket } from 'node:net'
 import { connect } from 'node:net'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import ssh2, { type Connection, type ServerChannel, type ServerConfig } from 'ssh2'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -114,7 +114,10 @@ const remote = async (
 
 const boot = async (
   port: number,
+  /** 앞 판의 상태 디렉터리로 다시 띄우거나, 제품보다 먼저 도는 모듈을 끼운다. */
+  over: { dir?: string; preload?: string } = {},
 ): Promise<{
+  dir: string
   p: ChildProcess
   exit: () => number | string | null | undefined
   err: () => string
@@ -124,9 +127,9 @@ const boot = async (
   start: (id: number, name: string, args: Record<string, unknown>) => void
   reply: (id: number) => Promise<Record<string, unknown>>
 }> => {
-  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-survival-')))
+  const dir = over.dir ?? realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sentinel-survival-')))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
-  mkdirSync(path.join(dir, 'state'))
+  mkdirSync(path.join(dir, 'state'), { recursive: true })
   const identityFile = path.join(dir, 'id')
   writeFileSync(identityFile, USER_KEY.private, { mode: 0o600 })
   const key = ssh2.utils.parseKey(HOST_KEY.public)
@@ -151,7 +154,9 @@ const boot = async (
     { mode: 0o600 },
   )
 
-  const p = spawn(process.execPath, [CLI], {
+  const preload = path.join(dir, 'preload.mjs')
+  if (over.preload !== undefined) writeFileSync(preload, over.preload)
+  const p = spawn(process.execPath, [...(over.preload === undefined ? [] : ['--import', pathToFileURL(preload).href]), CLI], {
     env: { ...process.env, SENTINEL_SSH_CONFIG: path.join(dir, 'config.json'), HOME: dir, USERPROFILE: dir },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -194,6 +199,7 @@ const boot = async (
   await find('init')
   send({ method: 'notifications/initialized' })
   return {
+    dir,
     p,
     exit: () => exit,
     err: () => err,
@@ -391,5 +397,44 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
     expect(await until('종료', () => s.exit())).toBe(1)
     expect(s.err()).toContain('[전송]')
     expect(s.audit().map((a) => a.type)).toEqual(['begin', 'end'])
+  })
+})
+
+/**
+ * **멈추라는 신호가 감사 쓰기를 반으로 자르지 않는다 (B-190).**
+ *
+ * 기본 처리는 프로세스를 그 자리에서 죽인다. 체인에 줄을 붙이고 앵커를 옮기기 전이면 앵커가 한 줄 뒤처지고,
+ * 다음 부팅부터 변조로 읽혀 영영 거부된다. SDK 클라이언트는 닫을 때 서버가 안 끝나면 SIGTERM 을 보내므로
+ * 드문 사고가 아니라 평범한 종료다. 신호를 **그 사이에 정확히** 넣는다 — 시간으로 맞추면 대개 빗나간다.
+ *
+ * Windows 에서는 SIGTERM 이 곧 강제 종료라 처리할 수 없다. 그 복구는 [B-173] 이 갖는다.
+ */
+describe.skipIf(process.platform === 'win32')('멈추라는 신호가 감사를 반으로 자르지 않는다 (B-190)', () => {
+  it.each([
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+    ['SIGHUP', 129],
+  ])('%s 이 줄과 앵커 사이에 와도 다음 부팅이 된다', async (signal, code) => {
+    const r = await remote()
+    const s = await boot(r.port, {
+      preload: `
+        import fs from 'node:fs'
+        import { syncBuiltinESMExports } from 'node:module'
+        const real = fs.appendFileSync
+        fs.appendFileSync = (file, ...rest) => {
+          real(file, ...rest)
+          if (String(file).endsWith('local.jsonl')) process.kill(process.pid, '${signal}')
+        }
+        syncBuiltinESMExports()
+      `,
+    })
+    s.start(1, 'ssh_exec', DF)
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(code)
+    // 신호가 실제로 그 자리에 왔다는 증거다. 줄이 없으면 이 시험은 아무것도 재지 않았다.
+    expect(s.audit()).toHaveLength(1)
+
+    const again = await boot(r.port, { dir: s.dir })
+    again.start(1, 'ssh_exec', DF)
+    expect((await again.reply(1))['exitCode']).toBe(0)
   })
 })
