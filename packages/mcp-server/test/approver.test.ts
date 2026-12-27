@@ -289,7 +289,7 @@ describe('승인 화면의 줄', () => {
 
   it('호스트와 인자의 경계가 보인다', async () => {
     const screen = await screenOf({ argvCanonical: ['ls', 'a b'] })
-    expect(screen.split('\n')).toContain('"web1" 에서 실행: "ls" "a b"')
+    expect(screen.split('\n')).toContain('호스트 "web1" 에서 실행: "ls" "a b"')
   })
 
   it('호스트 이름의 안 보이는 글자도 드러난다', async () => {
@@ -428,5 +428,90 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
   it('만료를 운영자에게 우리말로 알린다', async () => {
     const { warns } = await ask('exec', { fail: new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out') })
     expect(warns).toEqual([expect.stringMatching(/^승인을 받을 수 없어 실행하지 않았다: .*5분 안에/)])
+  })
+})
+
+/**
+ * **오른쪽에서 왼쪽으로 쓰는 글자는 순서를 한 줄 더 적는다 (B-205).** 클라이언트는 그런 글자 뒤의 숫자 · 문장부호 · 따옴표를 뒤집어
+ * 그린다 — 그런 인자 뒤의 `9 8` 이 그 왼쪽에 `8 9` 로 보인다. 글자를 읽을 사람을 위해 윗줄은 그대로 두고, 뒤집히지 않는 표기를 덧붙인다.
+ */
+describe('저장된 순서 (B-205)', () => {
+  const ALEF = String.fromCharCode(0x5d0)
+  const ARABIC = String.fromCharCode(0x627)
+  const TAIL = ' — 윗줄은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다'
+  const ask = async (over: object): Promise<{ message: string; answer: unknown }> => {
+    const { ctx, seen } = ctxWith('decline')
+    const answer = await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
+    return { message: seen[0]?.message ?? '', answer }
+  }
+  const askTunnel = async (over: object): Promise<string> => {
+    const { ctx, seen } = ctxWith('decline')
+    await createTunnelApprover(ctx, 300_000).request({ hostId: 'db1', remoteHost: 'pg', remotePort: 5432, reason: 'r', recentTaints: [], ...over })
+    return seen[0]?.message ?? ''
+  }
+  const shell = (script: string) => ({ sourceKind: 'shell', script, argvCanonical: [] })
+
+  it.each<[string, object, string]>([
+    ['호스트', { hostId: `${ALEF}1` }, '  호스트의 저장된 순서: "\\u05d01"'],
+    // 뒤집힘은 인자의 경계를 넘는다. 그래서 그런 인자 하나가 아니라 명령 전체의 순서를 적는다.
+    ['인자', { argvCanonical: ['cp', ALEF, '9', '8'] }, '  명령의 저장된 순서: "cp" "\\u05d0" "9" "8"'],
+    ['cwd', { cwd: `/srv/${ARABIC}/1/2` }, '  cwd의 저장된 순서: "/srv/\\u0627/1/2"'],
+    ['env', { env: [['A', `${ALEF}1`], ['_', '2']] }, '  env의 저장된 순서: "A"="\\u05d01", "_"="2"'],
+    ['사유', { reason: `${ALEF} 1` }, '  사유의 저장된 순서: "\\u05d0 1"'],
+  ])('exec — %s', async (_n, over, line) => {
+    const { message } = await ask(over)
+    expect(message.split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([line + TAIL])
+    expect(message, '글자 그대로도 보인다').toMatch(/[\u05d0\u0627]/)
+  })
+
+  it('셸 — 그런 글자가 있는 줄만 번호와 함께 적는다', async () => {
+    const { message } = await ask(shell(`cd /srv\necho ${ALEF}/1/2\nls\nrm ${ALEF} 9\n`))
+    const lines = message.split('\n')
+    const at = lines.findIndex((l) => l.includes('저장된 순서'))
+    expect(lines.slice(at, at + 4)).toEqual([
+      '  스크립트의 저장된 순서 — 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있는 줄만:',
+      '  2번째 줄: "echo \\u05d0/1/2"',
+      '  4번째 줄: "rm \\u05d0 9"',
+      `사유: "${req.reason}"`,
+    ])
+  })
+
+  it.each<[string, object, string]>([
+    ['호스트', { hostId: ALEF, remoteHost: '10.0.0.1' }, '  자원의 저장된 순서: "\\u05d0" → "10.0.0.1":5432'],
+    ['원격 호스트', { remoteHost: `db.${ALEF}` }, '  자원의 저장된 순서: "db1" → "db.\\u05d0":5432'],
+    ['사유', { reason: `${ALEF} 1` }, '  사유의 저장된 순서: "\\u05d0 1"'],
+  ])('터널 — %s', async (_n, over, line) => {
+    expect((await askTunnel(over)).split('\n').filter((l) => l.includes('저장된 순서'))).toEqual([line + TAIL])
+  })
+
+  it('방향이 바뀌지 않는 글자에는 그 줄이 없다 (오탐 가드)', async () => {
+    const s = '보고서 é 漢字 😀 ไทย/1/2'
+    const all = { hostId: s, argvCanonical: [s], cwd: s, env: [['A', s]], reason: s }
+    expect((await ask(all)).message).not.toContain('저장된 순서')
+    expect((await ask(shell(`${s}\n${s}`))).message).not.toContain('저장된 순서')
+    expect(await askTunnel({ hostId: s, remoteHost: s, reason: s })).not.toContain('저장된 순서')
+  })
+
+  /** 첫 글자가 줄 전체의 방향을 정하는 클라이언트가 있다. 값으로 시작하는 줄은 값이 줄을 통째로 뒤집는다. */
+  it('어느 줄도 값으로 시작하지 않는다', async () => {
+    const message = (await ask({ hostId: ALEF, argvCanonical: [ALEF], cwd: ALEF, env: [['A', ALEF]], reason: ALEF })).message
+    for (const screen of [message, await askTunnel({ hostId: ALEF, remoteHost: ALEF, reason: ALEF })]) {
+      expect(screen.split('\n').map((l) => /\p{L}/u.exec(l)?.[0])).not.toContain(ALEF)
+    }
+  })
+
+  /** 덧붙는 줄도 사람이 읽는 글자다. 넘치면 줄이지 않고 묻지 않는다. */
+  it('덧붙인 줄까지 상한에 센다', async () => {
+    const long = shell(`${ALEF.repeat(60)}\n`.repeat(30))
+    expect(await ask(long)).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
+    expect((await ask(shell('a'.repeat(1830)))).answer).toEqual({ kind: 'decline' })
+    expect(await ask({ argvCanonical: ['echo', ALEF + 'x'.repeat(3500)] })).toEqual({ message: '', answer: { kind: 'unavailable', why: 'too-long' } })
+  })
+
+  it('그런 줄 몇 개가 든 긴 스크립트는 그대로 물을 수 있다', async () => {
+    const script = `${'x'.repeat(59)}\n`.repeat(55) + `echo "${(ALEF.repeat(4) + ' ').repeat(5)}"\n`.repeat(8)
+    expect([...script].length).toBeGreaterThan(3500)
+    const { message } = await ask(shell(script))
+    expect(message.match(/번째 줄: /g)).toHaveLength(8)
   })
 })

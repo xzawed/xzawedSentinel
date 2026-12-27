@@ -43,7 +43,7 @@ const MESSAGE: Readonly<Record<UnansweredWhy | 'unknown', string>> = {
     '사람이 화면을 볼 수 있을 때 다시 요청한다',
   'too-long':
     '승인 화면이 이 요청을 다 보여 줄 수 없어 묻지 않았다 — 사람은 거부하지 않았다. ' +
-    `값 하나는 ${String(SCREEN_VALUE_MAX)}자, 합쳐서 ${String(SCREEN_TOTAL_MAX)}자까지다. 스크립트나 인자는 여러 요청으로 나눠 보내고, 파일 전송이면 경로를 줄인다`,
+    `값 하나는 ${String(SCREEN_VALUE_MAX)}자, 합쳐서 ${String(SCREEN_TOTAL_MAX)}자까지다. 합은 화면에 그려진 글자로 센다 — 아랍 · 히브리 글자나 보이지 않는 글자는 한 자가 여러 자다. 스크립트나 인자는 여러 요청으로 나눠 보내고, 파일 전송이면 경로를 줄인다`,
   unknown:
     '승인을 받을 수 없었다 — 사람은 거부하지 않았다. MCP 클라이언트가 elicitation 을 지원하지 않거나, 답을 기다리다 끊겼을 수 있다',
 }

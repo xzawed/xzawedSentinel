@@ -1,5 +1,5 @@
 import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type TaintRef } from '@sentinel-ssh/core'
-import { forApprovalDisplay, taintLines } from './display.js'
+import { forApprovalDisplay, orderLine, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
 import { unavailable } from './unavailable.js'
 
@@ -51,10 +51,14 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
       const resource =
         `${forApprovalDisplay(req.hostId)} → ` +
         `${forApprovalDisplay(req.remoteHost)}:${String(req.remotePort)}`
+      const reason = forApprovalDisplay(req.reason)
 
       const message =
         `터널을 엽니다 (원격 자원): ${resource}\n` +
-        `사유: ${forApprovalDisplay(req.reason)}\n` +
+        // 셋을 한 줄로 적는다 — 따로 적으면 뒤집힌 화면에서 포트와 호스트의 차례를 말하지 못한다.
+        orderLine('자원', resource) +
+        `사유: ${reason}\n` +
+        orderLine('사유', reason) +
         taintLines(req.recentTaints) +
         '\n⚠ 터널 안에서 오가는 것은 정책도 감사도 보지 못합니다 — ' +
         '수명주기(열림·닫힘·바이트 수)만 기록됩니다.\n' +

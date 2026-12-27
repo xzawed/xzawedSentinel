@@ -4,7 +4,7 @@ import {
   type ApprovalAnswer,
   type Approver,
 } from '@sentinel-ssh/core'
-import { fitsScreen, forApprovalDisplay, taintLines } from './display.js'
+import { fitsScreen, forApprovalDisplay, orderLine, orderLines, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
 import { toldUnavailable } from './unavailable.js'
 
@@ -30,11 +30,10 @@ export function createElicitApprover(
        * (`"echo\n\n승인됨…"`) 터미널 제어열을 심을 수 있다 — 승인 화면이 마지막
        * 사람 게이트이므로 그 눈을 속이는 코드포인트는 제어문자와 같은 지위다.
        */
-      const argvForMessage = req.argvCanonical.map((v) => forApprovalDisplay(v)).join(' ')
-      const what =
+      const [what, whatOrder] =
         req.sourceKind === 'shell'
-          ? `셸 스크립트: ${forApprovalDisplay(req.script ?? '')}`
-          : argvForMessage
+          ? [`셸 스크립트: ${forApprovalDisplay(req.script ?? '')}`, orderLines('스크립트', [req.script ?? ''])]
+          : [req.argvCanonical.map(forApprovalDisplay).join(' '), orderLines('명령', req.argvCanonical)]
       /**
        * **`cwd` 와 `env` 를 화면에 싣는다 (F2 whole-branch 리뷰 · B-186).**
        *
@@ -42,13 +41,13 @@ export function createElicitApprover(
        * **env 는 값까지 보인다** — 이름만으로는 `GIT_SSH_COMMAND` 에 든 명령을 못 본 채 승인한다.
        * 둘 다 없을 때는 줄 자체를 만들지 않는다 — 빈 `cwd:`/`env:` 줄은 소음이다.
        */
-      const cwdLine = req.cwd === null ? '' : `cwd: ${forApprovalDisplay(req.cwd)}\n`
-      const envLine =
-        req.env.length === 0
-          ? ''
-          : `env: ${req.env.map(([k, v]) => `${forApprovalDisplay(k)}=${forApprovalDisplay(v)}`).join(', ')}\n`
+      const cwd = req.cwd === null ? '' : forApprovalDisplay(req.cwd)
+      const cwdLine = cwd === '' ? '' : `cwd: ${cwd}\n${orderLine('cwd', cwd)}`
+      const env = req.env.map(([k, v]) => `${forApprovalDisplay(k)}=${forApprovalDisplay(v)}`).join(', ')
+      const envLine = env === '' ? '' : `env: ${env}\n${orderLine('env', env)}`
       const host = forApprovalDisplay(req.hostId)
-      const shown = `${host} 에서 실행: ${what}\n${cwdLine}${envLine}`
+      // 우리 글자로 시작한다 — 첫 글자가 줄의 방향을 정하는 클라이언트에서 호스트 이름이 명령까지 뒤집지 못하게.
+      const shown = `호스트 ${host} 에서 실행: ${what}\n${orderLine('호스트', host)}${whatOrder}${cwdLine}${envLine}`
       const values = [...req.argvCanonical, req.script ?? '', req.cwd ?? '', ...req.env.flat()]
       if (!fitsScreen(values, shown)) return { kind: 'unavailable', why: 'too-long' }
 
@@ -65,12 +64,14 @@ export function createElicitApprover(
         (req.repeat === 'ran' || req.repeat === 'both'
           ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 승인돼 나갔습니다 — 돌았을 수 있고, 승인하면 다시 실행합니다\n`
           : '')
+      const reason = forApprovalDisplay(req.reason)
       const message =
         // 감사의 같은 값과 짝짓는 손잡이다.
         `wireHash: ${req.wireHash}\n` +
         repeatLine +
         shown +
-        `사유: ${forApprovalDisplay(req.reason)}\n` +
+        `사유: ${reason}\n` +
+        orderLine('사유', reason) +
         taintLines(req.recentTaints) +
         (req.sessionOffered ? sessionLine : '\n이 요청 하나만 승인합니다.')
 

@@ -97,6 +97,7 @@ describe('화면이 속지 않는다', () => {
    * 두고, 바이트의 순서를 따로 적는다.
    */
   it.each([
+    ['hostId', '호스트'],
     ['localResolved', '로컬'],
     ['remotePath', '원격'],
     ['remoteRoot', '루트'],

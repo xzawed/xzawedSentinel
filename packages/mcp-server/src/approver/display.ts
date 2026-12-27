@@ -51,17 +51,45 @@ export function forApprovalDisplay(value: string): string {
 }
 
 /**
- * 보이는 순서가 저장된 순서와 다를 수 있는 값이면, 순서가 바뀌지 않는 표기. 아니면 `undefined` 다. 글자를 읽을 사람이 있으므로
- * `forApprovalDisplay` 를 대신하지 않고 곁에 적는다.
+ * 보이는 순서가 저장된 순서와 다를 수 있는 글이면, 순서가 바뀌지 않는 표기. 아니면 `undefined` 다. 글자를 읽을 사람이 있으므로
+ * `forApprovalDisplay` 를 대신하지 않고 곁에 적는다. 받는 것은 값이 아니라 **그려진 글**이다 — 뒤집힘은 값의 경계를 넘는다.
+ * 그런 글자 뒤의 `"9" "8"` 은 그 글자의 왼쪽에 `"8" "9"` 로 그려진다.
  */
-export function inStoredOrder(value: string): string | undefined {
-  const shown = forApprovalDisplay(value)
+function inStoredOrder(shown: string): string | undefined {
   const fixed = shown.replace(RIGHT_TO_LEFT, escapeCodePoint)
   return fixed === shown ? undefined : fixed
 }
 
+const MAY_REORDER = '클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있'
+
+/** 바로 위에 그린 글 `shown` 의 저장된 순서 한 줄. 필요 없으면 빈 글이다. 세 승인 화면이 같이 쓴다. */
+export function orderLine(label: string, shown: string): string {
+  const order = inStoredOrder(shown)
+  return order === undefined ? '' : `  ${label}의 저장된 순서: ${order} — 윗줄은 ${MAY_REORDER}다\n`
+}
+
 /**
- * 요청이 화면에 다 실리는가. exec 과 셸이 같이 부른다. `values` 는 요청이 고른 값, `rendered` 는 그것들이 실제로
+ * 여러 줄일 수 있는 값들의 저장된 순서. 한 줄이면 `orderLine` 이고, 여럿이면 **그런 글자가 있는 줄만** 번호와 함께 적는다 —
+ * 전부 적으면 그런 글자 하나가 화면을 갑절로 늘려 긴 스크립트를 못 묻게 만든다. 줄로 갈라도 되는 까닭은 화면의 줄바꿈이 `\n`
+ * 이라는 글자라서다: 왼쪽에서 오른쪽으로 쓰는 `n` 이 뒤집힘을 끊는다.
+ */
+export function orderLines(label: string, values: readonly string[]): string {
+  const rows: string[] = []
+  values.forEach((value, i) => {
+    const parts = value.split('\n').map(forApprovalDisplay)
+    if (i > 0) parts[0] = `${rows.pop() ?? ''} ${parts[0] ?? ''}`
+    for (const part of parts) rows.push(part)
+  })
+  if (rows.length === 1) return orderLine(label, rows[0] ?? '')
+  const affected = rows.flatMap((row, i) => {
+    const order = inStoredOrder(row)
+    return order === undefined ? [] : [`  ${String(i + 1)}번째 줄: ${order}\n`]
+  })
+  return affected.length === 0 ? '' : `  ${label}의 저장된 순서 — ${MAY_REORDER}는 줄만:\n${affected.join('')}`
+}
+
+/**
+ * 요청이 화면에 다 실리는가. exec · 셸 · 전송이 같이 부른다. `values` 는 요청이 고른 값, `rendered` 는 그것들이 실제로
  * 그려진 글이다 — 짧은 값 여럿이나 이스케이프로 부푼 값은 값마다의 상한으로 안 잡힌다.
  */
 export function fitsScreen(values: readonly string[], rendered: string): boolean {
