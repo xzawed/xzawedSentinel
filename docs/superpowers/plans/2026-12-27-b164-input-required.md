@@ -104,6 +104,8 @@ Task 6 이다.
 
 ## PR B — 세우기
 
+> ⚠ **구현했다 — 실물(`parking.ts` · `denial.ts` · `server.ts` 의 `main`)이 진실원이다.** 아래는 근거용이다. 소유자 질문 2 의 답과 사후 라운드 둘이 남았다.
+
 ### Task 3: `core` — 묶인 거부와 답의 기록
 
 **새로:** `packages/core/src/approve/answer-refusal.ts`
@@ -134,7 +136,7 @@ recordAnswerRefusal(audit, { tenantId, principalId, tool, host }, e): void   // 
 **고침:** `packages/mcp-server/src/server.ts`(`elicitInput` 옵션의 `refuse`, 터널) · 승인자 셋 · `packages/mcp-server/src/approver/unavailable.ts`
 
 설계 §3-1 의 순서 그대로다. 다시 온 요청은 이 태스크에서 **전부** `unasked` 로 거절한다.
-지금은 `createParking({ audit, principal, warn, wall })` 과 `size: { live, waiting }` 이다. 나머지는 그것을 쓰는 Task 5 가 더한다.
+`grants` · `now` · `size.settled` 는 그것을 쓰는 Task 5 가 더한다.
 
 - [x] **시험을 쓴다** — 설계 §12 에서 첫 요청의 줄: 묻기 전의 답(빈 객체 · `__proto__`) · 첫 요청과 취소를 한 덩이로 · 못 그리는 클라이언트(없음 · `url` 만 · 빈
   `elicitation`) · 만료 · 자리가 비는지(명령 · 전송 · 터널) · 질문 끝의 시각 · 끊기와 `size.live`.
@@ -156,20 +158,21 @@ Task 4 가 남긴 것:
 - 모르는 표의 **거부**는 지금 `unasked` 의 `APPROVAL_UNAVAILABLE` 이고 창을 닫지 않는다. `deniedUnasked` 로 바꾼다.
 - 되풀이되는 `warn` 을 누르는 것은 부르는 쪽이다(`onceByReason`) — Task 6 이 부팅에서 감싼다.
 
-- [ ] **시험을 쓴다** — 설계 §12 의 나머지 줄 전부. 아래는 빠뜨리기 쉽다:
+- [x] **시험을 쓴다** — 설계 §12 의 나머지 줄 전부. 아래는 빠뜨리기 쉽다:
   - `__proto__` 는 **살아 있는 표와 함께** 보내야 프로토타입으로 읽는 구현이 갈린다. 표가 없으면 두 구현이 같은 답을 낸다.
   - 늦은 `cancel` 은 판정하는 자리가 둘이다 — 타이머가 이미 끝낸 표와, 타이머가 늦어 `now` 로 가려지는 표. **하나만 시험하면 다른 쪽의 변이가 산다**(실측).
   - 늦은 거부는 명령 · 터널 · 전송 셋 다.
   - 만료된 표 뒤로 쓴 표 999개 · 1,000개. 시한은 주입한 시계로 넘긴다.
   - 같은 표에 승인과 거부를 한 덩이로 → 명령은 돌고, 창은 닫히고, 답은 `used` 를 말한다. 터널도.
   - 업로드: 기다리는 사이 파일을 바꿔도 화면에 보인 sha256 의 버퍼가 간다.
-- [ ] **실패를 본다 → 구현한다 → 통과를 본다.**
-- [ ] **변이** — 설계 §12 의 오른쪽 칸 전부.
+- [x] **실패를 본다 → 구현한다 → 통과를 본다.**
+- [x] **변이** — 설계 §12 의 오른쪽 칸 전부.
 
 ### Task 6: 서버 둘을 부팅에서 만든다
 
-**고침:** `packages/mcp-server/src/server.ts` · `cli.ts` · `stdio.ts`(서명만) · `packages/mcp-server/src/approver/elicit.ts` · `boot.test.ts` · `register.test.ts` ·
-`approver.test.ts`
+**고침:** `packages/mcp-server/src/server.ts` · `cli.ts` · `stdio.ts`(서명만) · `packages/mcp-server/src/approver/elicit.ts` · `boot.test.ts` · `approver.test.ts` ·
+`stdio.test.ts` · `stdio-factory.test.ts`(서명만) · `packages/core/test/structure-gates.test.ts`
+**새로:** `packages/mcp-server/test/boot-modern.test.ts` · `packages/mcp-server/test/helpers/modern-client.ts`
 
 - `connect` 가 `(legacy, modern)` 을 받는다. `connectStdio` 는 둘을 받되 문은 새 판을 계속 거절한다.
 - 두 서버가 `deps` · 자리 · 창 · 터널을 나눠 갖는다. 둘 다 `inputRequired: { legacyShim: false }` 다.
@@ -177,11 +180,12 @@ Task 4 가 남긴 것:
 - 명령의 `TOO_MANY_IN_FLIGHT` 문장 끝에 "승인 화면이 쥔 자리는 사람이 답하거나 화면이 만료되면(길어야 5분) 빈다" 를 더한다. 수는 `APPROVAL_TIMEOUT_MS` 에서 온다.
 - 되풀이 경고의 「화면이 이미 떠 있습니다」를 「이미 승인을 기다리고 있습니다」로 고친다.
 
-- [ ] **시험을 쓴다** — 새 판 서버의 등록이 던지면 종료 1 · 모든 툴이 떠도는 표를 거절한다(`ALL_TOOLS` 전수) · 새 판에서 연 창을 옛 판 서버의 `deps` 가 본다 · 승인이 기다리는
-  중의 종료 훅이 `ABORTED` 를 남기고 터널 기록이 그 뒤에 온다 · 두 문장.
-- [ ] **실패를 본다 → 구현한다 → 통과를 본다.**
-- [ ] **변이** — 새 판 등록기를 감싸지 않는다 · 모드 하나를 감싸지 않는다 · 창을 서버마다 만든다 · 끊는 순서를 바꾼다 · `legacyShim` 을 켠다.
-- [ ] **구조 게이트** — `requestState` · `inputResponses` 는 `parking.ts` 에만, `elicitInput` 을 부르는 것은 승인자 셋뿐.
+- [x] **시험을 쓴다** — 새 판 서버의 등록이 던지면 종료 1 · 모든 툴이 떠도는 표를 거절한다(`ALL_TOOLS` 전수) · 새 판에서 연 창을 옛 판 서버가 타고 새 판의 거부가
+  그것을 닫는다 · 종료 훅이 도는 명령을 **터널을 닫기 전에** 끊고, 기다리던 승인은 `ABORTED` 로 남는다 · 두 문장.
+  감사의 순서로는 재지 않는다: 터널은 그 자리에서 닫고 적지만 `ABORTED` 는 깨어난 파이프라인이 적으므로 그 줄이 뒤에 온다. 순서가 지키는 것은 줄이 아니라 유예다.
+- [x] **실패를 본다 → 구현한다 → 통과를 본다.**
+- [x] **변이** — 새 판 등록기를 감싸지 않는다 · 모드 하나를 감싸지 않는다 · 창을 서버마다 만든다 · 끊는 순서를 바꾼다 · `legacyShim` 을 켠다.
+- [x] **구조 게이트** — `requestState` · `inputResponses` 는 `parking.ts` 에만, `elicitInput` 을 부르는 것은 승인자 셋뿐.
 
 **PR B 를 끝내는 조건** — `npm run check` 초록, 설계 §12 의 변이 전부 사멸(기록을 PR 에 남긴다), 새 판의 요청이 여전히 거절된다(`stdio.test.ts` 의 그 넷이 그대로다), 사후
 라운드 둘(축: 잇는 순서 · 늦은 거부와 창).
