@@ -1,5 +1,7 @@
 import { SentinelError } from '../errors.js'
 import { ALGORITHMS } from './client.js'
+import { connectReason } from './connect-reason.js'
+import { hostKeyErrorOf } from './host-verifier.js'
 import type { ClientLike } from './exec.js'
 import { parseKeyType, sha256Fingerprint } from './key-blob.js'
 
@@ -14,6 +16,8 @@ export interface HostKeyHarvester {
   /** **항상 false 다.** 아래 주석을 읽을 것. */
   verify(key: Buffer): boolean
   harvested(): HarvestedKey | undefined
+  /** 키를 받았지만 해석하지 못했다. */
+  malformed(): boolean
 }
 
 /**
@@ -36,6 +40,7 @@ export interface HostKeyHarvester {
  */
 export function makeHostKeyHarvester(): HostKeyHarvester {
   let first: HarvestedKey | undefined
+  let malformed = false
 
   return Object.freeze({
     verify(key: Buffer): boolean {
@@ -50,12 +55,15 @@ export function makeHostKeyHarvester(): HostKeyHarvester {
             fingerprint: sha256Fingerprint(key),
             keyBlobBase64: key.toString('base64'),
           })
+        } else {
+          malformed = true
         }
       }
       // ⚠ 항상 false. 위 주석을 읽을 것.
       return false
     },
     harvested: () => first,
+    malformed: () => malformed,
   })
 }
 
@@ -85,7 +93,7 @@ export function harvestHostKey(
      * 어느 경로로 끝나든 소켓·타이머를 놓지 않는다(P2-08 과 같은 자리). 그리고
      * **여기가 유일한 결말 지점**이다 — 키를 봤으면 성공, 아니면 실패.
      */
-    const settle = (): void => {
+    const settle = (err?: Error): void => {
       if (settled) return
       settled = true
       opts.signal.removeEventListener('abort', onAbort)
@@ -97,9 +105,10 @@ export function harvestHostKey(
       const key = harvester.harvested()
       if (key === undefined) {
         reject(
-          new SentinelError(
-            'SSH_CONNECT_FAILED',
-            '호스트가 키를 제시하기 전에 연결이 끝났다 — hostname·port·방화벽을 확인하라',
+          hostKeyErrorOf(
+            harvester.malformed() ? { kind: 'malformed' } : undefined,
+            `호스트 키를 받지 못했다 — ${connectReason(err)}`,
+            err && { why: err.message },
           ),
         )
         return
@@ -129,7 +138,7 @@ export function harvestHostKey(
       // `ready` 는 오지 않는다 — 수확기가 false 를 주기 때문이다. 그래도 배선해 둔다:
       // 만약 온다면 그것은 **수확기가 신뢰를 준 것**이므로 즉시 끊어야 한다.
       .on('ready', (() => settle()))
-      .on('error', (() => settle()))
+      .on('error', ((err: Error) => settle(err)))
       .on('close', (() => settle()))
       .on('end', (() => settle()))
       .connect({

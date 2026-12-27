@@ -55,6 +55,8 @@ export type McpErrorResult = {
 
 /** 모델에게 가는 오류 문자열의 상한. 진단은 감사가 갖는다. */
 const MAX_ERROR_TEXT = 500
+/** 우리가 쓴 문장의 길이. 이름의 상한(64)을 쓰면 무엇을 해야 하는지가 잘려 나간다(B-171 F76). */
+const SENTENCE_MAX = 300
 
 /**
  * **`PipelineResult` → MCP 응답 (B-35).** `core` 는 MCP 를 모르므로(불변조건 7) 이
@@ -199,7 +201,7 @@ export function createFailureNotifier(warn: (message: string) => void): (e: unkn
      * 다만 **정제는 거친다** — 원격이 고른 바이트가 그대로 터미널에 닿으면 안 된다.
      */
     const extra = detailLine(e)
-    warn(`[${e.code}] ${where}: ${forMessage(e.message)}${extra}`)
+    warn(`[${e.code}] ${where}: ${forMessage(e.message, SENTENCE_MAX)}${extra}`)
     // 보낸 뒤에 적는다 — 실패한 통보를 보낸 것으로 치지 않는다(B-165 F344).
     seen.add(key)
   }
@@ -216,7 +218,7 @@ function detailLine(e: SentinelError): string {
    */
   for (const k of ['known', 'offered', 'fingerprint', 'why']) {
     const v = d[k]
-    if (typeof v === 'string') parts.push(`${k}=${forMessage(v)}`)
+    if (typeof v === 'string') parts.push(`${k}=${forMessage(v, SENTENCE_MAX)}`)
   }
   return parts.length === 0 ? '' : ` (${parts.join(' ')})`
 }
@@ -224,6 +226,6 @@ function detailLine(e: SentinelError): string {
 export function errorToMcpResult(e: unknown): McpErrorResult {
   const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
   const message = e instanceof Error ? e.message : String(e)
-  const text = `[${code}] ${forMessage(message)}`.slice(0, MAX_ERROR_TEXT)
+  const text = `[${code}] ${e instanceof SentinelError ? forMessage(message, SENTENCE_MAX) : forMessage(message)}`.slice(0, MAX_ERROR_TEXT)
   return { _meta: { [ERROR_CODE_META]: code }, content: [{ type: 'text', text }], isError: true }
 }

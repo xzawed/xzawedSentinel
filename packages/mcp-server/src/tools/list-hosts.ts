@@ -2,7 +2,8 @@ import { z } from 'zod'
 import type { HostConfig } from '@sentinel-ssh/core'
 import type { ToolDef } from '../tool-types.js'
 
-export type TrustState = 'ok' | 'missing'
+/** `unreadable` 은 등록 여부를 모른다는 뜻이다. `missing` 과 섞으면 고장 난 저장소에 `trust add` 를 시킨다(라운드122). */
+export type TrustState = 'ok' | 'missing' | 'unreadable'
 
 /** 모델에게 나가는 호스트 한 줄. **이 타입이 화이트리스트의 선언이다.** */
 export type PublicHostView = {
@@ -50,7 +51,8 @@ export const listHostsTool: ToolDef = {
   description:
     '설정에 등재된 호스트 목록을 돌려준다. 원격 연결을 하지 않는 로컬 메타 조회다. ' +
     'trust 가 missing 인 호스트는 호스트키가 등록되지 않아 실행이 하드 실패한다 — ' +
-    '운영자가 터미널에서 서버 CLI 의 `trust add` 를 해야 하며 모델은 그것을 할 수 없다.',
+    '운영자가 터미널에서 서버 CLI 의 `trust add` 를 해야 하며 모델은 그것을 할 수 없다. ' +
+    'unreadable 이면 신뢰 저장소가 깨진 것이다 — 등록하지 말고 운영자가 저장소를 고쳐야 한다.',
   inputSchema: z.object({}).strict(),
   policy: { mode: 'local-only' },
 }

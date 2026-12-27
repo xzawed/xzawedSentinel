@@ -534,6 +534,17 @@ describe('운영자 통보는 한 번만, 보낸 뒤에 적는다 (B-165)', () =
     expect(f.sent).toEqual(['a'])
   })
 
+  /** 64자에서 자르면 "무엇을 하라" 가 잘려 나간다 — 그 문장은 우리가 쓴 고정 문장이다(B-171 F76). */
+  it('우리가 쓴 오류 문장은 끝까지 나간다 — 모르는 오류는 짧게 자른다', () => {
+    const long = `${'가'.repeat(200)}끝`
+    const e = new SentinelError('SSH_CONNECT_FAILED', long, { why: long })
+    expect(errorToMcpResult(e).content[0]?.text).toContain('가끝')
+    const sent: string[] = []
+    createFailureNotifier((m) => void sent.push(m))(e, 'web1')
+    expect(sent.join('').split('가끝')).toHaveLength(3)
+    expect(errorToMcpResult(new Error(long)).content[0]?.text).not.toContain('끝')
+  })
+
   it('createFailureNotifier 도 같다', () => {
     const f = flaky()
     const notify = createFailureNotifier(f.sink)
