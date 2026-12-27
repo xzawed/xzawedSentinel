@@ -15,7 +15,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import nodeFs from 'node:fs'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseConfig } from '../src/config/load.js'
 import { SentinelError, type SentinelErrorCode } from '../src/errors.js'
 import { CEILING_MAX_ENTRIES, MAX_TRANSFER_BYTES } from '../src/transfer/limits.js'
@@ -1454,11 +1455,11 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
 
   it('판정 뒤의 경주도 정체로 막는다 — 읽지 않고, 만든 것은 비운 채 지운다', () => {
     const fs = world((f) => {
-      f.file(`${REAL}/local.json`, 'TRUST')
+      f.file(`${REAL}/old.bak`, 'TRUST')
       f.file(`${CFG}/config.json`, '{}')
       f.symlink(`${CFG}/state`, REAL)
     })
-    fs.hooks.onOpen = (p) => (p === `${ROOT}/a.txt` ? `${REAL}/local.json` : p === `${ROOT}/new` ? `${REAL}/planted` : undefined)
+    fs.hooks.onOpen = (p) => (p === `${ROOT}/a.txt` ? `${REAL}/old.bak` : p === `${ROOT}/new` ? `${REAL}/planted` : undefined)
     expect(codeOf(() => readUploadSource(fs, ROOT, 'a.txt', C))).toBe('PATH_PROTECTED')
     expect(fs.calls.read).toBe(0)
     expect(codeOf(() => writeDownloadTarget(fs, `${ROOT}/new`, Buffer.from('X'), C))).toBe('PATH_PROTECTED')
@@ -1496,6 +1497,14 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
     expect(fs.exists(`${CFG}/state/audit/planted`)).toBe(false)
   })
 
+  it('상태가 설정 디렉터리 자신을 가리켜도 그 트리는 천장이다', () => {
+    const fs = createFakeLocalFs('posix')
+    fs.file(`${ROOT}/cfg/notes`, 'n')
+    fs.symlink(`${ROOT}/cfg/state`, `${ROOT}/cfg`)
+    const c: Ceiling = { configDir: `${ROOT}/cfg`, identityFiles: [], stateDirs: [`${ROOT}/cfg/state`], stateFiles: [] }
+    expect(codeOf(() => readUploadSource(fs, ROOT, 'cfg/notes', c))).toBe('PATH_PROTECTED')
+  })
+
   it('상태가 설정 디렉터리를 품은 자리를 가리켜도 한 번만 걷는다', () => {
     const fs = createFakeLocalFs('posix')
     fs.file(`${ROOT}/a.txt`, 'hello')
@@ -1506,6 +1515,19 @@ describe('페이크 — 링크로 옮긴 상태의 진짜 자리도 천장이다
     expect(codeOf(() => writeDownloadTarget(fs, `${ROOT}/new`, Buffer.from('X'), c))).toBe('PATH_PROTECTED')
     expect(fs.exists('/w/big/cfg/planted')).toBe(false)
   })
+})
+
+it('실 fs — 정체를 재려고 연 디렉터리는 닫는다', () => {
+  const close = vi.spyOn(nodeFs, 'closeSync')
+  try {
+    withTempTree('dir-', (b) => {
+      const { dev, ino } = realLocalFs.lstat(b)
+      expect(realLocalFs.statOpenDir(b)).toMatchObject({ dev, ino, isDirectory: true })
+      expect(close).toHaveBeenCalledTimes(1)
+    })
+  } finally {
+    close.mockRestore()
+  }
 })
 
 /** 지원 범위 안의 Node 몇은 Windows 에서 `lstat` 의 `dev` 를 0 으로 준다 — 정체가 늘 어긋나 「천장 밖」 으로 지난다([B-176]). */
