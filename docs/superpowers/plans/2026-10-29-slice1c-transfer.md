@@ -105,8 +105,8 @@
 16. **새 파일의 기본 모드는 빈 파일로 잰다** · **특수 비트는 옮기지 않는다** — 까닭과 대가는 설계 §3-3.
 17. **조각은 등록부가 적은 261,120 이 아니라 260,096 이다.** 앞의 값은 `limits@openssh.com` 을 광고하는 서버에서만 한 요청이고,
     광고하지 않는 OpenSSH 에서는 둘로 나뉘어 64 MiB 가 259번이 아니라 515번 간다(설계 §10).
-18. **동시 전송 상한은 `runTransfer` 가 센다** — 자리가 없으면 읽기도 묻기도 전에 `TRANSFER_BUSY` 다. [B-182] 의 상한이 먼저
-    착지해 코드와 셈을 만들었으면 **그것을 쓰고** 새로 만들지 않는다.
+18. **동시 전송 상한은 `runTransfer` 가 센다** — 자리가 없으면 읽기도 묻기도 전에 `TOO_MANY_IN_FLIGHT` 다. 셈과 코드는 명령 ·
+    터널이 쓰는 `in-flight.ts` 의 `createSlots` 다([B-182]) — 새로 만들지 않는다. 명령 · 터널과 자리를 나눠 쓰지는 않는다.
 19. **운영자만 고칠 수 있는 `PATH_PROTECTED` 는 `detail.operator` 를 싣는다**(짧은 이름 하나 — Task 10). 문장을 비교해 가르지 않는다.
 
 ## 검토 초점
@@ -1383,7 +1383,6 @@ async function downloadIn(s: Session, grant: TicketGrant): Promise<DownloadDone>
 - Modify: `packages/core/src/index.ts`
 - Modify: `packages/core/test/structure-gates.test.ts`(`resolve()` 허용 집합 — 한 줄)
 - Modify: `packages/core/test/helpers/fake-local-fs.ts`(`open` 실패 훅 — Task 3 검토 M3)
-- Modify: `packages/core/src/errors.ts`(`TRANSFER_BUSY` — 계획이 정한 것 18)
 - Modify: `packages/core/src/transfer/limits.ts`
 - Test: `packages/core/test/transfer-run.test.ts`
 - Test: `packages/core/test/transfer-loopback.test.ts`
@@ -1422,6 +1421,7 @@ export type TransferDeps = {
   /** 거부가 그 호스트의 exec 창을 닫는다. 창을 찾거나 열 수는 없게 이것만 받는다. */
   readonly grants: Pick<GrantStore, 'decline'> | undefined
   readonly transferAdapter: TransferAdapter
+  readonly slots: Slots                          // in-flight.ts — 부팅이 하나 만들어 준다(Task 10)
   readonly local: LocalFs
   readonly configPath: string                    // ceilingOf 의 재료 둘 — 부팅이 준다(Task 10)
   readonly stateDir: string
@@ -1457,7 +1457,7 @@ export const endDetailBound: (k: string, v: string) => string
 0  config.transfer 없음 → TRANSFER_DISABLED · 인자를 한 번 읽어 얼린다
 1  inventory.resolve → HOST_NOT_FOUND
 2  requestedRemoteIssue → PATH_INVALID · containingRemoteRoot 없음 → PATH_OUTSIDE_ROOT (천장 — 화면 없음)
-   · 도는 전송이 MAX_CONCURRENT_TRANSFERS 면 TRANSFER_BUSY — 여기서 자리를 잡고 finally 에서 놓는다
+   · release = deps.slots.take() → 차 있으면 TOO_MANY_IN_FLIGHT — 3~8 을 try 로 감싸고 finally 에서 놓는다
 3  resolveLocalRoot · ceilingOf(config, { configPath, stateDir }) · readUploadSource | planDownloadTarget
 4  approver.request → accept 아니면 APPROVAL_DENIED(`approve/denial.ts` 의 deniedByHuman — request 는 주지 않는다 · hostId 는 host.config.id) · unavailable 은 APPROVAL_UNAVAILABLE(unavailableMessage)
    · reject 는 SentinelError 면 그 코드, 아니면 INTERNAL · 모르는 kind 는 APPROVAL_DENIED
@@ -1498,7 +1498,7 @@ best-effort 로 남기고(실패하면 `warn`) 던진다. `stage` 는 여덟 값
   - 승인: `decline` → `APPROVAL_DENIED` · `unavailable` → `APPROVAL_UNAVAILABLE` · `reject(new Error())` → `INTERNAL` ·
     `{ kind: 'session' }`(모르는 값) → `APPROVAL_DENIED` · 거부는 그 호스트의 exec 창을 닫고 `windowsClosed` 를 남긴다(다른
     호스트의 창 · 터널 창은 그대로 · `unavailable` 과 천장 거부는 닫지 않는다 · 거부 바로 뒤의 취소도 닫는다) — 전부 `transfer.begin` 0. `unavailable` 의 문장은 `why: 'form'` 에서 다르다.
-  - **동시 전송**(F96) — 승인자가 답하지 않는 업로드 둘 → 셋째는 `TRANSFER_BUSY` · 로컬 `open` 0회 · 승인자 0회 · `security` 레코드.
+  - **동시 전송**(F96) — `slots: createSlots(2, …)` · 승인자가 답하지 않는 업로드 둘 → 셋째는 `TOO_MANY_IN_FLIGHT` · 로컬 `open` 0회 · 승인자 0회 · `security` 레코드.
     하나가 끝나면(성공 · 거부 · 어댑터 실패 · `begin` 실패 각각) 다음 것이 된다 — 자리가 새지 않는다.
   - 승인 요청: 업로드 `sha256` = 읽은 바이트의 sha256 · `bytes` · `localResolved` = 실제 경로 · `remotePath` = 요청 그대로 ·
     `remoteRoot` · `recentTaints` = `taint.recent(3)` · 다운로드는 `bytes`·`sha256` 없음 · `maxBytes === 67_108_864`.
@@ -1564,12 +1564,12 @@ it('posix-rename 을 광고하지 않는 서버 — 업로드는 OPEN 을 하나
 
   확장 판정을 지운 mutant 는 `OPEN` 까지 가서 잡힌다. `execs === 0` 은 전송 경로가
   exec 채널을 곁들이는 mutant 를 문다(라운드103 F3 — 구조 게이트가 같은 자리를 이름으로도 센다, Task 8).
-  `error-codes.test.ts` `CASES` 에 `TRANSFER_DISABLED`(`transfer` 절 없는 설정으로 `runTransfer`) · `TRANSFER_BUSY` 한 줄씩.
+  `error-codes.test.ts` `CASES` 에 `TRANSFER_DISABLED`(`transfer` 절 없는 설정으로 `runTransfer`) 한 줄.
 - [ ] **Step 2: 실패를 본다** — `npx vitest run --project unit packages/core/test/transfer-run.test.ts packages/core/test/transfer-loopback.test.ts`
   → FAIL(모듈 없음).
 - [ ] **Step 3: 구현한다** — 위 순서. 화이트리스트 셋을 `audit/detail.ts` 로 옮기고 `pipeline.ts` 는 import 만 바꾼다
   (`pipeline.test.ts` 가 그대로 초록). `index.ts` 는 `runTransfer` · 위 타입 전부 · `realLocalFs` · `createSsh2TransferAdapter` ·
-  `MAX_TRANSFER_BYTES` · `MAX_TRANSFER_PATH_CHARS` · `localRootBootIssue` · `HOST_PLATFORM` · `PathPlatform` 을 내보내고 **
+  `MAX_TRANSFER_BYTES` · `MAX_TRANSFER_PATH_CHARS` · `MAX_CONCURRENT_TRANSFERS` · `localRootBootIssue` · `HOST_PLATFORM` · `PathPlatform` 을 내보내고 **
   `issueTicket`·`redeemTicket` 은 내보내지 않는다**(`vet` 과 같은 이유 — 값 생성 경로는 나가지 않는다).
   `structure-gates.test.ts` 의 `resolve()` 허용 집합에 `'core/src/transfer/run.ts runTransfer'` 를 더한다 — 그 파일 주석이
   "1-C 의 전송이 셋째를 정당하게 더하면 이 집합을 고치는 것이 그 PR 의 일" 이라고 적었다. 제목의 "두 자리" 도 "세 자리" 로.
@@ -1732,7 +1732,9 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - `defaultBuildDeps` 가 전송 런타임을 **조립해 돌려준다** — `config` · `inventory`·`audit`·`taint` 는 **`deps` 와 같은 객체**
   (한 디렉터리에 싱크 둘이면 체인이 갈린다 — R33-02) · `transferAdapter: createSsh2TransferAdapter({ store, tenantId })`
   (같은 신뢰 저장소) · `local: realLocalFs` · `configPath: configPath(io.env, io.homedir())` · `stateDir: stateDirOf(…)`(감사 · 신뢰
-  저장소가 쓰는 그 값 — 천장이 다른 디렉터리를 지키지 않게) · `warn: deps.warn`.
+  저장소가 쓰는 그 값 — 천장이 다른 디렉터리를 지키지 않게) · `warn: deps.warn` ·
+  `slots: createSlots(MAX_CONCURRENT_TRANSFERS, …)`(문장은 옆의 명령 자리처럼 — 무엇이 찼고 언제 다시 보내는지. `boot.test.ts` 의
+  자리 시험에 전송 한 줄을 더한다).
   `main` 은 `transfer: built.transfer` 로 넘긴다(Task 8 ⚠).
 - `main` 은 `bootConfig` 바로 뒤에, `transfer` 절이 있으면 `localRootBootIssue(cfg.transfer.localRoot, configDirOf(…),
   HOST_PLATFORM)` → 사유가 있으면 `CONFIG_INVALID`(부팅 그물이 종료한다 — 불변조건 9).
