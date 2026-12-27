@@ -172,9 +172,12 @@ it('운영자 가이드 — 전송 화면과 묻지 못했다는 줄이 서버�
   const told = /`명령의 저장된 순서:` 처럼 시작하는 줄이[^]*?가운데 하나다/.exec(body())?.[0] ?? ''
   for (const label of labels.flat()) expect(told).toContain(`\`${label}\``)
   expect(approver('display.ts')).toContain('${label}의 저장된 순서: ')
-  expect(body()).toContain('승인을 받을 수 없어 전송하지 않았다')
-  expect(approver('unavailable.ts')).toContain('`승인을 받을 수 없어 ${what}하지 않았다: ')
-  expect(approver('transfer-elicit.ts')).toContain("warn, '전송')")
+  expect(approver('unavailable.ts')).toContain('`승인을 받을 수 없어 ${what} 않았다: ')
+  for (const [f, what] of [['elicit.ts', '실행하지'], ['tunnel-elicit.ts', '터널을 열지'], ['transfer-elicit.ts', '전송하지']] as const) {
+    expect(approver(f)).toContain(`warn, '${what}')`)
+    expect(body()).toContain(`${what} 않았다`)
+  }
+  expect(body()).toContain('`승인을 받을 수 없어 전송하지 않았다: …`')
 })
 
 /** 이 말이 답에 있으면 다시 올리지 않고 원격부터 본다. 어댑터의 문장과 갈리면 운영자가 찾지 못한다. */

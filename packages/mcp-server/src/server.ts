@@ -273,7 +273,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
       const op = policy.op
       cb = async (args, c) => {
         try {
-          return toTunnelResult(await runTunnelOp(op, ctx, args, c))
+          return toTunnelResult(await runTunnelOp(op, ctx, args, c, warnUnasked))
         } catch (e) {
           if (op === 'open') {
             const a = args as { host: string; remoteHost: string; remotePort: number }
@@ -343,17 +343,23 @@ function runTunnelOp(
   ctx: RegisterContext,
   args: unknown,
   c: HandlerCtx,
+  warnUnasked: (message: string) => void,
 ): Promise<TunnelView> {
-  if (op === 'open') return openTunnelInSlot(ctx, args, c)
+  if (op === 'open') return openTunnelInSlot(ctx, args, c, warnUnasked)
   if (op === 'close') return Promise.resolve(closeTunnelOp(ctx, args))
   return Promise.resolve({ tunnels: listTunnelsOp(ctx) })
 }
 
 /** 못 열었으면 여기서 자리를 놓고, 열었으면 터널이 닫힐 때 놓는다(B-182). */
-async function openTunnelInSlot(ctx: RegisterContext, args: unknown, c: HandlerCtx): Promise<TunnelView> {
+async function openTunnelInSlot(
+  ctx: RegisterContext,
+  args: unknown,
+  c: HandlerCtx,
+  warnUnasked: (message: string) => void,
+): Promise<TunnelView> {
   const release = ctx.tunnels.slots.take()
   try {
-    return await openTunnelOp(ctx, args, c, release)
+    return await openTunnelOp(ctx, args, c, warnUnasked, release)
   } catch (e) {
     release()
     throw e
@@ -377,6 +383,7 @@ async function openTunnelOp(
   ctx: RegisterContext,
   args: unknown,
   c: HandlerCtx,
+  warnUnasked: (message: string) => void,
   releaseSlot: () => void,
 ): Promise<TunnelView> {
   const a = args as { host: string; remoteHost: string; remotePort: number }
@@ -452,7 +459,7 @@ async function openTunnelOp(
     // **타고 온 창의 끝**이다. 새로 재지 않는다.
     windowEndsMs = existing.expMs
   } else {
-    const answer = await createTunnelApprover(c, rt.ttlMs).request({
+    const answer = await createTunnelApprover(c, rt.ttlMs, warnUnasked).request({
       hostId: frozen.hostId,
       remoteHost: frozen.remoteHost,
       remotePort: frozen.remotePort,

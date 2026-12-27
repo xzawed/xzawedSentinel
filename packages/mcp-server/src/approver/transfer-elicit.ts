@@ -58,7 +58,7 @@ export function createTransferApprover(ctx: HandlerCtx, warn: (message: string) 
         // 모르는 답은 거부다.
         return r.action === 'accept' ? { kind: 'accept' } : { kind: 'decline' }
       } catch (e) {
-        return toldUnavailable(e, ctx.mcpReq.signal, warn, '전송')
+        return toldUnavailable(e, ctx.mcpReq.signal, warn, '전송하지')
       }
     },
   }

@@ -120,6 +120,8 @@ type Setup = {
   taint: ReturnType<typeof createTaintSession>
   log: string[]
   warns: string[]
+  /** 승인을 묻지 못한 까닭이 가는 통로. 터널의 `warns` 와 다른 문이다. */
+  unasked: string[]
   ended: () => number
   sshDies: () => void
   /** 로컬에서 누가 붙는다. */
@@ -160,6 +162,7 @@ const setup = (
   const config = parseConfig({ ...RAW_CFG, ...over.raw })
   const log: string[] = []
   const warns: string[] = []
+  const unasked: string[] = []
   const deaths: (() => void)[] = []
   const listener = fakeServer(log)
   let now = 1_000
@@ -213,7 +216,7 @@ const setup = (
     transfer: {} as never,
     runTransfer: () => Promise.reject(new Error('여기 오면 안 된다')),
     listHosts: () => [],
-    warn: () => undefined,
+    warn: (m) => void unasked.push(m),
     deps,
     tunnels: {
       registry,
@@ -264,6 +267,7 @@ const setup = (
     taint,
     log,
     warns,
+    unasked,
     registry,
     config,
     ended: () => ends,
@@ -415,6 +419,15 @@ describe('Task 7b — 터널 배선', () => {
       expect(JSON.stringify(r), '못 닫은 창을 닫았다고 했다').not.toContain('창')
       expect(s.audit.read('local')).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 'failed' } }])
     })
+  })
+
+  /** 억제는 등록 한 판에 하나다. 승인자는 요청마다 새로 생긴다. */
+  it('묻지 못한 까닭이 명령과 같은 통로로 한 번만 나간다 (B-206)', async () => {
+    const s = setup()
+    for (let i = 0; i < 2; i += 1) expect(codeOf(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx(new Error('양식을 못 띄운다'))))).toBe('APPROVAL_UNAVAILABLE')
+    expect(s.unasked).toEqual(['승인을 받을 수 없어 터널을 열지 않았다: "양식을 못 띄운다"'])
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))
+    expect(s.unasked).toHaveLength(1)
   })
 
   /**

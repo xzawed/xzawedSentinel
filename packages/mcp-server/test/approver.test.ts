@@ -79,7 +79,7 @@ describe('취소된 요청의 승인 창', () => {
 
   it('터널도 시그널을 넘긴다', async () => {
     const { ac, ctx, seen } = asking()
-    const p = createTunnelApprover(ctx, 300_000).request({
+    const p = createTunnelApprover(ctx, 300_000, () => undefined).request({
       hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
     })
     ac.abort()
@@ -179,7 +179,7 @@ describe('elicitation Approver', () => {
     const ctx = ctxRejecting(new ProtocolError(ProtocolErrorCode.InvalidParams, 'Elicitation response content does not match requested schema: x'))
     const want = { kind: 'unavailable', why: 'form' }
     expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).toEqual(want)
-    expect(await createTunnelApprover(ctx, 300_000).request({
+    expect(await createTunnelApprover(ctx, 300_000, () => undefined).request({
       hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
     })).toEqual(want)
   })
@@ -279,7 +279,7 @@ describe('승인 화면의 줄', () => {
   }
   const tunnelScreenOf = async (over: object): Promise<string> => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createTunnelApprover(ctx, 300_000).request({
+    await createTunnelApprover(ctx, 300_000, () => undefined).request({
       hostId: 'db1', remoteHost: 'pg', remotePort: 1, reason: 'r', recentTaints: [], ...over,
     })
     return seen[0]?.message ?? ''
@@ -384,8 +384,8 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
   const ASK = {
     exec: (c: never, reason: string, warn: (m: string) => void) =>
       createElicitApprover(c, 300_000, warn).request({ ...req, argvCanonical: ['ls', reason], reason } as never),
-    tunnel: (c: never, reason: string) =>
-      createTunnelApprover(c, 300_000).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [] }),
+    tunnel: (c: never, reason: string, warn: (m: string) => void) =>
+      createTunnelApprover(c, 300_000, warn).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [] }),
   }
   const ask = async (kind: keyof typeof ASK, o: Over = {}) => {
     const seen: Seen[] = []
@@ -425,9 +425,15 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
     })
   })
 
-  it('만료를 운영자에게 우리말로 알린다', async () => {
-    const { warns } = await ask('exec', { fail: new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out') })
-    expect(warns).toEqual([expect.stringMatching(/^승인을 받을 수 없어 실행하지 않았다: .*5분 안에/)])
+  /** 무엇을 하지 않았는지가 다르다. 명령과 터널은 그 말로 가른다. */
+  it.each([
+    ['exec', '실행하지'],
+    ['tunnel', '터널을 열지'],
+  ] as const)('%s — 묻지 못한 까닭을 운영자에게 한 줄로 알린다', async (kind, did) => {
+    const late = new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out')
+    expect((await ask(kind, { fail: late })).warns).toEqual([expect.stringMatching(new RegExp(`^승인을 받을 수 없어 ${did} 않았다: .*5분 안에`))])
+    expect((await ask(kind, { fail: new Error('양식을 못\n띄운다') })).warns).toEqual([expect.stringMatching(new RegExp(`^승인을 받을 수 없어 ${did} 않았다: "양식을 못.*띄운다"$`))])
+    expect((await ask(kind)).warns, '사람이 거부한 것은 묻지 못한 것이 아니다').toEqual([])
   })
 })
 
@@ -446,7 +452,7 @@ describe('저장된 순서 (B-205)', () => {
   }
   const askTunnel = async (over: object): Promise<string> => {
     const { ctx, seen } = ctxWith('decline')
-    await createTunnelApprover(ctx, 300_000).request({ hostId: 'db1', remoteHost: 'pg', remotePort: 5432, reason: 'r', recentTaints: [], ...over })
+    await createTunnelApprover(ctx, 300_000, () => undefined).request({ hostId: 'db1', remoteHost: 'pg', remotePort: 5432, reason: 'r', recentTaints: [], ...over })
     return seen[0]?.message ?? ''
   }
   const shell = (script: string) => ({ sourceKind: 'shell', script, argvCanonical: [] })

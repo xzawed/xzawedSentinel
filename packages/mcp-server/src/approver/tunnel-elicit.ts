@@ -1,7 +1,7 @@
 import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type TaintRef } from '@sentinel-ssh/core'
 import { forApprovalDisplay, orderLine, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
-import { unavailable } from './unavailable.js'
+import { toldUnavailable } from './unavailable.js'
 
 /** 사람이 승인하는 대상. **명령이 아니라 자원**이다(GOVERNANCE §5 · 불변조건 4 둘째 문장). */
 export type TunnelApprovalRequest = {
@@ -44,7 +44,7 @@ export type TunnelApprover = {
  * 값은 전부 `forApprovalDisplay` 를 거친다. `remoteHost` 가 설정에서 왔더라도
  * **화면은 화면**이다 — 제어열 하나로 사람의 눈을 속일 수 있으면 마지막 게이트가 뚫린다.
  */
-export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelApprover {
+export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number, warn: (message: string) => void): TunnelApprover {
   const minutes = Math.round(ttlMs / 60_000)
   return {
     async request(req) {
@@ -94,7 +94,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
          * 이지만 운영자가 고칠 곳이 다르다 — 여기서 뭉뚱그리면 아무도 거부하지
          * 않았는데 "거부되었다" 를 읽는다.
          */
-        return unavailable(e, ctx.mcpReq.signal)
+        return toldUnavailable(e, ctx.mcpReq.signal, warn, '터널을 열지')
       }
 
       if (r.action !== 'accept') return { kind: 'decline' }

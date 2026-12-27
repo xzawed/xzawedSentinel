@@ -103,7 +103,7 @@ export function createElicitApprover(
          * 거치지 않고 새어 나가고, 아무것도 실행되지 않았는데도 **감사 기록이 남지
          * 않는다** — 다른 모든 거부 경로와 다르게 흔적이 없다.
          */
-        return toldUnavailable(e, ctx.mcpReq.signal, warn, '실행')
+        return toldUnavailable(e, ctx.mcpReq.signal, warn, '실행하지')
       }
 
       // **cancel 도 decline 이다.** 무응답을 통과로 읽으면 불변조건 3 이 깨진다.

@@ -550,7 +550,7 @@ Windows 에서는 `identityFile` 과 `localRoot` 를 드라이브 경로로 바�
 - **`SFTP_UNSUPPORTED`** — 원격에 아무것도 만들지 않았다. 문장이 둘 중 하나를 말한다. 그 서버가 SFTP 를 열지 않으면
   `sshd_config` 의 `Subsystem sftp` 를 켠다. `posix-rename@openssh.com` 이 없다고 하면 그 서버에는 업로드할 수 없다(다운로드는 된다).
 - **`승인을 받을 수 없어 전송하지 않았다: …`** — 화면을 띄우지 못했거나 답을 받지 못했다. 할 일은 §6-1 의 `APPROVAL_UNAVAILABLE` 과
-  같다. 명령이면 같은 줄이 `실행하지 않았다` 로 나온다.
+  같다. 명령이면 같은 줄이 `실행하지 않았다` 로, 터널이면 `터널을 열지 않았다` 로 나온다.
 - **줄 끝의 `(operator="tree-limit")`** — 모델이 고칠 수 없는 까닭이고, 따옴표 안의 이름을 아래 표에서 찾는다.
   `(operator="created-left" localLeft=<경로>)` 처럼 `localLeft` 가 붙으면 그 파일이 남아 있다.
 

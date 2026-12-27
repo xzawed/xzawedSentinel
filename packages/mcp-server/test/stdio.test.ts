@@ -88,7 +88,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     return { content: [{ type: 'text', text: r.action }] }
   })
   server.registerTool('grant', { description: 'x' }, async (ctx) => {
-    const a = await createTunnelApprover(ctx as never, 60_000).request({
+    const a = await createTunnelApprover(ctx as never, 60_000, () => undefined).request({
       hostId: 'h', remoteHost: 'r', remotePort: 1, reason: 'x', recentTaints: [],
     })
     return { content: [{ type: 'text', text: JSON.stringify(a) }] }
