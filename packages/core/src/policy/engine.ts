@@ -85,7 +85,10 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
         reason:
           intent.kind === 'shell'
             ? '원시 셸 스크립트는 항상 승인 대상이다'
-            : 'allowlist 에 매칭되는 규칙이 없다',
+            : intent.cwd !== undefined || intent.env !== undefined
+              ? // 규칙에 맞는 명령도 여기로 온다(불변조건 5). 「맞는 규칙이 없다」 고 하면 승인자가 엉뚱한 곳을 본다.
+                'cwd 나 env 를 지정한 요청은 항상 승인 대상이다'
+              : 'allowlist 에 매칭되는 규칙이 없다',
       }
     },
   }

@@ -376,6 +376,17 @@ describe('PolicyEngine.evaluate', () => {
     )
   })
 
+  /** 승인자가 읽는 문장이다. 규칙에 맞는 명령을 「맞는 규칙이 없다」 고 하면 엉뚱한 곳을 고친다(B-189). */
+  it('까닭이 사실이다 — cwd · env 때문이면 그렇다고 말한다', () => {
+    const why = (over: object): string => {
+      const d = engine.evaluate(p, host, { kind: 'exec', argv: ['df', '-h'], ...over })
+      return d.kind === 'needs-approval' ? d.reason : d.kind
+    }
+    expect(why({ cwd: '/tmp' })).toMatch(/^cwd 나 env/)
+    expect(why({ env: { A: '1' } })).toMatch(/^cwd 나 env/)
+    expect(why({ argv: ['rm'] })).toMatch(/매칭되는 규칙이 없다/)
+  })
+
   it('shell 은 언제나 에스컬레이션이다 — 거부가 아니다', () => {
     expect(engine.evaluate(p, host, { kind: 'shell', script: 'df -h' }).kind).toBe('needs-approval')
   })

@@ -225,7 +225,7 @@ const structured = (r: unknown): Record<string, unknown> =>
 
 const isError = (r: unknown): boolean => (r as { isError?: boolean }).isError === true
 
-const codeOf = (r: unknown): unknown => structured(r)['code']
+const codeOf = (r: unknown): unknown => (r as { _meta?: Record<string, unknown> })._meta?.['sentinel-ssh/code']
 
 const tunnelScope = (cfg: SentinelConfig): GrantScope => ({
   sourceKind: 'tunnel',

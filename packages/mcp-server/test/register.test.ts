@@ -7,6 +7,7 @@ import {
   createFailureNotifier,
   errorToMcpResult,
   toMcpResult,
+  ERROR_CODE_META,
 } from '../src/register.js'
 import { onceByReason, registerAll } from '../src/server.js'
 import { ExecArgs, execTool } from '../src/tools/exec.js'
@@ -297,6 +298,14 @@ describe('exec-shell 툴의 계약', () => {
   })
 })
 
+describe('ssh_exec 의 설명 — 언제 묻는지 사실대로 말한다 (B-189)', () => {
+  it('세션 승인이 cwd · env 까지 덮는다고 읽히지 않는다', () => {
+    const d = execTool.description
+    expect(d).toContain('세션 승인을 준 동안은 다시 묻지 않지만, cwd 나 env 를 주면 언제나 묻는다')
+    expect(d).not.toMatch(/등재된 명령만 승인 없이/)
+  })
+})
+
 describe('list-hosts 의 투영 — 비밀은 실리지 않는다', () => {
   const HOST = {
     id: 'db1',
@@ -384,6 +393,21 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(text).not.toMatch(/계속 돌고/)
   })
 
+  /** 본문만 모델에게 주는 클라이언트가 있다. 그때 `grep -q` 의 실패와 성공이 같은 글이면 안 된다(실측). */
+  it.each([
+    [{ exitCode: 7 }, '[종료] 종료 코드 7'],
+    [{ exitCode: null, exitSignal: 'SIGKILL' }, '[종료] 신호 SIGKILL'],
+    [{ exitCode: null, exitSignal: 'SIGSEGV', coreDumped: true }, '[종료] 신호 SIGSEGV · 코어 덤프'],
+  ])('어떻게 끝났는지 본문이 말한다 — %o', (over, line) => {
+    const m = toMcpResult(withStructured(over))
+    expect(m.content[0]?.text).toBe(`${line}\n${RESULT.text}`)
+    expect(m.isError).toBe(false)
+  })
+
+  it('종료 코드 0 에는 아무 말도 붙이지 않는다', () => {
+    expect(toMcpResult(withStructured({ exitCode: 0 })).content[0]?.text).toBe(RESULT.text)
+  })
+
   it('truncated·coreDumped 는 오류가 아니다 — 결과는 유효하다', () => {
     expect(toMcpResult(withStructured({ truncated: true })).isError).toBe(false)
     expect(toMcpResult(withStructured({ coreDumped: true })).isError).toBe(false)
@@ -398,19 +422,28 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
 })
 
 describe('예외 → MCP 오류 응답', () => {
-  it('코드를 구조화 필드로 싣는다 — 텍스트 파싱을 시키지 않는다', () => {
+  /**
+   * **오류에 `structuredContent` 를 싣지 않는다 (B-187).** `ssh_exec` 은 13필드 `outputSchema` 를 광고하는데 오류는
+   * `{code}` 뿐이라 그것을 어긴다. 공식 SDK 1.x 클라이언트는 오류에도 그 스키마를 대고 **본문을 버린다** — 사람의
+   * 거부도 호스트키 불일치도 「스키마 오류」 로 바뀌어 모델에게 간다(실측: 클라이언트 1.26.0).
+   */
+  it('오류는 광고한 출력 스키마를 어기지 않는다 — structuredContent 가 없다', () => {
+    expect(errorToMcpResult(new SentinelError('APPROVAL_DENIED', '거부됐다'))).not.toHaveProperty('structuredContent')
+  })
+
+  it('코드를 `_meta` 로 싣는다 — 텍스트 파싱을 시키지 않는다', () => {
     // 라운드39 R39-03(옳은 절반) 실측: 계획 스니펫의 오류 응답에는
     // structuredContent 가 없어 호출자가 `[CODE] …` 를 정규식으로 파싱해야 했다.
     // 스펙 §8 은 코드로 등급을 가르는데 기계가 읽을 자리가 없다.
     const m = errorToMcpResult(new SentinelError('HOST_KEY_MISMATCH', '지문이 다르다'))
     expect(m.isError).toBe(true)
-    expect(m.structuredContent.code).toBe('HOST_KEY_MISMATCH')
+    expect(m._meta[ERROR_CODE_META]).toBe('HOST_KEY_MISMATCH')
     expect(m.content[0]?.text).toContain('HOST_KEY_MISMATCH')
   })
 
   it('코드 없는 예외도 코드 자리를 채운다', () => {
     const m = errorToMcpResult(new Error('bare'))
-    expect(m.structuredContent.code).toBe('UNKNOWN')
+    expect(m._meta[ERROR_CODE_META]).toBe('UNKNOWN')
     expect(m.isError).toBe(true)
   })
 
@@ -451,7 +484,7 @@ describe('라운드65 F1 — 오류 텍스트 위생', () => {
     expect(text, 'ESC 가 그대로 나갔다').not.toContain('\u001b')
     expect(text, 'zero-width 가 그대로 나갔다').not.toContain('\u200b')
     // 코드는 여전히 기계가 읽을 수 있어야 한다.
-    expect(r.structuredContent.code).toBe('POLICY_DENIED')
+    expect(r._meta[ERROR_CODE_META]).toBe('POLICY_DENIED')
   })
 
   /** 오탐 가드 — 평범한 메시지는 알아볼 수 있게 남는다. */
