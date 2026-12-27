@@ -84,7 +84,7 @@ afterEach(async () => {
 
 type More = (s: McpServer, marks: { readonly calls: string[]; readonly aborted: string[] }) => void
 
-/** 문은 새 판을 열지 않는다. 여기 등록된 것이 불리면 문이 샌 것이다. */
+/** 문은 새 판을 열지 않는다. 그쪽 서버는 자리만 채운다. */
 const pair = (legacy: McpServer) => ({ legacy, modern: new McpServer({ name: 'modern', version: '0' }) })
 
 /** 중단을 받고도 안 끝나는 툴 — 끊기를 기다리는 것과 끝나기를 기다리는 것을 가른다. */
