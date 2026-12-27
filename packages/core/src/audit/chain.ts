@@ -154,8 +154,11 @@ export type AuditEvent =
       readonly detail?: Record<string, string>
     }
   /**
-   * 원격에 닿기 전의 거부 — 최선 노력이다. 터널과 전송은 `detail` 에 `op` 와 무엇을 요청했는지를 싣는다: 값은 요청한 그대로이고
-   * 정제와 상한을 거쳤다(`tunnel/refusal.ts` · `transfer/refusal.ts`). 명령은 정한 키만 싣는다(`pipeline.ts`).
+   * 거부 — 최선 노력이다. 명령과 전송은 원격에 닿기 전의 것뿐이다. 터널은 아니다: 연결해서 본 호스트키의 거부와, 열린 뒤 키
+   * 재협상에서 거절된 것(`tunnel.rekey`)도 여기 남는다.
+   *
+   * 터널과 전송은 `detail` 에 `op` 와 무엇을 요청했는지를 싣는다. 정제와 상한을 거친다(`tunnel/refusal.ts` · `transfer/refusal.ts`).
+   * 명령은 정한 키만 싣는다(`pipeline.ts`).
    */
   | {
       readonly type: 'security'

@@ -106,7 +106,14 @@ const pathsOf = (from: Readonly<Record<string, unknown>>): Record<string, string
   return out
 }
 
-const coded = (e: unknown): SentinelError => (e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
+/** 던지지 않는다. 거부를 적는 길에서 부르므로, 여기서 새면 까닭도 흔적도 없이 나간다. */
+const coded = (e: unknown): SentinelError => {
+  try {
+    return e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e))
+  } catch {
+    return new SentinelError('INTERNAL', '글자로 바꿀 수 없는 것이 던져졌다')
+  }
+}
 
 /**
  * **전송 하나의 순서를 소유한다 (설계 §3).** 부르는 쪽은 순서를 모른다.

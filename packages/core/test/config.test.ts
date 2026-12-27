@@ -1190,6 +1190,15 @@ describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
     expect(() => withRoots([root])).not.toThrow()
   })
 
+  /** 글자 하나가 두 유닛이다. 코드포인트로 세면 요청이 전부 거부되는 루트가 뜬다. 여기서는 그 루트가 하나뿐이다. */
+  it.each([[510, true], [511, false]])('기본 평면 밖의 글자 %i 개인 루트도 요청 쪽 판정과 같다', (n, usable) => {
+    const root = `/${'😀'.repeat(n)}`
+    expect([...root].length).toBeLessThan(MAX_TRANSFER_PATH_CHARS / 2 + 1)
+    expect(requestedRemoteIssue(`${root}/b`) === undefined).toBe(usable)
+    const issues = issuesOf({ ...minimal, transfer: { localRoot: '/out', remoteRoots: [root] } }, 'posix')
+    expect(issues).toEqual(usable ? [] : [expect.stringMatching(/^transfer\.remoteRoots\.0: remoteRoots: 너무 길다/)])
+  })
+
   /**
    * **술어는 복사하지 않고 호출한다.** 같은 모양 결함에 두 표면이 **같은 문장**을 내야
    * 한다 — 한쪽을 복사해 고치면 여기서 죽는다.

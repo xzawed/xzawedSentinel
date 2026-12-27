@@ -674,6 +674,29 @@ describe('transfer.begin 과 표', () => {
     expect((await refusal(off.run('upload', args))).code).toBe('TRANSFER_DISABLED')
   })
 
+  /** 던진 값을 글자로 바꾸는 일이 다시 던진다. 거기서 새면 거부의 까닭도 흔적도 없다. */
+  it.each<[string, () => unknown]>([
+    ['원형 없는 객체', () => Object.create(null) as unknown],
+    ['toString 이 던지는 객체', () => ({ toString: () => { throw new Error('no') } })],
+    ['원형을 물으면 던지는 프록시', () => new Proxy({}, { getPrototypeOf: () => { throw new Error('no') } })],
+  ])('글자로 바꿀 수 없는 것(%s)을 던져도 까닭과 흔적이 남는다', async (_n, thrown) => {
+    const args = { ...UP, get remotePath(): string { throw thrown() } }
+    const at = realPlace()
+    const cases: [Rig, string, AbortSignal?][] = [
+      [rig(), 'ABORTED', AbortSignal.abort()],
+      [rig({ at, deps: { config: configOf(at.root, false) } }), 'TRANSFER_DISABLED'],
+      [rig(), 'INTERNAL'],
+    ]
+    for (const [r, code, signal] of cases) {
+      expect(await refusal(r.run('upload', args, signal))).toMatchObject({ code })
+      refusedBefore(r, code)
+      expect(only(r, 'security').detail).toEqual({ op: 'transfer', direction: 'upload', host: 'web1', localPath: 'a.txt' })
+    }
+    const asked = rig({ answer: () => { throw thrown() } })
+    expect(await refusal(asked.run('upload'))).toMatchObject({ code: 'INTERNAL' })
+    refusedBefore(asked, 'INTERNAL')
+  })
+
   /** `core` 를 직접 부르는 쪽에는 스키마가 없다. 부르거나 바꾸면 던지는 값도 온다. */
   it.each<[string, unknown]>([
     ['없음', undefined],
@@ -712,11 +735,19 @@ describe('transfer.begin 과 표', () => {
     expect(Buffer.byteLength(line)).toBeLessThan(32 * 1024)
   })
 
-  it('요청 상한까지의 경로는 잘리지 않는다', async () => {
+  it('요청 상한까지의 경로는 잘리지 않고, 호스트는 128자까지다', async () => {
     const remotePath = `/none/${'가'.repeat(MAX_TRANSFER_PATH_CHARS - 6)}`
+    const localPath = `a/b/${'나'.repeat(MAX_TRANSFER_PATH_CHARS - 4)}`
     const r = rig()
-    expect((await refusal(r.run('upload', { ...UP, remotePath }))).code).toBe('PATH_OUTSIDE_ROOT')
-    expect(only(r, 'security').detail).toMatchObject({ remotePath })
+    expect((await refusal(r.run('upload', { ...UP, localPath, remotePath }))).code).toBe('PATH_OUTSIDE_ROOT')
+    expect(only(r, 'security').detail).toMatchObject({ localPath, remotePath })
+
+    const kept = 'h'.repeat(128)
+    for (const [host, recorded] of [[kept, kept], [`${kept}i`, `${kept}…`]] as const) {
+      const unknown = rig()
+      await refusal(unknown.run('upload', { ...UP, host }))
+      expect(only(unknown, 'security').detail).toMatchObject({ host: recorded })
+    }
   })
 })
 
