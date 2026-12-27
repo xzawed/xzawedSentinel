@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { connectStdio } from '../src/stdio.js'
 
 /**
@@ -65,6 +66,12 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
       requestedSchema: { type: 'object', properties: { ok: { type: 'string' } } },
     })
     return { content: [{ type: 'text', text: r.action }] }
+  })
+  server.registerTool('grant', { description: 'x' }, async (ctx) => {
+    const a = await createTunnelApprover(ctx as never, 60_000).request({
+      hostId: 'h', remoteHost: 'r', remotePort: 1, reason: 'x', recentTaints: [],
+    })
+    return { content: [{ type: 'text', text: JSON.stringify(a) }] }
   })
   open.push(server)
 
@@ -142,6 +149,21 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const q = await w.request('elicitation/create')
     w.send({ id: q.id, result: { action: 'accept', content: { ok: 'y' } } })
     expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: 'accept' }])
+  })
+
+  /** 둘 다 SDK 가 같은 코드로 던진다 — 하나는 답이 틀린 것이고 하나는 묻지도 못한 것이다(B-195). */
+  it.each([
+    [{ result: { action: 'accept', content: {} } }, { kind: 'unavailable', why: 'form' }],
+    [{ error: { code: -32602, message: 'unsupported schema' } }, { kind: 'unavailable' }],
+  ])('양식이 틀린 답과 질문을 거절한 클라이언트를 가른다 — %j', async (answer, want) => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+    w.send(ask('call', { name: 'grant' }))
+    const q = await w.request('elicitation/create')
+    w.send({ id: q.id, ...answer })
+    expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: JSON.stringify(want) }])
   })
 
   it('initialize 가 새 판을 요구해도 옛 판으로 답하고 질문이 간다', async () => {
@@ -235,7 +257,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const w = await dial()
     w.send(init('2025-06-18'))
     w.send({ id: 'list', method: 'tools/list', params: {} })
-    expect((await w.reply('list')).result?.['tools']).toHaveLength(1)
+    expect((await w.reply('list')).result?.['tools']).toHaveLength(2)
   })
 
   it('initialize 앞의 ping 은 답한다 — 2025 규격이 허용한다 (오탐 가드)', async () => {

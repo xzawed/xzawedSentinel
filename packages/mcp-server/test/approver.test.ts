@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server'
 import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { createElicitApprover } from '../src/approver/elicit.js'
 
@@ -70,7 +71,7 @@ describe('취소된 요청의 승인 창', () => {
     const warns: string[] = []
     const p = createElicitApprover(ctx, 300_000, (m) => warns.push(m)).request(req as never)
     ac.abort()
-    expect(await p).toEqual({ kind: 'decline' })
+    expect(await p).toEqual({ kind: 'unavailable' })
     expect(seen).toEqual([ac.signal])
     expect(warns).toEqual([])
   })
@@ -167,11 +168,35 @@ describe('elicitation Approver', () => {
     expect(m, '건수(2)를 말해야 한다').toContain('2')
   })
 
-  it('elicitInput 이 거부되면 decline 이다 — 승인 불가는 거부다 (불변조건 3)', async () => {
+  it('elicitInput 이 거부되면 unavailable 이다 — 통과도, 사람의 거부도 아니다 (불변조건 3)', async () => {
     const ctx = ctxRejecting(new Error('elicitation 전송 실패'))
     await expect(createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).resolves.toEqual({
-      kind: 'decline',
+      kind: 'unavailable',
     })
+  })
+
+  it('답이 양식과 맞지 않으면 그렇게 말한다 — exec 도 터널도 (B-195)', async () => {
+    const ctx = ctxRejecting(new ProtocolError(ProtocolErrorCode.InvalidParams, 'Elicitation response content does not match requested schema: x'))
+    const want = { kind: 'unavailable', why: 'form' }
+    expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).toEqual(want)
+    expect(await createTunnelApprover(ctx, 300_000).request({
+      hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
+    })).toEqual(want)
+  })
+
+  it.each([
+    ['waiting', /이미 떠 있습니다.*승인한 수만큼 실행/],
+    // 연결에 실패해 돌지 않은 것도 여기 든다 — 「실행됐다」 고 단정하지 않는다(라운드125).
+    ['ran', /이미 승인돼 나갔습니다.*돌았을 수 있고.*다시 실행/],
+    ['both', /이미 떠 있습니다[^]*이미 승인돼 나갔습니다/],
+  ])('되풀이된 요청이면 명령보다 먼저 말한다 — %s (B-195)', async (repeat, want) => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, repeat } as never)
+    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
+    const [m, plain] = seen.map((x) => x.message)
+    expect(m).toMatch(want)
+    expect(m?.search(want)).toBeLessThan(m?.indexOf('systemctl') ?? 0)
+    expect(plain).not.toMatch(/이미/)
   })
 
   /**
@@ -184,6 +209,8 @@ describe('elicitation Approver', () => {
       .request(req as never)
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('전송 실패')
+    // 양식이 틀린 답도 이 줄을 탄다 — 거부했다고도, 묻지 못했다고도 하지 않는다.
+    expect(warns[0]).toMatch(/^승인을 받을 수 없어 실행하지 않았다: /)
     expect(warns[0]).not.toContain('\n')
   })
 

@@ -6,6 +6,7 @@ import {
   createFileInventory,
   createFileTrustStore,
   createGrantStore,
+  createRepeatLog,
   argPatternRuleCount,
   createPolicyEngine,
   createSsh2Adapter,
@@ -25,6 +26,7 @@ import {
   readConfigSource,
   riskyArgv0Warnings,
   splitWordWarnings,
+  unavailableMessage,
   runPipeline,
   tunnelEpochOf,
   type GrantScope,
@@ -419,8 +421,7 @@ async function openTunnelOp(
     if (answer.kind === 'unavailable') {
       throw new SentinelError(
         'APPROVAL_UNAVAILABLE',
-        '승인을 물을 수 없었다 — MCP 클라이언트가 elicitation 을 지원하지 않거나 전송이 끊겼다. ' +
-          '아무도 거부하지 않았다',
+        unavailableMessage(answer),
       )
     }
     if (answer.kind !== 'accept') {
@@ -716,6 +717,8 @@ export function defaultBuildDeps(
     // 세션 grant 가 다음 요청에 절대 보이지 않아 기능이 조용히 죽는다. 재시작이
     // 미결 grant 를 전부 무효화하는 것은 의도된 동작이다(스펙 §3-1).
     grants: createGrantStore(lifetimeNow),
+    // 이것도 프로세스 수명이다 — 되풀이는 요청 **사이**의 일이다(B-195).
+    repeats: createRepeatLog(lifetimeNow),
   }
   // 못 읽는 저장소는 첫 요청이 아니라 부팅에서 말한다.
   store.list(cfg.tenantId)
