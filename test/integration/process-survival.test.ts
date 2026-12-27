@@ -449,6 +449,20 @@ describe.skipIf(process.platform === 'win32')('멈추라는 신호가 감사를 
   })
 })
 
+/** SDK 의 진입점은 이 실패를 삼킨다. 진입점이 기다리지 않으면 아무도 못 듣는 서버가 뜬 것으로 남는다(불변조건 9 · B-164). */
+describe('전송이 시작하지 못하면 부팅 실패다', () => {
+  it('까닭을 말하고 1 로 끝난다', async () => {
+    const preload = `
+      const on = process.stdin.on
+      process.stdin.on = function (name, f) {
+        if (name === 'data') throw new Error('stdin 을 못 잡았다')
+        return on.call(this, name, f)
+      }
+    `
+    await expect(boot(1, { preload })).rejects.toThrow(/exit=1\n[\s\S]*부팅 실패[\s\S]*stdin 을 못 잡았다/)
+  })
+})
+
 /** 클라이언트가 떠나거나 멈추라고 하면 하던 일의 결말을 남기고 끝난다 (B-174). */
 describe('끝날 때 닫고 기록한다 (B-174)', () => {
   it('stdin 이 닫히면 열린 터널을 닫고 기록한 뒤 0 으로 끝난다', async () => {
