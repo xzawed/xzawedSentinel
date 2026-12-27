@@ -121,6 +121,17 @@ describe('크기를 넘으면 다음 기록은 새 조각으로 간다', () => {
   })
 })
 
+/** 첫 조각을 옮겨 둔 자리에 빈 파일을 만들면 `audit verify` 가 그것을 깨진 조각으로 읽는다. */
+it('부팅 탐침은 지금 조각을 연다 — 옮겨 둔 조각을 되살리지 않는다', () => {
+  seed(3)
+  fs.rmSync(seg(1))
+  expect(sink().probeWritable('local')).toEqual({ ok: true })
+  expect(segments()).toEqual([2])
+  fs.rmSync(seg(2))
+  fs.mkdirSync(seg(2))
+  expect(sink().probeWritable('local').ok).toBe(false)
+})
+
 describe('조각의 이름', () => {
   it('다른 테넌트의 파일과 겹치지 않는다', () => {
     expect(isValidTenantId(path.basename(seg(2), '.jsonl'))).toBe(false)
