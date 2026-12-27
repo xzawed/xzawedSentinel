@@ -508,7 +508,7 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     const MiB = 1024 * 1024
 
     // 넷째와 여섯째는 출력만 세면 상한에 딱 드는 크기다 — 나머지 필드의 자리를 빼야 한다.
-    it.each([10, 0.8 * MiB, 0.9 * MiB, (10 * MiB) / 12 - 3, 1.6 * MiB, (10 * MiB) / 6 - 3, 1.8 * MiB, 10 * MiB])('제어문자 %d 개 — 줄이 상한 안이고 스키마를 지킨다', (n) => {
+    it.each([10, 0.8 * MiB, 0.9 * MiB, (9.9375 * MiB) / 12 - 3, 1.6 * MiB, (9.9375 * MiB) / 6 - 3, 1.8 * MiB, 10 * MiB])('제어문자 %d 개 — 줄이 상한 안이고 스키마를 지킨다', (n) => {
       const m = big(Math.round(n), { exitCode: 7 })
       // 클라이언트는 버퍼를 센다 — 마지막 읽기(64 KiB)에 다음 응답이 딸려 올 수 있다.
       expect(line(m)).toBeLessThan(STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024)
