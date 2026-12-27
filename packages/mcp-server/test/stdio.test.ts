@@ -2,9 +2,21 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import {
+  createFileInventory,
+  createGrantStore,
+  createMemoryAuditSink,
+  createPolicyEngine,
+  createTaintSession,
+  localPrincipal,
+  parseConfig,
+  runPipeline,
+  type PipelineDeps,
+} from '@sentinel-ssh/core'
 import { McpServer } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElicitApprover } from '../src/approver/elicit.js'
 import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { connectStdio } from '../src/stdio.js'
 
@@ -46,6 +58,7 @@ type Wire = {
   readonly send: (m: Record<string, unknown>) => void
   readonly reply: (id: unknown) => Promise<Msg>
   readonly request: (method: string) => Promise<Msg>
+  readonly seen: (method: string) => readonly Msg[]
 }
 
 const open: McpServer[] = []
@@ -54,7 +67,7 @@ afterEach(async () => {
 })
 
 /** 승인을 묻는 툴 하나를 단 서버를 띄우고 줄 단위로 말을 건다. */
-const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wire> => {
+const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: McpServer) => void): Promise<Wire> => {
   const calls: string[] = []
   const aborted: string[] = []
   const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
@@ -73,6 +86,7 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
     })
     return { content: [{ type: 'text', text: JSON.stringify(a) }] }
   })
+  more?.(server)
   open.push(server)
 
   const stdin = new PassThrough()
@@ -116,6 +130,7 @@ const dial = async (early: readonly Record<string, unknown>[] = []): Promise<Wir
     send: (m) => void stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`),
     reply: (id) => until(`${String(id)} 의 응답`, (m) => m.id === id && m.method === undefined),
     request: (method) => until(method, (m) => m.method === method),
+    seen: (method) => seen.filter((m) => m.method === method),
   }
 }
 
@@ -272,6 +287,69 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await w.reply('init')
     w.send({ id: 'late', method: 'server/discover', params: ENVELOPE })
     expect((await w.reply('late')).error?.code).toBe(-32601)
+  })
+})
+
+/** 사람이 거부하고 바로 멈추면 답과 취소가 한 덩이로 온다. SDK 는 답을 먼저 넘기지만 취소 신호가 이어서 선다. */
+describe('거부의 답 바로 뒤에 온 취소 (B-196)', () => {
+  it.each(['decline', 'cancel'])('%s — 거부로 적히고 창이 닫혀 다음 명령을 다시 묻는다', async (action) => {
+    const config = parseConfig({
+      tenantId: 'local',
+      hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
+      policy: { autoAllow: [] },
+    })
+    const audit = createMemoryAuditSink(() => new Date(0))
+    const deps: PipelineDeps = {
+      inventory: createFileInventory(config),
+      policy: createPolicyEngine(config),
+      adapter: {
+        exec: () => Promise.resolve({
+          stdout: Buffer.from(''), stderr: Buffer.from(''), bytesRawStdout: 0, bytesRawStderr: 0, truncated: false,
+          exitCode: 0, exitSignal: null, coreDumped: false, timedOut: false, noExitStatus: false, aborted: false,
+        }),
+      },
+      audit,
+      taint: createTaintSession(),
+      grants: createGrantStore(() => 1_000),
+      now: () => 1_000,
+      warn: () => undefined,
+    }
+    const w = await dial([], (server) => {
+      for (const name of ['first', 'evil', 'after']) {
+        server.registerTool(name, { description: 'x' }, async (ctx) => {
+          const approver = createElicitApprover(ctx as never, 60_000, () => undefined)
+          const intent = { kind: 'exec', argv: [name] } as const
+          await runPipeline({ ...deps, approver }, localPrincipal('local'), 'web1', intent, ctx.mcpReq.signal)
+          return { content: [] }
+        })
+      }
+    })
+    const call = (name: string): void => w.send({ id: name, method: 'tools/call', params: { name, arguments: {} } })
+    const screens = async (n: number) => {
+      await vi.waitFor(() => expect(w.seen('elicitation/create')).toHaveLength(n))
+      return w.seen('elicitation/create')[n - 1]?.id
+    }
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+
+    // 창이 열린 뒤에 보내면 묻지 않고 타 버린다 — 거부할 화면을 먼저 띄운다.
+    call('evil')
+    const evil = await screens(1)
+    call('first')
+    w.send({ id: await screens(2), result: { action: 'accept', content: { grant: 'session' } } })
+    await w.reply('first')
+
+    const lines = [
+      { jsonrpc: '2.0', id: evil, result: { action } },
+      { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'evil' } },
+    ]
+    w.raw(lines.map((m) => `${JSON.stringify(m)}\n`).join(''))
+    const refusals = () => audit.read('local').filter((r) => r.type === 'security')
+    await vi.waitFor(() => expect(refusals()).toHaveLength(1))
+    expect(refusals()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } }])
+    call('after')
+    await screens(3)
   })
 })
 

@@ -417,7 +417,8 @@ async function openTunnelOp(
      * 고칠 곳이 다르다 — 전자는 사람, 후자는 클라이언트(elicitation 미지원)나 전송이다.
      * `errors.ts` 가 `TUNNEL_NOT_ALLOWED` 에 대해 적은 것과 같은 논거다.
      */
-    if (c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
+    // 거부는 바로 뒤따른 취소에 지워지지 않는다 — exec 과 같다(`pipeline.ts`).
+    if (answer.kind !== 'decline' && c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
     if (answer.kind === 'unavailable') {
       throw new SentinelError(
         'APPROVAL_UNAVAILABLE',

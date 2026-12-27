@@ -240,12 +240,12 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  * 닿지 않는다 — 이름을 가리는 것이 아니라 키 자체를 버리므로 새 이름을 상상해서 막을
  * 필요가 없다.
  *
- * 아래 다섯 키는 core 전체에서 `detail` 을 만드는 실제 네 자리 전부에서 왔다 (실측,
- * 2026-09-10 기준 — grep `new SentinelError\(` 로 detail 있는 구성만):
+ * 아래 키는 core 에서 실행 **전에** `detail` 을 만드는 자리에서 왔다:
  *   - `chain` · `event`         ← `audit/chain.ts:134-137` (`AUDIT_WRITE_FAILED`)
  *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
  *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
  *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
+ *   - `windowsClosed`           ← 이 파일의 거부 (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
  *
  * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
  * 넓히는 순서면 그 사이 한 번은 이 방어 없이 새어 나간다.
@@ -256,6 +256,7 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
   'issues',
   'vettedFor',
   'executingOn',
+  'windowsClosed',
 ])
 
 /**
@@ -514,6 +515,8 @@ export async function runPipeline(
   const repeatKey = canonicalJson([principal.tenantId, host.config.id, op.hash])
   /** 사람이 세션을 승인했다. 아직 열리지 않은 창이다. */
   let opening: { grants: GrantStore; scope: GrantScope; ttlMs: number; taintIds: readonly string[] } | undefined
+  /** 사람이 이 요청을 승인했다. 앞선 거부는 `begin` 이 남은 뒤에 잊는다. */
+  let accepted: (() => void) | undefined
 
   if (decision.kind === 'denied') {
     return fail(new SentinelError('POLICY_DENIED', decision.reason))
@@ -523,10 +526,11 @@ export async function runPipeline(
   } else {
     // ── 4. approve ──────────────────────────────────────────────────
     /**
-     * **탑승 조건 다섯을 전부 본다**(스펙 §3-2). 하나라도 빠지면 그 축이 무방비다:
+     * **탑승 조건을 전부 본다**(스펙 §3-2). 하나라도 빠지면 그 축이 무방비다:
      *   sourceKind → exec 승인을 shell 이 탄다
      *   cwd/env    → 불변조건 5 가 창 크기만큼 뚫린다
      *   approver   → 불변조건 3 이 "과거에 승인이 있었다" 로 대체된다
+     *   거부된 요청 → 방금 거부한 명령이 묻지 않고 돈다
      */
     if (deps.approver === undefined) {
       return fail(
@@ -563,7 +567,8 @@ export async function runPipeline(
         inventoryEpoch: deps.inventory.epoch,
       }
       grantStore = rideable ? deps.grants : undefined
-      existing = grantStore !== undefined ? grantStore.find(scope, nowMs) : undefined
+      // 거부된 요청은 창이 열려 있어도 다시 묻는다(B-196).
+      existing = grantStore?.declined(scope, repeatKey) === false ? grantStore.find(scope, nowMs) : undefined
     } catch (e) {
       return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
     }
@@ -625,14 +630,32 @@ export async function runPipeline(
       } finally {
         asking?.done()
       }
-      // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다.
-      abortCheck()
+      // 떠난 요청의 화면은 승인자가 거둔다. 사람이 거부한 것으로 적지 않는다. 거꾸로 사람이 거부했으면 바로 뒤따른
+      // 취소가 그것을 지우지 못한다 — 취소로 적으면 창이 열린 채 남는다.
+      if (answer.kind !== 'decline') abortCheck()
       if (answer.kind === 'unavailable') {
         return fail(new SentinelError('APPROVAL_UNAVAILABLE', unavailableMessage(answer)))
       }
       if (answer.kind !== 'accept') {
-        return fail(new SentinelError('APPROVAL_DENIED', '승인이 거부되었다'))
+        /**
+         * **거부는 그 호스트의 열린 창도 닫는다 (B-196 · 불변조건 4).** 닫다가 던져도 거부는 거부로 남는다 —
+         * 대신 못 닫았다는 것을 감사가 말한다.
+         */
+        let windowsClosed: number | 'failed'
+        try {
+          windowsClosed = deps.grants?.decline(scope, repeatKey) ?? 0
+        } catch {
+          windowsClosed = 'failed'
+        }
+        const note =
+          windowsClosed === 0 || windowsClosed === 'failed'
+            ? ''
+            : ' — 이 호스트에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다'
+        return fail(
+          new SentinelError('APPROVAL_DENIED', `승인이 거부되었다${note}`, windowsClosed === 0 ? undefined : { windowsClosed }),
+        )
       }
+      accepted = () => deps.grants?.accepted(scope, repeatKey)
       if (answer.session && rideable && deps.grants !== undefined) {
         // 여기서 열지 않는다 — 여는 것은 `begin` 바로 앞이다(B-168).
         opening = { grants: deps.grants, scope, ttlMs: answer.ttlMs, taintIds: recentTaints.map((t) => t.id) }
@@ -730,6 +753,11 @@ export async function runPipeline(
     throw e
   }
   deps.repeats?.ran(repeatKey)
+  try {
+    accepted?.()
+  } catch {
+    // 못 잊으면 한 번 더 물을 뿐이다. `begin` 이 남았으므로 여기서 멈추면 결말이 빠진다.
+  }
 
   /**
    * **`begin` 이후는 통째로 try 안이다 (B-2 · R37-01).**

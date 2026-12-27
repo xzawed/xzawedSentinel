@@ -1555,9 +1555,180 @@ describe('1-B — 세션 grant', () => {
   /** 클라이언트가 떠나면 승인 창도 닫힌다. 사람이 거부한 것이 아니므로 감사도 그렇게 적지 않는다. */
   it('승인하는 동안 취소되면 거부가 아니라 취소로 적힌다', async () => {
     const ac = new AbortController()
-    const d = deps({ approver: { request: () => (ac.abort(), Promise.resolve({ kind: 'decline' as const })) } })
+    const d = deps({ approver: { request: () => (ac.abort(), Promise.resolve({ kind: 'unavailable' as const })) } })
     expect(await codeOf(runPipeline(d, P, 'web1', { kind: 'exec', argv: ['a1'] }, ac.signal))).toBe('ABORTED')
     expect(d.audit.read('local').map((r) => (r as { code?: string }).code)).toEqual(['ABORTED'])
+  })
+
+  /**
+   * **거부는 창보다 세다 (B-196).** 거부한 명령을 모델이 다시 보내면 열린 창을 타고 묻지 않고 돌았다.
+   * 화면이 둘이면 창은 거부 뒤에 열리기도 한다 — 그래서 창을 닫는 것과 거부를 기억하는 것이 둘 다 필요하다.
+   */
+  describe('사람이 거부하면 (B-196)', () => {
+    const SESSION = { kind: 'accept', session: true, ttlMs: 300_000 } as const
+    const ONCE = { kind: 'accept', session: false } as const
+    const DECLINE = { kind: 'decline' } as const
+    const x = (...argv: string[]) => ({ kind: 'exec', argv })
+    /** 화면을 띄운 채 세워 두고 시험이 정한 순서로 답한다. */
+    const screens = (over: Partial<PipelineDeps> = {}) => {
+      const open: { argv: string; reply: (a: ApprovalAnswer) => void }[] = []
+      const d = deps({
+        grants: createGrantStore(() => 1_000),
+        now: () => 1_000,
+        approver: {
+          request: (q) => new Promise((reply) => open.push({ argv: q.argvCanonical.join(' '), reply })),
+        },
+        ...over,
+      })
+      const send = (intent: unknown, host = 'web1', signal = new AbortController().signal) =>
+        runPipeline(d, P, host, intent as typeof EXEC, signal)
+      /** 보내고 바로 답한다. 묻지 않고 돌았으면 `false`. */
+      const ask = async (intent: unknown, a: ApprovalAnswer, host = 'web1'): Promise<boolean> => {
+        const before = open.length
+        const p = send(intent, host).catch(() => undefined)
+        const asked = open.length > before
+        if (asked) open.at(-1)?.reply(a)
+        await p
+        return asked
+      }
+      const denials = () => d.audit.read('local').filter((r) => r.type === 'security')
+      return { d, open, send, ask, denials }
+    }
+
+    it.each([
+      ['셸 스크립트', { kind: 'shell', script: 'id' }],
+      ['cwd 를 준 exec', { kind: 'exec', argv: ['id'], cwd: '/' }],
+    ])('%s 의 거부가 열려 있던 창을 닫고, 감사가 그 사실을 싣는다', async (_n, intent) => {
+      const s = screens()
+      await s.ask(x('a1'), SESSION)
+      expect(await s.ask(x('a2'), ONCE), '전제: 창이 열려 있다').toBe(false)
+      await s.ask(intent, DECLINE)
+      expect(s.denials()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } }])
+      expect(await s.ask(x('a3'), ONCE)).toBe(true)
+    })
+
+    it('닫은 창이 있으면 모델에게도 말한다 — 없으면 말하지 않고 감사에도 싣지 않는다', async () => {
+      const s = screens()
+      const denied = async (): Promise<string> => {
+        const p = s.send({ kind: 'shell', script: 'id' }).then(() => '돌았다', (e: unknown) => (e as Error).message)
+        s.open.at(-1)?.reply(DECLINE)
+        return p
+      }
+      expect(await denied()).not.toContain('창')
+      expect(s.denials()[0]).not.toHaveProperty('detail')
+      await s.ask(x('a1'), SESSION)
+      expect(await denied()).toContain('세션 창도 닫았다')
+    })
+
+    it('승인했어도 begin 이 남지 않아 돌지 않았으면 거부를 잊지 않는다', async () => {
+      const audit = createMemoryAuditSink(() => new Date(0))
+      let full = false
+      const s = screens({
+        audit: {
+          ...audit,
+          append: (t, e) => {
+            if (full && e.type === 'begin') throw new Error('디스크 가득')
+            return audit.append(t, e)
+          },
+        },
+      })
+      await s.ask(x('rm'), DECLINE)
+      full = true
+      await s.ask(x('rm'), ONCE)
+      full = false
+      await s.ask(x('df'), SESSION)
+      expect(await s.ask(x('rm'), ONCE), '창을 타면 안 된다').toBe(true)
+      expect(await s.ask(x('rm'), ONCE), '돌았으면 잊는다').toBe(false)
+    })
+
+    it('두 화면 — 세션 승인 뒤의 거부는 그 창을 닫는다', async () => {
+      const s = screens()
+      const a = codeOf(s.send(x('a')))
+      const b = s.send(x('b'))
+      s.open[1]?.reply(SESSION)
+      await b
+      s.open[0]?.reply(DECLINE)
+      expect(await a).toBe('APPROVAL_DENIED')
+      expect(await s.ask(x('a'), DECLINE)).toBe(true)
+      expect(await s.ask(x('c'), ONCE)).toBe(true)
+    })
+
+    it('두 화면 — 거부 뒤에 열린 창도 거부한 그 요청은 태우지 않는다', async () => {
+      const s = screens()
+      const a = codeOf(s.send(x('a')))
+      const b = s.send(x('b'))
+      s.open[0]?.reply(DECLINE)
+      expect(await a).toBe('APPROVAL_DENIED')
+      s.open[1]?.reply(SESSION)
+      await b
+      expect(await s.ask(x('c'), ONCE), '전제: 다른 명령은 창을 탄다').toBe(false)
+      expect(await s.ask(x('a'), ONCE), '거부한 명령이 묻지 않고 돌았다').toBe(true)
+      // 사람이 바로 그 요청을 승인했으므로 이제 여느 명령과 같다.
+      expect(await s.ask(x('a'), ONCE)).toBe(false)
+    })
+
+    it('묻지 못한 것과 떠난 요청은 거부가 아니다 — 창이 남는다', async () => {
+      const s = screens()
+      await s.ask(x('a1'), SESSION)
+      await s.ask({ kind: 'shell', script: 'id' }, { kind: 'unavailable' })
+      const ac = new AbortController()
+      const gone = codeOf(s.send({ kind: 'shell', script: 'id' }, 'web1', ac.signal))
+      ac.abort()
+      s.open.at(-1)?.reply({ kind: 'unavailable' })
+      expect(await gone).toBe('ABORTED')
+      expect(await s.ask(x('a2'), ONCE)).toBe(false)
+    })
+
+    /** 거부하고 바로 멈추면 두 알림이 붙어 온다. 답이 먼저 왔어도 취소 신호는 이 파이프라인이 깨기 전에 선다. */
+    it('거부에 바로 뒤따른 취소가 거부를 지우지 않는다', async () => {
+      const s = screens()
+      await s.ask(x('a1'), SESSION)
+      const ac = new AbortController()
+      const p = codeOf(s.send({ kind: 'shell', script: 'id' }, 'web1', ac.signal))
+      s.open.at(-1)?.reply(DECLINE)
+      ac.abort()
+      expect(await p).toBe('APPROVAL_DENIED')
+      expect(s.denials()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } }])
+      expect(await s.ask(x('a2'), ONCE)).toBe(true)
+    })
+
+    it('다른 호스트의 창은 그대로다', async () => {
+      const s = screens()
+      await s.ask(x('a1'), SESSION, 'db1')
+      await s.ask({ kind: 'shell', script: 'id' }, DECLINE, 'web1')
+      expect(await s.ask(x('a2'), ONCE, 'db1')).toBe(false)
+    })
+
+    it('이미 승인돼 돌고 있는 명령은 끝까지 돈다', async () => {
+      let finish: (r: RawResult) => void = () => undefined
+      const s = screens({ adapter: { exec: () => new Promise((r) => { finish = r }) } })
+      const running = s.send(x('a1'))
+      s.open[0]?.reply(SESSION)
+      await vi.waitFor(() => expect(types(s.d)).toContain('begin'))
+      await s.ask({ kind: 'shell', script: 'id' }, DECLINE)
+      finish(raw())
+      expect((await running).structured.exitCode).toBe(0)
+    })
+
+    it('창을 닫다가 던져도 거부는 거부이고, 못 닫았다는 것이 감사에 남는다', async () => {
+      const inner = createGrantStore(() => 1_000)
+      const s = screens({ grants: { ...inner, decline: () => { throw new Error('저장소 고장') } } })
+      const p = s.send(x('a')).catch((e: unknown) => e)
+      s.open[0]?.reply(DECLINE)
+      const e = await p
+      expect(e).toMatchObject({ code: 'APPROVAL_DENIED' })
+      expect((e as Error).message, '못 닫은 창을 닫았다고 했다').not.toContain('창')
+      expect(s.denials()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 'failed' } }])
+    })
+
+    it('거부를 잊다가 던져도 승인한 명령은 돌고 결말이 남는다', async () => {
+      const inner = createGrantStore(() => 1_000)
+      const s = screens({ grants: { ...inner, accepted: () => { throw new Error('저장소 고장') } } })
+      const p = s.send(x('a'))
+      s.open[0]?.reply(ONCE)
+      await p
+      expect(s.d.audit.read('local').map((r) => r.type)).toEqual(['begin', 'end'])
+    })
   })
 
   it('begin 을 쓰지 못하면 창도 되돌린다', async () => {
@@ -1623,6 +1794,9 @@ describe('1-B — 세션 grant', () => {
       },
       use: (id) => grants.use(id),
       revoke: (id) => grants.revoke(id),
+      decline: (who, request) => grants.decline(who, request),
+      declined: (who, request) => grants.declined(who, request),
+      accepted: (who, request) => grants.accepted(who, request),
     }
     const realPolicy = createPolicyEngine(cfg())
     let evalCalls = 0
@@ -1943,6 +2117,7 @@ describe('runPipeline — detail 화이트리스트 (B-85)', () => {
    */
   it('grants.find 가 던지면 SentinelError 이고 감사 체인에 흔적이 남는다 (F4)', async () => {
     const throwingGrants: GrantStore = {
+      ...createGrantStore(() => 1_000),
       mint: () => {
         throw new Error('mint 는 여기서 안 불린다')
       },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createGrantStore, type GrantScope } from '../src/approve/grant.js'
+import { DECLINED_MAX, createGrantStore, type GrantScope } from '../src/approve/grant.js'
 import { epochOf, parseConfig } from '../src/config/load.js'
 import { tunnelEpochOf } from '../src/tunnel/resolve.js'
 
@@ -262,6 +262,69 @@ describe('B-121 — grant 를 되돌린다', () => {
 
     expect(s.find(scope({ hostId: 'web1' }), 1_000)).toBeUndefined()
     expect(s.find(scope({ hostId: 'web2' }), 1_000)?.id, '남의 창까지 닫았다').toBe(b.id)
+  })
+})
+
+/** **거부는 창보다 세다 (B-196).** 파이프라인의 순서는 `pipeline.test.ts` 가, 범위와 기억은 여기가 잰다. */
+describe('사람이 거부하면', () => {
+  const at = (now = 1_000) => createGrantStore(() => now)
+  const tunnel: GrantScope = {
+    tenantId: 'local', principalId: 'local', hostId: 'web1', policyEpoch: 'p1', inventoryEpoch: 'i1',
+    sourceKind: 'tunnel', remoteHost: '127.0.0.1', remotePort: 5432, tunnelEpoch: 't1',
+  }
+
+  it('그 호스트의 exec 창을 설정 세대와 무관하게 모두 닫고 몇인지 말한다', () => {
+    const s = at()
+    const old = s.mint(scope({ policyEpoch: 'p0', inventoryEpoch: 'i0' }), 5_000)
+    s.mint(scope(), 5_000)
+    expect(s.decline(scope(), 'q')).toBe(2)
+    expect(s.find(scope(), 1_000)).toBeUndefined()
+    expect(s.find(scope({ policyEpoch: 'p0', inventoryEpoch: 'i0' }), 1_000)).toBeUndefined()
+    expect(s.use(old.id), '손에 쥔 id 가 뒷문이 된다').toBe(0)
+  })
+
+  it.each([['tenantId'], ['principalId'], ['hostId']] as const)('%s 가 다른 창은 그대로다', (field) => {
+    const s = at()
+    const other = s.mint(scope({ [field]: 'other' }), 5_000)
+    expect(s.decline(scope(), 'q')).toBe(0)
+    expect(s.find(scope({ [field]: 'other' }), 1_000)?.id).toBe(other.id)
+  })
+
+  it('터널 창은 그대로다 — 명령이 아니라 자원의 승인이다', () => {
+    const s = at()
+    const t = s.mint(tunnel, 5_000)
+    expect(s.decline(scope(), 'q')).toBe(0)
+    expect(s.find(tunnel, 1_000)?.id).toBe(t.id)
+  })
+
+  it('이미 끝난 창은 닫았다고 세지 않는다', () => {
+    let now = 1_000
+    const s = createGrantStore(() => now)
+    s.mint(scope(), 5_000)
+    now = 6_001
+    expect(s.decline(scope(), 'q')).toBe(0)
+  })
+
+  it('거부한 요청은 승인할 때까지 기억한다 — 주체와 호스트마다 따로다', () => {
+    const s = at()
+    s.decline(scope(), 'q')
+    expect([s.declined(scope(), 'q'), s.declined(scope(), 'z')]).toEqual([true, false])
+    for (const f of ['tenantId', 'principalId', 'hostId'] as const) {
+      expect(s.declined(scope({ [f]: 'other' }), 'q'), f).toBe(false)
+      s.accepted(scope({ [f]: 'other' }), 'q')
+    }
+    expect(s.declined(scope(), 'q'), '남의 승인이 거부를 지웠다').toBe(true)
+    s.accepted(scope(), 'q')
+    expect(s.declined(scope(), 'q')).toBe(false)
+  })
+
+  it('기억은 유계이고, 다시 거부한 것은 새것으로 친다', () => {
+    const s = at()
+    s.decline(scope(), 'q')
+    s.decline(scope(), 'old')
+    s.decline(scope(), 'q')
+    for (let i = 0; i < DECLINED_MAX - 1; i += 1) s.decline(scope(), `n${String(i)}`)
+    expect([s.declined(scope(), 'q'), s.declined(scope(), 'old')]).toEqual([true, false])
   })
 })
 
