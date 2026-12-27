@@ -25,8 +25,8 @@ the wire.
 >   long runs of spaces or every invisible character. If you cannot see it all, refuse.
 > - Two servers sharing a state directory, or a kill at the wrong moment, can leave an
 >   audit chain that refuses every later boot.
-> - Accounts whose login shell is `fish`, `csh`, or `tcsh` are not safe to register: our
->   quoting breaks there, and one allowlisted rule can run any command unapproved.
+> - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
+>   survives a newline or `!` there, so what runs can differ from what you approved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
 
 ## Status — it runs, and anything off the allowlist needs a human's approval

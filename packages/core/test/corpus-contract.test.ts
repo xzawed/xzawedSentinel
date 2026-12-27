@@ -14,7 +14,7 @@ import { CORPUS, shellSplit } from './helpers/shell-split.js'
  */
 describe('공용 코퍼스 계약', () => {
   it('항목 수가 고정돼 있다 — 늘리려면 이 숫자를 함께 고쳐라', () => {
-    expect(CORPUS.length).toBe(30)
+    expect(CORPUS.length).toBe(34)
   })
 
   const REQUIRED: ReadonlyArray<readonly [string, string]> = [

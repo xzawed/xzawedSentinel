@@ -7,6 +7,10 @@ import { SentinelError } from '../errors.js'
  * 구간 안에 넣을 수 없으므로 닫기-이스케이프-열기(`'\''`)로 표현한다.
  * 이 두 규칙만으로 NUL 을 제외한 모든 바이트열에 대해 전역적으로 정의된다.
  *
+ * 역슬래시는 POSIX 에서는 그대로 둬도 되지만 `'"\\"'` 로 낸다(B-192). fish 는 작은따옴표 안의 역슬래시를 해석해
+ * 인자 뒤에 붙인 명령이 돈다. 따옴표 없는 `\\` 로 내면 안 된다 — fish 3.1 까지는 그 뒤의 따옴표를 이스케이프로 읽어
+ * 괄호 속을 실행한다(실측).
+ *
  * 이 함수가 이 프로젝트의 보안 경계다 — SSH exec 요청은 argv 벡터가 아니라
  * 단일 문자열을 나르고(RFC 4254 §6.5), 원격 sshd 는 그것을 로그인 셸의 -c 로
  * 실행한다.
@@ -17,7 +21,8 @@ import { SentinelError } from '../errors.js'
  *   1. 이 인용기가 정확하다 (여기서 책임진다)
  *   2. 인자가 UTF-8 로 왕복 가능하다 (`assertWireEncodable` — NUL·고립 서로게이트 거부)
  *   3. 원격 로그인 셸이 POSIX sh 계열이다 (설정 스키마가 `posix-sh` 리터럴만 받는다;
- *      원격 셸을 프로브하지는 않으므로 잘못 적힌 설정은 막지 못한다 — 스펙 §9-10)
+ *      원격 셸을 프로브하지는 않으므로 잘못 적힌 설정은 막지 못한다 — 스펙 §9-10). csh 계열은 줄바꿈과 `!` 를
+ *      담을 인용이 없다 — 줄바꿈이 든 인자를 자동 허용하지 않는 것은 그 피해를 줄일 뿐이다
  *   4. 원격 셸이 `argv[0]` 이나 `cd` 를 함수로 재정의하지 않는다 (통제 불가 — §9-17)
  *   5. `ForceCommand` · `authorized_keys command=` 가 없다 (통제 불가 — §9-2)
  *
@@ -77,7 +82,7 @@ export function assertWireEncodable(s: string, what: string): void {
 
 export function posixQuote(s: string): string {
   assertWireEncodable(s, '인자')
-  return `'${s.replaceAll("'", "'\\''")}'`
+  return `'${s.replace(/['\\]/gu, (c) => (c === "'" ? "'\\''" : `'"\\\\"'`))}'`
 }
 
 export function quoteArgv(argv: readonly string[]): string {

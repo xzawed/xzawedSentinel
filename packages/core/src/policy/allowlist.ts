@@ -4,6 +4,7 @@ import type { Intent } from '../types.js'
 import {
   MAX_AUTO_ALLOW_ARG_BYTES,
   hasDotDotSegment,
+  hasNewline,
   isRiskyArgv0,
   RISKY_ARGV0,
 } from './rules.js'
@@ -49,6 +50,7 @@ export function compilePattern(pattern: string): RegExp {
  */
 function violatesGlobalGuard(arg: string): boolean {
   if (hasDotDotSegment(arg)) return true
+  if (hasNewline(arg)) return true
   if (Buffer.byteLength(arg, 'utf8') > MAX_AUTO_ALLOW_ARG_BYTES) return true
   return false
 }

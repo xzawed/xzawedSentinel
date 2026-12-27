@@ -71,6 +71,9 @@ export const RISKY_ARGV0: readonly string[] = Object.freeze([
  */
 export const MAX_AUTO_ALLOW_ARG_BYTES = 4096
 
+/** csh 계열 로그인 셸은 따옴표 속 줄바꿈에서 명령을 끊는다. 서버는 원격의 셸을 모르므로 사람이 보게 한다(B-192). */
+export const hasNewline = (s: string): boolean => s.includes('\n')
+
 /**
  * `argv0` 이 위험 목록에 걸리는가 — **경고의 눈**이다.
  *

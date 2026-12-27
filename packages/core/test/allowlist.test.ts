@@ -474,6 +474,23 @@ describe('규칙 종류 판별 — 정의역 밖 입력 (라운드20)', () => {
    * 길이 테스트가 `anyOne` 만 써서, 가드를 쪼개 exact `{arg}` 만 4096 검사를
    * 건너뛰게 만들어도 전부 초록이었다.
    */
+  it.each([
+    [{ arg: '/var/log/x\nid' }],
+    [{ anyOne: true }],
+    [{ argPattern: '[^x]*x\\s+id' }],
+    [{ pathUnder: '/var/log' }],
+  ] as const)('줄바꿈이 든 인자는 어떤 규칙으로도 자동 허용되지 않는다 — %j (B-192)', (rule) => {
+    expect(matchArgRule(rule, '/var/log/x\nid')).toBe(false)
+  })
+
+  it('argv0 의 줄바꿈도 같다', () => {
+    expect(matchAllowRule({ argv0: 'df\nid', args: [] }, ['df\nid'])).toBe(false)
+  })
+
+  it('탭과 CR 은 막지 않는다 — 와이어를 깨는 것은 줄바꿈뿐이다', () => {
+    expect(matchArgRule({ anyOne: true }, 'a\tb\rc')).toBe(true)
+  })
+
   it('exact arg 규칙도 길이 상한을 받는다', () => {
     const long = 'x'.repeat(4097)
     expect(matchArgRule({ arg: long }, long)).toBe(false)

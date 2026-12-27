@@ -1,10 +1,12 @@
 import { isIPv6 } from 'node:net'
 import path from 'node:path'
 import { z } from 'zod'
-import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
+import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment, hasNewline } from '../policy/rules.js'
 import { hasDeceptive } from '../text/deceptive.js'
 import { endsWithDotOrSpace, hasWin32ForbiddenChar, isWindowsDeviceName } from '../transfer/win32-names.js'
 import { wireEncodableIssue } from '../wire/quote.js'
+
+const NEWLINE_ISSUE = '줄바꿈이 있다 — 줄바꿈이 든 인자는 항상 사람에게 묻으므로 이 규칙은 영원히 매칭되지 않는다'
 
 /**
  * **영원히 매칭되지 않는 규칙을 부팅에서 거부한다 (R20-01, 라운드20).**
@@ -22,6 +24,7 @@ import { wireEncodableIssue } from '../wire/quote.js'
  * 한쪽만 고쳐졌을 때 죽은 규칙이 조용히 살아나거나 산 규칙이 조용히 죽는다.
  */
 function deadRuleIssue(s: string): string | undefined {
+  if (hasNewline(s)) return NEWLINE_ISSUE
   if (hasDotDotSegment(s)) {
     return '".." 세그먼트를 포함한다 — 전역 가드가 매칭 전에 거부하므로 이 규칙은 영원히 매칭되지 않는다'
   }
@@ -117,6 +120,7 @@ export function pathUnderIssue(p: string): string | undefined {
   if (p === '/') {
     return '"/" 는 모든 절대 경로를 auto-allow 로 만들어 allowlist 를 무의미하게 한다 — 그것이 의도면 anyOne 을 쓰라'
   }
+  if (hasNewline(p)) return NEWLINE_ISSUE
   const shape = canonicalAbsPathIssue(p)
   if (shape !== undefined) return shape
   const wire = wireEncodableIssue(p)

@@ -26,13 +26,16 @@ const KEYS = path.join(HERE, '.keys')
 const IMAGE = 'sentinel-sshd:test'
 const ENV = { ...process.env, MSYS_NO_PATHCONV: '1' }
 
-export type Shell = 'dash' | 'bash' | 'ash'
+export type Shell = 'dash' | 'bash' | 'ash' | 'zsh' | 'fish' | 'tcsh'
 
 /** 셸 이름 → **실물 경로**. 실측으로 확정했다 — 추측하면 sed 가 조용히 빗나간다. */
 export const SHELL_BIN: Readonly<Record<Shell, string>> = {
   dash: '/usr/bin/dash',
   bash: '/bin/bash',
   ash: '/bin/ash',
+  zsh: '/bin/zsh',
+  fish: '/usr/bin/fish',
+  tcsh: '/bin/tcsh',
 }
 
 const docker = (...args: readonly string[]): string =>
