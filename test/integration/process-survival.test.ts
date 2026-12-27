@@ -222,6 +222,17 @@ const boot = async (
 const DF = { host: 'box', argv: ['df', '-h'] }
 const TUNNEL = { host: 'box', remoteHost: '127.0.0.1', remotePort: 5432 }
 
+const openLocal = async (s: Awaited<ReturnType<typeof boot>>): Promise<Socket> => {
+  s.start(90, 'ssh_tunnel_open', TUNNEL)
+  await s.reply(90)
+  const port = await until('포트 통보', () => /127\.0\.0\.1:(\d+)/.exec(s.err())?.[1])
+  const k = connect(Number(port), '127.0.0.1')
+  k.on('error', () => undefined)
+  cleanups.push(() => void k.destroy())
+  await new Promise((ok) => k.once('connect', ok))
+  return k
+}
+
 describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () => {
   it('원격이 EOF 뒤에 stderr 를 보내도 산다', async () => {
     let first = true
@@ -267,17 +278,6 @@ describe('상대 하나의 잘못이 서버를 죽이지 않는다 (B-165)', () 
     expect((await s.reply(2))['exitCode']).toBe(0)
     expect(s.audit().map((a) => a.type)).toEqual(['begin', 'end', 'begin', 'end'])
   })
-
-  const openLocal = async (s: Awaited<ReturnType<typeof boot>>): Promise<Socket> => {
-    s.start(90, 'ssh_tunnel_open', TUNNEL)
-    await s.reply(90)
-    const port = await until('포트 통보', () => /127\.0\.0\.1:(\d+)/.exec(s.err())?.[1])
-    const k = connect(Number(port), '127.0.0.1')
-    k.on('error', () => undefined)
-    cleanups.push(() => void k.destroy())
-    await new Promise((ok) => k.once('connect', ok))
-    return k
-  }
 
   it('로컬이 먼저 떠난 터널 채널에 EOF 뒤 stderr 가 와도 산다', async () => {
     let confirm: (() => void) | undefined
@@ -432,10 +432,69 @@ describe.skipIf(process.platform === 'win32')('멈추라는 신호가 감사를 
     s.start(1, 'ssh_exec', DF)
     expect(await until('종료', () => s.exit() ?? undefined)).toBe(code)
     // 신호가 실제로 그 자리에 왔다는 증거다. 줄이 없으면 이 시험은 아무것도 재지 않았다.
-    expect(s.audit()).toHaveLength(1)
+    // 신호 뒤에도 하던 명령의 결말은 남는다(B-174).
+    expect(s.audit().map((a) => a.type)).toEqual(['begin', 'end'])
 
     const again = await boot(r.port, { dir: s.dir })
     again.start(1, 'ssh_exec', DF)
     expect((await again.reply(1))['exitCode']).toBe(0)
+  })
+})
+
+/** 클라이언트가 떠나거나 멈추라고 하면 하던 일의 결말을 남기고 끝난다 (B-174). */
+describe('끝날 때 닫고 기록한다 (B-174)', () => {
+  it('stdin 이 닫히면 열린 터널을 닫고 기록한 뒤 0 으로 끝난다', async () => {
+    const r = await remote()
+    const s = await boot(r.port)
+    await openLocal(s)
+    s.p.stdin?.end()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    expect(s.audit().at(-1)).toMatchObject({ type: 'tunnel.close', reason: 'shutdown' })
+  })
+
+  it.each(['destroy', 'end', 'resetAndDestroy'] as const)('떠난 순간 원격이 바로 끊어도(%s) 하던 명령의 end 가 남는다', async (how) => {
+    let conn: Connection | undefined
+    const r = await remote({ exec: (_ch, c) => (conn = c) })
+    const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    const c = await until('원격 실행', () => conn)
+    // 원격의 수락이 닿아 채널이 선 뒤여야 한다 — 그 전이면 연결째 끊겨 다른 길을 탄다.
+    await new Promise((ok) => setTimeout(ok, 200))
+    s.p.stdin?.end()
+    // 우리 쪽의 채널 닫기가 닿은 뒤에 끊는다.
+    await new Promise((ok) => innerOf(c)._sock.once('data', ok))
+    innerOf(c)._sock[how]()
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(0)
+    expect(s.audit().map((a) => a.type)).toEqual(['begin', 'end'])
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+  ] as const)('%s 이 와도 하던 명령의 end 와 터널의 닫힘이 남는다', async (signal, code) => {
+    let running = false
+    const r = await remote({ exec: () => (running = true) })
+    const s = await boot(r.port)
+    await openLocal(s)
+    s.start(2, 'ssh_exec', DF)
+    await until('원격 실행', () => running)
+    s.p.kill(signal)
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(code)
+    const types = s.audit().map((a) => a.type)
+    expect(types).toEqual(expect.arrayContaining(['tunnel.close', 'begin', 'end']))
+  })
+
+  it.skipIf(process.platform === 'win32')('두 번째 신호는 기다리지 않는다', async () => {
+    let running = false
+    const r = await remote({ exec: () => (running = true) })
+    const s = await boot(r.port)
+    s.start(1, 'ssh_exec', DF)
+    await until('원격 실행', () => running)
+    const at = Date.now()
+    s.p.kill('SIGTERM')
+    await new Promise((ok) => setTimeout(ok, 50))
+    s.p.kill('SIGTERM')
+    expect(await until('종료', () => s.exit() ?? undefined)).toBe(143)
+    expect(Date.now() - at).toBeLessThan(800)
   })
 })

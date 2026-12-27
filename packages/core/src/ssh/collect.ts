@@ -120,10 +120,10 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
     let settled = false
 
     const timers: NodeJS.Timeout[] = []
-    const later = (fn: () => void, ms: number): void => {
+    const later = (fn: () => void, ms: number, hold = false): void => {
       const t = setTimeout(fn, ms)
       // 장수명 프로세스에서 타이머가 이벤트 루프를 잡지 않게 한다.
-      if (typeof (t as { unref?: () => void }).unref === 'function') {
+      if (!hold && typeof (t as { unref?: () => void }).unref === 'function') {
         ;(t as { unref: () => void }).unref()
       }
       timers.push(t)
@@ -147,7 +147,8 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
       } catch {
         // 이미 죽은 채널을 닫는 것은 무해하다. 결말을 막지 못하게 한다.
       }
-      later(finishNow, GRACE_MS)
+      // 이 타이머만 루프를 잡는다 — 떠난 클라이언트 · 끊긴 원격 뒤에 남은 것이 이것뿐이면, 놓는 순간 `end` 없이 끝난다(F341).
+      later(finishNow, GRACE_MS, true)
     }
 
     later(() => {

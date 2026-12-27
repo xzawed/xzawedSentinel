@@ -427,3 +427,28 @@ describe('닫힘을 기록하지 못할 때 (B-165)', () => {
     expect(log).toEqual(['close t1', 'close t2'])
   })
 })
+
+describe('서버가 끝날 때 전부 닫고 전부 적는다 (B-174)', () => {
+  it('임자를 가리지 않고 유예 없이 닫고 사유를 shutdown 으로 남긴다', () => {
+    const s = setup()
+    s.reg.add(mkTunnel(s.log, 't1'))
+    s.reg.add({ ...mkTunnel(s.log, 't2'), principalId: 'other' })
+    s.reg.closeAll()
+    expect(s.log).toEqual(['close t1', 'close t2'])
+    expect(s.audit.read('local')).toMatchObject([
+      { type: 'tunnel.close', tunnelId: 't1', reason: 'shutdown', bytesUp: 11, bytesDown: 22 },
+      { type: 'tunnel.close', tunnelId: 't2', reason: 'shutdown' },
+    ])
+    s.reg.closeAll()
+    expect(s.audit.read('local')).toHaveLength(2)
+  })
+
+  it('끝나는 도중에 열린 터널은 등록되자마자 닫힌다', () => {
+    const s = setup()
+    s.reg.closeAll()
+    s.reg.add(mkTunnel(s.log, 'late'))
+    expect(s.log).toEqual(['close late'])
+    expect(s.audit.read('local')).toMatchObject([{ tunnelId: 'late', reason: 'shutdown' }])
+    expect(s.reg.list(CALLER)).toEqual([])
+  })
+})

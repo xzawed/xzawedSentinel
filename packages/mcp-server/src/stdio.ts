@@ -79,6 +79,7 @@ function initializeFirst(wire: Transport, sinks: StdioSinks): Transport {
       wire.onclose = () => {
         if (failing) sinks.broken()
         gated.onclose?.()
+        sinks.closed()
       }
       wire.onerror = (e) => {
         // EPIPE 는 읽던 쪽이 떠났다는 뜻일 뿐이다 — 정상 이탈이 쓰는 도중에 겹친 것이다.
@@ -120,6 +121,8 @@ export type StdioSinks = {
   readonly warn: (message: string) => void
   /** 전송이 **오류로** 닫혔다. 클라이언트가 정상으로 떠난 것은 부르지 않는다. */
   readonly broken: () => void
+  /** 전송이 닫혔다 — 정상이든 오류든. 하던 요청의 중단은 이보다 먼저 전해진다. */
+  readonly closed: () => void
 }
 
 export const connectStdio = (
