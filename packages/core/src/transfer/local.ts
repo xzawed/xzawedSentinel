@@ -319,10 +319,23 @@ function unjudgeable(e: unknown, detail?: Record<string, unknown>): SentinelErro
  * - 항목(트리의 모든 이름 — 꼭대기 디렉터리 자신은 빼고)이 `CEILING_MAX_ENTRIES` 를 **넘는 순간** `PATH_PROTECTED` —
  *   넓은 설정 디렉터리가 조용히 느려지지 않고 크게 실패한다. 그 전송의 거부이지 부팅 실패가 아니다.
  * - 읽지 못한 디렉터리 · 항목을 건너뛰지 않는다 — 판정할 수 없으면 `PATH_PROTECTED` 다.
+ * - 걷는 동안 사라진 항목은 **처음부터 다시** 걷는다(다른 서버가 앵커를 바꾸는 순간이다). 건너뛰면 그 순간 진짜 이름이 된
+ *   것을 놓친다. 계속 흔들리면 거부한다.
  *
  * 걷는 일 자체는 경주의 대상이 아니다 — 설정 디렉터리를 쓸 수 있는 OS 사용자는 위협 모델 밖이다([B-131]).
  */
 export function walkCeiling(fs: LocalFs, ...roots: readonly string[]): ReadonlyMap<string, readonly string[]> {
+  for (let left = 5; ; left -= 1) {
+    try {
+      return walkOnce(fs, roots)
+    } catch (e) {
+      if (e instanceof SentinelError) throw e
+      if (left === 0 || errnoOf(e) !== 'ENOENT') throw unjudgeable(e)
+    }
+  }
+}
+
+function walkOnce(fs: LocalFs, roots: readonly string[]): ReadonlyMap<string, readonly string[]> {
   const mod = pathOf(fs.platform)
   const found = new Map<string, string[]>()
   const pending = [...roots]
@@ -330,12 +343,12 @@ export function walkCeiling(fs: LocalFs, ...roots: readonly string[]): ReadonlyM
   for (;;) {
     const dir = pending.pop()
     if (dir === undefined) break
-    const names = attempt(() => fs.readdir(dir), unjudgeable)
+    const names = fs.readdir(dir)
     for (const name of names) {
       entries += 1
       if (entries > CEILING_MAX_ENTRIES) throw new SentinelError('PATH_PROTECTED', CEILING_TOO_WIDE_MSG)
       const entry = mod.join(dir, name)
-      const st = attempt(() => fs.lstat(entry), unjudgeable)
+      const st = fs.lstat(entry)
       const key = identityKey(st)
       const seen = found.get(key)
       if (seen === undefined) found.set(key, [entry])

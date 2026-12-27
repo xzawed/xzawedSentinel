@@ -392,6 +392,21 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     expect(i.errs.join('')).toContain('AUDIT')
   })
 
+  it('감사 체인을 읽지 못했을 뿐이면 깨졌다고 말하지 않는다 (B-172)', async () => {
+    const i = io()
+    await main(i, {
+      connect: () => Promise.resolve(),
+      buildDeps: () => ({
+        deps: { audit: { verify: () => ({ ok: false, reason: '다른 서버', unreadable: true }) } } as unknown as PipelineDeps,
+        trust: () => 'ok' as const,
+        tunnelConnector: FAKE_CONNECTOR,
+      }),
+    })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('')).toContain('감사 체인을 확인할 수 없다 (다른 서버)')
+    expect(i.errs.join('')).not.toContain('깨져')
+  })
+
   it('감사 체인이 온전하면 부팅이 계속된다 — 오탐 가드 (B-83)', async () => {
     const i = io()
     let connected = false

@@ -811,6 +811,39 @@ describe('페이크 — 생성 뒤 스캔은 찾은 이름을 확인한 뒤에�
   })
 })
 
+describe('페이크 — 걷는 동안 항목이 사라진다 (B-172)', () => {
+  /** `readdir` 와 `lstat` 사이에 다른 서버가 임시 앵커를 진짜 이름으로 바꾼 모양. */
+  const vanishing = (times: number): FakeLocalFs => {
+    const fs = fakeWorld()
+    const readdir = fs.readdir.bind(fs)
+    let left = times
+    return Object.assign(Object.create(fs) as FakeLocalFs, {
+      readdir: (d: string) => (d === CFG && left-- > 0 ? [...readdir(d), 'gone.tmp'] : readdir(d)),
+    })
+  }
+
+  it('처음부터 다시 걸어 전부 담는다 — 사라진 것을 건너뛰면 그 순간 바뀐 이름을 놓친다', () => {
+    expect([...walkCeiling(vanishing(2), CFG).values()]).toEqual([...walkCeiling(fakeWorld(), CFG).values()])
+  })
+
+  it('계속 흔들리면 거부한다', () => {
+    expect(rejection(() => walkCeiling(vanishing(1000), CFG)).code).toBe('PATH_PROTECTED')
+  })
+
+  it('사라진 것이 아닌 실패는 다시 걷지 않고 거부한다', () => {
+    const fs = fakeWorld()
+    let walks = 0
+    const bad = Object.assign(Object.create(fs) as FakeLocalFs, {
+      lstat: () => {
+        walks += 1
+        throw Object.assign(new Error('no'), { code: 'EACCES' })
+      },
+    })
+    expect(rejection(() => walkCeiling(bad, CFG)).code).toBe('PATH_PROTECTED')
+    expect(walks).toBe(1)
+  })
+})
+
 describe('페이크 — 천장 트리 항목 상한 (설계 §10 · CEILING_MAX_ENTRIES)', () => {
   /**
    * 설정 디렉터리 트리에 항목을 정확히 `n` 개 둔다 — 디렉터리 둘(`state` · `state/audit`)도 항목이다. 파일이 전부 중첩
@@ -1584,6 +1617,7 @@ describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityF
         path.join(state, 'local.json'),
         path.join(state, 'audit', 'local.jsonl'),
         path.join(state, 'audit', 'local.anchor.json'),
+        path.join(state, 'audit', 'local.lock'),
       ],
     })
   })

@@ -420,10 +420,11 @@ describe.skipIf(process.platform === 'win32')('멈추라는 신호가 감사를 
       preload: `
         import fs from 'node:fs'
         import { syncBuiltinESMExports } from 'node:module'
-        const real = fs.appendFileSync
-        fs.appendFileSync = (file, ...rest) => {
-          real(file, ...rest)
-          if (String(file).endsWith('local.jsonl')) process.kill(process.pid, '${signal}')
+        const real = fs.writeSync
+        fs.writeSync = (fd, data, ...rest) => {
+          const n = real(fd, data, ...rest)
+          if (String(data).includes('"type":"begin"')) process.kill(process.pid, '${signal}')
+          return n
         }
         syncBuiltinESMExports()
       `,

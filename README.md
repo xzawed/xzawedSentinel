@@ -23,8 +23,7 @@ the wire.
 >   `sh -c` and `sudo` included.
 > - The approval screen cuts a value at 4,000 characters (it says so) and does not mark
 >   long runs of spaces or every invisible character. If you cannot see it all, refuse.
-> - Two servers sharing a state directory, or a kill at the wrong moment, can leave an
->   audit chain that refuses every later boot.
+> - A kill at the wrong moment can leave an audit chain that refuses every later boot.
 > - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
 >   survives a newline or `!` there, so what runs can differ from what you approved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
@@ -62,8 +61,8 @@ escalated. The model opens, lists, and closes tunnels; no tool hands it the traf
 or the local port, and the audit chain keeps the lifecycle and byte counts.
 
 The whole audit chain is verified once at boot. It detects tampering by linking, but
-it is not yet a finished evidentiary log: there is no file lock, so it assumes a
-single writer, and there is no signature or external timestamp.
+it is not yet a finished evidentiary log: there is no signature or external timestamp.
+Sessions may share a state directory; on Linux the lock needs the `flock` command.
 
 It is not published to npm and is not meant to be yet: this is a personal project
 under active development. Do not run `npx sentinel-ssh` — npx would fetch whatever

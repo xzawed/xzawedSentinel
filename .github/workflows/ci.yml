@@ -56,6 +56,26 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
 
+  # ── 감사 잠금의 플랫폼별 수단 (B-172) ─────────────────────────────────
+  # 세 플랫폼이 서로 다른 커널 수단을 쓴다. 위의 잡은 우분투라 `flock` 만 본다.
+  audit-lock:
+    name: audit lock (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npx vitest run --project unit packages/core/test/audit-lock.test.ts packages/core/test/audit.test.ts
+
   # ── 실셸 왕복 + CLI 프로세스 스모크 ──────────────────────────────────
   # 인용기는 **실제 셸로만** 증명된다. 러너에 docker 가 있으므로 하네스가 그대로 돈다.
   # `typecheck` 를 먼저 도는 이유: `cli-smoke.test.ts` 가 `dist/cli.js` 를 프로세스로
