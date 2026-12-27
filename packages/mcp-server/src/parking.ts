@@ -98,7 +98,6 @@ export function createParking(deps: ParkingDeps): Parking {
         const leave = (): void => {
           waiting.delete(ticket)
           clearTimeout(timer)
-          signal.removeEventListener('abort', left)
         }
         const fail = (why: UnansweredWhy): void => {
           leave()

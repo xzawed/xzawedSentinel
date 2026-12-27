@@ -346,6 +346,26 @@ describe('시한', () => {
 })
 
 describe('취소와 끝', () => {
+  it('떠난 질문은 시한 타이머를 남기지 않는다', async () => {
+    const w = dial()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await w.ask(...TOOL.exec)
+    expect(vi.getTimerCount(), '전제: 시한이 걸렸다').toBe(1)
+    w.parking.hangUp()
+    await w.settledDown()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  /** 잡아 두면 끊지 못한 채 끝나는 길에서 프로세스가 5분을 더 산다. */
+  it('기다리는 시한이 프로세스를 붙잡지 않는다', async () => {
+    const holding = (): number => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
+    const w = dial()
+    await w.call('ssh_list_hosts', {})
+    const before = holding()
+    await w.ask(...TOOL.exec)
+    expect(holding()).toBe(before)
+  })
+
   it('첫 요청과 그 취소가 한 덩이로 오면 물은 채 남지 않는다', async () => {
     const w = dial()
     const m = w.line(...TOOL.exec)
