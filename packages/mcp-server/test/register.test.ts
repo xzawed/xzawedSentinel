@@ -698,6 +698,16 @@ describe('운영자 통보는 한 번만, 보낸 뒤에 적는다 (B-165)', () =
     expect(sent).toEqual([])
   })
 
+  /** 운영자가 하나씩 치울 이름이다. 까닭이 같다고 묶으면 둘째 파일은 설정 디렉터리에 남은 채 아무도 모른다. */
+  it('남은 이름이 다르면 다른 일이다 — 같은 이름은 한 번이다', () => {
+    const sent: string[] = []
+    const notify = createFailureNotifier((m) => void sent.push(m))
+    for (const localLeft of ['/cfg/one', '/cfg/two', '/cfg/one']) {
+      notify(new SentinelError('PATH_PROTECTED', 'x', { operator: 'created-left', localLeft }), 'web1')
+    }
+    expect(sent.map((m) => /localLeft=(\S+)\)/.exec(m)?.[1])).toEqual(['/cfg/one', '/cfg/two'])
+  })
+
   it('남은 이름은 길어도 끝까지 나가고, 제어문자는 그대로 나가지 않는다', () => {
     const sent: string[] = []
     const left = `/w/${'a'.repeat(1000)}${String.fromCharCode(27)}[2J/끝`

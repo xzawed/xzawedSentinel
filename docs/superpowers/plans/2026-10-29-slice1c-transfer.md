@@ -1738,6 +1738,9 @@ taint   ⚠ 직전에 신뢰 불가 출력을 N건 읽었습니다          (exe
 exec 화면과 같은 줄들이다(`taintLines`) · 크기나 sha256 이 없는 업로드는 묻지 않고 `INTERNAL` 이다. exec 화면의 닫힘 문장과 너무 긴 화면의
 안내문도 전송을 말하게 고쳤다.
 
+더한 둘: 경로에 오른쪽에서 왼쪽으로 쓰는 글자가 있으면 **저장된 순서**를 한 줄 더 적는다 — 클라이언트가 조각의 순서를 바꿔 그리는데 이
+화면에는 `wireHash` 가 없다 · 승인을 묻지 못한 까닭이 exec 처럼 운영자 stderr 에 한 줄 나간다(터널 화면의 모양에는 그것이 없다).
+
 ## Task 10: MCP 표면 — 툴 둘 · `transfer` 모드 · 배선 · `ssh_list_hosts` 의 `transfer` 절
 
 **Files:**
@@ -1860,7 +1863,9 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 실물은 `server.ts` 의 `transfer` 분기와 `defaultBuildDeps` · `tools/upload.ts` · `tools/download.ts` 이고, 이음매는
 `transfer-wiring.test.ts` 가 잰다. 위와 다른 넷: `operator` 이름이 일곱이다(`created-left` — 천장 안에 만든 것을 지우지 못했다.
 치울 사람은 운영자다) · 통보기는 코드가 아니라 `operator` 를 본다 — 만든 **뒤에** 천장을 판정하지 못하면 코드가 `TRANSFER_FAILED`
-인데 그것도 운영자의 일이다 · 그때의 문장은 까닭의 문장까지 싣는다 · 판정 불능 문장들이 운영자가 고칠 것을 말한다.
+인데 그것도 운영자의 일이다 · 그때의 문장은 까닭의 문장까지 싣는다 · 판정 불능 문장들이 운영자가 고칠 것을 말한다. 억제 키에는
+`operator` 와 함께 `localLeft` 도 든다 — 까닭이 같아도 치울 파일은 다르다. 멈추라는 신호가 답 없는 원격의 업로드 중에 와도
+`transfer.end` 가 남는지는 `process-survival.test.ts` 가 실물 프로세스로 잰다.
 
 ## Task 11: 실 sshd — 바꿔치기 · 선언된 한계의 회귀 증빙 · 확장 잠금
 

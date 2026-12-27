@@ -199,7 +199,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
   ])('전송의 빈 양식도 SDK 를 지나 답이 온다 — %j', async (result, kind) => {
     const w = await dial([], (s) => {
       s.registerTool('send', { description: 'x' }, async (ctx) => {
-        const a = await createTransferApprover(ctx as never).request({
+        const a = await createTransferApprover(ctx as never, () => undefined).request({
           principal: localPrincipal('local'), direction: 'download', hostId: 'h', localResolved: '/w/a', remotePath: '/srv/a',
           remoteRoot: '/srv', maxBytes: 1, recentTaints: [],
         })

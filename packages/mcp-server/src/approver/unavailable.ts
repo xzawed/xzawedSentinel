@@ -1,5 +1,7 @@
-import type { ApprovalAnswer } from '@sentinel-ssh/core'
+import { forMessage, unavailableError, type ApprovalAnswer } from '@sentinel-ssh/core'
 import { ProtocolError, SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
+
+type Unavailable = ApprovalAnswer & { readonly kind: 'unavailable' }
 
 /**
  * `elicitInput` 의 실패를 답으로 옮긴다. 둘 다 SDK 가 겹쳐 쓰는 자리라 하나씩 더 봐야 갈린다. SDK 가 바뀌면
@@ -8,8 +10,26 @@ import { ProtocolError, SdkError, SdkErrorCode } from '@modelcontextprotocol/ser
  *   - 양식과 맞지 않는 승인과, 질문 자체를 거절한 클라이언트가 같은 코드다 — 문장이 가른다.
  *   - 시한 만료와 취소가 같은 코드(`REQUEST_TIMEOUT`)다 — 시그널이 가른다.
  */
-export const unavailable = (e: unknown, signal: AbortSignal): ApprovalAnswer & { readonly kind: 'unavailable' } => {
+export const unavailable = (e: unknown, signal: AbortSignal): Unavailable => {
   if (e instanceof ProtocolError && e.message.includes('Elicitation response content')) return { kind: 'unavailable', why: 'form' }
   if (e instanceof SdkError && e.code === SdkErrorCode.RequestTimeout && !signal.aborted) return { kind: 'unavailable', why: 'timeout' }
   return { kind: 'unavailable' }
+}
+
+/**
+ * 위의 답을 주면서 까닭을 **운영자에게만** 알린다 — 모델에게는 나가지 않는다. **한 줄만** 낸다: 오류 객체를 통째로 찍으면
+ * 거부마다 스택이 쌓여, stderr 를 읽지 않는 클라이언트에서 파이프가 차고 서버 전체가 멈춘다(B-165 F343).
+ */
+export const toldUnavailable = (
+  e: unknown,
+  signal: AbortSignal,
+  warn: (message: string) => void,
+  what: '실행' | '전송',
+): Unavailable => {
+  const answer = unavailable(e, signal)
+  if (!signal.aborted) {
+    const why = answer.why === 'timeout' ? unavailableError(answer).message : forMessage(e instanceof Error ? e.message : String(e))
+    warn(`승인을 받을 수 없어 ${what}하지 않았다: ${why}`)
+  }
+  return answer
 }

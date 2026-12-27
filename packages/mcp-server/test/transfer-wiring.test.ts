@@ -83,7 +83,7 @@ type Result = { _meta?: Record<string, string>; structuredContent?: Record<strin
 const codeOf = (r: Result): unknown => r._meta?.[ERROR_CODE_META]
 
 /** 답할 때마다 화면의 문장을 적는다. `leaves` 는 답하기 직전에 클라이언트가 요청을 거둔다. */
-const asker = (action: 'accept' | 'decline' = 'accept', leaves = false) => {
+const asker = (action: 'accept' | 'decline' | Error = 'accept', leaves = false) => {
   const screens: string[] = []
   const gone = new AbortController()
   const c: HandlerCtx = {
@@ -92,6 +92,7 @@ const asker = (action: 'accept' | 'decline' = 'accept', leaves = false) => {
       elicitInput: (p) => {
         screens.push(p.message)
         if (leaves) gone.abort()
+        if (action instanceof Error) return Promise.reject(action)
         return Promise.resolve(action === 'accept' ? { action, content: {} } : { action })
       },
     },
@@ -191,6 +192,13 @@ describe('전송 핸들러 — 승인 하나에 전송 하나', () => {
     const s = setup()
     expect(codeOf(await s.call(tool, args, asker('accept', true).c))).toBe('ABORTED')
     expect(s.records().map((x) => x.type)).toEqual(['security'])
+  })
+
+  /** 운영자의 클라이언트가 양식을 못 띄우는 것이다. 모델만 알면 아무도 고치지 않는다. */
+  it.each(TOOLS)('%s — 승인을 묻지 못하면 운영자에게 한 번만 알린다', async (tool, args) => {
+    const s = setup()
+    for (let i = 0; i < 2; i += 1) expect(codeOf(await s.call(tool, args, asker(new Error('양식을 못 띄운다')).c))).toBe('APPROVAL_UNAVAILABLE')
+    expect(s.warns).toEqual([expect.stringContaining('양식을 못 띄운다')])
   })
 
   it.each(TOOLS)('%s — transfer 절이 없으면 묻지 않고 TRANSFER_DISABLED', async (tool, args) => {

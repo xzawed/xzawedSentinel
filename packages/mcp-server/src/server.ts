@@ -288,7 +288,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
       const { direction } = policy
       cb = async (args, c) => {
         try {
-          const deps: TransferDeps = { ...ctx.transfer, approver: createTransferApprover(c) }
+          const deps: TransferDeps = { ...ctx.transfer, approver: createTransferApprover(c, warnUnasked) }
           return toTransferResult(await ctx.runTransfer(deps, ctx.principal, direction, args as TransferArgs, c.mcpReq.signal))
         } catch (e) {
           // 거부는 `runTransfer` 가 이미 감사에 적었다.

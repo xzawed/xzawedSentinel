@@ -215,7 +215,8 @@ export const OPERATOR_VISIBLE_CODES: ReadonlySet<string> = new Set([
  *
  * 억제 키는 `코드 + 호스트`다. 호스트가 다르면 다른 사건이다 — 한 호스트의
  * 불일치가 다른 호스트의 불일치를 가리면 안 된다. `operator` 도 같은 까닭으로 키에 든다 —
- * 코드가 같아도 고칠 것이 다르다.
+ * 코드가 같아도 고칠 것이 다르다. 남은 파일의 이름도 든다 — 하나씩 치워야 하는데 묶으면 둘째 이름을 아무도 말하지 않는다.
+ * 이름마다 실제로 남은 파일이 하나 있고 전송마다 사람이 승인하므로, 모델이 이것으로 로그를 덮지 못한다.
  *
  * ⚠ **억제는 프로세스 수명이다.** 재시작하면 다시 한 번 찍는다. 그것이 의도다 —
  * 운영자가 서버를 다시 띄웠다는 것은 문제를 보러 왔다는 뜻이다.
@@ -227,7 +228,7 @@ export function createFailureNotifier(warn: (message: string) => void): (e: unkn
     const operator = e.detail?.['operator']
     if (!OPERATOR_VISIBLE_CODES.has(e.code) && typeof operator !== 'string') return
     const where = hostId ?? '?'
-    const key = `${e.code}\u0000${where}\u0000${String(operator)}`
+    const key = JSON.stringify([e.code, where, operator, e.detail?.['localLeft']])
     if (seen.has(key)) return
     /**
      * **`detail` 을 여기서는 싣는다.** 모델에게 가는 응답과 달리(B-85) 이쪽은

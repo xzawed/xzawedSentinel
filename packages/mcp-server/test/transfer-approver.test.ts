@@ -26,6 +26,7 @@ const BOTH = [['upload', UP], ['download', DOWN]] as const
 type Seen = { message: string; schema: unknown; options: { signal: AbortSignal; timeout: number } }
 const ask = async (req: TransferApprovalRequest, reply: { action: string; content?: object } | Error = { action: 'accept' }, signal = new AbortController().signal) => {
   const seen: Seen[] = []
+  const warns: string[] = []
   const ctx = {
     mcpReq: {
       signal,
@@ -35,8 +36,8 @@ const ask = async (req: TransferApprovalRequest, reply: { action: string; conten
       },
     },
   } as unknown as HandlerCtx
-  const answer = await createTransferApprover(ctx).request(req)
-  return { answer, seen, message: seen[0]?.message ?? '' }
+  const answer = await createTransferApprover(ctx, (m) => void warns.push(m)).request(req)
+  return { answer, seen, warns, message: seen[0]?.message ?? '' }
 }
 
 describe('무엇을 승인하는지 말한다', () => {
@@ -74,11 +75,11 @@ describe('무엇을 승인하는지 말한다', () => {
     expect(seen[0]?.schema).toEqual({ type: 'object', properties: {} })
   })
 
-  it('직전에 읽은 신뢰 불가 출력을 exec 화면과 같은 줄로 보인다', async () => {
+  it.each(BOTH)('%s — 직전에 읽은 신뢰 불가 출력을 exec 화면과 같은 줄로 보인다', async (_n, req) => {
     const source = { hostId: 'db1', sourceKind: 'exec' as const, argvCanonical: ['cat', 'x'] }
-    const { message } = await ask({ ...UP, recentTaints: [{ id: 't7', source }] })
+    const { message } = await ask({ ...req, recentTaints: [{ id: 't7', source }] })
     expect(message).toContain('⚠ 직전에 신뢰 불가 출력을 읽었습니다 — 최근 1건:\n  t7 · "db1": "cat" "x"\n')
-    expect((await ask(UP)).message).not.toContain('신뢰 불가')
+    expect((await ask(req)).message).not.toContain('신뢰 불가')
   })
 })
 
@@ -89,6 +90,27 @@ describe('화면이 속지 않는다', () => {
     expect(message).not.toContain(rlo)
     expect(message).toContain('"/a\\u202eb\\n승인됨"')
     expect(message.split('\n')).not.toContain('승인됨')
+  })
+
+  /**
+   * 히브리 · 아랍 글자 뒤의 숫자와 `/` 는 클라이언트가 순서를 바꿔 그린다 — 뒤쪽 조각이 앞에 보인다. 글자는 읽을 수 있게
+   * 두고, 바이트의 순서를 따로 적는다.
+   */
+  it.each([
+    ['localResolved', '로컬'],
+    ['remotePath', '원격'],
+    ['remoteRoot', '루트'],
+  ] as const)('%s 에 오른쪽에서 왼쪽으로 쓰는 글자가 있으면 저장된 순서를 한 줄 더 보인다', async (key, label) => {
+    for (const [cp, escaped] of [[0x5d0, '\\u05d0'], [0x627, '\\u0627'], [0xfe8d, '\\ufe8d'], [0x1e900, '\\u{1e900}']] as const) {
+      const value = `/srv/${String.fromCodePoint(cp)}/1/2`
+      const lines = (await ask({ ...DOWN, [key]: value })).message.split('\n')
+      expect(lines.some((l) => l.includes(`"${value}"`)), '글자 그대로도 보인다').toBe(true)
+      expect(lines).toContain(`  ${label}의 저장된 순서: "/srv/${escaped}/1/2" — 윗줄은 클라이언트가 글자의 방향에 따라 순서를 바꿔 그릴 수 있다`)
+    }
+  })
+
+  it('방향이 바뀌지 않는 글자에는 그 줄이 없다 (오탐 가드)', async () => {
+    expect((await ask({ ...UP, remotePath: '/srv/app/보고서 é 漢字 😀 ไทย/1/2' })).message).not.toContain('저장된 순서')
   })
 
   it('긴 공백으로 뒤를 밀어내지 못한다', async () => {
@@ -126,6 +148,14 @@ describe('답', () => {
 
   it('묻지 못한 것은 거부가 아니다', async () => {
     expect((await ask(UP, new Error('전송이 끊겼다'))).answer).toEqual({ kind: 'unavailable' })
+  })
+
+  it('묻지 못한 까닭을 운영자에게 한 줄로 알린다 — 거부와 취소는 알리지 않는다', async () => {
+    expect((await ask(UP, new Error('양식을 못 띄운다\n    at stack'))).warns).toEqual([
+      expect.stringMatching(/^승인을 받을 수 없어 전송하지 않았다: ".*양식을 못 띄운다.*"$/),
+    ])
+    expect((await ask(UP, { action: 'decline' })).warns).toEqual([])
+    expect((await ask(UP, new Error('취소'), AbortSignal.abort())).warns).toEqual([])
   })
 
   it('시한이 지난 것도 거부가 아니다 · 취소는 만료로 읽지 않는다', async () => {

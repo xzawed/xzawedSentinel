@@ -22,6 +22,12 @@ const BLANK = /[\p{Co}\p{Cn}\u{1d159}\u{16fe4}\u{13441}\u{13442}]/gu
 /** 네 칸 들여쓰기 네 단까지는 그대로 둔다. 그보다 길면 뒤의 명령을 화면 밖으로 미는 데 쓰인다. */
 const LONG_SPACES = / {17,}/g
 
+/**
+ * 오른쪽에서 왼쪽으로 쓰는 글자의 블록. 이 글자 뒤의 숫자와 문장부호는 클라이언트가 순서를 바꿔 그린다. 배정되지 않은 자리도
+ * 방향이 정해져 있어 블록째 적는다.
+ */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefe\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu
+
 const BRIEF_MAX = 100
 
 const length = (s: string): number => [...s].length
@@ -42,6 +48,16 @@ export function forApprovalDisplay(value: string): string {
     .replace(ODD_SPACE, escapeCodePoint)
     .replace(BLANK, escapeCodePoint)
     .replace(LONG_SPACES, (s) => `"[공백 ${String(s.length)}개]"`)
+}
+
+/**
+ * 보이는 순서가 저장된 순서와 다를 수 있는 값이면, 순서가 바뀌지 않는 표기. 아니면 `undefined` 다. 글자를 읽을 사람이 있으므로
+ * `forApprovalDisplay` 를 대신하지 않고 곁에 적는다.
+ */
+export function inStoredOrder(value: string): string | undefined {
+  const shown = forApprovalDisplay(value)
+  const fixed = shown.replace(RIGHT_TO_LEFT, escapeCodePoint)
+  return fixed === shown ? undefined : fixed
 }
 
 /**
