@@ -54,7 +54,7 @@ describe('configPath — 단일 소스', () => {
   })
 
   it('Windows 홈에서도 같은 구조', () => {
-    expect(slash(configPath({}, 'C:/Users/x'))).toBe('C:/Users/x/.sentinel-ssh/config.json')
+    expect(slash(configPath({}, 'C:/Users/x', 'win32'))).toBe('C:/Users/x/.sentinel-ssh/config.json')
   })
 
   it('빈 문자열 환경변수는 미설정으로 본다 — 폴백이 아니라 오설정 방지', () => {

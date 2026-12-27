@@ -1,3 +1,4 @@
+import { isIPv6 } from 'node:net'
 import path from 'node:path'
 import { z } from 'zod'
 import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
@@ -343,6 +344,14 @@ const notDeceptive = (v: string): boolean => !hasDeceptive(v)
 const DECEPTIVE_MSG =
   '제어문자·BiDi·zero-width 는 설정에 쓸 수 없다 — 사람이 읽는 이름과 실제 접속 대상이 갈린다. IDN 은 punycode(xn--…)로 적으라'
 
+/**
+ * 붙을 수 없는 이름을 부팅에서 거른다(B-197). `deploy@h` · `h:22` · `[::1]` 은 전부 스키마를 지나 첫 연결에서야
+ * 「이름을 찾을 수 없다」 로 죽는다. IPv6 만 `:` 를 가질 수 있다.
+ */
+const connectable = (v: string): boolean => !/[\s@/[\]*]/u.test(v) && (!v.includes(':') || isIPv6(v))
+const CONNECTABLE_MSG =
+  '이름이나 IP 만 적는다 — 사용자와 포트는 각자의 칸에, IPv6 는 대괄호 없이 적는다. 공백과 * 는 쓸 수 없다'
+
 export const AuthSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent') }).strict(),
   z
@@ -356,9 +365,13 @@ export const AuthSchema = z.discriminatedUnion('kind', [
 export const HostSchema = z
   .object({
     id: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
-    hostname: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
+    hostname: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG).refine(connectable, CONNECTABLE_MSG),
     port: z.number().int().min(1).max(65535).default(22),
-    user: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
+    user: z
+      .string()
+      .min(1)
+      .refine(notDeceptive, DECEPTIVE_MSG)
+      .refine((v) => v.trim() === v, '앞뒤에 공백이 있다'),
     auth: AuthSchema,
     shellFamily: z.literal('posix-sh').default('posix-sh'),
     defaultTimeoutMs: z.number().int().min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).default(120_000),
@@ -380,7 +393,7 @@ export const ArgRuleSchema = z.union([
   z.object({ argPattern: z.string().min(1).max(200) }).strict(),
   z.object({ pathUnder: z.string().startsWith('/').refine(notDeceptive, DECEPTIVE_MSG) }).strict(),
   z.object({ anyOne: z.literal(true) }).strict(),
-])
+], { error: '인자 규칙은 arg · argPattern · pathUnder · anyOne 가운데 정확히 하나만 갖는다' })
 
 export const AllowRuleSchema = z
   .object({
@@ -586,7 +599,7 @@ export function canonicalHostId(id: string): string {
 export const TunnelAllowSchema = z
   .object({
     hostId: z.string().min(1),
-    remoteHost: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG),
+    remoteHost: z.string().min(1).refine(notDeceptive, DECEPTIVE_MSG).refine(connectable, CONNECTABLE_MSG),
     remotePort: z.number().int().min(1).max(65_535),
   })
   .strict()

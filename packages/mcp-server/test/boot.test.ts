@@ -19,10 +19,12 @@ import { listHostsTool, type TrustState } from '../src/tools/list-hosts.js'
 import {
   GRANT_TTL_MS,
   bootConfig,
+  bootFailureDetail,
   defaultBuildDeps,
   installStdoutGuard,
   main,
   registerAll,
+  reportBootFailure,
   runCli,
   type BootIo,
   type HandlerCtx,
@@ -457,6 +459,68 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     expect(err).not.toContain(String.fromCharCode(27))
     // 5,000자를 통째로 붓지 않는다.
     expect(err.length).toBeLessThan(2000)
+  })
+
+  /** 상한이 64 이면 "어느 값이어야 하는가" 가 잘려 나간다 — 까닭은 끝까지 나와야 한다(B-171 F208). */
+  it('사유가 긴 줄도 끝까지 나온다', async () => {
+    const reason = `transfer.localRoot: ${'가'.repeat(200)}끝`
+    const i = io()
+    await main(i, {
+      connect: () => Promise.resolve(),
+      buildDeps: () => {
+        throw new SentinelError('CONFIG_INVALID', '설정 검증 실패', { issues: [reason] })
+      },
+    })
+    expect(i.errs.join('')).toContain('가끝')
+  })
+
+  it.each([
+    ['겹친 키', () => JSON.stringify(RAW_CFG).replace('{', '{"tenantId":"other",'), 'tenantId'],
+    ['깨진 바이트', () => Buffer.from([0x7b, 0xc7, 0xd1, 0x7d]), 'UTF-8'],
+    ['없는 파일', () => { throw new Error('ENOENT: no such file') }, 'ENOENT'],
+  ])('%s — CONFIG_INVALID 로 죽고 까닭을 말한다', async (_n, readFile, why) => {
+    const i = io({ readFile })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([1])
+    expect(i.errs.join('')).toContain('[CONFIG_INVALID]')
+    expect(i.errs.join('')).toContain(why)
+  })
+
+  it('홈이 비면 현재 폴더의 설정을 읽지 않고 죽는다', async () => {
+    const read: string[] = []
+    const i = io({ homedir: () => '', readFile: (p) => (read.push(p), JSON.stringify(RAW_CFG)) })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([1])
+    expect(read).toEqual([])
+  })
+
+  it('어느 설정으로 떴는지 말한다 — 클라이언트가 환경변수를 흘려도 드러난다', async () => {
+    const file = path.join(tempHome(), 'my.json')
+    const i = io({ env: { SENTINEL_SSH_CONFIG: file } })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([])
+    expect(i.errs.join('')).toContain(`[설정] ${file}\n`)
+  })
+
+  it('원문 오류의 제어문자가 그대로 나가지 않는다 (F251)', () => {
+    const i = io()
+    reportBootFailure(i, new Error(`x${String.fromCharCode(27)}[2J`))
+    expect(i.errs.join('')).not.toContain(String.fromCharCode(27))
+  })
+
+  it('명령 줄을 한 칸에 적은 규칙을 경고한다', async () => {
+    const policy = { autoAllow: [{ argv0: 'df -h', args: [] }] }
+    const i = io({ readFile: () => JSON.stringify({ ...RAW_CFG, policy }) })
+    await main(i, { connect: () => Promise.resolve() })
+    expect(i.exits).toEqual([])
+    expect(i.errs.join('')).toMatch(/\[경고\].*"df -h"/)
+  })
+
+  /** 신뢰 저장소의 원문은 `why` 에 있다 — 그것을 안 펴면 어느 파일이 왜 깨졌는지 모른다(F310). */
+  it('why 도 편다', () => {
+    expect(bootFailureDetail(new SentinelError('CONFIG_INVALID', 'x', { why: 'local.json 이 깨졌다' })).join()).toContain(
+      'local.json 이 깨졌다',
+    )
   })
 
   it('argPattern 규칙이 있으면 그 수를 경고한다 (스펙 §9-14)', async () => {
@@ -1279,6 +1343,12 @@ describe("진입점 분기 — 갈래는 정확히 하나만 돈다 (라운드67
     expect(a.log, "알 수 없는 인자인데 서버가 떴다").toEqual([])
     expect(i.exits).toEqual([2])
     expect(i.errs.join("")).toContain("bogus")
+  })
+
+  it("알 수 없는 인자의 제어문자가 그대로 나가지 않는다 (F251)", async () => {
+    const i = io()
+    await runCli([`x${String.fromCharCode(27)}[2J`], i, acts().actions)
+    expect(i.errs.join("")).not.toContain(String.fromCharCode(27))
   })
 
   it("trust 의 종료 코드가 그대로 나간다", async () => {

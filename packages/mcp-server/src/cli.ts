@@ -46,9 +46,11 @@ async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
         new Promise<string>((resolve) => {
           const rl = createInterface({ input: process.stdin })
           rl.once('line', (line) => {
-            rl.close()
             resolve(line)
+            rl.close()
           })
+          // 답하기 전에 입력이 끝나면 빈 답이다 — 곧 거절이다(B-171 F162).
+          rl.once('close', () => resolve(''))
         }),
       stderr: (s) => process.stderr.write(s),
       // 불변조건 10 — 등록 경로는 stdout 을 쓰지 않는다. 이 자리는 계약을 보이게 둘 뿐이다.
@@ -88,7 +90,7 @@ for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]
 const io: BootIo = {
   env: process.env,
   homedir,
-  readFile: (p) => readFileSync(p, 'utf8'),
+  readFile: (p) => readFileSync(p),
   stderr: (s) => process.stderr.write(s),
   exit: (code) => process.exit(code),
 }

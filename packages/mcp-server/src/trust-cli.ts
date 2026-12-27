@@ -98,15 +98,13 @@ export async function trustCommand(
   deps: TrustDeps,
 ): Promise<number> {
   const [, sub, ...rest] = args
-  if (sub === 'list') return listKeys(io, deps)
-  if (sub !== 'add') {
-    io.stderr(USAGE)
-    return 2
-  }
+  if (sub === 'list' && rest.length === 0) return listKeys(io, deps)
 
-  const hostId = rest.find((a) => !a.startsWith('--'))
+  const [hostId, ...more] = rest.filter((a) => a !== '--replace')
+  const unknownFlag = rest.some((a) => a !== '--replace' && a.startsWith('--'))
   const replace = rest.includes('--replace')
-  if (hostId === undefined) {
+  // 모르는 것을 버리고 나아가지 않는다 — 오타 난 플래그가 빠지면 운영자는 시킨 줄 안다(B-171 F78).
+  if (sub !== 'add' || hostId === undefined || unknownFlag || more.length > 0) {
     io.stderr(USAGE)
     return 2
   }

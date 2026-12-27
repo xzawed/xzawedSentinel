@@ -13,6 +13,7 @@ import {
   createNetTunnelServer,
   createSsh2TunnelConnector,
   createTunnelRegistry,
+  forAuditDetail,
   forMessage,
   localPrincipal,
   newTunnelId,
@@ -20,7 +21,9 @@ import {
   parseConfig,
   recordTunnelRefusal,
   resolveAllowedResource,
+  readConfigSource,
   riskyArgv0Warnings,
+  splitWordWarnings,
   runPipeline,
   tunnelEpochOf,
   type GrantScope,
@@ -584,14 +587,24 @@ function hostRefOf(args: unknown): string {
 export type BootIo = {
   readonly env: NodeJS.ProcessEnv
   readonly homedir: () => string
-  readonly readFile: (p: string) => string
+  readonly readFile: (p: string) => string | Uint8Array
   readonly stderr: (s: string) => void
   readonly exit: (code: number) => never
 }
 
 export function bootConfig(io: BootIo): SentinelConfig {
   const p = configPath(io.env, io.homedir())
-  return parseConfig(JSON.parse(io.readFile(p)))
+  // MCP 클라이언트는 `SENTINEL_SSH_CONFIG` 를 흘릴 수 있고, 그러면 기본 경로의 설정으로 뜬다. 말하지 않으면 모른다.
+  io.stderr(`[설정] ${forAuditDetail(p, 1024)}\n`)
+  let source: string | Uint8Array
+  try {
+    source = io.readFile(p)
+  } catch (e) {
+    throw new SentinelError('CONFIG_INVALID', '설정 파일을 읽을 수 없다', {
+      issues: [e instanceof Error ? e.message : String(e)],
+    })
+  }
+  return parseConfig(readConfigSource(source))
 }
 
 /**
@@ -740,12 +753,15 @@ export function defaultBuildDeps(
  * 그러면 운영자가 첫 줄을 못 본다.
  */
 const BOOT_ISSUE_MAX = 10
+/** 사유 한 줄의 길이. 이름의 상한(64)을 쓰면 무엇이어야 하는지가 잘려 나간다(B-171 F208). */
+const BOOT_LINE_MAX = 400
 
 export function bootFailureDetail(e: unknown): readonly string[] {
   if (!(e instanceof SentinelError)) return []
-  const issues = e.detail?.['issues']
+  const why = e.detail?.['why']
+  const issues: unknown = e.detail?.['issues'] ?? (why === undefined ? undefined : [why])
   if (!Array.isArray(issues)) return []
-  const shown = issues.slice(0, BOOT_ISSUE_MAX).map((i) => forMessage(String(i)))
+  const shown = issues.slice(0, BOOT_ISSUE_MAX).map((i) => forMessage(String(i), BOOT_LINE_MAX))
   if (issues.length > BOOT_ISSUE_MAX) {
     shown.push(`… 그리고 ${String(issues.length - BOOT_ISSUE_MAX)}건 더`)
   }
@@ -809,7 +825,7 @@ export async function runCli(argv: readonly string[], io: BootIo, actions: CliAc
     return
   }
   if (argv.length > 0) {
-    io.stderr(`[알 수 없는 서브커맨드] ${argv.join(' ')}\n${CLI_USAGE}`)
+    io.stderr(`[알 수 없는 서브커맨드] ${forAuditDetail(argv.join(' '), BOOT_LINE_MAX)}\n${CLI_USAGE}`)
     io.exit(2)
     return
   }
@@ -820,7 +836,7 @@ export function reportBootFailure(io: BootIo, e: unknown): never {
   try {
     const code = e instanceof SentinelError ? e.code : 'UNKNOWN'
     const message = e instanceof Error ? e.message : String(e)
-    io.stderr(`[${code}] 부팅 실패: ${message}\n`)
+    io.stderr(`[${code}] 부팅 실패: ${forAuditDetail(message, BOOT_LINE_MAX)}\n`)
     for (const line of bootFailureDetail(e)) io.stderr(`  - ${line}\n`)
   } finally {
     io.exit(1)
@@ -839,7 +855,9 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
      * 찍었고, 인자 슬롯까지 설명하는 `riskyArgv0Warnings` 는 `src` 호출자가 0 이었다 — 운영자
      * 가이드가 그 짧은 문안을 "임의 실행이 가능하다" 로 과장해 풀었다(라운드92 G-2).
      */
-    for (const w of riskyArgv0Warnings(cfg.policy.autoAllow)) io.stderr(`[경고] ${w}\n`)
+    for (const w of [...riskyArgv0Warnings(cfg.policy.autoAllow), ...splitWordWarnings(cfg.policy.autoAllow)]) {
+      io.stderr(`[경고] ${w}\n`)
+    }
 
     /**
      * **스펙 §6-3 · §9-8 이 약속한 상태 파일 경고 (B-152).** 판정 함수는 시험되고 있었지만

@@ -170,4 +170,21 @@ export function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string
     )
 }
 
+/**
+ * 명령 줄을 한 칸에 적은 것 같은 규칙. `{"argv0":"df -h"}` 는 `df -h` 라는 이름의 프로그램만 맞아서, 운영자는 허용한
+ * 줄 아는데 매번 승인을 묻는다(B-197). 공백이 든 이름과 인자는 실제로 있을 수 있으므로 거부하지 않고 경고한다.
+ */
+export function splitWordWarnings(rules: readonly AllowRule[]): readonly string[] {
+  return rules.flatMap((r) =>
+    [
+      ...(/\s/u.test(r.argv0) ? [r.argv0] : []),
+      ...r.args.flatMap((a) => ('arg' in a && /^-[^\s=]+\s/u.test(a.arg) ? [a.arg] : [])),
+    ].map(
+      (v) =>
+        `규칙의 한 칸에 여러 단어가 있다: ${JSON.stringify(v)} — 단어마다 칸 하나다. ` +
+        `{ "argv0": "df", "args": [{ "arg": "-h" }] } 처럼 나누지 않으면 뜻한 명령에 맞지 않는다.`,
+    ),
+  )
+}
+
 export { MAX_AUTO_ALLOW_ARG_BYTES, RISKY_ARGV0, hasDotDotSegment }

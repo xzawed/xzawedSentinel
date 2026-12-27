@@ -41,7 +41,7 @@ const NAME_IN_MESSAGE_MAX = 64
  * 오류 메시지 · 감사 · stderr 다. 초판 주석은 소비자를 elicit 으로 적었고 **그것은 거짓이
  * 됐다** — 주석이 서술하는 방어는 그 자리에서 참인지 확인한다.
  */
-export function forMessage(name: string): string {
+export function forMessage(name: string, maxPoints = NAME_IN_MESSAGE_MAX): string {
   // **코드포인트 단위로 자른다.** `String.prototype.slice` 는 UTF-16 코드유닛 단위라
   // 서로게이트 쌍 한가운데를 자른다 — `'x' + '😀'.repeat(32)`(65 코드유닛)를 64 에서
   // 자르면 반쪽 문자가 남는다. 라운드6 이 와이어에서 닫은 절단 클래스를 라운드11 의
@@ -51,8 +51,8 @@ export function forMessage(name: string): string {
   // 시퀀스는 여전히 나뉠 수 있다 — 그건 표시 문제이지 문자열 손상이 아니다.)
   const points = [...name]
   const clipped =
-    points.length > NAME_IN_MESSAGE_MAX
-      ? `${points.slice(0, NAME_IN_MESSAGE_MAX).join('')}…`
+    points.length > maxPoints
+      ? `${points.slice(0, maxPoints).join('')}…`
       : name
   // 위생은 `JSON.stringify` **뒤에** 한 번 더 훑는다 — 앞에서 하면 우리가 넣은 백슬래시를
   // stringify 가 다시 이스케이프해 `\\u202e` 가 된다.
