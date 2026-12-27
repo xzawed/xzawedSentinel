@@ -153,6 +153,10 @@ export type AuditEvent =
        */
       readonly detail?: Record<string, string>
     }
+  /**
+   * 원격에 닿기 전의 거부 — 최선 노력이다. 터널과 전송은 `detail` 에 `op` 와 무엇을 요청했는지를 싣는다: 값은 요청한 그대로이고
+   * 정제와 상한을 거쳤다(`tunnel/refusal.ts` · `transfer/refusal.ts`). 명령은 정한 키만 싣는다(`pipeline.ts`).
+   */
   | {
       readonly type: 'security'
       readonly principalId: string

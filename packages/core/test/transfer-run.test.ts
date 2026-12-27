@@ -14,7 +14,7 @@ import type { ResolvedHost } from '../src/inventory/types.js'
 import { localPrincipal } from '../src/principal.js'
 import type { DownloadDone, TransferAdapter, TransferOpts, UploadDone } from '../src/ssh/sftp.js'
 import { createTaintSession } from '../src/taint/session.js'
-import { CEILING_MAX_ENTRIES, MAX_CONCURRENT_TRANSFERS } from '../src/transfer/limits.js'
+import { CEILING_MAX_ENTRIES, MAX_CONCURRENT_TRANSFERS, MAX_TRANSFER_PATH_CHARS } from '../src/transfer/limits.js'
 import { realLocalFs, type LocalFs } from '../src/transfer/local.js'
 import {
   runTransfer,
@@ -215,6 +215,10 @@ const refusedBefore = (r: Rig, code: string): void => {
   expect(only(r, 'security')).toMatchObject({ code, principalId: P.id, tenantId: TENANT })
   expect(r.remote).toEqual([])
 }
+/** 거부의 `security` 가 말하는 요청 — 풀지 않은 그대로다. */
+const askedFor = (direction: 'upload' | 'download', args: TransferArgs = ARGS[direction]): Record<string, unknown> => ({
+  op: 'transfer', direction, host: args.host, localPath: args.localPath, remotePath: args.remotePath,
+})
 const failWith = (code: ConstructorParameters<typeof SentinelError>[0], detail?: Record<string, unknown>) => (): never => {
   throw new SentinelError(code, `원격 실패 ${code}`, detail)
 }
@@ -258,6 +262,7 @@ describe('천장과 어휘 판정은 승인자를 부르지 않는다 (설계 §
     expect((await refusal(r.run(direction, args))).code).toBe(code)
     expect(r.asked).toEqual([])
     refusedBefore(r, code)
+    expect(only(r, 'security').detail).toEqual(askedFor(direction, args))
   })
 
   it.each(BOTH)('%s — transfer 절이 없으면 TRANSFER_DISABLED', async (direction) => {
@@ -266,6 +271,7 @@ describe('천장과 어휘 판정은 승인자를 부르지 않는다 (설계 §
     expect((await refusal(r.run(direction))).code).toBe('TRANSFER_DISABLED')
     expect(r.log).toEqual(['append security'])
     refusedBefore(r, 'TRANSFER_DISABLED')
+    expect(only(r, 'security').detail).toEqual(askedFor(direction))
   })
 
   it('전송 루트가 없으면 CONFIG_INVALID', async () => {
@@ -280,15 +286,17 @@ describe('천장과 어휘 판정은 승인자를 부르지 않는다 (설계 §
     const e = await refusal(r.run('upload', { ...UP, remotePath: `/srv/app/../a${RLO}` }))
     expect(e.code).toBe('PATH_INVALID')
     refusedBefore(r, 'PATH_INVALID')
-    expect(only(r, 'security').detail).toBeUndefined()
-    expect(JSON.stringify(r.records())).not.toContain(RLO)
+    const recorded = JSON.stringify(r.records())
+    expect(recorded).not.toContain(e.message)
+    expect(recorded).not.toContain(RLO)
+    expect(only(r, 'security').detail).toMatchObject({ remotePath: '/srv/app/../a\\u202e' })
   })
 
-  it('거부의 security 는 정해진 두 키만 싣는다', async () => {
-    const detail = { approval: 'form', windowsClosed: 2, localPath: '/w/secret', why: 'lib' }
+  it('거부의 security 는 요청한 것과 정해진 두 키만 싣는다 — 오류가 준 같은 이름의 값이 요청을 덮지 못한다', async () => {
+    const detail = { approval: 'form', windowsClosed: 2, localPath: '/w/secret', host: 'x', op: 'y', why: 'lib' }
     const r = rig({ answer: () => Promise.reject(new SentinelError('ABORTED', 'x', detail)) })
     await refusal(r.run('upload'))
-    expect(only(r, 'security').detail).toEqual({ approval: 'form', windowsClosed: 2 })
+    expect(only(r, 'security').detail).toEqual({ ...askedFor('upload'), approval: 'form', windowsClosed: 2 })
   })
 
   it('감사가 거부를 못 적어도 거부의 까닭은 그대로 나간다', async () => {
@@ -323,6 +331,7 @@ describe('승인', () => {
     const r = rig({ deps: { approver: { request: async () => answer() } } })
     expect((await refusal(r.run('upload'))).code).toBe(code)
     refusedBefore(r, code)
+    expect(only(r, 'security').detail).toMatchObject(askedFor('upload'))
   })
 
   it('못 물은 까닭이 문장과 감사에 남는다', async () => {
@@ -334,7 +343,7 @@ describe('승인', () => {
       }),
     )
     expect(new Set(told.map((t) => t.message)).size).toBe(3)
-    expect(told.map((t) => t.detail)).toEqual([undefined, { approval: 'form' }, { approval: 'timeout' }])
+    expect(told.map((t) => t.detail)).toEqual([{}, { approval: 'form' }, { approval: 'timeout' }].map((d) => ({ ...askedFor('upload'), ...d })))
   })
 
   describe('거부는 그 호스트의 exec 창을 닫는다 (불변조건 4)', () => {
@@ -352,7 +361,7 @@ describe('승인', () => {
       const { r, open } = opened({ answer: () => ({ kind: 'decline' }) })
       expect(await refusal(r.run('upload'))).toMatchObject({ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } })
       expect(open()).toEqual([false, true, true])
-      expect(only(r, 'security').detail).toEqual({ windowsClosed: 1 })
+      expect(only(r, 'security').detail).toEqual({ ...askedFor('upload'), windowsClosed: 1 })
     })
 
     /** 넷째 인자는 「승인할 때까지 다시 묻는 명령」 이다. 경로를 넘기면 없는 명령이 그 목록에 든다. */
@@ -421,6 +430,7 @@ describe('승인', () => {
     })
     expect((await refusal(r.run('upload'))).code).toBe('EPOCH_MISMATCH')
     refusedBefore(r, 'EPOCH_MISMATCH')
+    expect(only(r, 'security').detail).toEqual(askedFor('upload'))
   })
 
   it.each(BOTH)('%s — 승인 뒤 취소됐으면 보내지 않는다', async (direction) => {
@@ -501,6 +511,7 @@ describe('승인', () => {
     const r = rig()
     expect((await refusal(r.run('upload', UP, AbortSignal.abort()))).code).toBe('ABORTED')
     expect(r.log).toEqual(['append security'])
+    expect(only(r, 'security').detail).toEqual(askedFor('upload'))
   })
 })
 
@@ -514,7 +525,7 @@ describe('동시 전송 (F96)', () => {
 
     expect(await refusal(r.run('upload'))).toMatchObject({ code: 'TOO_MANY_IN_FLIGHT', message: '둘까지다' })
     expect(r.log.slice(before)).toEqual(['resolve', 'append security'])
-    expect(only(r, 'security').code).toBe('TOO_MANY_IN_FLIGHT')
+    expect(only(r, 'security')).toMatchObject({ code: 'TOO_MANY_IN_FLIGHT', detail: askedFor('upload') })
 
     for (const answer of answers) answer({ kind: 'accept' })
     await Promise.all(waiting)
@@ -650,8 +661,62 @@ describe('transfer.begin 과 표', () => {
   it('읽다가 던지는 인자도 흔적을 남긴다', async () => {
     const r = rig()
     const args = { ...UP, get remotePath(): string { throw new Error('getter') } }
-    expect((await refusal(r.run('upload', args))).code).toBe('INTERNAL')
+    expect(await refusal(r.run('upload', args)), '판정이 빈칸에 걸린 오류가 아니라 던진 것 그대로다').toMatchObject({ code: 'INTERNAL', message: 'Error: getter' })
     refusedBefore(r, 'INTERNAL')
+    expect(only(r, 'security').detail, '던지기 전에 읽은 것까지다').toEqual({ op: 'transfer', direction: 'upload', host: 'web1', localPath: 'a.txt' })
+  })
+
+  it('읽다가 던지는 인자가 먼저 걸릴 까닭을 가로채지 않는다', async () => {
+    const args = { ...UP, get remotePath(): string { throw new Error('getter') } }
+    expect((await refusal(rig().run('upload', args, AbortSignal.abort()))).code).toBe('ABORTED')
+    const at = realPlace()
+    const off = rig({ at, deps: { config: configOf(at.root, false) } })
+    expect((await refusal(off.run('upload', args))).code).toBe('TRANSFER_DISABLED')
+  })
+
+  /** `core` 를 직접 부르는 쪽에는 스키마가 없다. 부르거나 바꾸면 던지는 값도 온다. */
+  it.each<[string, unknown]>([
+    ['없음', undefined],
+    ['수', 7],
+    ['심볼', Symbol('x')],
+    ['문자열로 바꾸면 던지는 객체', { toString: () => { throw new Error('toString') } }],
+  ])('문자열이 아닌 인자(%s)도 거부의 까닭과 흔적을 지우지 못한다', async (_label, bad) => {
+    const args = { host: bad, localPath: bad, remotePath: bad } as TransferArgs
+    const cancelled = rig()
+    expect((await refusal(cancelled.run('upload', args, AbortSignal.abort()))).code).toBe('ABORTED')
+    expect(only(cancelled, 'security').detail).toEqual({ op: 'transfer', direction: 'upload' })
+
+    const path = rig()
+    const code = (await refusal(path.run('upload', { ...UP, remotePath: bad as string }))).code
+    refusedBefore(path, code)
+    expect(only(path, 'security').detail).toEqual({ op: 'transfer', direction: 'upload', host: 'web1', localPath: 'a.txt' })
+  })
+
+  it('인자가 통째로 없어도 흔적을 남긴다', async () => {
+    const r = rig()
+    expect((await refusal(r.run('upload', null as never))).code).toBe('INTERNAL')
+    refusedBefore(r, 'INTERNAL')
+  })
+
+  /** 모델이 고른 글자다. 꼬리 캐시 창(64 KiB)을 넘는 줄 하나가 매 기록마다 전체를 다시 읽게 한다. */
+  it('거부에 싣는 요청은 정제되고 유계다', async () => {
+    const wide = String.fromCodePoint(0xe0100).repeat(5000)
+    const r = rig()
+    await refusal(r.run('upload', { host: `h\n${wide}`, localPath: `l\n${wide}`, remotePath: `/r\n${wide}` }))
+    const line = JSON.stringify(only(r, 'security'))
+    expect(line).not.toContain(String.fromCodePoint(0xe0100))
+    const { host, localPath, remotePath } = only(r, 'security').detail as Record<string, string>
+    expect([host, localPath, remotePath].map((v) => [v?.slice(0, 8), v?.at(-1)])).toEqual([
+      ['h\\u000a\\', '…'], ['l\\u000a\\', '…'], ['/r\\u000a', '…'],
+    ])
+    expect(Buffer.byteLength(line)).toBeLessThan(32 * 1024)
+  })
+
+  it('요청 상한까지의 경로는 잘리지 않는다', async () => {
+    const remotePath = `/none/${'가'.repeat(MAX_TRANSFER_PATH_CHARS - 6)}`
+    const r = rig()
+    expect((await refusal(r.run('upload', { ...UP, remotePath }))).code).toBe('PATH_OUTSIDE_ROOT')
+    expect(only(r, 'security').detail).toMatchObject({ remotePath })
   })
 })
 

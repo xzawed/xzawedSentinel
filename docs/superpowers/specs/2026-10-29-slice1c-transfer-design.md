@@ -53,7 +53,9 @@
 ```
 
 0~4 의 거부는 아무것도 원격에 닿지 않았으므로 `security` 레코드를 **best-effort** 로 남긴다 — 파이프라인의
-`securityEvent` 와 같은 지위다(스펙 §8). 5 는 게이트다 — 터널의 `tunnel.open` 처럼 append 가 던지면 연결도
+`securityEvent` 와 같은 지위다(스펙 §8). `transfer.begin` 이 없으므로 무엇을 요청했는지는 이 레코드가 말한다: `detail` 의 `op` ·
+방향 · 호스트 · 두 경로이고, 경로는 **요청한 그대로**다(정제하고 길이를 묶는다 · [B-204]). 풀어 본 경로와 사유 문장은 싣지
+않는다. 5 는 게이트다 — 터널의 `tunnel.open` 처럼 append 가 던지면 연결도
 `sftp()` 도 없다. 단계 사이마다 취소를 확인한다.
 
 **exec 의 순서와 같고 터널과 다르다.** 터널은 연결(호스트키 검증) **뒤에** `tunnel.open` 을 쓴다
@@ -450,8 +452,8 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 
 | 시점 | 남는 기록 | 모델이 받는 것 |
 |---|---|---|
-| 0~3 (원격 전) | `security` (best-effort) | 코드 + 문장 |
-| 4 승인 | `security` | `APPROVAL_DENIED` · `APPROVAL_UNAVAILABLE` |
+| 0~3 (원격 전) | `security` (best-effort) — 요청한 것과 함께(§3) | 코드 + 문장 |
+| 4 승인 | `security` — 같다 | `APPROVAL_DENIED` · `APPROVAL_UNAVAILABLE` |
 | 5 `begin` 실패 | 없음 | `AUDIT_WRITE_FAILED` — 원격 0 |
 | 6 연결 · 호스트키 | `end(failed, connect)` | `HOST_KEY_*` · `SSH_CONNECT_FAILED` |
 | 6 SFTP 나 확장 없음 | `end(failed, sftp)` | `SFTP_UNSUPPORTED` — 원격에 아무것도 만들지 않았다 |

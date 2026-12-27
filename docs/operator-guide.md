@@ -521,6 +521,9 @@ Windows 에서는 `identityFile` 과 `localRoot` 를 드라이브 경로로 바�
 권한이 없다는 뜻이다 — 업로드면 위 `remoteRoots` 의 디렉터리 권한을 본다. 이런 실패는 stderr 에 나오지 않고, 서버나 연결이 낸 원문은 감사의
 `transfer.end` 의 `detail.why` 에 있다.
 
+**원격에 닿기 전에 거부된 전송**은 감사에 `transfer.begin` 없이 `security` 한 줄로 남는다. 사람이 거부했든 서버가 거부했든
+같다. 코드와 함께 요청한 방향 · 호스트 · 두 경로가 `detail` 에 있다.
+
 남은 파일은 감사(`state/audit/`)의 `transfer.end` 가 말한다. **나중에 저절로 지워지지 않는다.**
 
 | 감사의 칸 | 뜻 | 할 일 |
