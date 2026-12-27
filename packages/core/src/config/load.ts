@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { SentinelError } from '../errors.js'
+import { hasDotDotSegment } from '../policy/rules.js'
 import {
   ConfigSchema,
   HOST_PLATFORM,
@@ -12,6 +13,20 @@ import {
 /** 서버를 띄운 폴더와 드라이브가 무엇이든 같은 파일을 가리키는가. Windows 의 `/a` 는 `isAbsolute` 지만 현재 드라이브를 따른다. */
 const isFixedPath = (p: string, platform: PathPlatform): boolean =>
   path[platform].isAbsolute(p) && (platform === 'posix' || path.win32.parse(p).root.length > 1)
+
+/**
+ * 키 파일의 자리가 하나로 정해지는가. 첫 연결이 아니라 부팅이 말한다.
+ *
+ *   - 상대 경로와 `~` 는 서버를 띄운 폴더에 따라 다른 파일이거나 없는 파일이다.
+ *   - `..` 는 전송의 천장이 글자로 접고(`path.resolve`) 키는 쓴 그대로 읽는다. POSIX 에서 앞의 조각이 링크면 지키는 파일과 읽는
+ *     파일이 갈린다(B-162). Windows 는 둘 다 글자로 접지만 규칙은 하나로 둔다.
+ */
+function identityFileIssue(p: string, platform: PathPlatform): string | undefined {
+  if (!isFixedPath(p, platform)) return '절대 경로여야 한다 — ~ 는 펴지 않고, Windows 에서는 드라이브까지 적는다'
+  return hasDotDotSegment(platform === 'win32' ? p.replaceAll('\\', '/') : p)
+    ? '".." 조각은 쓸 수 없다 — 링크 뒤의 ".." 는 읽는 파일과 전송이 지키는 파일을 가른다. ".." 를 푼 경로를 적으라'
+    : undefined
+}
 
 /** 설정 소스는 단 하나다. 폴백 체인을 추가하지 말 것 (스펙 §6-1). */
 export function configPath(env: NodeJS.ProcessEnv, home: string, platform: PathPlatform = HOST_PLATFORM): string {
@@ -75,13 +90,11 @@ export function parseConfig(raw: unknown, platform: PathPlatform = HOST_PLATFORM
       issues: r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
     })
   }
-  // 상대 경로와 `~` 는 서버를 띄운 폴더에 따라 다른 파일이거나 없는 파일이다. 첫 연결이 아니라 여기서 말한다.
-  const relativeKeys = r.data.hosts.flatMap((h, i) =>
-    h.auth.kind === 'key' && !isFixedPath(h.auth.identityFile, platform)
-      ? [`hosts.${String(i)}.auth.identityFile: 절대 경로여야 한다 — ~ 는 펴지 않고, Windows 에서는 드라이브까지 적는다`]
-      : [],
-  )
-  if (relativeKeys.length > 0) throw new SentinelError('CONFIG_INVALID', '설정 검증 실패', { issues: relativeKeys })
+  const keyIssues = r.data.hosts.flatMap((h, i) => {
+    const issue = h.auth.kind === 'key' ? identityFileIssue(h.auth.identityFile, platform) : undefined
+    return issue === undefined ? [] : [`hosts.${String(i)}.auth.identityFile: ${issue}`]
+  })
+  if (keyIssues.length > 0) throw new SentinelError('CONFIG_INVALID', '설정 검증 실패', { issues: keyIssues })
   // **스키마 뒤 · 동결 전.** 사유는 스키마 사유와 같은 모양(`경로: 문장`)이고 값을 싣지 않는다 — 불변조건 9: 위험한
   // 설정은 검증에서 거부되고 그 거부는 프로세스 종료다.
   if (r.data.transfer !== undefined) {
