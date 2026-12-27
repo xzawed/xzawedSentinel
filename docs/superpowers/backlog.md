@@ -1899,14 +1899,11 @@ advisory vs 메일 주소)가 소유자 판정이고, GitHub 쪽 설정은 저�
 `SECURITY.md` 가 착지했다 — 범위(불변조건 10개 중 자주 숨는 여섯), 범위 밖(상태
 디렉터리 쓰기 권한 · §2-1), 공개 이슈 금지, 처리 약속.
 
-⚠ **그 창구는 아직 열려 있지 않다 — 그리고 그 사실이 문서에 적혀 있다.** 실측:
+**창구는 열렸다 — 2026-12-27 저장소를 공개하면서 켰다.** 실측:
 
-    gh api repos/xzawed/xzawedSentinel/private-vulnerability-reporting  → 404
-    gh repo view --json isPrivate                                       → true
+    gh api repos/xzawed/xzawedSentinel/private-vulnerability-reporting  → {"enabled":true}
 
-GitHub 은 그 기능을 **공개 저장소에만** 제공하고, 공개 전환일에 **직접 켜야 한다**
-(기본 꺼짐). private 인 동안은 바깥에서 코드를 볼 수 있는 사람이 없으므로 신고자도
-없다 — 목적지가 **없는** 것이 아니라 **아직 닫혀 있는** 것이고, 둘은 다르다.
+GitHub 은 그 기능을 **공개 저장소에만** 제공하고 기본은 꺼짐이다. 비공개로 되돌리면 창구도 닫힌다.
 
 ⚠ **셀 수 있는 것만 센다** — [B-134] 가 자동 병합에서 내린 것과 같은 결정이다.
 저장소 설정은 이 저장소 밖이라 단언하지 않는다. `repo-hygiene.test.ts` 가 파일 추적 ·
