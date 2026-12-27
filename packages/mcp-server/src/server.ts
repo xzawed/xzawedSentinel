@@ -915,6 +915,9 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
      * 와 같은 이유로 종료다.
      */
     const chain = built.deps.audit.verify(cfg.tenantId)
+    if (chain.unreadable === true) {
+      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 체인을 확인할 수 없다 (${chain.reason ?? '알 수 없음'})`)
+    }
     if (!chain.ok) {
       throw new SentinelError(
         'AUDIT_WRITE_FAILED',

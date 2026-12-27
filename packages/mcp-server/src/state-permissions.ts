@@ -76,10 +76,9 @@ export function stateFileWarnings(
   sfs: StateFs = realStateFs,
 ): string[] {
   const dir = stateDirOf(env, home)
-  const files = [
-    trustFileOf(dir, tenantId),
-    ...Object.values(auditFilesOf(auditDirOf(dir), tenantId)),
-  ]
+  // 잠금 파일은 내용이 없다 — 읽혀도 새는 것이 없다.
+  const { chain, anchor } = auditFilesOf(auditDirOf(dir), tenantId)
+  const files = [trustFileOf(dir, tenantId), chain, anchor]
   const out: string[] = []
   for (const f of files) {
     const mode = sfs.statMode(f)

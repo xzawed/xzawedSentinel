@@ -4,7 +4,8 @@ import path from 'node:path'
 import { canonicalJson } from '../config/load.js'
 import { isValidTenantId } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
-import { auditFilesOf } from './files.js'
+import { auditFilesOf, type AuditFiles } from './files.js'
+import { defaultLock, nap, type AuditLock } from './lock.js'
 import { redact } from './redact.js'
 
 export type Clock = () => Date
@@ -361,6 +362,15 @@ function build(event: AuditEvent, seq: number, prevHash: string, clock: Clock): 
 
 export type Anchor = { readonly seq: number; readonly hash: string }
 
+/** 레코드 하나가 그 자리에 이어지는가. 이어지지 않으면 까닭이다. */
+function linkIssue(r: AuditRecord, seq: number, prev: string, tenantId: string): string | undefined {
+  if (r.seq !== seq) return 'seq'
+  if (r.prevHash !== prev) return 'prevHash'
+  if (r.tenantId !== tenantId) return 'tenant'
+  const { hash, ...rest } = r
+  return hashOf(rest) === hash ? undefined : 'hash'
+}
+
 /**
  * 체인을 검증한다.
  *
@@ -387,16 +397,9 @@ export function verifyChain(
   for (let i = 0; i < records.length; i++) {
     const r = records[i]
     if (r === undefined) return { ok: false, brokenAt: i + 1, reason: 'missing' }
-    if (r.seq !== i + 1) return { ok: false, brokenAt: i + 1, reason: 'seq' }
-    if (r.prevHash !== prev) return { ok: false, brokenAt: i + 1, reason: 'prevHash' }
-    if (r.tenantId !== tenantId) {
-      return { ok: false, brokenAt: i + 1, reason: 'tenant' }
-    }
-    const { hash, ...rest } = r
-    if (hashOf(rest) !== hash) {
-      return { ok: false, brokenAt: i + 1, reason: 'hash' }
-    }
-    prev = hash
+    const reason = linkIssue(r, i + 1, prev, tenantId)
+    if (reason !== undefined) return { ok: false, brokenAt: i + 1, reason }
+    prev = r.hash
   }
   if (anchor !== undefined) {
     const last = records[records.length - 1]
@@ -407,7 +410,13 @@ export function verifyChain(
   return { ok: true }
 }
 
-export type VerifyResult = { ok: boolean; brokenAt?: number; reason?: string }
+export type VerifyResult = {
+  ok: boolean
+  brokenAt?: number
+  reason?: string
+  /** 깨졌다는 판정이 아니다 — 읽지 못했거나 다른 프로세스가 잠금을 쥐고 있다. */
+  unreadable?: true
+}
 
 export interface AuditSink {
   /** 실패는 조용히 넘어가지 않는다 — `SentinelError('AUDIT_WRITE_FAILED')` 를 던진다. */
@@ -465,16 +474,15 @@ export function createMemoryAuditSink(clock: Clock): AuditSink {
  * 그대로 둔다. 앵커에서 던지면 이미 쓴 줄이 **유령**으로 남으므로 여기서 되돌린다:
  * 호출자는 실패를 듣고 실행하지 않는데(불변조건 1) 감사만 "시작했다" 고 말하는 상태다.
  *
- * ⚠ **파일이 우리보다 커졌으면 건드리지 않는다.** 그것은 다른 쓰는 이가 끼어들었다는
- * 뜻이고(스펙 §9-15 는 단일 writer 를 요구하지만 그것을 집행하지는 않는다), 그때
- * 자르면 **남의 기록을 지운다** — 절단은 앵커가 막으려던 공격 그 자체다(B-46).
+ * ⚠ **파일이 우리보다 커졌으면 건드리지 않는다.** 그것은 잠금을 모르는 옛 판의 서버가
+ * 끼어들었다는 뜻이고(스펙 §9-15), 그때 자르면 **남의 기록을 지운다** — 절단은 앵커가 막으려던 공격 그 자체다(B-46).
  * 그 경우 앵커가 뒤처진 채로 남아 **다음 부팅이 거부한다**(실측) — 그것이 옳은 답이다.
  *
  * 반대로 **작으면 우리 줄이 부분만 써진 것**이다(파일을 줄이는 쓰는 이는 없다).
  * 그 반쪽은 정규형이 아니라 다음 `readRaw` 가 거부하므로, 잘라 내는 편이 낫다.
  *
  * ⚠ **export 인 이유**: 이 조건은 단일 프로세스 테스트로 `append` 를 통해 도달할 수
- * 없다(동기 코드 사이에 남이 끼어들 수 없다). 변이로 확인했다 — 조건을 지워도 전부
+ * 없다(잠금 안의 동기 코드 사이에 남이 끼어들 수 없다). 변이로 확인했다 — 조건을 지워도 전부
  * 초록이었다. `pathUnderIssue` 가 같은 이유로 열려 있다: **검사받지 않는 방어는
  * 다음 사람이 지운다.**
  */
@@ -489,296 +497,286 @@ export function rollbackOwnLine(target: string, sizeBefore: number, line: string
   }
 }
 
-export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
-  const chainFile = (t: string): string => path.resolve(auditFilesOf(dir, t).chain)
-  const anchorFile = (t: string): string => path.resolve(auditFilesOf(dir, t).anchor)
+/** 체인이 **읽혔고 깨져 있다.** 읽지 못했거나 잠금을 못 잡은 것과 갈라야 부팅이 멀쩡한 체인을 깨졌다고 말하지 않는다. */
+class BrokenChain extends SentinelError {
+  constructor(readonly verdict: VerifyResult) {
+    super(
+      'AUDIT_WRITE_FAILED',
+      `기존 감사 체인이 깨져 있다 (${verdict.reason ?? '알 수 없음'}${verdict.brokenAt === undefined ? '' : ` · ${String(verdict.brokenAt)}행`})`,
+    )
+  }
+}
+
+type Tail = { readonly seq: number; readonly hash: string; readonly prevHash: string; readonly size: number }
+const EMPTY: Tail = { seq: 0, hash: GENESIS, prevHash: '', size: 0 }
+
+const NL = 0x0a
+/** 꼬리 확인이 읽는 창. 이보다 긴 줄은 확인하지 못해 전부 다시 센다 — 재검증 쪽으로 실패한다. */
+const TAIL_WINDOW = 64 * 1024
+const READ_CHUNK = 1024 * 1024
+
+const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException).code
+const failed = (what: string, e: unknown): SentinelError => new SentinelError('AUDIT_WRITE_FAILED', `${what}: ${String(e)}`)
+
+/**
+ * **저장 바이트 = 해시 바이트를 읽는 쪽에서도 건다 (라운드64 F1).**
+ *
+ * `hashOf` 는 파스 트리를 해싱하므로 `{"hostId":"evil","hostId":"web1"}` 같은 줄이 검증을 통과하는데, 파일을 직접 읽는
+ * 쪽(grep · SIEM · 사람)은 `evil` 을 본다. 정규형과 같기를 요구하면 여분 공백 · 키 순서까지 닫힌다.
+ * **바이트로** 견준다 — 문자열로 견주면 잘못된 UTF-8 이 U+FFFD 로 접혀 통과한다.
+ */
+function parseLine(bytes: Buffer, at: number): AuditRecord {
+  let row: unknown
+  try {
+    row = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    throw new BrokenChain({ ok: false, brokenAt: at, reason: '손상된 줄' })
+  }
+  if (typeof row !== 'object' || row === null || Array.isArray(row)) {
+    throw new BrokenChain({ ok: false, brokenAt: at, reason: '손상된 줄' })
+  }
+  if (!Buffer.from(serialize(row as AuditRecord), 'utf8').equals(bytes)) {
+    throw new BrokenChain({ ok: false, brokenAt: at, reason: '정규형이 아닌 줄' })
+  }
+  return row as AuditRecord
+}
+
+/** `from` 바이트부터 완결된 줄마다 부른다. 끝의 개행 없는 조각을 돌려준다. 조각으로 읽어 문자열 길이 상한이 없다. */
+function eachLine(file: string, from: number, onLine: (bytes: Buffer) => void): Buffer {
+  let fd: number
+  try {
+    fd = fs.openSync(file, 'r')
+  } catch (e) {
+    // **없는 것**과 **읽을 수 없는 것**은 다르다(B-47). 전자만 빈 체인이다.
+    if (codeOf(e) === 'ENOENT') return Buffer.alloc(0)
+    throw failed('감사 파일을 읽을 수 없다', e)
+  }
+  try {
+    let pos = from
+    let rest = Buffer.alloc(0)
+    const left = fs.fstatSync(fd).size - from
+    const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK, Math.max(1, left)))
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, pos)
+      if (n <= 0) return rest
+      pos += n
+      const buf = Buffer.concat([rest, chunk.subarray(0, n)])
+      let start = 0
+      for (let i = buf.indexOf(NL); i >= 0; i = buf.indexOf(NL, start)) {
+        onLine(buf.subarray(start, i))
+        start = i + 1
+      }
+      rest = Buffer.from(buf.subarray(start))
+    }
+  } catch (e) {
+    if (e instanceof SentinelError) throw e
+    throw failed('감사 파일을 읽을 수 없다', e)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+export function createFileAuditSink(dir: string, clock: Clock, lock: AuditLock = defaultLock()): AuditSink {
+  const filesOf = (t: string): AuditFiles => auditFilesOf(path.resolve(dir), t)
 
   const readAnchor = (t: string): Anchor | undefined => {
     let raw: string
     try {
-      raw = fs.readFileSync(anchorFile(t), 'utf8')
+      raw = fs.readFileSync(filesOf(t).anchor, 'utf8')
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 앵커를 읽을 수 없다: ${String(e)}`)
+      if (codeOf(e) === 'ENOENT') return undefined
+      throw failed('감사 앵커를 읽을 수 없다', e)
     }
     try {
       const a = JSON.parse(raw) as Anchor
       if (typeof a.seq !== 'number' || typeof a.hash !== 'string') throw new Error('형상')
       return a
     } catch (e) {
-      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 앵커가 손상됐다: ${String(e)}`)
+      throw failed('감사 앵커가 손상됐다', e)
     }
   }
 
   /**
-   * **B-46 — 앵커는 체인 밖에 산다.** 같은 파일 안에 두면 꼬리를 자를 때 같이 잘린다.
-   * 신뢰 저장소와 같은 원자 교체다(tmp + fsync + rename).
+   * **B-46 — 앵커는 체인 밖에 산다.** 같은 파일 안에 두면 꼬리를 자를 때 같이 잘린다. 원자 교체다(tmp + fsync + rename).
+   *
+   * 잠금 안에서만 부르므로 우리 이름의 임시 파일은 죽은 프로세스의 것이다 — 지우고 새로 만든다.
    */
   const writeAnchor = (t: string, a: Anchor): void => {
-    const target = anchorFile(t)
-    const tmp = `${target}.${process.pid}.tmp`
-    try {
-      fs.writeFileSync(tmp, `${JSON.stringify(a)}\n`, { mode: 0o600 })
-      fs.chmodSync(tmp, 0o600)
-      const fd = fs.openSync(tmp, 'r+')
+    const target = filesOf(t).anchor
+    const tmp = `${target}.${String(process.pid)}.tmp`
+    const drop = (): void => {
       try {
+        fs.unlinkSync(tmp)
+      } catch {
+        // 없거나 지울 수 없는 것이다. 막고 있으면 아래의 `wx` 가 말한다.
+      }
+    }
+    drop()
+    try {
+      const fd = fs.openSync(tmp, 'wx', 0o600)
+      try {
+        fs.writeFileSync(fd, `${JSON.stringify(a)}\n`)
         fs.fsyncSync(fd)
       } finally {
         fs.closeSync(fd)
       }
-      fs.renameSync(tmp, target)
+      replace(tmp, target)
     } catch (e) {
+      drop()
+      throw failed('감사 앵커를 쓸 수 없다', e)
+    }
+  }
+
+  /** `from` 뒤의 줄을 전부 세어 잇는다. */
+  const scan = (t: string, from: Tail): { tail: Tail; torn: Buffer } => {
+    let tail = from
+    const torn = eachLine(filesOf(t).chain, from.size, (bytes) => {
+      const at = tail.seq + 1
+      const row = parseLine(bytes, at)
+      const reason = linkIssue(row, at, tail.hash, t)
+      if (reason !== undefined) throw new BrokenChain({ ok: false, brokenAt: at, reason })
+      tail = { seq: at, hash: row.hash, prevHash: row.prevHash, size: tail.size + bytes.length + 1 }
+    })
+    return { tail, torn }
+  }
+
+  /**
+   * **B-3 — tail 캐시.** 매 이벤트마다 전체를 읽으면 O(n²) 이고, `begin` 은 실행 전 경로라 느려지면 곧 거부가 된다.
+   *
+   * 캐시를 그냥 믿지 않는다(R33-02) — 그 자리에 **그 줄이 아직 있는지** 매번 확인하고, 그 뒤에 남이 붙인 것만 더 센다.
+   *
+   * ⚠ 프로세스가 살아 있는 동안의 **중간 레코드** 같은 크기 변조는 여기서 못 잡는다. 마지막 줄만 보기 때문이다. 그 자리는
+   * 부팅 1회 전수 검증(`verify`)이다 — 매 append 마다 전수 재독은 B-3 이 금지한 것이다.
+   */
+  const tails = new Map<string, Tail>()
+
+  const stillThere = (t: string, c: Tail): boolean => {
+    if (c.size === 0) return true
+    try {
+      const fd = fs.openSync(filesOf(t).chain, 'r')
       try {
-        fs.unlinkSync(tmp)
-      } catch {
-        // tmp 정리 실패는 원래 오류를 가리지 않는다.
+        const len = Math.min(c.size, TAIL_WINDOW)
+        const buf = Buffer.alloc(len)
+        if (fs.readSync(fd, buf, 0, len, c.size - len) !== len || buf[len - 1] !== NL) return false
+        const last = buf.subarray(len < 2 ? 0 : buf.lastIndexOf(NL, len - 2) + 1, len - 1)
+        // 저장된 `hash` 필드를 읽는 것으로는 부족하다 — 본문만 바꾸면 그대로다. 다시 셈한다(라운드34 M4).
+        const row = parseLine(last, c.seq)
+        return linkIssue(row, c.seq, c.prevHash, t) === undefined && row.hash === c.hash
+      } finally {
+        fs.closeSync(fd)
       }
-      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 앵커를 쓸 수 없다: ${String(e)}`)
+    } catch {
+      return false
     }
   }
 
-  /**
-   * **B-47 — 읽기 실패를 빈 체인으로 삼지 않는다.**
-   *
-   * 초판은 `catch { return [] }` 였다. JSON 한 줄이 깨지거나 일시적 권한 오류가 나면
-   * 빈 배열이 돌아오고, `append` 가 그 결과로 `prevHash = GENESIS` 를 골라 **같은 파일에
-   * 새 GENESIS 를 이어붙인다.** 이전 줄은 남아 있으므로 이후 `verifyChain` 은 깨지는데
-   * 서버는 "정상 감사 중" 으로 계속 돈다 — **무결성에 대해 fail-open** 이다.
-   *
-   * 파일이 **없는 것**과 **읽을 수 없는 것**은 다르다. 전자만 빈 체인이다.
-   */
-  const readRaw = (t: string): { rows: AuditRecord[]; size: number } => {
-    let raw: string
+  /** 체인의 끝을 앵커와 맞춰 본다. **잠금 안에서만** 부른다 — 밖에서는 남이 쓰는 중인 것을 깨졌다고 읽는다. */
+  const settle = (t: string): { tail: Tail; anchor: Anchor | undefined } => {
+    const cached = tails.get(t)
+    tails.delete(t)
+    const { tail, torn } = scan(t, cached !== undefined && stillThere(t, cached) ? cached : EMPTY)
+    if (torn.length > 0) throw new BrokenChain({ ok: false, brokenAt: tail.seq + 1, reason: '끝나지 않은 줄' })
+    let anchor = readAnchor(t)
+    if (anchor === undefined && tail.seq === 1) {
+      // 0번 앵커를 두지 않던 판이 첫 줄과 앵커 사이에서 죽은 모양이다. 두 줄부터는 앵커가 **지워진** 것이다.
+      anchor = { seq: 1, hash: tail.hash }
+      writeAnchor(t, anchor)
+    }
+    if (tail.seq !== (anchor?.seq ?? 0) || tail.hash !== (anchor?.hash ?? GENESIS)) {
+      throw new BrokenChain({ ok: false, reason: 'anchor' })
+    }
+    tails.set(t, tail)
+    return { tail, anchor }
+  }
+
+  const put = (t: string, event: AuditEvent): AuditRecord => {
+    const { tail, anchor } = settle(t)
+    // 첫 줄보다 **먼저** 0번 앵커를 둔다 — 그래야 "줄은 있는데 앵커가 없다" 를 거부할 수 있다.
+    if (anchor === undefined) writeAnchor(t, { seq: 0, hash: GENESIS })
+    const rec = build(event, tail.seq + 1, tail.hash, clock)
+    const line = `${serialize(rec)}\n`
+    const file = filesOf(t).chain
+    tails.delete(t)
     try {
-      raw = fs.readFileSync(chainFile(t), 'utf8')
+      const fd = fs.openSync(file, 'a', 0o600)
+      try {
+        const bytes = Buffer.from(line, 'utf8')
+        for (let at = 0; at < bytes.length; ) at += fs.writeSync(fd, bytes, at, bytes.length - at)
+        // **체인이 앵커보다 먼저 디스크에 닿는다** — 그래야 "앵커가 앞섰다" 가 정전일 수 없고 언제나 거부할 수 있다.
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { rows: [], size: 0 }
-      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 파일을 읽을 수 없다: ${String(e)}`)
+      rollbackOwnLine(file, tail.size, line)
+      throw failed('감사 레코드를 쓸 수 없다', e)
     }
-    const rows = raw
-      .split('\n')
-      .filter((l) => l.trim() !== '')
-      .map((l, i) => {
-        try {
-          const row = JSON.parse(l) as AuditRecord
-          /**
-           * **저장 바이트 = 해시 바이트를 읽는 쪽에서도 건다 (라운드64 F1).**
-           *
-           * `hashOf` 는 `canonicalJson(파싱 결과)` 를 해싱한다 — 즉 **파스 트리**를 본다.
-           * 그래서 줄 바이트가 달라도 파싱 결과만 같으면 `verifyChain` 이 통과한다.
-           * 실측으로 재현했다:
-           *
-           *     저장된 줄   {"hostId":"evil","hostId":"web1", …}
-           *     파싱 결과   hostId === 'web1'
-           *     verify      ok: true
-           *
-           * 파일을 **직접 읽는 쪽**(grep · SIEM · 사람)은 `evil` 을 본다. 같은 파일이
-           * 두 가지를 말하는데 검증은 초록이다 — R33-03 이 *"저장 바이트 = 해시 바이트"*
-           * 라고 적으며 닫았다고 한 구멍의 **남은 절반**이다(그때는 쓰는 쪽만 고쳤다).
-           *
-           * 여분 공백·키 순서·`e` 이스케이프도 같은 경로다. 정규형과 **바이트로**
-           * 같기를 요구하면 전부 닫힌다.
-           */
-          if (l !== serialize(row)) {
-            throw new SentinelError(
-              'AUDIT_WRITE_FAILED',
-              `감사 줄이 정규형이 아니다 (${String(i + 1)}행) — 저장 바이트와 해시 입력이 갈린다`,
-            )
-          }
-          return row
-        } catch (e) {
-          if (e instanceof SentinelError) throw e
-          // 손상된 줄을 건너뛰면 그 뒤 전부가 조용히 새 체인이 된다. 실행 전 경로에서
-          // 거부하는 편이 낫다 — 불변조건 1은 "감사 없이 실행하지 않는다" 이지
-          // "감사가 깨져도 실행한다" 가 아니다.
-          throw new SentinelError('AUDIT_WRITE_FAILED', `감사 체인 ${i + 1}행이 손상됐다`)
-        }
-      })
-    return { rows, size: Buffer.byteLength(raw, 'utf8') }
+    /**
+     * 앵커에서 던지면 체인에는 이미 줄이 있다. 호출자는 실패를 듣고 실행하지 않으므로(불변조건 1) 그 줄은 **유령**이다 —
+     * 우리가 붙인 바이트만 되돌린다. 다만 앵커가 이미 그 줄을 가리키면 기록은 끝난 것이다. 그때 자르면 앵커가 앞선다.
+     */
+    try {
+      writeAnchor(t, { seq: rec.seq, hash: rec.hash })
+    } catch (e) {
+      if (!anchorIs(t, rec)) {
+        rollbackOwnLine(file, tail.size, line)
+        throw e
+      }
+    }
+    tails.set(t, { seq: rec.seq, hash: rec.hash, prevHash: rec.prevHash, size: tail.size + Buffer.byteLength(line, 'utf8') })
+    return rec
   }
 
-  /**
-   * **앵커 경로가 실제로 쓰이는지 확인한다 (B-132 · 라운드72).**
-   *
-   * `open(체인, "a")` 만으로는 부족하다 — 체인 파일이 **이미 있으면** 그 열기는
-   * 디렉터리 쓰기 권한을 요구하지 않는데, 앵커는 **tmp 를 새로 만들어 rename**
-   * 하므로 그 권한이 필요하다. 실측(Docker · node:22-alpine · uid 1000):
-   *
-   *     디렉터리 0555 + 체인파일 존재 → verify ok · probe ok · append 가 앵커에서 EACCES
-   *
-   * `writeAnchor` 가 하는 것을 **그대로** 한다 — 같은 디렉터리에 `wx`(O_EXCL)로
-   * 만들고, 한 바이트 쓰고, `chmod` 하고, 지운다. 넷 다 `writeAnchor` 의 단계이고
-   * 라운드72 가 각각에서 부팅 통과 + append 실패를 재현했다(tmp 가 디렉터리 · FIFO ·
-   * 남의 소유 파일 · 0바이트라 못 본 ENOSPC).
-   *
-   * **`writeAnchor` 와 정확히 같은 경로를 쓴다.** 처음엔 다른 이름(`.probe`)을 썼는데,
-   * 그러면 **경로별 장애물을 못 본다** — 그 자리를 디렉터리나 FIFO 가 점유한 경우가
-   * 라운드72 Z1-1·Z1-2 이고, 테스트가 그것을 바로 드러냈다. 권한 장애는 두 경로가
-   * 같이 걸리지만 **점유는 그 경로에만** 걸린다.
-   *
-   * 충돌하지 않는다: `probeWritable` 과 `writeAnchor` 는 같은 프로세스 안에서 둘 다
-   * 동기이고 겹칠 수 없으며, 다른 프로세스는 pid 가 다르다. `O_EXCL` 이라 그 자리가
-   * 이미 있으면 실패로 떨어지는데 **그것도 옳은 답이다** — 막혀 있다는 뜻이다.
-   *
-   * ⚠ **ENOSPC 는 절반만 닫힌다.** 한 바이트가 써진다고 261바이트 레코드가 써진다는
-   * 보장은 없다. 여기서 닫는 것은 **처음부터 못 쓰는 경우**다.
-   */
-  const probeAnchorPath = (t: string): void => {
-    const probe = `${anchorFile(t)}.${String(process.pid)}.tmp`
-    let fd: number | undefined
+  const anchorIs = (t: string, rec: AuditRecord): boolean => {
     try {
-      fd = fs.openSync(probe, 'wx', 0o600)
-      fs.writeSync(fd, '0')
-      fs.closeSync(fd)
-      fd = undefined
-      fs.chmodSync(probe, 0o600)
+      const a = readAnchor(t)
+      return a?.seq === rec.seq && a.hash === rec.hash
+    } catch {
+      return false
+    }
+  }
+
+  const locked = <T>(t: string, run: () => T): T => {
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch (e) {
+      throw failed('감사 디렉터리를 만들 수 없다', e)
+    }
+    const release = lock(filesOf(t).lock)
+    try {
+      return run()
     } finally {
-      if (fd !== undefined) {
-        try {
-          fs.closeSync(fd)
-        } catch {
-          // 닫기 실패는 원래 오류를 가리지 않는다.
-        }
-      }
+      release()
+    }
+  }
+
+  /** 잠금 안에서 남아 있는 임시 앵커는 전부 죽은 프로세스의 것이다. */
+  const sweepTmp = (t: string): void => {
+    const prefix = `${path.basename(filesOf(t).anchor)}.`
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith(prefix) || !/^\d+\.tmp$/u.test(f.slice(prefix.length))) continue
       try {
-        fs.unlinkSync(probe)
+        fs.unlinkSync(path.join(dir, f))
       } catch {
-        // 애초에 안 만들어졌으면 지울 것도 없다.
+        // 디렉터리가 점유했으면 이어지는 앵커 쓰기가 말한다.
       }
     }
   }
 
-
-  /**
-   * **B-3 — tail 캐시.** 매 이벤트마다 전체를 읽으면 O(n²) 이고, `audit.begin` 은
-   * **실행 전 경로**라 성능 실패가 곧 실행 거부로 증폭된다.
-   *
-   * **R33-02 — 그런데 캐시를 그냥 믿으면 안 된다.** 초판은 캐시가 있으면 파일을 다시
-   * 읽지 않았다. 실측: 프로세스 생존 중 파일이 절단돼도 `append` 가 성공해 빈 파일에
-   * `seq 2` 를 썼고, 같은 디렉터리의 두 싱크(Task 12 가 만들 서버 + CLI 구성)가
-   * `seq 1,2,2` 를 만들었다.
-   *
-   * 그래서 캐시에 **파일 크기**를 함께 들고, 매번 `stat` 한 번으로 대조한다. 크기가
-   * 다르면 누가 건드린 것이므로 다시 읽고 다시 검증한다. `stat` 은 O(1) 이라 B-3 의
-   * 목적을 해치지 않는다.
-   *
-   * ⚠ 이것은 **진짜 동시 쓰기를 막지 못한다.** 두 프로세스가 같은 순간에 `appendFileSync`
-   * 하면 여전히 갈린다 — 그것은 파일 잠금이 필요하고 1-C 소관이다(스펙 §9-15 단일 writer).
-   * 여기서 닫는 것은 **순차적으로 갈리는 경우**이고, 그것이 서버+CLI 구성의 실제 모습이다.
-   *
-   * ⚠ 그리고 프로세스가 살아 있는 동안의 **중간 레코드** 같은 크기 변조는 여기서 못 잡는다.
-   * 꼬리와 크기만 보기 때문이다. 그 변조는 **탐지 자체가 사라지는 것은 아니다** —
-   * `verifyChain` 이 어느 읽기에서든 잡고, 부팅 시 1회 전체 검증(B-46 · Task 12)이
-   * 그 자리다. 매 append 마다 전수 재독은 O(n²) 이고 B-3 이 금지한 것이다.
-   */
-  const tail = new Map<string, { hash: string; seq: number; size: number }>()
-
-  const sizeOf = (t: string): number => {
+  const judged = (t: string, run: () => VerifyResult): VerifyResult => {
+    if (!isValidTenantId(t)) return { ok: false, reason: `tenantId 가 상태 파일명 규칙에 맞지 않는다: ${JSON.stringify(t)}` }
     try {
-      return fs.statSync(chainFile(t)).size
+      return run()
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0
-      throw new SentinelError('AUDIT_WRITE_FAILED', `감사 파일을 볼 수 없다: ${String(e)}`)
+      if (e instanceof BrokenChain) return e.verdict
+      return { ok: false, reason: e instanceof Error ? e.message : String(e), unreadable: true }
     }
-  }
-
-  /**
-   * 파일의 **마지막 레코드 해시**만 읽는다. 크기 대조만으로는 **같은 크기 변조**를
-   * 못 잡는다 — 라운드34 실측: `"web1"` 을 `"web2"` 로 바꾸면 길이가 같아 warm 캐시가
-   * 통과했고, `append` 가 성공해 `hostIds web2,web1` 인 **깨진 체인**을 남겼다.
-   *
-   * 꼬리 한 줄만 보므로 O(1) 이다(B-3 의 목적을 해치지 않는다). 창(64KiB)보다 긴
-   * 레코드면 줄이 잘려 파싱이 실패하는데, 그때는 "확인 못 함" 으로 떨어져 전체를
-   * 다시 읽는다 — **재검증 쪽으로 실패한다.**
-   */
-  const TAIL_WINDOW = 64 * 1024
-  const lastRecordHash = (t: string, size: number): string | undefined => {
-    if (size === 0) return undefined
-    const fd = fs.openSync(chainFile(t), 'r')
-    try {
-      const len = Math.min(size, TAIL_WINDOW)
-      const buf = Buffer.alloc(len)
-      fs.readSync(fd, buf, 0, len, size - len)
-      const lines = buf.toString('utf8').split('\n').filter((l) => l.trim() !== '')
-      const last = lines[lines.length - 1]
-      if (last === undefined) return undefined
-      const rec = JSON.parse(last) as AuditRecord
-      /**
-       * ⚠ **저장된 `hash` 필드를 읽는 것으로는 부족하다.** 초판이 그렇게 했고 M4 를
-       * 못 잡았다 — 본문만 바꾸면 그 필드는 그대로이기 때문이다(실측: `"web1"` →
-       * `"web2"` 뒤에도 캐시가 확인됐고 append 가 성공했다). **다시 계산해서** 본다.
-       */
-      const { hash, ...rest } = rec
-      return hashOf(rest) === hash ? hash : undefined
-    } finally {
-      fs.closeSync(fd)
-    }
-  }
-
-  const tailOf = (t: string): { hash: string; seq: number; size: number } => {
-    const cached = tail.get(t)
-    if (cached !== undefined && cached.size === sizeOf(t)) {
-      let confirmed = false
-      try {
-        confirmed = lastRecordHash(t, cached.size) === cached.hash
-      } catch {
-        confirmed = false // 못 읽거나 못 파싱하면 전체를 다시 본다
-      }
-      if (confirmed) return cached
-    }
-
-    const { rows, size } = readRaw(t)
-    const v = verifyChain(rows, readAnchor(t), t)
-    if (!v.ok) {
-      throw new SentinelError(
-        'AUDIT_WRITE_FAILED',
-        `기존 감사 체인이 깨져 있다 (${v.reason ?? '알 수 없음'}${v.brokenAt === undefined ? '' : ` · ${v.brokenAt}행`})`,
-      )
-    }
-    const last = rows[rows.length - 1]
-    const fresh = { hash: last?.hash ?? GENESIS, seq: rows.length, size }
-    tail.set(t, fresh)
-    return fresh
   }
 
   const sink: AuditSink = {
     append(tenantId, event) {
       assertTenant(tenantId, event)
-      const t = tailOf(tenantId)
-      const rec = build(event, t.seq + 1, t.hash, clock)
-      const line = `${serialize(rec)}\n`
-      try {
-        fs.mkdirSync(dir, { recursive: true })
-        const target = chainFile(tenantId)
-        // `mode` 는 **파일을 새로 만들 때만** 적용된다. 0644 로 이미 존재하면 그대로다.
-        const existed = fs.existsSync(target)
-        fs.appendFileSync(target, line, { mode: 0o600 })
-        if (!existed) fs.chmodSync(target, 0o600)
-      } catch (e) {
-        // 캐시를 무효화한다 — 쓰기가 부분 성공했을 수 있으므로 다음 append 가
-        // 파일을 다시 읽어 진실을 확인하게 한다.
-        tail.delete(tenantId)
-        throw new SentinelError('AUDIT_WRITE_FAILED', `감사 레코드를 쓸 수 없다: ${String(e)}`)
-      }
-      /**
-       * **앵커가 먼저 밀리면 "체인이 앵커보다 짧다" 가 되어 fail-closed 다. 순서가 중요하다.**
-       *
-       * 그런데 순서에는 대가가 있다 — 여기서 던지면 **체인에는 이미 줄이 있다.**
-       * 호출자는 실패를 듣고 실행하지 않으므로(불변조건 1) 그 줄은 **유령**이다:
-       * 감사는 "시작했다" 고 말하는데 아무 일도 일어나지 않았다. 실패를 반복하면
-       * 유령이 계속 쌓인다(라운드72 Z1-1 실측: 재시도마다 seq 가 늘었다).
-       *
-       * 그래서 **전부 아니면 전무**로 만든다 — 우리가 붙인 바이트만 되돌린다.
-       */
-      try {
-        writeAnchor(tenantId, { seq: rec.seq, hash: rec.hash })
-      } catch (e) {
-        rollbackOwnLine(chainFile(tenantId), t.size, line)
-        tail.delete(tenantId)
-        throw e
-      }
-      tail.set(tenantId, { hash: rec.hash, seq: rec.seq, size: t.size + Buffer.byteLength(line, 'utf8') })
-      return rec
+      return locked(tenantId, () => put(tenantId, event))
     },
     read: (tenantId) => {
       if (!isValidTenantId(tenantId)) {
@@ -787,55 +785,61 @@ export function createFileAuditSink(dir: string, clock: Clock): AuditSink {
           `tenantId 가 상태 파일명 규칙에 맞지 않는다: ${JSON.stringify(tenantId)}`,
         )
       }
-      return readRaw(tenantId).rows
+      const rows: AuditRecord[] = []
+      const torn = eachLine(filesOf(tenantId).chain, 0, (bytes) => rows.push(parseLine(bytes, rows.length + 1)))
+      if (torn.length > 0) throw new BrokenChain({ ok: false, brokenAt: rows.length + 1, reason: '끝나지 않은 줄' })
+      return rows
     },
     /**
-     * **B-83 — 부팅 1회 전수 검증.** 꼬리 캐시를 **타지 않는다**: `readRaw` 로 전부
-     * 다시 읽고 `readAnchor` 와 대조한다. 캐시를 태우면 이 함수가 막으려는 바로 그
-     * 사각지대(중간 줄 동일 크기 변조)를 자기도 못 본다.
+     * **B-83 — 부팅 1회 전수 검증.** 앞선 캐시를 버리고 처음부터 센다 — 태우면 이 함수가 막으려는 바로 그 사각지대(중간 줄
+     * 동일 크기 변조)를 자기도 못 본다.
      *
-     * 읽기 자체가 실패하면(권한·손상) 그것도 판정이다 — 조용히 `ok` 를 주지 않는다.
+     * 큰 체인을 세는 동안 남의 `begin` 을 막지 않도록 앞부분은 잠금 없이 세고, 나머지와 **판정**만 잠금 안에서 한다.
      */
-    verify: (tenantId) => {
-      if (!isValidTenantId(tenantId)) {
-        return { ok: false, reason: 'tenant' }
-      }
-      try {
-        return verifyChain(readRaw(tenantId).rows, readAnchor(tenantId), tenantId)
-      } catch (e) {
-        return { ok: false, reason: e instanceof Error ? e.message : String(e) }
-      }
-    },
+    verify: (tenantId) =>
+      judged(tenantId, () => {
+        tails.delete(tenantId)
+        try {
+          tails.set(tenantId, scan(tenantId, EMPTY).tail)
+        } catch {
+          // 남이 쓰는 중이었을 수 있다. 잠금 안에서 처음부터 다시 센다.
+        }
+        return locked(tenantId, () => {
+          settle(tenantId)
+          return { ok: true }
+        })
+      }),
     /**
-     * **`append` 가 실제로 하는 것을 그대로 한다 — 바이트만 0이다.**
+     * **`append` 의 경로를 그대로 지난다 — 줄만 붙이지 않는다.** 체인을 `a` 로 열고, 앵커를 **같은 값으로 다시 쓴다.**
      *
-     * `mkdir` + `open(a)` 는 `append` 의 첫 두 동작이고, 실측에서 EPERM 으로 죽은 것이
-     * 정확히 그 `open` 이다. `access(W_OK)` 를 쓰지 않는다 — Windows 에서 디렉터리에
-     * 대해 읽기 전용 속성만 보므로 **거짓 초록**을 준다.
+     * 체인 파일이 이미 있으면 그 열기는 디렉터리 쓰기 권한을 요구하지 않는데 앵커 교체는 요구한다(라운드72). 앵커가 읽기
+     * 전용이거나 그 자리를 무엇이 점유한 것도 실제로 써 봐야 드러난다. `access(W_OK)` 는 Windows 에서 거짓 초록을 준다.
      *
-     * 파일을 새로 만들면 `append` 와 **같은 규율**로 0600 을 건다. 다르게 만들면 첫
-     * 부팅이 만든 파일만 열려 있게 된다.
-     *
-     * ⚠ 앵커 쓰기(tmp+rename)까지는 증명하지 않는다. 파일이 없을 때는 `open` 자체가
-     * 디렉터리 쓰기를 요구해 같이 닫히지만, **이미 있을 때는 아니다.** 그 경우는 첫
-     * `append` 에서 잡힌다 — 여기서 잡는다고 적지 않는다.
+     * ⚠ 여기서 닫는 것은 **처음부터 못 쓰는 경우**다. 탐침이 통과한다고 다음 줄이 들어갈 공간이 있다는 뜻은 아니다.
      */
-    probeWritable: (tenantId) => {
-      if (!isValidTenantId(tenantId)) {
-        return { ok: false, reason: `tenantId 가 상태 파일명 규칙에 맞지 않는다: ${JSON.stringify(tenantId)}` }
-      }
-      try {
-        fs.mkdirSync(dir, { recursive: true })
-        const target = chainFile(tenantId)
-        const existed = fs.existsSync(target)
-        fs.closeSync(fs.openSync(target, "a", 0o600))
-        if (!existed) fs.chmodSync(target, 0o600)
-        probeAnchorPath(tenantId)
-        return { ok: true }
-      } catch (e) {
-        return { ok: false, reason: e instanceof Error ? e.message : String(e) }
-      }
-    },
+    probeWritable: (tenantId) =>
+      judged(tenantId, () =>
+        locked(tenantId, () => {
+          const { anchor } = settle(tenantId)
+          sweepTmp(tenantId)
+          fs.closeSync(fs.openSync(filesOf(tenantId).chain, 'a', 0o600))
+          writeAnchor(tenantId, anchor ?? { seq: 0, hash: GENESIS })
+          return { ok: true }
+        }),
+      ),
   }
   return Object.freeze(sink)
+}
+
+/** Windows 는 남이 대상을 잠깐 읽는 동안의 교체를 거부한다([B-198]). 금방 풀리므로 짧게 다시 한다. */
+function replace(from: string, to: string): void {
+  for (let left = 10; ; left -= 1) {
+    try {
+      fs.renameSync(from, to)
+      return
+    } catch (e) {
+      if (left === 0 || !['EPERM', 'EACCES', 'EBUSY'].includes(codeOf(e) ?? '')) throw e
+      nap(20)
+    }
+  }
 }
