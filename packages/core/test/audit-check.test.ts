@@ -221,6 +221,16 @@ describe('크래시의 흔적', () => {
     expect(checkAudit(dir, 'local')).toMatchObject({ trace: 'anchor-behind', segments: [{ result: 'ok' }, { result: 'ok', records: 2 }] })
     expect(boots()).toBe(true)
   })
+  it('첫 줄만 적고 죽어 앵커가 아직 없다 — 지워진 앵커가 아니다', () => {
+    seed(1)
+    fs.rmSync(anchorFile())
+    expect(checkAudit(dir, 'local')).toEqual({
+      segments: [{ file: 'local.jsonl', result: 'ok', records: 1, first: 1 }],
+      trace: 'anchor-behind',
+    })
+    expect(boots()).toBe(true)
+  })
+
   it('두 줄 뒤처진 것은 흔적이 아니다', () => {
     const s = createFileAuditSink(dir, () => new Date(0))
     s.append('local', ev('A'))
