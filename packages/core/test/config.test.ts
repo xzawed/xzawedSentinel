@@ -10,7 +10,8 @@ import {
 import { HOST_PLATFORM, canonicalAbsPathIssue, pathUnderIssue, type PathPlatform } from '../src/config/schema.js'
 import { matchAllowRule } from '../src/policy/allowlist.js'
 import { MAX_AUTO_ALLOW_ARG_BYTES } from '../src/policy/rules.js'
-import { requestedRemoteIssue } from '../src/transfer/paths.js'
+import { MAX_TRANSFER_PATH_CHARS } from '../src/transfer/limits.js'
+import { containingRemoteRoot, requestedRemoteIssue } from '../src/transfer/paths.js'
 import { assertWireEncodable, wireEncodableIssue } from '../src/wire/quote.js'
 import { SentinelError } from '../src/errors.js'
 
@@ -1168,10 +1169,25 @@ describe('transfer.remoteRoots 가 정규형 계약을 탄다 (B-40)', () => {
     expect(c.transfer?.remoteRoots).toEqual(['/'])
   })
 
-  it('자식 길이 상한은 걸지 않는다 — 그 상한은 매처의 사정이고 전송에는 매처가 없다', () => {
-    const long = `/${'a'.repeat(5000)}`
-    const c = withRoots([long]) as { transfer?: { remoteRoots: string[] } }
-    expect(c.transfer?.remoteRoots).toEqual([long])
+  /**
+   * **어떤 요청도 담지 못하는 루트는 죽은 설정이다** (소유자 결정 2026-12-27 · B-162). 상한은 매처의 것(4096 바이트)이 아니라 요청
+   * 경로의 것이다. 경계를 숫자로 적지 않고 **요청 쪽 판정에 물어서** 정한다 — 한쪽만 바뀌면 여기서 갈린다.
+   */
+  it.each([-3, -2, -1, 0, 1, 4000])('길이가 요청 상한 %i 인 루트 — 그 아래의 가장 짧은 요청이 통할 때만 받는다', (off) => {
+    const root = `/${'a'.repeat(MAX_TRANSFER_PATH_CHARS + off - 1)}`
+    const shortest = `${root}/b`
+    expect(containingRemoteRoot(shortest, [root])).toBe(root)
+    const usable = requestedRemoteIssue(shortest) === undefined
+    expect(usable).toBe(off <= -2)
+    const issues = issuesOf({ ...minimal, transfer: { localRoot: '/out', remoteRoots: ['/srv/app', root] } }, 'posix')
+    expect(issues).toEqual(usable ? [] : [expect.stringMatching(/^transfer\.remoteRoots\.1: remoteRoots: 너무 길다/)])
+    expect(issues.join()).not.toContain('aaaa')
+  })
+
+  it('길이는 바이트가 아니라 요청과 같은 단위로 센다', () => {
+    const root = `/${'가'.repeat(MAX_TRANSFER_PATH_CHARS - 3)}`
+    expect(requestedRemoteIssue(`${root}/b`)).toBeUndefined()
+    expect(() => withRoots([root])).not.toThrow()
   })
 
   /**

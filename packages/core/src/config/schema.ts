@@ -2,6 +2,7 @@ import { isIPv6 } from 'node:net'
 import path from 'node:path'
 import { z } from 'zod'
 import { MAX_AUTO_ALLOW_ARG_BYTES, hasDotDotSegment } from '../policy/rules.js'
+import { MAX_TRANSFER_PATH_CHARS } from '../transfer/limits.js'
 import { hasDeceptive } from '../text/deceptive.js'
 import { endsWithDotOrSpace, hasWin32ForbiddenChar, isWindowsDeviceName } from '../transfer/win32-names.js'
 import { wireEncodableIssue } from '../wire/quote.js'
@@ -448,6 +449,16 @@ export function remotePathIssue(p: string): string | undefined {
   return hasDeceptive(p) ? DECEPTIVE_PATH_MSG : undefined
 }
 
+/**
+ * 어떤 요청도 담지 못하는 루트인가 — 조용히 죽은 설정이다(소유자 결정 2026-12-27 · [B-162]). 그 아래의 가장 짧은 경로는 구분자와 한
+ * 글자를 더한 것이고, 요청의 길이 상한(`requestedRemoteIssue`)이 그것도 거부한다. 두 상한이 갈리지 않는지는 `config.test.ts` 가
+ * 요청 쪽 판정에 물어서 본다.
+ */
+const tooLongRootIssue = (root: string): string | undefined =>
+  root.length + '/x'.length > MAX_TRANSFER_PATH_CHARS
+    ? `너무 길다 — 요청 경로는 ${String(MAX_TRANSFER_PATH_CHARS)}자(UTF-16 코드 유닛)까지라 이 루트 아래의 경로를 하나도 요청할 수 없다`
+    : undefined
+
 const ROOT_TRAILING_SEPARATOR_MSG =
   '끝에 구분자를 붙이지 않는다 — 정규형은 하나여야 한다 (예외는 루트 자체뿐이다)'
 const ROOT_NON_CANONICAL_MSG =
@@ -781,9 +792,9 @@ export const ConfigSchema = z
      * `/` 이므로 **가두려던 것이 파일시스템 전체**가 된다 — `pathUnder` 가 같은 이유로
      * 부팅에서 거부하는 값인데 이 표면만 통과하고 있었다.
      *
-     * ⚠ **여기서 거는 것은 경로 모양과 정의역뿐이고 넓이는 아니다** (소유자 결정 2026-09-19).
-     * `"/"` 금지와 자식 길이 상한은 allowlist 의미론이라 전송에 근거가 없다 —
-     * `canonicalAbsPathIssue` 가 그 경계다. 와이어 정의역은 `pathUnder` 와 같은 이유로 여기서도
+     * ⚠ **여기서 거는 것은 경로 모양과 정의역과 죽은 길이뿐이고 넓이는 아니다** (소유자 결정 2026-09-19).
+     * `"/"` 금지와 매처의 자식 길이 상한(4096 바이트)은 allowlist 의미론이라 전송에 근거가 없다 —
+     * `canonicalAbsPathIssue` 가 그 경계다. 길이는 **요청의 상한**으로 본다(`tooLongRootIssue` · 2026-12-27). 와이어 정의역은 `pathUnder` 와 같은 이유로 여기서도
      * 막는다: 실어 나를 수 없는 경로는 **영원히 쓰이지 않는 설정**이고, 조용히 죽은 설정보다
      * 부팅 오류가 낫다. 기만 코드포인트는 전송 루트가 이제 **승인 화면에 가기** 때문에 막는다
      * (1-C 계획이 정한 것 4) — 셋은 모두 `remotePathIssue` 하나가 갖는다.
@@ -791,7 +802,7 @@ export const ConfigSchema = z
      * ⚠ **배열 전체를 돈다.** 첫 원소만 보면 뒤에 숨긴 한 줄이 통과한다.
      */
     cfg.transfer?.remoteRoots.forEach((root, i) => {
-      const issue = remotePathIssue(root)
+      const issue = remotePathIssue(root) ?? tooLongRootIssue(root)
       if (issue !== undefined) {
         ctx.addIssue({
           code: 'custom',
