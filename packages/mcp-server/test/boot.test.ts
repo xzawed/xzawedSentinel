@@ -252,7 +252,7 @@ describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
       isError: boolean
     }
     expect(c.runPipeline).toHaveBeenCalledTimes(1)
-    expect(r.structuredContent).toEqual(RESULT.structured)
+    expect(r.structuredContent).toEqual({ ...RESULT.structured, text: RESULT.text })
     expect(r.isError).toBe(false)
   })
 

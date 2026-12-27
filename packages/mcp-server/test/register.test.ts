@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import {
   MAX_COMMANDS_IN_FLIGHT,
@@ -396,10 +397,16 @@ describe('TransferResult → MCP 응답', () => {
   }
   const textOf = (r: TransferResult): string => toTransferResult(r).content[0]?.text ?? ''
 
+  /** 구조화 필드만 모델에게 주는 클라이언트가 있다(B-208). 본문에만 있는 말은 거기서 사라진다. */
+  it('증적이 온전하지 않다는 말도 구조화 필드에 있다', () => {
+    const m = toTransferResult({ ...DONE, auditIncomplete: true })
+    expect(m.structuredContent['note']).toMatch(/^\[불완전\] .*\nposix-rename 이 성공했다/)
+    expect(m.content[0]?.text.startsWith(`${String(m.structuredContent['note'])}\n{`)).toBe(true)
+  })
+
   it('결과 열 필드를 그대로 싣고, 본문에도 있다', () => {
     const m = toTransferResult(DONE)
-    expect(m.structuredContent).toEqual(DONE)
-    expect(Object.keys(m.structuredContent)).toHaveLength(10)
+    expect(m.structuredContent).toEqual({ ...DONE, note: textOf(DONE).split('\n')[0] })
     expect(m.isError).toBe(false)
     expect(JSON.parse(textOf(DONE).split('\n').slice(1).join('\n'))).toEqual(DONE)
   })
@@ -485,10 +492,58 @@ describe('list-hosts 의 투영 — 비밀은 실리지 않는다', () => {
 describe('PipelineResult → MCP 응답 (B-35)', () => {
   it('성공은 구조화 필드와 텍스트를 함께 싣는다', () => {
     const m = toMcpResult(RESULT)
-    expect(m.structuredContent).toEqual(RESULT.structured)
+    expect(m.structuredContent).toEqual({ ...RESULT.structured, text: RESULT.text })
     expect(m.content).toEqual([{ type: 'text', text: RESULT.text }])
     expect(m.isError).toBe(false)
   })
+
+  /**
+   * SDK 의 클라이언트는 한 줄이 상한을 넘으면 **연결을 끊는다** — 명령은 이미 돌았고 그 뒤의 호출도 전부 실패한다. 상한을 크게 잡은 호스트에서
+   * 원격이 제어문자를 쏟으면 JSON 에서 여섯 배로 불어난다.
+   */
+  describe('한 줄에 다 못 싣는 출력 (B-208)', () => {
+    const big = (n: number, over: Partial<StructuredResult> = {}) =>
+      toMcpResult({ ...withStructured(over), text: `시작${'\u0001'.repeat(n)}끝` })
+    const line = (m: unknown): number => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 'x'.repeat(100), result: m }))
+    const MiB = 1024 * 1024
+
+    // 넷째와 여섯째는 출력만 세면 상한에 딱 드는 크기다 — 나머지 필드의 자리를 빼야 한다.
+    it.each([10, 0.8 * MiB, 0.9 * MiB, (9.9375 * MiB) / 12 - 3, 1.6 * MiB, (9.9375 * MiB) / 6 - 3, 1.8 * MiB, 10 * MiB])('제어문자 %d 개 — 줄이 상한 안이고 스키마를 지킨다', (n) => {
+      const m = big(Math.round(n), { exitCode: 7 })
+      // 클라이언트는 버퍼를 센다 — 마지막 읽기(64 KiB)에 다음 응답이 딸려 올 수 있다.
+      expect(line(m)).toBeLessThan(STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024)
+      expect(PipelineOutputSchema.strict().safeParse(m.structuredContent).success).toBe(true)
+      for (const t of [m.content[0]?.text, m.structuredContent['text']]) expect(t).toMatch(/^\[종료\] 종료 코드 7\n/)
+    })
+
+    it('두 번은 못 싣고 한 번은 실을 수 있으면 본문에 싣고, 구조화 필드는 거기 있다고 말한다', () => {
+      const m = big(MiB)
+      expect(m.content[0]?.text).toMatch(/^시작.*끝$/)
+      expect(m.structuredContent['text']).toMatch(/content 에만 있다. 명령은 돌았다/)
+      expect(m.isError).toBe(false)
+    })
+
+    it('한 번도 못 실으면 출력을 버렸다고 말하고 불완전으로 친다', () => {
+      const m = big(2 * MiB)
+      expect(m.content[0]?.text).toMatch(/^\[불완전\] .*명령은 돌았다/)
+      expect(m.structuredContent['text']).toBe(m.content[0]?.text)
+      expect(m.isError).toBe(true)
+    })
+  })
+
+  /**
+   * **어느 쪽만 읽어도 같은 것을 안다 (B-208).** Claude Code 는 `structuredContent` 가 있으면 본문을 버린다(실측 2.1.358) — 모델이
+   * 명령의 출력도 봉투도 못 봤다. 본문만 읽는 클라이언트도 있어 둘 다 싣는다.
+   */
+  it.each([{}, { timedOut: true }, { auditIncomplete: true }, { outputCut: true }, { exitCode: 7 }, { exitCode: null, exitSignal: 'SIGKILL' }])(
+    '본문의 글이 구조화 필드에 글자까지 같게 있다 — %o',
+    (over) => {
+      const m = toMcpResult(withStructured(over))
+      expect(m.structuredContent['text']).toBe(m.content[0]?.text)
+      expect(m.structuredContent['text']).toContain(RESULT.text)
+      expect(PipelineOutputSchema.strict().safeParse(m.structuredContent).success).toBe(true)
+    },
+  )
 
   it('exit ≠ 0 은 오류가 아니다 — 명령 실패는 정상 결과다', () => {
     expect(toMcpResult(withStructured({ exitCode: 1 })).isError).toBe(false)
@@ -551,11 +606,10 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(toMcpResult(withStructured({ coreDumped: true })).isError).toBe(false)
   })
 
-  it('출력 스키마가 structured 를 그대로 받는다', () => {
+  it('출력 스키마가 structured 와 본문을 그대로 받는다', () => {
     expect(Object.keys(PipelineOutputSchema.shape).sort()).toEqual(
-      Object.keys(RESULT.structured).sort(),
+      [...Object.keys(RESULT.structured), 'text'].sort(),
     )
-    expect(PipelineOutputSchema.safeParse(RESULT.structured).success).toBe(true)
   })
 })
 
