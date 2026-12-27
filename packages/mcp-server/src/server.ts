@@ -34,7 +34,7 @@ import {
   readConfigSource,
   riskyArgv0Warnings,
   splitWordWarnings,
-  deniedByHuman,
+  denial,
   unavailableError,
   runPipeline,
   runTransfer,
@@ -459,6 +459,11 @@ async function openTunnelOp(
     // **타고 온 창의 끝**이다. 새로 재지 않는다.
     windowEndsMs = existing.expMs
   } else {
+    const refuse = denial('사람이 터널 승인을 거부했다', grants, {
+      tenantId: ctx.principal.tenantId,
+      principalId: ctx.principal.id,
+      hostId: host.config.id,
+    })
     const answer = await createTunnelApprover(c, rt.ttlMs, warnUnasked).request({
       hostId: frozen.hostId,
       remoteHost: frozen.remoteHost,
@@ -474,13 +479,7 @@ async function openTunnelOp(
     // 거부는 바로 뒤따른 취소에 지워지지 않는다 — exec 과 같다(`pipeline.ts`).
     if (answer.kind !== 'decline' && c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
     if (answer.kind === 'unavailable') throw unavailableError(answer)
-    if (answer.kind !== 'accept') {
-      throw deniedByHuman('사람이 터널 승인을 거부했다', grants, {
-        tenantId: ctx.principal.tenantId,
-        principalId: ctx.principal.id,
-        hostId: host.config.id,
-      })
-    }
+    if (answer.kind !== 'accept') throw refuse()
     const answeredMs = rt.now()
     if (answer.session) session = { answeredMs, ttlMs: answer.ttlMs }
     // **B-121** — `once` 는 창을 남기지 않는다(`grant` 의 초깃값). 그래도 터널의 수명은

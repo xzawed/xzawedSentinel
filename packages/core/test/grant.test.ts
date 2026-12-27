@@ -336,6 +336,28 @@ describe('사람이 거부하면', () => {
     for (let i = 0; i < DECLINED_MAX - 1; i += 1) s.decline(scope(), `n${String(i)}`)
     expect([s.declined(scope(), 'q'), s.declined(scope(), 'old')]).toEqual([true, false])
   })
+
+  /** 어느 질문의 답인지 모르는 거부다. 호스트를 모르므로 그 사람의 것을 모두 닫는다(B-164). */
+  it('declineAll 은 그 사람의 exec 창을 모든 호스트에서 닫고 수를 말한다', () => {
+    const s = at()
+    const mine = [scope(), scope({ hostId: 'web2' }), scope({ hostId: 'web2', policyEpoch: 'p0' })]
+    const others = [scope({ tenantId: 'other' }), scope({ principalId: 'other' }), tunnel]
+    const ids = mine.map((g) => s.mint(g, 5_000).id)
+    for (const g of others) s.mint(g, 5_000)
+    expect(s.declineAll({ tenantId: 'local', principalId: 'local' })).toBe(3)
+    expect(mine.map((g) => s.find(g, 1_000))).toEqual([undefined, undefined, undefined])
+    expect(ids.map((id) => s.use(id)), '손에 쥔 id 가 뒷문이 된다').toEqual([0, 0, 0])
+    expect(others.map((g) => s.find(g, 1_000) !== undefined), '남의 창이나 터널 창을 닫았다').toEqual([true, true, true])
+  })
+
+  it('declineAll 도 이미 끝난 창은 세지 않는다', () => {
+    let now = 1_000
+    const s = createGrantStore(() => now)
+    s.mint(scope(), 1_000)
+    s.mint(scope({ hostId: 'web2' }), 5_000)
+    now = 3_000
+    expect(s.declineAll({ tenantId: 'local', principalId: 'local' })).toBe(1)
+  })
 })
 
 /**

@@ -10,6 +10,7 @@ import {
   MAX_TUNNELS,
   SentinelError,
   checkStatePermissions,
+  denial,
   parseConfig,
   realLocalFs,
   riskyArgv0Warnings,
@@ -1133,6 +1134,7 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
     wireHash: 'sha256:' + 'a'.repeat(64),
     reason: '테스트',
     recentTaints: [],
+    refuse: denial('거부', undefined, { tenantId: 'local', principalId: 'local', hostId: 'web1' }),
     scope: {
       tenantId: 'local',
       principalId: 'local',

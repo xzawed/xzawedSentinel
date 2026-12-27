@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { deniedByHuman } from '../approve/denial.js'
+import { denial, type Refuse } from '../approve/denial.js'
 import type { GrantStore } from '../approve/grant.js'
 import { unavailableError, type UnansweredWhy } from '../approve/types.js'
 import type { AuditEvent, AuditSink, TransferStage } from '../audit/chain.js'
@@ -40,6 +40,8 @@ export type TransferApprovalRequest = {
   readonly sha256?: string
   readonly maxBytes: number
   readonly recentTaints: readonly TaintRef[]
+  /** 사람의 거부. 명령의 것과 같은 까닭으로 필수다(`pipeline.ts`). */
+  readonly refuse: Refuse
 }
 
 /** **세션이 없다** — 전송은 승인마다 한 번이다. */
@@ -195,6 +197,7 @@ export async function runTransfer(
     /** 사람이 볼 값이자 기록할 값이다. 따로 만들지 않는다. */
     const content = source === undefined ? {} : { bytes: source.data.length, sha256: source.sha256 }
 
+    const refuse = denial('사람이 파일 전송을 거부했다', deps.grants, { tenantId, principalId: principal.id, hostId })
     const answer = await deps.approver.request({
       principal,
       direction,
@@ -205,15 +208,14 @@ export async function runTransfer(
       ...content,
       maxBytes: MAX_TRANSFER_BYTES,
       recentTaints: deps.taint.recent(3),
+      refuse,
     })
     if (answer.kind === 'unavailable') {
       live()
       throw unavailableError(answer)
     }
     // 바로 뒤따른 취소가 거부를 지우지 못하게 취소보다 먼저 본다. 취소로 적으면 창이 열린 채 남는다.
-    if (answer.kind !== 'accept') {
-      throw deniedByHuman('사람이 파일 전송을 거부했다', deps.grants, { tenantId, principalId: principal.id, hostId })
-    }
+    if (answer.kind !== 'accept') throw refuse()
     const transferId = deps.newTransferId?.() ?? randomBytes(TRANSFER_ID_BYTES).toString('hex')
     return { ceiling, source, localResolved, content, transferId }
   }
