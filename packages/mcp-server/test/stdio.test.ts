@@ -429,6 +429,30 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await w.request('elicitation/create')
   })
 
+  /** 취소된 요청에는 답이 안 나간다. 그 답으로 문을 도로 닫으므로, 취소를 넘기면 능력을 모르는 채 열린 문이 남는다. */
+  it('거절될 initialize 의 취소가 한 덩이로 와도 답이 나가고 문은 도로 닫힌다', async () => {
+    const w = await dial()
+    const bad = { id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } }
+    const cancel = { method: 'notifications/cancelled', params: { requestId: 'bad' } }
+    w.raw([bad, cancel].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    w.send({ id: 'p', method: 'ping' })
+    await w.reply('p')
+    w.send(ask('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    expect((await w.reply('bad')).error).toBeDefined()
+    expect(w.calls).toEqual([])
+  })
+
+  it('답이 나간 initialize 의 id 를 이어받은 요청은 취소된다 (오탐 가드)', async () => {
+    const w = await dial([], hang)
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send(ask('init', { name: 'hang' }))
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send({ method: 'notifications/cancelled', params: { requestId: 'init' } })
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
   /** 거절될 `initialize` 에 붙어 온 요청은 이미 돌고 있다. 문을 다시 닫으며 취소까지 막으면 멈출 길이 없다. */
   it('initialize 가 거절된 뒤에 온 취소도 도는 요청에 닿는다', async () => {
     const w = await dial([], hang)

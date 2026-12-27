@@ -6,7 +6,7 @@ import { connectStdio } from '../src/stdio.js'
 
 /**
  * **여는 순서의 전수 (B-164).** 어느 메시지가 판을 정하는지는 SDK 안의 일이고 문은 그것을 앞에서 내다본다. 한 순서씩 떠올려서는 둘이 갈리는
- * 자리를 놓친다 — 메시지 열아홉 가지의 둘 · 셋짜리 순서를 전부 문과 진짜 `serveStdio` 에 태운다. **SDK 를 올리면 여기가 먼저 안다.**
+ * 자리를 놓친다 — 메시지 스물한 가지의 둘 · 셋짜리 순서를 전부 문과 진짜 `serveStdio` 에 태운다. **SDK 를 올리면 여기가 먼저 안다.**
  */
 
 const [VERSION, CAPS] = ['io.modelcontextprotocol/protocolVersion', 'io.modelcontextprotocol/clientCapabilities']
@@ -21,6 +21,7 @@ const REQUESTS: Readonly<Record<string, object>> = {
   '봉투를 실은 init': init(envelope()),
   '깨진 봉투를 실은 init': init(envelope('2026-07-28', null)),
   '옛 판의 봉투를 실은 init': init(envelope('2025-11-25')),
+  '모르는 판의 봉투를 실은 init': init(envelope('2027-01-01')),
   discover: { method: 'server/discover', params: envelope() },
   '봉투 없는 discover': { method: 'server/discover' },
   call: call(envelope()),
@@ -37,6 +38,7 @@ const OTHERS: Readonly<Record<string, object>> = {
   알림: { method: 'notifications/initialized' },
   '봉투를 실은 알림': { method: 'notifications/cancelled', params: { requestId: 99, ...envelope() } },
   '떠도는 응답': { id: 99, result: {} },
+  '첫 요청의 취소': { method: 'notifications/cancelled', params: { requestId: 0 } },
 }
 const ALL = [...Object.keys(REQUESTS), ...Object.keys(OTHERS)]
 const orders = ALL.flatMap((a) => ALL.flatMap((b) => [[a, b], ...ALL.map((c) => [a, b, c])]))
@@ -74,8 +76,12 @@ const play = async (order: readonly string[], together: boolean) => {
   const answers = (id: number): number =>
     out.filter((m) => m.id === id || (m.method === 'notifications/subscriptions/acknowledged' && Object.values(m.params?._meta ?? {}).includes(id))).length
   const text = order.map((k, n) => `${JSON.stringify({ jsonrpc: '2.0', ...(k in REQUESTS ? { id: n, ...REQUESTS[k] } : OTHERS[k]) })}\n`)
+  // 취소한 요청에는 답이 안 나갈 수 있다. `initialize` 는 취소할 수 없는 요청이라 언제나 답이 있어야 한다.
+  const cancelledBy = (upTo: number, n: number): boolean =>
+    n === 0 && order.slice(0, upTo).includes('첫 요청의 취소') && !(order[0] ?? '').includes('init')
   const settle = async (upTo: number): Promise<void> => {
-    for (let i = 0; i < 1000 && order.some((k, n) => n < upTo && k in REQUESTS && answers(n) === 0); i += 1) await ticks(1)
+    const waits = (k: string, n: number): boolean => n < upTo && k in REQUESTS && answers(n) === 0 && !cancelledBy(upTo, n)
+    for (let i = 0; i < 1000 && order.some(waits); i += 1) await ticks(1)
     await ticks(5)
   }
   if (together) stdin.write(text.join(''))
@@ -85,7 +91,7 @@ const play = async (order: readonly string[], together: boolean) => {
   }
   await settle(order.length)
   order.forEach((k, n) => {
-    if (k in REQUESTS && answers(n) !== 1) odd.push(`${k} 의 답이 ${String(answers(n))}개다`)
+    if (k in REQUESTS && answers(n) !== 1 && !(answers(n) === 0 && cancelledBy(order.length, n))) odd.push(`${k} 의 답이 ${String(answers(n))}개다`)
   })
   // SDK 의 진입점은 서버를 못 받으면 이 말만 한다. 서버가 스스로 낸 `-32603` 은 제 까닭을 적는다.
   if (out.some((m) => m.error?.message === 'Internal server error')) odd.push('SDK 안에서 던졌다')
@@ -99,7 +105,7 @@ describe.each([
   ['하나씩 답을 기다려', false],
 ])('여는 순서의 전수 — %s 보낸다', (_n, together) => {
   it('답 없는 요청도, SDK 와 갈린 문도, 능력을 모르는 채 돈 툴도 없다', { timeout: 120_000 }, async () => {
-    expect([ALL.length, orders.length]).toEqual([19, 19 * 19 + 19 ** 3])
+    expect([ALL.length, orders.length]).toEqual([21, 21 * 21 + 21 ** 3])
     const odd: string[] = []
     const ran = new Map<string, readonly string[]>()
     for (let i = 0; i < orders.length; i += 200) {
@@ -115,7 +121,7 @@ describe.each([
     const opened = (first: string, then: string) => orders.filter((o) => o[0] === first && o[1] === then).map((o) => ran.get(o.join())?.[0])
     expect(new Set(opened('call', 'ping'))).toEqual(new Set(['modern']))
     expect(new Set(opened('discover', 'call'))).toEqual(new Set(['modern']))
-    for (const hello of ['init', '봉투를 실은 init', '깨진 봉투를 실은 init', '옛 판의 봉투를 실은 init']) {
+    for (const hello of ['init', '봉투를 실은 init', '깨진 봉투를 실은 init', '옛 판의 봉투를 실은 init', '모르는 판의 봉투를 실은 init']) {
       expect(new Set(opened(hello, 'call')), hello).toEqual(new Set(['legacy']))
       for (const before of ['discover', '모르는 판의 call', '능력이 없는 call', '봉투 없는 call', '알림', '깨진 init']) {
         expect(ran.get([before, hello, 'call'].join()), `${before} → ${hello}`).toEqual(['legacy'])

@@ -75,11 +75,18 @@ function gate(wire: Transport, sinks: StdioSinks) {
    */
   const inFlight = new Set<Id>()
 
+  /**
+   * 답을 기다리는 `initialize` 의 취소. 규격이 금하고, 넘기면 그 답이 안 나간다 — `send` 가 판을 매듭짓지 못해 거절된 `initialize` 뒤에도
+   * 문이 열린 채 남는다.
+   */
+  const cancelsOpening = (m: Message): boolean =>
+    era === 'opening' && 'method' in m && m.method === 'notifications/cancelled' && m.params?.['requestId'] === openingId
+
   /** `pass` 는 넘기고 `reply` 는 문이 답한다. 버리면 `undefined`. */
   const judge = (m: Message): { pass: Message } | { id: Id; reply: Reply } | undefined => {
     // 봉투를 실은 알림도 버린다 — 진입점은 그것으로도 판을 정한다. 거절된 뒤에는 넘긴다: 그 `initialize` 에 붙어 온 요청이 돌고 있을 수
     // 있고, 취소가 거기 닿아야 한다.
-    if (!isJSONRPCRequest(m)) return era === 'undecided' ? undefined : { pass: m }
+    if (!isJSONRPCRequest(m)) return era === 'undecided' || cancelsOpening(m) ? undefined : { pass: m }
     const { id } = m
     if (inFlight.has(id)) {
       return { id, reply: { error: { code: ProtocolErrorCode.InvalidRequest, message: '진행 중인 요청의 id 를 다시 썼다' } } }
