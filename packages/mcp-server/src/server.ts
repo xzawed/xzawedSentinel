@@ -489,6 +489,7 @@ async function openTunnelOp(
         grant,
         warn: rt.warn,
         maxConcurrent: tunnelsCfg.maxConcurrent,
+        expired: () => rt.now() > windowEndsMs,
       },
       requested,
     )

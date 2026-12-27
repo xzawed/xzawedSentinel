@@ -100,6 +100,7 @@ const rig = async (onChannel: (accept: () => ServerChannel, c: Connection) => vo
       grant: { kind: 'once' },
       warn: (m) => warns.push(m),
       maxConcurrent: 32,
+      expired: () => false,
     },
     { remoteHost: 'h', remotePort: 1 },
   )

@@ -99,6 +99,7 @@ const deps = (over: Partial<TunnelDeps> = {}): TunnelDeps & { calls: Call[]; log
     grant: { kind: 'session', id: 'g1', minted: true },
     warn: () => undefined,
     maxConcurrent: 32,
+    expired: () => false,
     ...over,
   }
   return { ...base, calls, log }
@@ -734,6 +735,20 @@ describe('B-120 — 터널이 실제로 바이트를 나른다', () => {
       expect(socks[0]?.destroyed, '상한 안인데 끊었다').toBe(false)
       expect(socks[1]?.destroyed).toBe(false)
       expect(d.audit.read('local').length, '넘친 연결이 감사에 줄을 썼다').toBe(2) // open + bound 뿐
+      t.close()
+    })
+
+    /** 청소 타이머는 늦을 수 있다 — 절전에서 깨면 밀린 연결이 먼저 온다. 끝난 창으로는 잇지 않는다(라운드123). */
+    it('창이 끝난 뒤의 연결은 청소를 기다리지 않고 끊는다', async () => {
+      let over = false
+      const d = deps({ client: holdingClient(), expired: () => over })
+      const t = await openTunnel(d, REQUESTED)
+      const [before, after] = [new PassThrough(), new PassThrough()]
+      fireOn(t, before)
+      over = true
+      fireOn(t, after)
+      expect([before.destroyed, after.destroyed]).toEqual([false, true])
+      expect(d.audit.read('local')).toHaveLength(2)
       t.close()
     })
 
