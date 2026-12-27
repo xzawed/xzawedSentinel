@@ -26,7 +26,7 @@ import {
   readConfigSource,
   riskyArgv0Warnings,
   splitWordWarnings,
-  unavailableMessage,
+  unavailableError,
   runPipeline,
   tunnelEpochOf,
   type GrantScope,
@@ -125,7 +125,7 @@ export type HandlerCtx = {
         properties: Record<string, unknown>
         required?: string[]
       }
-    }, options: { readonly signal: AbortSignal }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+    }, options: { readonly signal: AbortSignal; readonly timeout: number }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
   }
 }
 
@@ -410,7 +410,7 @@ async function openTunnelOp(
       remoteHost: frozen.remoteHost,
       remotePort: frozen.remotePort,
       reason: `${a.host} 의 등재된 자원으로 터널을 엽니다`,
-      recentTaints: ctx.deps.taint.recent(3).map((t) => t.id),
+      recentTaints: ctx.deps.taint.recent(3),
     })
     /**
      * **거부와 물어볼 수 없었던 것을 가른다 (Task 8).** 둘 다 DENY 이지만 운영자가
@@ -419,12 +419,7 @@ async function openTunnelOp(
      */
     // 거부는 바로 뒤따른 취소에 지워지지 않는다 — exec 과 같다(`pipeline.ts`).
     if (answer.kind !== 'decline' && c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
-    if (answer.kind === 'unavailable') {
-      throw new SentinelError(
-        'APPROVAL_UNAVAILABLE',
-        unavailableMessage(answer),
-      )
-    }
+    if (answer.kind === 'unavailable') throw unavailableError(answer)
     if (answer.kind !== 'accept') {
       throw new SentinelError('APPROVAL_DENIED', '사람이 터널 승인을 거부했다')
     }

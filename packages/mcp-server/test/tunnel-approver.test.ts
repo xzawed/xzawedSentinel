@@ -21,7 +21,7 @@ const REQ = {
   remoteHost: '127.0.0.1',
   remotePort: 5432,
   reason: 'psql 세션',
-  recentTaints: [] as readonly string[],
+  recentTaints: [],
 }
 
 /** `elicitInput` 을 흔드는 페이크 `HandlerCtx`. 메시지를 그대로 붙잡는다. */
@@ -157,7 +157,9 @@ describe('터널 승인 화면 (1-T Task 7)', () => {
 
   it('직전 taint 가 있으면 경고한다', async () => {
     const f = fakeCtx()
-    await createTunnelApprover(f.ctx, 600_000).request({ ...REQ, recentTaints: ['t1', 't2'] })
-    expect(f.message()).toContain('2')
+    const source = { hostId: 'web1', sourceKind: 'exec' as const, argvCanonical: ['cat', 'x'] }
+    await createTunnelApprover(f.ctx, 600_000).request({ ...REQ, recentTaints: [{ id: 't7', source }] })
+    expect(f.message()).toContain('신뢰 불가')
+    expect(f.message()).toContain('t7 · "web1": "cat x"')
   })
 })

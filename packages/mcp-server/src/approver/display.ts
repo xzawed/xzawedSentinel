@@ -1,45 +1,24 @@
+import { SCREEN_TOTAL_MAX, SCREEN_VALUE_MAX, deceptiveMatcher, type TaintRef } from '@sentinel-ssh/core'
+
 /**
- * **승인 화면 전용 표시 헬퍼 (F1, whole-branch 리뷰).**
+ * 승인 화면에 싣는 값의 위생과 크기.
  *
- * `core` 의 `forMessage`(`packages/core/src/inventory/file-inventory.ts`)는 64
- * 코드포인트에서 자른다 — 오류 메시지에 실리는 호스트 이름 같은 값을 위한 상한이다.
- * `elicit.ts` 는 `script`·`argvCanonical`·`reason` 을 그 함수에 그대로 태웠는데,
- * `ssh_exec_shell` 은 **항상 승인** 경로라서 64자 넘는 스크립트는 사람이 **보지 못한
- * 꼬리**를 승인하게 된다 — 승인 화면은 `forMessage` 가 겨냥한 계약과 다르다.
+ * `core` 의 `forMessage` 를 쓰지 않는 까닭은 상한이다. 저쪽은 오류 문장 속 이름을 위해 64자에서 자르는데, 여기서 자르면
+ * 사람이 **못 본 꼬리**를 승인한다. 그래서 자르지 않고, 다 못 실으면 묻지 않는다(`fitsScreen`).
  *
- * 그래서 이 파일은 승인 화면만을 위한 별도 정책을 갖는다:
- *   - 위생(제어문자·BiDi·zero-width 무력화)은 `forMessage` 와 같은 집합을 쓴다
- *     (라운드28 R28-02 가 세운 `\p{Cc}\p{Cf}` + 줄 구분자 — 손목록이 아니라
- *     유니코드 속성으로 센다).
- *   - **64자에서 자르지 않는다.**
- *   - 4000 코드포인트(관대한 상한)를 넘을 때만 자르고, 그때는 **잘렸다는 사실 · 원래
- *     길이 · 위에 실제로 표시된 `wireHash` 값으로 전체를 식별할 수 있다는 것**을
- *     화면에 명시한다 — 조용한 절단을 만들지 않는다.
- *
- *     **Grok 라운드48 (HIGH) 이전에는** 이 안내문이 "wireHash 로 식별된다" 고만
- *     말했는데, `elicit.ts` 는 `req.wireHash` 를 화면 어디에도 렌더링하지 않았다 —
- *     안내문이 가리키는 대상이 존재하지 않았다. 지금은 `elicit.ts` 가 메시지 맨 위에
- *     `wireHash` 를 항상 싣고(호출부 계약), 이 안내문은 "위" 라는 말로 **실제로 그
- *     자리에 있는 값**을 가리킨다 — `forApprovalDisplay` 를 이 계약 밖에서 단독으로
- *     쓰면 그 말이 거짓이 된다는 뜻이므로, 반드시 `elicit.ts` 의 메시지 조립 안에서만
- *     쓴다.
- *
- * `forMessage` 자체은 건드리지 않는다 — 다른 호출부(`file-inventory.ts` 의
- * `HOST_NOT_FOUND` 메시지 등)는 64자 상한에 기대고 있다.
+ * 이스케이퍼를 공용으로 두지 않는 까닭은 `core/src/text/deceptive.ts` 가 적는다. 집합은 거기 것을 쓴다.
  */
-
-import { deceptiveMatcher } from '@sentinel-ssh/core'
-
-const DISPLAY_MAX = 4000
-
-/** `forMessage`(라운드28 R28-02)와 같은 집합. **세 번째 복제다**
- * (`output/envelope.ts` 의 `DECEPTIVE` 가 두 번째).
- *
- * **라운드80 이 이 배치를 정했다**: 이스케이퍼는 각자 남기고 **술어만** 공용으로 뺀다.
- * 소비처의 계약이 다르기 때문이다 — 여기와 `forMessage` 는 JSON 으로 감싼 백슬래시-u,
- * `forAuditDetail` 은 감싸지 않은 백슬래시-u, 봉투는 HTML 엔티티다. **통째로 합치면
- * 봉투의 표기 계약이 깨진다**(그 테스트가 잠그고 있다). 추출은 [B-129] 가 진다. */
 const DECEPTIVE = deceptiveMatcher()
+
+/** 보통 공백이 아닌 공백 — U+00A0 · U+3000. 설정에서는 받지만 화면에서는 보통 공백과 구별되지 않는다. */
+const ODD_SPACE = /[^\S ]/gu
+
+/** 네 칸 들여쓰기 네 단까지는 그대로 둔다. 그보다 길면 뒤의 명령을 화면 밖으로 미는 데 쓰인다. */
+const LONG_SPACES = / {17,}/g
+
+const BRIEF_MAX = 100
+
+const length = (s: string): number => [...s].length
 
 function escapeCodePoint(c: string): string {
   const n = c.codePointAt(0) ?? 0
@@ -47,21 +26,36 @@ function escapeCodePoint(c: string): string {
 }
 
 /**
- * 승인 화면에 실을 값을 위생 처리한다. **절대 조용히 자르지 않는다** — 자를 때는
- * 그 사실과 원래 길이를 텍스트에 남긴다.
+ * 값 하나를 화면에 싣는 모양. 긴 공백은 따옴표를 **닫고** 개수로 적는다 — 값 안의 따옴표는 언제나 이스케이프되므로
+ * 값이 우리 표시를 흉내 낼 수 없다.
  */
 export function forApprovalDisplay(value: string): string {
-  // `forMessage` 와 같은 이유로 코드포인트 단위로 센다 — UTF-16 코드유닛 단위 슬라이스는
-  // 서로게이트 쌍 한가운데를 자른다.
+  // 위생은 `JSON.stringify` 뒤다 — 앞에서 하면 우리가 넣은 백슬래시를 stringify 가 다시 이스케이프한다.
+  return JSON.stringify(value)
+    .replace(DECEPTIVE, escapeCodePoint)
+    .replace(ODD_SPACE, escapeCodePoint)
+    .replace(LONG_SPACES, (s) => `"[공백 ${String(s.length)}개]"`)
+}
+
+/**
+ * 요청이 화면에 다 실리는가. exec 과 셸이 같이 부른다. `values` 는 요청이 고른 값, `rendered` 는 그것들이 실제로
+ * 그려진 글이다 — 짧은 값 여럿이나 이스케이프로 부푼 값은 값마다의 상한으로 안 잡힌다.
+ */
+export function fitsScreen(values: readonly string[], rendered: string): boolean {
+  return values.every((v) => length(v) <= SCREEN_VALUE_MAX) && length(rendered) <= SCREEN_TOTAL_MAX
+}
+
+/** 지난 요청의 것이라 이 요청을 나눠도 줄지 않는다. 상한에 세지 않는 대신 스스로 짧다. */
+function brief(value: string): string {
   const points = [...value]
-  const overLimit = points.length > DISPLAY_MAX
-  const shown = overLimit ? points.slice(0, DISPLAY_MAX).join('') : value
-  // 위생은 `JSON.stringify` 뒤에 한 번 더 훑는다 — 앞에서 하면 우리가 넣은 백슬래시를
-  // stringify 가 다시 이스케이프한다.
-  const sanitized = JSON.stringify(shown).replace(DECEPTIVE, escapeCodePoint)
-  if (!overLimit) return sanitized
-  return (
-    `${sanitized} …[전체 ${String(points.length)}자 중 ${String(DISPLAY_MAX)}자만 표시 — ` +
-    `잘림. 전체 바이트는 위 wireHash 로 식별된다]`
-  )
+  if (points.length <= BRIEF_MAX) return forApprovalDisplay(value)
+  return `${forApprovalDisplay(points.slice(0, BRIEF_MAX).join(''))}…(뒤 ${String(points.length - BRIEF_MAX)}자 생략)`
+}
+
+/** 직전에 읽은 신뢰 불가 출력. 이 요청이 거기서 유도됐는지는 사람만 판단할 수 있다. */
+export function taintLines(refs: readonly TaintRef[]): string {
+  if (refs.length === 0) return ''
+  const line = ({ id, source }: TaintRef): string =>
+    `  ${id} · ${brief(source.hostId)}: ${brief(source.script ?? source.argvCanonical.join(' '))}\n`
+  return `⚠ 직전에 신뢰 불가 출력을 읽었습니다 — 최근 ${String(refs.length)}건:\n${refs.map(line).join('')}`
 }

@@ -980,6 +980,8 @@ describe('B-129 — 설정은 기만 코드포인트를 거부한다 (불변조�
     ['C1 CSI U+009B', '\u009b'],
     ['line separator U+2028', '\u2028'],
     ['ESC U+001B', '\u001b'],
+    ['한글 채움 U+3164', '\u3164'],
+    ['변이 선택자 U+FE0F', '\ufe0f'],
   ]
 
   const HOST = { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }
@@ -1053,6 +1055,7 @@ describe('B-129 — 설정은 기만 코드포인트를 거부한다 (불변조�
   it('근거: IDNA 매핑이 zero-width 를 지워 두 설정값을 한 곳으로 보낸다', () => {
     expect(domainToASCII('exam\u200bple.com')).toBe('example.com')
     expect(domainToASCII('10.0.0.11\u200b')).toBe('10.0.0.11')
+    expect(domainToASCII('exam\ufe0fple.com')).toBe('example.com')
     // 그리고 원시 문자열은 다르다 — 신뢰 저장소는 이것으로 키잉한다.
     expect('exam\u200bple.com').not.toBe('example.com')
   })

@@ -22,8 +22,6 @@ the wire.
 > - A session window covers every other `exec` on that host. Known wrappers such as `sh`
 >   and `sudo` still ask, but they are recognised by name — a script that calls a shell
 >   itself does not ask.
-> - The approval screen cuts a value at 4,000 characters (it says so) and does not mark
->   long runs of spaces or every invisible character. If you cannot see it all, refuse.
 > - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
 >   survives a newline or `!` there, so what runs can differ from what you approved.
 > - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
@@ -49,8 +47,9 @@ in the taint session, and returned sealed in an untrusted-output envelope, after
 which the chain records how it ended.
 
 **Approval goes to a human over MCP elicitation.** A command that misses the
-allowlist escalates instead of being denied. No answer, a refusal, a timeout, or a
-client that cannot ask all end in **deny**. The human can also grant a session
+allowlist escalates instead of being denied. A refusal, no answer within five minutes,
+or a client that cannot ask all end in **deny** — and so does a request too long for the
+approval screen to show in full: you never approve bytes you were not shown. The human can also grant a session
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
 ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
 run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and

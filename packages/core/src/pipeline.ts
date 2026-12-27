@@ -3,7 +3,7 @@ import type { AuditSink } from './audit/chain.js'
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import { lifetimeNow } from './approve/lifetime-clock.js'
 import type { Repeat, RepeatLog } from './approve/repeats.js'
-import { unavailableMessage, type ApprovalAnswer } from './approve/types.js'
+import { unavailableError, type ApprovalAnswer } from './approve/types.js'
 import { canonicalJson } from './config/load.js'
 import { isValidTimeoutMs } from './config/schema.js'
 import { SentinelError, type SentinelErrorCode } from './errors.js'
@@ -246,6 +246,7 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
  *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
  *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
+ *   - `approval`                ← `approve/types.ts` (`APPROVAL_UNAVAILABLE`). 왜 답이 없었는지, 정해진 낱말 셋 가운데 하나
  *   - `windowsClosed`           ← 이 파일의 거부 (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
  *
  * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
@@ -257,6 +258,7 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
   'issues',
   'vettedFor',
   'executingOn',
+  'approval',
   'windowsClosed',
 ])
 
@@ -639,7 +641,7 @@ export async function runPipeline(
       // 취소가 그것을 지우지 못한다 — 취소로 적으면 창이 열린 채 남는다.
       if (answer.kind !== 'decline') abortCheck()
       if (answer.kind === 'unavailable') {
-        return fail(new SentinelError('APPROVAL_UNAVAILABLE', unavailableMessage(answer)))
+        return fail(unavailableError(answer))
       }
       if (answer.kind !== 'accept') {
         /**

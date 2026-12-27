@@ -342,7 +342,7 @@ export function isValidTimeoutMs(ms: number): boolean {
  */
 const notDeceptive = (v: string): boolean => !hasDeceptive(v)
 const DECEPTIVE_MSG =
-  '제어문자·BiDi·zero-width 는 설정에 쓸 수 없다 — 사람이 읽는 이름과 실제 접속 대상이 갈린다. IDN 은 punycode(xn--…)로 적으라'
+  '제어문자·BiDi·zero-width 등 보이지 않는 문자(이모지에 딸린 U+FE0F 포함)는 설정에 쓸 수 없다 — 사람이 읽는 이름과 실제 접속 대상이 갈린다. IDN 은 punycode(xn--…)로 적으라'
 
 /**
  * 붙을 수 없는 이름을 부팅에서 거른다(B-197). `deploy@h` · `h:22` · `[::1]` 은 전부 스키마를 지나 첫 연결에서야
@@ -425,7 +425,7 @@ export const HOST_PLATFORM: PathPlatform = process.platform === 'win32' ? 'win32
  * 실어 나른다.
  */
 export const DECEPTIVE_PATH_MSG =
-  '제어문자·BiDi·zero-width 를 담은 경로는 쓸 수 없다 — 사람이 읽는 경로와 실제 경로가 갈린다'
+  '제어문자·BiDi·zero-width 등 보이지 않는 문자(이모지에 딸린 U+FE0F 포함)를 담은 경로는 쓸 수 없다 — 사람이 읽는 경로와 실제 경로가 갈린다'
 
 /**
  * **원격 경로의 단일 판정 — `remoteRoots` 부팅 판정과 모델이 보낸 `remotePath` 가 같이 부른다**

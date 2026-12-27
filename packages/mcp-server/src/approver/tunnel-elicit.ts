@@ -1,5 +1,5 @@
-import type { ApprovalAnswer } from '@sentinel-ssh/core'
-import { forApprovalDisplay } from './display.js'
+import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type TaintRef } from '@sentinel-ssh/core'
+import { forApprovalDisplay, taintLines } from './display.js'
 import type { HandlerCtx } from '../server.js'
 import { unavailable } from './unavailable.js'
 
@@ -9,7 +9,7 @@ export type TunnelApprovalRequest = {
   readonly remoteHost: string
   readonly remotePort: number
   readonly reason: string
-  readonly recentTaints: readonly string[]
+  readonly recentTaints: readonly TaintRef[]
 }
 
 /**
@@ -51,12 +51,11 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
       const resource =
         `${forApprovalDisplay(req.hostId)} → ` +
         `${forApprovalDisplay(req.remoteHost)}:${String(req.remotePort)}`
-      const taints = req.recentTaints.length
 
       const message =
         `터널을 엽니다 (원격 자원): ${resource}\n` +
         `사유: ${forApprovalDisplay(req.reason)}\n` +
-        (taints > 0 ? `⚠ 직전에 신뢰 불가 출력을 ${String(taints)}건 읽었습니다\n` : '') +
+        taintLines(req.recentTaints) +
         '\n⚠ 터널 안에서 오가는 것은 정책도 감사도 보지 못합니다 — ' +
         '수명주기(열림·닫힘·바이트 수)만 기록됩니다.\n' +
         `"session" 을 고르면 앞으로 ${String(minutes)}분간 ` +
@@ -80,7 +79,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
             },
             required: ['grant'],
           },
-        }, { signal: ctx.mcpReq.signal })
+        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS })
       } catch (e) {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).** 전송이 끊겼거나
@@ -91,7 +90,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number): TunnelAppr
          * 이지만 운영자가 고칠 곳이 다르다 — 여기서 뭉뚱그리면 아무도 거부하지
          * 않았는데 "거부되었다" 를 읽는다.
          */
-        return unavailable(e)
+        return unavailable(e, ctx.mcpReq.signal)
       }
 
       if (r.action !== 'accept') return { kind: 'decline' }

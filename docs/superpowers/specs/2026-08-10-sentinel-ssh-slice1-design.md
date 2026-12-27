@@ -925,8 +925,8 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 4 vet      allowlist 미매칭 → NeedsApproval { tier:"unlisted" }
 5 approve  Approver.request({ principal, host, wireText,   ← ⚠ 두 번째 싱크. B-33
                               recentTaints:[{ id:"t7",
-                                source:"web1$ 'cat' '/var/log/nginx/access.log'" }],
-                              deadlineMs })
+                                source:"web1$ 'cat' '/var/log/nginx/access.log'" }] })
+              ← 기한은 요청이 아니라 상수(`APPROVAL_TIMEOUT_MS`)다. 화면에 다 못 싣는 요청은 묻지 않는다
            │
            └─ MCP elicitation 표시:
                 web1 에서 실행:  rm -rf /tmp/build
@@ -935,7 +935,9 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
            │
            ├─ accept → Grant = HMAC(principal, tenantId, hostId,
            │                        wireHash, policyEpoch, exp)   단일 사용, exp 5분
-           └─ decline · cancel · timeout · Approver 부재 → Denied
+           ├─ decline · cancel → APPROVAL_DENIED (사람의 거부)
+           └─ 만료 · 끊김 · 못 싣는 요청 · Approver 부재 → APPROVAL_UNAVAILABLE (아무도 거부하지 않았다)
+              감사의 `security` 에 까닭(`detail.approval`)이 남는다
 6 audit.begin  decision:"approved", grantId, approver, recentTaints
 7~9 동일
 ```

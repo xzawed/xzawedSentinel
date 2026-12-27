@@ -577,9 +577,11 @@ describe('되풀이된 요청 (B-195)', () => {
 })
 
 it.each([
-  [{ kind: 'unavailable' }, /받을 수 없었다.*끊겼을 수 있다/],
-  [{ kind: 'unavailable', why: 'form' }, /양식/],
-] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want) => {
+  [{ kind: 'unavailable' }, /받을 수 없었다.*끊겼을 수 있다/, undefined],
+  [{ kind: 'unavailable', why: 'form' }, /양식/, { approval: 'form' }],
+  [{ kind: 'unavailable', why: 'timeout' }, /5분 안에/, { approval: 'timeout' }],
+  [{ kind: 'unavailable', why: 'too-long' }, /4000자.*6000자.*나눠/, { approval: 'too-long' }],
+] as const)('묻지 못한 것은 거부가 아니다 — %j', async (answer, want, detail) => {
   let ran = false
   const d = deps({
     approver: { request: () => Promise.resolve(answer) },
@@ -590,6 +592,8 @@ it.each([
   expect((e as Error).message).toContain('거부하지 않았다')
   expect(ran).toBe(false)
   expect(types(d)).toEqual(['security'])
+  const [r] = d.audit.read('local')
+  expect(r?.type === 'security' ? r.detail : '없다', '감사가 만료와 거부와 끊김을 가른다').toEqual(detail)
 })
 
 /**

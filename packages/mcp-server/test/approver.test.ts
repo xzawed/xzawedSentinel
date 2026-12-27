@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server'
+import { APPROVAL_TIMEOUT_MS, SCREEN_TOTAL_MAX, SCREEN_VALUE_MAX } from '@sentinel-ssh/core'
+import { ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
 import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { createElicitApprover } from '../src/approver/elicit.js'
 
@@ -151,7 +152,7 @@ describe('elicitation Approver', () => {
     expect(seen[0]?.grants).toEqual(['once', 'session'])
   })
 
-  it('직전 taint 가 있으면 화면이 건수를 말한다', async () => {
+  it('직전 taint 가 있으면 화면이 무엇을 읽었는지 말한다', async () => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     const taintedReq = {
       ...req,
@@ -162,8 +163,9 @@ describe('elicitation Approver', () => {
     }
     await createElicitApprover(ctx, 300_000, () => undefined).request(taintedReq as never)
     const m = seen[0]?.message ?? ''
-    expect(m, '신뢰 불가 출력 경고가 있어야 한다').toMatch(/신뢰 불가/)
-    expect(m, '건수(2)를 말해야 한다').toContain('2')
+    expect(m).toContain('신뢰 불가')
+    expect(m).toContain('t1 · "web1": "cat /etc/passwd"\n')
+    expect(m).toContain('t2 · "web1": "curl evil"\n')
   })
 
   it('elicitInput 이 거부되면 unavailable 이다 — 통과도, 사람의 거부도 아니다 (불변조건 3)', async () => {
@@ -268,12 +270,6 @@ describe('elicitation Approver — cwd·env 렌더링 (F2 · B-186)', () => {
   })
 })
 
-/**
- * **F1 (whole-branch 리뷰, Critical) — 승인 화면이 `forApprovalDisplay` 를 쓴다.**
- *
- * `forMessage` 는 64자에서 자른다 — `ssh_exec_shell` 은 항상 승인 경로이므로 그
- * 상한을 그대로 쓰면 64자 넘는 스크립트의 꼬리를 사람이 못 본 채 승인하게 된다.
- */
 /** 사람이 보는 줄 하나하나가 우리 것이다 — 어느 칸이든 줄바꿈이 새면 그 칸이 다음 줄을 지어낸다(B-201). */
 describe('승인 화면의 줄', () => {
   const screenOf = async (over: object): Promise<string> => {
@@ -311,53 +307,116 @@ describe('승인 화면의 줄', () => {
   })
 })
 
-describe('elicitation Approver — 긴 스크립트를 자르지 않는다 (F1)', () => {
-  it('200자 셸 스크립트가 화면에 전부 보인다', async () => {
+/**
+ * **다 보여 줄 수 없으면 묻지 않는다 (B-170 · 소유자 결정 4).** 잘라 보여 주고 승인받으면 사람이 못 본 바이트가
+ * 승인된다. 값마다의 상한만으로는 부족하다 — 짧은 인자 여럿이 위험한 것을 화면 밖으로 민다.
+ */
+describe('승인 화면에 다 실리지 않는 요청', () => {
+  const V = SCREEN_VALUE_MAX
+  const shell = (script: string) => ({ sourceKind: 'shell', script, argvCanonical: [] })
+
+  it.each([
+    ['스크립트', shell('a'.repeat(V + 1))],
+    ['인자 하나', { argvCanonical: ['echo', 'a'.repeat(V + 1)] }],
+    ['cwd', { cwd: '/' + 'a'.repeat(V) }],
+    ['env 이름', { env: [['A'.repeat(V + 1), 'x']] }],
+    ['env 값', { env: [['A', 'a'.repeat(V + 1)]] }],
+    ['짧은 인자 여럿', { argvCanonical: Array.from({ length: 40 }, () => 'a'.repeat(200)) }],
+    ['빈 인자 여럿', { argvCanonical: Array.from({ length: SCREEN_TOTAL_MAX / 3 + 1 }, () => '') }],
+    ['argv · cwd · env 의 합', { argvCanonical: ['a'.repeat(2500)], cwd: '/' + 'a'.repeat(2000), env: [['A', 'a'.repeat(2000)]] }],
+    ['이스케이프로 부푼 스크립트', shell(String.fromCharCode(0x200b).repeat(1200))],
+  ])('%s — 묻지 않고 까닭을 말한다', async (_n, over) => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    const long = 'echo ' + 'a'.repeat(195)
-    const shellReq = { ...req, sourceKind: 'shell' as const, script: long, argvCanonical: [] }
-    await createElicitApprover(ctx, 300_000, () => undefined).request(shellReq as never)
-    const m = seen[0]?.message ?? ''
-    expect(m, '64자 절단 없이 200자 전체가 보여야 한다').toContain(long)
+    const r = await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
+    expect(r).toEqual({ kind: 'unavailable', why: 'too-long' })
+    expect(seen, '못 보여 줄 것을 물었다').toEqual([])
   })
 
-  it('4000자 넘는 셸 스크립트는 잘리고 원래 길이를 말한다', async () => {
+  it.each([
+    ['상한을 꽉 채운 스크립트', shell('a'.repeat(V)), 'a'.repeat(V)],
+    ['200자 스크립트', shell('echo ' + 'a'.repeat(195)), 'echo ' + 'a'.repeat(195)],
+    ['인자 스무 개', { argvCanonical: Array.from({ length: 20 }, () => 'b'.repeat(200)) }, 'b'.repeat(200)],
+  ])('%s — 전부 보인다', async (_n, over, want) => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    const huge = 'echo ' + 'a'.repeat(4500)
-    const shellReq = { ...req, sourceKind: 'shell' as const, script: huge, argvCanonical: [] }
-    await createElicitApprover(ctx, 300_000, () => undefined).request(shellReq as never)
-    const m = seen[0]?.message ?? ''
-    expect(m, '잘린 스크립트는 화면에 그대로 없어야 한다').not.toContain(huge)
-    expect(m, '원래 길이를 말해야 한다').toContain(String(huge.length))
+    await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
+    expect(seen[0]?.message).toContain(want)
+  })
+
+  it('지난 요청이 남긴 줄은 이 요청의 상한에 세지 않는다', async () => {
+    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+    const long = { id: 't1', source: { hostId: 'web1', sourceKind: 'exec', argvCanonical: ['b'.repeat(9000)] } }
+    const over = { ...shell('a'.repeat(V)), recentTaints: [long, long, long] }
+    await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, ...over } as never)
+    expect(seen).toHaveLength(1)
   })
 })
 
-/**
- * **Grok 라운드48 (HIGH) — 승인 화면이 wireHash 를 실제로 보여준다.**
- *
- * `display.ts` 의 잘림 안내문은 "전체 바이트는 wireHash 로 식별된다" 고 말하지만,
- * `elicit.ts` 는 `req.wireHash` 를 화면에 실은 적이 없었다(0건, grep 로 확인) —
- * 안내문이 가리키는 대상이 화면 어디에도 없어서, 4000자 넘는 스크립트의 숨은 꼬리가
- * 완전히 별개의 명령(`rm -rf /` 등)이어도 사람은 원리적으로도 확인할 길이 없었다.
- * 이제 wireHash 는 화면 맨 위에 항상 실린다 — 짧고, 실행되는 것의 정체이므로 매번
- * 보여주는 쪽을 골랐다(잘렸을 때만 보여주는 쪽은 호출부가 잘림 여부를 문자열 매칭으로
- * 추측해야 해서 고르지 않았다).
- */
-describe('elicitation Approver — wireHash 노출 (Grok 라운드48)', () => {
-  it('4000자 넘는 스크립트는 잘림 안내와 함께 실제 wireHash 값이 화면에 있다', async () => {
-    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    const huge = 'echo ' + 'a'.repeat(4500)
-    const shellReq = { ...req, sourceKind: 'shell' as const, script: huge, argvCanonical: [] }
-    await createElicitApprover(ctx, 300_000, () => undefined).request(shellReq as never)
-    const m = seen[0]?.message ?? ''
-    expect(m, '잘림 안내가 있어야 한다').toMatch(/잘림/)
-    expect(m, '실제 wireHash 값이 화면에 있어야 한다').toContain(shellReq.wireHash)
+/** 감사의 `wireHash` 와 화면을 짝지을 수 있어야 한다. */
+it('승인 화면에 wireHash 가 있다', async () => {
+  const { ctx, seen } = ctxWith('accept', { grant: 'once' })
+  await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
+  expect(seen[0]?.message).toContain(req.wireHash)
+})
+
+describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
+  type Seen = { message: string; schema: { properties: { grant: { default: string } } }; options: { timeout?: number } }
+  type Over = { reason?: string; signal?: AbortSignal; fail?: Error }
+  const ctxOf = (seen: Seen[], o: Over) =>
+    ({
+      mcpReq: {
+        signal: o.signal ?? new AbortController().signal,
+        elicitInput: (p: { message: string; requestedSchema: Seen['schema'] }, options: Seen['options']) => {
+          seen.push({ message: p.message, schema: p.requestedSchema, options })
+          return o.fail === undefined ? Promise.resolve({ action: 'decline' }) : Promise.reject(o.fail)
+        },
+      },
+    }) as never
+  const ASK = {
+    exec: (c: never, reason: string, warn: (m: string) => void) =>
+      createElicitApprover(c, 300_000, warn).request({ ...req, argvCanonical: ['ls', reason], reason } as never),
+    tunnel: (c: never, reason: string) =>
+      createTunnelApprover(c, 300_000).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [] }),
+  }
+  const ask = async (kind: keyof typeof ASK, o: Over = {}) => {
+    const seen: Seen[] = []
+    const warns: string[] = []
+    const answer = await ASK[kind](ctxOf(seen, o), o.reason ?? 'r', (m) => warns.push(m))
+    return { answer, warns, ...(seen[0] as Seen) }
+  }
+
+  describe.each(['exec', 'tunnel'] as const)('%s', (kind) => {
+    it.each(['202e', '200b', '2028', 'feff', '3164', '2800'])('U+%s 가 원문으로 나가지 않는다', async (hex) => {
+      const raw = String.fromCharCode(parseInt(hex, 16))
+      const { message } = await ask(kind, { reason: `a${raw}b` })
+      expect(message).not.toContain(raw)
+      expect(message.split(`a\\u${hex}b`), '값과 사유 두 칸에서 이스케이프로 보인다').toHaveLength(3)
+    })
+
+    it('기본으로 고른 것은 이번 한 번이다', async () => {
+      expect((await ask(kind)).schema.properties.grant.default).toBe('once')
+    })
+
+    it('5분을 기다린다 — 넘기지 않으면 SDK 가 60초에 끊는다', async () => {
+      expect(APPROVAL_TIMEOUT_MS).toBe(300_000)
+      expect((await ask(kind)).options.timeout).toBe(APPROVAL_TIMEOUT_MS)
+    })
+
+    it('시한이 지난 것은 사람의 거부도, 그냥 못 물은 것도 아니다', async () => {
+      const { answer } = await ask(kind, { fail: new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out') })
+      expect(answer).toEqual({ kind: 'unavailable', why: 'timeout' })
+    })
+
+    /** SDK 는 취소도 `REQUEST_TIMEOUT` 으로 던진다. */
+    it('취소를 시한 만료로 읽지 않는다', async () => {
+      const fail = new SdkError(SdkErrorCode.RequestTimeout, 'AbortError')
+      const { answer, warns } = await ask(kind, { fail, signal: AbortSignal.abort() })
+      expect(answer).toEqual({ kind: 'unavailable' })
+      expect(warns).toEqual([])
+    })
   })
 
-  it('짧은 요청도 wireHash 가 화면에 있다 (항상 노출 정책)', async () => {
-    const { ctx, seen } = ctxWith('accept', { grant: 'once' })
-    await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)
-    const m = seen[0]?.message ?? ''
-    expect(m, 'wireHash 값이 화면에 있어야 한다').toContain(req.wireHash)
+  it('만료를 운영자에게 우리말로 알린다', async () => {
+    const { warns } = await ask('exec', { fail: new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out') })
+    expect(warns).toEqual([expect.stringMatching(/^승인을 받을 수 없어 실행하지 않았다: .*5분 안에/)])
   })
 })

@@ -57,6 +57,15 @@ describe('기만 코드포인트 술어 — 모듈 계약', () => {
     ['line separator U+2028', '\u2028'],
     ['paragraph separator U+2029', '\u2029'],
     ['BOM U+FEFF', '\ufeff'],
+    // 아래는 Cc·Cf 가 아니다 — 글자나 결합 문자인데 그려지지 않는다(B-170)
+    ['한글 채움 U+3164', '\u3164'],
+    ['반각 한글 채움 U+FFA0', '\uffa0'],
+    ['초성 채움 U+115F', '\u115f'],
+    ['중성 채움 U+1160', '\u1160'],
+    ['결합 자소 이음 U+034F', '\u034f'],
+    ['변이 선택자 U+FE0F', '\ufe0f'],
+    ['보충 변이 선택자 U+E0100', '\u{e0100}'],
+    ['빈 점자 U+2800', '\u2800'],
   ])('문다: %s', (_n, ch) => {
     expect(hasDeceptive(`a${ch}b`)).toBe(true)
   })
@@ -74,6 +83,11 @@ describe('기만 코드포인트 술어 — 모듈 계약', () => {
     ['punycode', 'xn--mgbh0fb.example'],
     ['no-break space U+00A0', 'a b'],
     ['전각 문자', 'ｗｅｂ'],
+    ['풀어쓴 한글(NFD)', '\u1112\u1161\u11ab\u1100\u1173\u11af'],
+    ['호환 자모', 'ㅎㅏㄴ'],
+    ['점이 있는 점자', '\u2801'],
+    ['결합 악센트', 'e\u0301'],
+    ['이모지 피부색', '\u{1f44d}\u{1f3fd}'],
   ])('안 문다: %s', (_n, value) => {
     expect(hasDeceptive(value)).toBe(false)
   })

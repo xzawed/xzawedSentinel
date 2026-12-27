@@ -3,6 +3,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import {
+  APPROVAL_TIMEOUT_MS,
   createFileInventory,
   createGrantStore,
   createMemoryAuditSink,
@@ -62,7 +63,10 @@ type Wire = {
 }
 
 const open: McpServer[] = []
+/** 시계를 멈춘 시험에서도 응답은 진짜로 기다린다. */
+const realSetTimeout = setTimeout
 afterEach(async () => {
+  vi.useRealTimers()
   for (const s of open.splice(0)) await s.close()
 })
 
@@ -113,7 +117,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: (s: M
     for (let n = 0; n < 200; n++) {
       const m = seen.find(pick)
       if (m !== undefined) return m
-      await new Promise((r) => setTimeout(r, 5))
+      await new Promise((r) => realSetTimeout(r, 5))
     }
     throw new Error(`${what} 이 오지 않았다: ${JSON.stringify(seen)}`)
   }
@@ -179,6 +183,26 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     const q = await w.request('elicitation/create')
     w.send({ id: q.id, ...answer })
     expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: JSON.stringify(want) }])
+  })
+
+  /** 거두지 않으면 죽은 화면이 남고, 사람이 그것을 승인한다(B-168 · B-170). */
+  it('승인 시한이 지나면 클라이언트에게 화면을 거두라고 알리고, 만료라고 답한다', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send({ method: 'notifications/initialized' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    w.send(ask('call', { name: 'grant' }))
+    const q = await w.request('elicitation/create')
+    vi.advanceTimersByTime(APPROVAL_TIMEOUT_MS - 1)
+    w.send({ id: 'p', method: 'ping' })
+    await w.reply('p')
+    expect(w.seen('notifications/cancelled'), '시한 전에 거뒀다').toEqual([])
+    vi.advanceTimersByTime(1)
+    const want = [{ type: 'text', text: JSON.stringify({ kind: 'unavailable', why: 'timeout' }) }]
+    expect((await w.reply('call')).result?.['content']).toEqual(want)
+    await w.request('notifications/cancelled')
+    expect(w.seen('notifications/cancelled')).toMatchObject([{ params: { requestId: q.id } }])
   })
 
   it('initialize 가 새 판을 요구해도 옛 판으로 답하고 질문이 간다', async () => {
