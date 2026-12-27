@@ -55,6 +55,7 @@ const raw = (over: Partial<RawResult> = {}): RawResult => ({
   exitSignal: null,
   coreDumped: false,
   timedOut: false,
+  noExitStatus: false,
   aborted: false,
   ...over,
 })
@@ -168,7 +169,7 @@ describe('runPipeline — 정상 경로', () => {
     expect(types(d)).toEqual(['begin', 'end'])
   })
 
-  it('structuredContent 가 스펙 §6-5 의 12필드다', async () => {
+  it('structuredContent 가 스펙 §6-5 의 필드 집합이다', async () => {
     // §7-1 흐름도의 5필드는 축약이다 — §11 이 §6-5 를 고정 지점으로 지목한다.
     const r = await run(deps({ adapter: okAdapter({ truncated: true, bytesRawStdout: 100 }) }))
     expect(Object.keys(r.structured).sort()).toEqual([
@@ -180,6 +181,7 @@ describe('runPipeline — 정상 경로', () => {
       'exitCode',
       'exitSignal',
       'hostId',
+      'noExitStatus',
       'taintId',
       'timedOut',
       'truncated',
@@ -625,7 +627,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(e.error).toBeUndefined()
   })
 
-  it('structured 의 12필드가 값까지 맞다', async () => {
+  it('structured 의 필드가 값까지 맞다', async () => {
     const d = deps({ adapter: okAdapter(VARIED) })
     const s = (await run(d)).structured
     expect(s.hostId).toBe('web1')
@@ -642,6 +644,13 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     expect(s.auditIncomplete).toBe(false)
     expect(s.wireHash).toMatch(/^sha256:[0-9a-f]{64}$/)
     expect(s.taintId).toMatch(/./)
+  })
+
+  it('종료 정보 없이 끊긴 것이 structured 까지 간다', async () => {
+    const d = deps({ adapter: okAdapter({ exitCode: null, noExitStatus: true }) })
+    expect((await run(d)).structured.noExitStatus).toBe(true)
+    // 감사에는 새 필드를 두지 않는다 — 코드 · 신호 · 시한이 모두 비어 있는 것이 곧 이 뜻이다.
+    expect(endOf(d)).toMatchObject({ exitCode: null, exitSignal: null, timedOut: false })
   })
 
   it('봉투 속성이 잘림·바이트·해시·taint 를 정직하게 싣는다', async () => {

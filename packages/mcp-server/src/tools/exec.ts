@@ -37,7 +37,7 @@ export const ExecArgs = z
       .min(MIN_TIMEOUT_MS)
       .max(MAX_TIMEOUT_MS)
       .optional()
-      .describe(`실행 상한(ms). ${String(MIN_TIMEOUT_MS)} ~ ${String(MAX_TIMEOUT_MS)}`),
+      .describe(`결과를 기다리는 상한(ms). 넘기면 기다리기만 멈춘다 — 원격 명령은 계속 돌 수 있다. ${String(MIN_TIMEOUT_MS)} ~ ${String(MAX_TIMEOUT_MS)}`),
   })
   .strict()
 

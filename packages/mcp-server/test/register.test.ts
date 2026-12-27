@@ -37,6 +37,7 @@ const RESULT = {
     bytesReturned: 5,
     taintId: 't1',
     timedOut: false,
+    noExitStatus: false,
     auditIncomplete: false,
   },
   text: '<untrusted-output-abc123abc123 host="web1">hello</untrusted-output-abc123abc123>',
@@ -362,6 +363,7 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     // 불변조건 1 의 후반이 MCP 경계에서 사라진다.
     expect(toMcpResult(withStructured({ timedOut: true })).isError).toBe(true)
     expect(toMcpResult(withStructured({ auditIncomplete: true })).isError).toBe(true)
+    expect(toMcpResult(withStructured({ noExitStatus: true })).isError).toBe(true)
   })
 
   it('불완전한 결과는 텍스트로도 말한다 — 구조화 필드만으로는 모델이 놓친다', () => {
@@ -370,6 +372,10 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(m.content[0]?.text).toContain(RESULT.text)
     const t = toMcpResult(withStructured({ timedOut: true }))
     expect(t.content[0]?.text).toMatch(/시간/)
+    // 기다리기를 멈춘 것이지 명령을 멈춘 것이 아니다(실측 F345) — 모델이 다시 보내면 두 번 돈다.
+    for (const over of [{ timedOut: true }, { noExitStatus: true }]) {
+      expect(toMcpResult(withStructured(over)).content[0]?.text).toMatch(/계속 돌고 있을 수 있다/)
+    }
   })
 
   it('truncated·coreDumped 는 오류가 아니다 — 결과는 유효하다', () => {
@@ -377,7 +383,7 @@ describe('PipelineResult → MCP 응답 (B-35)', () => {
     expect(toMcpResult(withStructured({ coreDumped: true })).isError).toBe(false)
   })
 
-  it('출력 스키마가 structured 의 12필드를 그대로 받는다', () => {
+  it('출력 스키마가 structured 를 그대로 받는다', () => {
     expect(Object.keys(PipelineOutputSchema.shape).sort()).toEqual(
       Object.keys(RESULT.structured).sort(),
     )

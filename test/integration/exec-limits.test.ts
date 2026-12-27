@@ -41,6 +41,11 @@ describeIf('exec 의 끝 — 실물 sshd', () => {
     expect(r.stdout.toString()).toBe('a'.repeat(2_048))
   })
 
+  it('출력을 전부 돌린 명령도 끝날 때까지 기다리고 종료 코드를 준다', async () => {
+    const r = await clientFor(box).exec({ kind: 'shell', script: 'exec >/dev/null 2>&1; sleep 3; exit 9' })
+    expect(r).toMatchObject({ exitCode: 9, timedOut: false, noExitStatus: false })
+  })
+
   it('신호로 죽은 명령은 종료 코드가 아니라 신호로 보고한다', async () => {
     const r = await clientFor(box).exec({ kind: 'shell', script: 'kill -TERM $$' })
     expect(r).toMatchObject({ exitCode: null, exitSignal: 'SIGTERM', timedOut: false, aborted: false })

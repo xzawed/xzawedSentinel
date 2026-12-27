@@ -199,6 +199,33 @@ describe('openChannel — R31-03: 소켓이 조용히 닫혀도 끝난다', () =
   })
 })
 
+describe('openChannel — 명령을 보낸 뒤 (B-167 · B-184)', () => {
+  it('ready 가 되풀이돼도 exec 은 한 번이다 — 승인 한 번에 실행도 한 번', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    for (let i = 0; i < 3; i += 1) c.fire('ready')
+    await p
+    expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
+  })
+
+  it('답을 못 받은 채 되풀이된 ready 도 다시 보내지 않는다', async () => {
+    const c = fakeClient({ execNeverCalls: true })
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('ready')
+    c.fire('ready')
+    c.fire('close')
+    await expect(p).rejects.toMatchObject({ message: expect.stringContaining('실행됐을 수 있다') as string })
+    expect(c.log.filter((l) => l.startsWith('exec:'))).toHaveLength(1)
+  })
+
+  it('보내기 전의 실패는 실행을 말하지 않는다', async () => {
+    const c = fakeClient()
+    const p = open(c, verifierWith({ kind: 'ok' }))
+    c.fire('close')
+    await expect(p).rejects.toMatchObject({ message: expect.not.stringContaining('실행됐을') as string })
+  })
+})
+
 describe('openChannel — 호스트키 판정을 오류 코드로 옮긴다', () => {
   it('미등록은 HOST_KEY_UNKNOWN 이고 지문을 싣는다', async () => {
     const c = fakeClient()

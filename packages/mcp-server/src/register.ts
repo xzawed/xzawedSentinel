@@ -12,7 +12,7 @@ export type { PolicyMeta, ToolDef } from './tool-types.js'
 export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool, ...TUNNEL_TOOLS]
 
 /**
- * 스펙 §6-5 의 `structuredContent` 필드 집합 — **12필드**.
+ * 스펙 §6-5 의 `structuredContent` 필드 집합.
  *
  * `core` 의 `StructuredResult` 와 **같은 집합**이어야 한다. 갈리면 모델이 보는 계약과
  * 실제 값이 어긋나고, 그것을 잡아 줄 것이 없다 — 그래서 테스트가 두 키 집합을 대조한다.
@@ -29,6 +29,7 @@ export const PipelineOutputSchema = z.object({
   bytesReturned: z.number(),
   taintId: z.string().nullable(),
   timedOut: z.boolean(),
+  noExitStatus: z.boolean(),
   auditIncomplete: z.boolean(),
 })
 
@@ -55,6 +56,7 @@ const MAX_ERROR_TEXT = 500
  * | `exitCode !== 0` | false | 명령 실패는 **정상 결과**다. `grep` 이 못 찾은 것은 오류가 아니다 |
  * | `truncated` · `coreDumped` | false | 결과는 유효하다. 봉투 속성이 이미 말한다 |
  * | `timedOut` | **true** | 결과가 불완전하다 |
+ * | `noExitStatus` | **true** | 도중에 끊겼다 — 끝났는지 모른다 (B-167) |
  * | `auditIncomplete` | **true** | **결말 없는 `begin` 이 남았다** |
  *
  * 마지막 줄이 계획과 다르다. 계획은 `auditIncomplete → false · 구조화 필드로만 알린다`
@@ -72,7 +74,10 @@ const MAX_ERROR_TEXT = 500
 export function toMcpResult(r: PipelineResult): McpToolResult {
   const s = r.structured
   const notes: string[] = []
-  if (s.timedOut) notes.push('[불완전] 실행이 시간 상한에 걸렸다 — 출력이 끝까지 오지 않았다.')
+  if (s.timedOut) notes.push('[불완전] 시간 상한에 걸려 기다리기를 멈췄다 — 원격 명령은 계속 돌고 있을 수 있다.')
+  if (s.noExitStatus) {
+    notes.push('[불완전] 종료 상태 없이 연결이 닫혔다 — 명령이 끝났는지 알 수 없다. 계속 돌고 있을 수 있다.')
+  }
   if (s.auditIncomplete) {
     notes.push('[불완전] 이 실행의 증적이 온전하지 않다 — 감사에 결말이 기록되지 않았다.')
   }
@@ -80,7 +85,7 @@ export function toMcpResult(r: PipelineResult): McpToolResult {
   return {
     structuredContent: { ...s },
     content: [{ type: 'text', text }],
-    isError: s.timedOut || s.auditIncomplete,
+    isError: s.timedOut || s.noExitStatus || s.auditIncomplete,
   }
 }
 
