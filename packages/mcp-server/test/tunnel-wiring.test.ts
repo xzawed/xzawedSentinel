@@ -342,9 +342,9 @@ describe('Task 7b — 터널 배선', () => {
     expect(JSON.stringify(rows[0]), '화이트리스트 밖이 실렸다').not.toContain('xxx')
   })
 
-  it('모델이 고른 문자열은 유계로만 감사에 들어간다', async () => {
+  it.each(['host', 'remoteHost'])('모델이 고른 문자열은 유계로만 감사에 들어간다 — %s', async (field) => {
     const s = setup()
-    await s.invoke('ssh_tunnel_open', { ...OPEN_ARGS, remoteHost: 'h'.repeat(5_000) }, handlerCtx('once'))
+    await s.invoke('ssh_tunnel_open', { ...OPEN_ARGS, [field]: 'h'.repeat(5_000) }, handlerCtx('once'))
     expect(JSON.stringify(s.audit.read('local')[0]).length).toBeLessThan(1_000)
   })
 
