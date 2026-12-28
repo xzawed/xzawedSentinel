@@ -148,9 +148,10 @@ describe('툴 등록 계약', () => {
   })
 
   /**
-   * **모델이 보내는 인자의 자기 소유 `__proto__` 도 모르는 키다 (라운드88 Z1).**
+   * **스키마에게는 자기 소유 `__proto__` 도 모르는 키다 (라운드88 Z1).**
    *
-   * 인자는 SDK 가 JSON-RPC 본문을 `JSON.parse` 해서 만든다 — own `__proto__` 가 실재할 수 있다.
+   * ⚠ **stdio 로 온 인자는 여기까지 오지 않는다.** SDK 가 핸들러를 부르기 전에 그 키를 지우고, 나머지 인자로 툴이 돈다 — 그 길은
+   * `boot-modern.test.ts` 가 본다(F321). 여기는 SDK 가 지우지 않게 되는 날의 겹이다.
    * zod 4.4.3 의 strict 는 그 키를 건너뛰었고 4.6.7 이 거부한다. 툴마다 **유효한 인자를 먼저
    * 통과시키고**(통제군) 거기에 `__proto__` 만 더한다 — 필수 필드가 빠져서 거부되는 공허한
    * 오라클을 피한다. 거부 사유도 `unrecognized_keys` 하나여야 한다.
@@ -735,6 +736,14 @@ describe('운영자 통보는 한 번만, 보낸 뒤에 적는다 (B-165)', () =
     notify(e, 'web1')
     notify(e, 'web1')
     expect(f.sent).toHaveLength(1)
+  })
+
+  /** 지문 없이 "다르다" 만 보면 운영자가 할 수 있는 것이 없다. 값은 원격이나 라이브러리에서 온다(F160). */
+  it.each(['known', 'offered', 'fingerprint', 'why'])('detail.%s 가 운영자 줄에 나가고, 제어문자는 그대로 나가지 않는다', (key) => {
+    const sent: string[] = []
+    const value = `앞${String.fromCharCode(27)}[2J${String.fromCharCode(10)}뒤`
+    createFailureNotifier((m) => void sent.push(m))(new SentinelError('HOST_KEY_MISMATCH', 'x', { [key]: value }), 'web1')
+    expect(sent).toEqual([`[HOST_KEY_MISMATCH] web1: "x" (${key}=${JSON.stringify(value)})`])
   })
 
   it('SFTP 를 못 쓰는 서버는 운영자에게 알린다 — 서버 설정을 고칠 사람이 그다', () => {

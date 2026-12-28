@@ -10,15 +10,19 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
  *
  * `ENV_KEY` 는 `__proto__` · `constructor` · `prototype` 을 전부 받는다. `envPrefix`
  * 자신은 문자열 접합이라 오늘은 안전하다 — 실측으로 확인했다. 위험한 것은 **소비 측**이다:
- * `Intent.env` 는 MCP 로 들어오는 JSON 이라 `JSON.parse` 를 거치고, 그때 `__proto__` 는
- * 객체 리터럴과 달리 **own 프로퍼티로 실재**한다. Task 9(감사 레코드)·Task 11(승인 화면)이
- * 그 키를 일반 객체로 복사하는 순간 그 레코드의 프로토타입이 갈린다(실측):
+ * `JSON.parse` 가 만든 `Intent.env` 에서 `__proto__` 는 객체 리터럴과 달리 **own 프로퍼티로
+ * 실재**한다. 감사 레코드나 승인 화면이 그 키를 일반 객체로 복사하는 순간 그 레코드의
+ * 프로토타입이 갈린다(실측):
  *
  *     Object.assign({}, JSON.parse('{"__proto__":{"polluted":true}}')).polluted === true
  *
  * 소비 측 `Object.create(null)` 이 정공법이지만 그건 아직 없는 코드에 거는 약속이다.
  * **경계에서 막는 것이 fail-closed** 이고, `__proto__` 를 환경변수 이름으로 쓸 정당한
  * 이유가 없으므로 막아서 잃는 것이 없다.
+ *
+ * ⚠ **MCP 로 온 `__proto__` 는 여기 닿기 전에 지워진다** — 인자 맨 위의 것은 SDK 가, `env` 안의
+ * 것은 툴의 입력 스키마가 거부 없이 뺀다(F321 실측). 그 이름 하나에 대해 이 문은 `core` 를 직접
+ * 부르는 쪽의 것이다. `constructor` 같은 나머지 이름은 MCP 로도 여기까지 온다.
  *
  * **손목록을 쓰지 않는다.** `Object.prototype` 의 이름은 런타임이 아는 전수 집합이다 —
  * 손으로 적으면 `__lookupGetter__` 같은 것을 빠뜨리고, 이 저장소는 그 형태로 이미

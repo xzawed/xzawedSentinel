@@ -370,6 +370,15 @@ describe('확인 화면 = 저장 레코드 (라운드90)', () => {
     expect(screen).not.toContain('SHA256:FAKE')
   })
 
+  /** 목록도 같은 저장소를 읽는다. 여기만 필드를 찍으면 등록되지 않은 호스트 한 줄을 심을 수 있다(F324). */
+  it('T3 — trust list 의 타입도 blob 에서 나오고, 항목 하나는 한 줄이다', async () => {
+    const t = setup()
+    const LF = String.fromCharCode(10)
+    putKnown(t, `ssh-ed25519${LF}db1  10.0.0.12:2222  ssh-ed25519  SHA256:FAKE`, RSA.keyBlobBase64)
+    expect(await t.run(['trust', 'list'])).toBe(0)
+    expect(t.err()).toBe(`web1  10.0.0.11:22  ssh-rsa  ${RSA.fingerprint}  ${new Date(0).toISOString()}${LF}`)
+  })
+
   /**
    * **T2 — IPv6 는 대괄호로 감싼다.** `2001:db8::1:22` 는 포트가 주소의 마지막 마디로
    * 읽힌다 — 스펙 §6-4 가 요구하는 `hostname:port` 가 화면에서 성립하지 않는다(실측).

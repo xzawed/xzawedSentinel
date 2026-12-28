@@ -1,3 +1,5 @@
+import { Console } from 'node:console'
+import { Writable } from 'node:stream'
 import {
   APPROVAL_TIMEOUT_MS,
   HOST_PLATFORM,
@@ -680,34 +682,37 @@ export function bootConfig(io: BootIo): SentinelConfig {
  * **stdout 청정 가드 (불변조건 10).**
  *
  * 한 줄이면 stdio MCP 가 죽는다. `no-restricted-properties` 린트는 **우리 코드만** 보고
- * 의존성의 `console.log` 는 못 막는다(B-19). 그래서 런타임에 `console.log`·`info`·`debug`
- * 를 stderr 로 돌린다 — 삼키지 않는다. 진단을 없애면 다음 사람이 눈이 먼다.
+ * 의존성의 `console.log` 는 못 막는다(B-19). 그래서 런타임에 `console` 의 메서드를 stderr 로
+ * 돌린다 — 삼키지 않는다. 진단을 없애면 다음 사람이 눈이 먼다.
+ *
+ * **메서드를 골라 적지 않는다 (F112).** `log`·`info`·`debug` 셋만 돌렸더니 `dir`·`table`·`group` 이
+ * 그대로 stdout 에 썼다. 두 출구가 모두 stderr 인 `Console` 에서 전부 가져오고, 이미 stderr 로
+ * 가는 `error`·`warn` 만 둔다. 객체를 바꾸지 않고 메서드를 바꾼다 — `node:console` 을 import 한
+ * 쪽도 같은 객체를 쥔다.
  *
  * `process.stdout.write` 자체는 막지 않는다 — **전송이 그것을 쓴다.**
  */
-/* eslint-disable no-console -- 이 함수가 no-console 의 런타임 절반이다.
-   린트는 **우리 코드만** 보고 의존성의 console.log 는 못 막는다(B-19). 그 나머지를
-   덮으려면 여기서 console.log 를 실제로 갈아치워야 한다 — 규칙을 집행하는 코드가
-   규칙에 걸리는 자리다. 범위를 이 함수 하나로 좁힌다. */
 export function installStdoutGuard(sink?: {
   stdout: (s: string) => void
   stderr: (s: string) => void
 }): () => void {
-  const write = sink?.stderr ?? ((s: string) => process.stderr.write(s))
-  const saved = { log: console.log, info: console.info, debug: console.debug }
-  const toStderr = (...a: unknown[]): void => {
-    write(`${a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}\n`)
-  }
-  console.log = toStderr
-  console.info = toStderr
-  console.debug = toStderr
+  const err =
+    sink === undefined
+      ? process.stderr
+      : new Writable({
+          write: (chunk, _encoding, done) => {
+            sink.stderr(String(chunk))
+            done()
+          },
+        })
+  const live = console as unknown as Record<string, unknown>
+  const quiet = Object.entries(new Console({ stdout: err, stderr: err })).filter(([name]) => name !== 'error' && name !== 'warn')
+  const saved = quiet.map(([name]) => [name, live[name]] as const)
+  Object.assign(live, Object.fromEntries(quiet))
   return () => {
-    console.log = saved.log
-    console.info = saved.info
-    console.debug = saved.debug
+    Object.assign(live, Object.fromEntries(saved))
   }
 }
-/* eslint-enable no-console */
 
 /** 부팅이 조립한 것. 전송이 따로 만들지 않고 `deps` 와 나눠 쓴다 — 싱크가 둘이면 체인이 갈린다. */
 export type BuiltDeps = {

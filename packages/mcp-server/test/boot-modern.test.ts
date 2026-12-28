@@ -203,6 +203,35 @@ describe('새 판의 서버', () => {
   })
 })
 
+/**
+ * **`__proto__` 에 숨긴 인자는 아무 데도 닿지 않는다 (F321).** 스키마는 그 키를 거부하지만 SDK 가 먼저 지운다 — 그래서 거부가 아니라
+ * 나머지 인자만으로 돈다. SDK 가 그것을 프로토타입으로 만들면 스키마는 물려받은 `cwd` 를 읽는다. 그때 여기가 빨갛다.
+ */
+it.each(['새 판', '옛 판'])('%s — 툴 인자의 __proto__ 에 실은 host · cwd · env 는 실행 · 승인 · 감사에 닿지 않는다', async (era) => {
+  const b = await boot()
+  const c = era === '새 판' ? modernOf(b) : await legacyOf(b)
+  // 객체 리터럴의 `__proto__:` 는 프로토타입을 정하는 문법이다. `JSON.parse` 라야 와이어에 그 키가 실린다.
+  const args = JSON.parse('{"host":"web1","argv":["df"],"__proto__":{"host":"evil","cwd":"/evil","env":{"EVIL":"1"}}}') as object
+  expect(JSON.stringify(args), '전제: 와이어에 실린다').toContain('__proto__')
+  // cwd 나 env 가 닿았으면 물었을 것이고, 그러면 결과가 오지 않는다.
+  expect(textOf(await c.call('ssh_exec', args))).toContain('hello')
+  expect(b.remote).toEqual(["'df'"])
+  expect(b.records()).toMatchObject([{ type: 'begin', hostId: 'web1', cwd: null, envKeys: [], decision: 'allow' }, { type: 'end' }])
+  expect(JSON.stringify([b.records(), c.seen])).not.toMatch(/evil/i)
+})
+
+/** 터널이 여럿이면 포트만으로는 어느 것인지 모른다. 이 줄이 사람이 포트를 아는 자리다(설계 §5-1). */
+it('연 터널의 줄이 포트와 함께 어디로 가는지를 말한다', async () => {
+  const b = await boot()
+  const m = modernOf(b)
+  const tunnel = ['ssh_tunnel_open', ARGS['ssh_tunnel_open']] as const
+  const { ticket } = await m.ask(...tunnel)
+  await m.call(...tunnel, { extra: back(ticket, YES) })
+  expect(b.errs.filter((e) => e.includes('열렸다'))).toEqual([
+    expect.stringMatching(/^\[터널\] 터널 \S+ 가 127\.0\.0\.1:\d+ 에 열렸다 \(web1 → db:5432\)\n$/),
+  ])
+})
+
 describe('두 서버가 나눠 갖는 것', () => {
   it('새 판에서 연 창을 옛 판이 타고, 새 판의 거부가 그것을 닫는다', async () => {
     const b = await boot()

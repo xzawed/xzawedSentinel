@@ -48,10 +48,10 @@ const body = (): string => readFileSync(GUIDE, 'utf8')
  * 표는 이어붙일 수 있으므로 첫 줄만 보면 다음 사람이 이어 붙인 줄을 놓친다 —
  * 그것이 이 게이트가 막으려는 실수와 정확히 같은 형태다.
  */
-const unavailableRows = (): string[] => {
+const unavailableRows = (text = body()): string[] => {
   const out: string[] = []
   let inBlock = false
-  for (const line of body().split('\n')) {
+  for (const line of text.split('\n')) {
     if (/^\|\s*\*\*안 된다\*\*\s*\|/.test(line)) {
       inBlock = true
       out.push(line)
@@ -66,6 +66,12 @@ const unavailableRows = (): string[] => {
   return out
 }
 
+/** 「안 된다」 칸에 이름이 적힌, 실제로 등록된 툴. */
+const lyingIn = (text = body()): string[] => {
+  const rows = unavailableRows(text).join('\n')
+  return ALL_TOOLS.map((t) => t.name).filter((n) => rows.includes(n))
+}
+
 describe('운영자 가이드 — 있는 것을 없다고 말하지 않는다', () => {
   it('열거가 공허하지 않다 — 유도가 조용히 0건이 되는 것을 막는다', () => {
     // 파싱 게이트의 기본 실패 모드는 "뚫림" 이 아니라 **조용한 초록**이다.
@@ -74,21 +80,21 @@ describe('운영자 가이드 — 있는 것을 없다고 말하지 않는다', 
   })
 
   it('「안 된다」 칸에 실재하는 툴 이름이 없다', () => {
-    const text = unavailableRows().join('\n')
-    const lying = ALL_TOOLS.map((t) => t.name).filter((n) => text.includes(n))
+    const lying = lyingIn()
     expect(lying, `없다고 적혀 있지만 등록된 툴: ${lying.join(', ')}`).toEqual([])
   })
 
   /**
    * **자기 검사** — 탐지기가 실제로 무는지. 이 단언이 없으면 위 테스트는 정규식이
    * 조용히 아무것도 안 잡아도 초록이다(그 형태로 이 저장소가 이미 무너진 적이 있다).
+   * 위 시험이 쓰는 **그 탐지기**를 부른다 — 술어를 여기 다시 적으면 탐지기가 죽어도 초록이다(F159).
    */
-  it('탐지기가 실제로 문다 — 알려진 툴 이름을 넣으면 잡는다', () => {
-    const fake = `| **안 된다** | ${ALL_TOOLS[0]?.name ?? 'ssh_exec'} · 무언가 |`
-    expect(fake).toContain(ALL_TOOLS[0]?.name ?? 'ssh_exec')
-    // 위 유도기와 같은 술어로 그 줄을 훑는다.
-    const hit = ALL_TOOLS.map((t) => t.name).filter((n) => fake.includes(n))
-    expect(hit.length, '탐지기가 자기가 만든 거짓말도 못 잡는다').toBeGreaterThan(0)
+  it.each([
+    ['첫 줄', '| **안 된다** | ssh_exec · 무언가 |', ['ssh_exec']],
+    ['이어진 줄', '| **안 된다** | 무언가 |\n| | ssh_upload |', ['ssh_upload']],
+    ['다른 행 (오탐 가드)', '| **안 된다** | 무언가 |\n| **된다** | ssh_exec |\n| | ssh_upload |', []],
+  ])('탐지기가 실제로 문다 — %s', (_where, text, found) => {
+    expect(lyingIn(text)).toEqual(found)
   })
 
   /** 반대 방향 — 가이드가 터널을 **설명은 하는지**. 있는데 안 적으면 그것도 썩음이다([B-125]). */
