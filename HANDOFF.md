@@ -19,21 +19,17 @@ npm run check                    # 전부 초록이 정상
 
 `package-lock.json` 은 커밋돼 있다. **의존 상향은 반드시 별도 커밋으로만 한다**(B-17).
 
-`npm run test:integration` 은 **Docker 를 요구한다.** 없으면 그 프로젝트만 스킵되고
+`npm run test:integration` 은 **Docker 를 요구한다.** 없으면 컨테이너가 필요한 시험만 건너뛰고
 `npm test`(unit)는 영향받지 않는다. `npm run check` 는 이것을 포함하지 않는다 —
 컨테이너를 띄우느라 몇 분이 걸린다. 이미지와 픽스처 키쌍은 하네스가 **처음 돌 때 자동으로**
 만든다(별도 준비 없음). 키쌍은 `test/docker/.keys/` 이고 `.gitignore` 가 막는다.
 
-### 검증된 버전 조합
+### 버전의 제약
 
-| | 버전 |
-|---|---|
-| Node | **v24.14.1** · npm 11.19.0 |
-| typescript | 5.9.3 · **vitest 4.1.11** · zod 4.4.3 |
-| eslint | 9.39.5 · typescript-eslint 8.67.0 · @types/node 22.20.1 |
+버전은 `package-lock.json` 이, 도는 Node 의 범위는 `engines.node` 와 `ci.yml` 의 행렬이 갖는다. 여기는 까닭만 적는다.
 
 vitest 를 2.x 로 내리면 `test.projects` 문법이 깨지고 npm audit critical 1건이 되살아난다(B-17).
-`engines.node` 는 `^20.19.0 || >=22.12.0` 이다 — vitest 가 끌어오는 vite 8 의 실제 하한이고,
+`engines.node` 의 하한은 vitest 가 끌어오는 vite 8 의 실제 하한이다.
 그 전에는 `>=20` 이라 20.0~20.18 에서 **조용히 통과**했다(B-56, 실측으로 고쳤다).
 
 ### ⚠ 락파일을 갱신하려면 **npm 11 이 필요하다**
@@ -103,6 +99,12 @@ npm ci --ignore-scripts                                           # 설치는 �
   `packages/core/src` 를 함께 import 하면 `Vetted` 의 WeakMap 과 `SentinelError` 클래스가
   **서로 다른 모듈 인스턴스**가 되어 `NOT_VETTED` 가 나고 `instanceof` 가 거짓이 된다.
   경계가 설계대로 작동한 것이다 — `test/integration/` 은 전부 `src` 경로를 쓴다.
+
+### 소문자 드라이브 글자 — vitest 가 `no tests` 로 죽는다
+
+`cmd.exe` 에서 `cd /d d:\...` 처럼 소문자로 들어가면 시험이 하나도 돌지 않고 종료코드 1 이 난다. Git Bash 와 PowerShell 은
+경로를 대문자로 고쳐 주어 안 보인다. 자식 프로세스를 띄우는 도구가 소문자 경로를 주면 변이 시험에서 **사멸로 오독된다.**
+대문자로 들어간다 — `vitest.config.ts` 의 `root` 를 대문자로 바꾸는 것으로는 고쳐지지 않는다(실측).
 
 ### `CI=true` — 타입 인지 린트가 말을 바꾼다
 

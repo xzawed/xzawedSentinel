@@ -292,6 +292,30 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(split, `계획과 백로그가 다른 말을 한다: ${split.join(' | ')}`).toEqual([])
   })
 
+  // ── 5-b. 닫히지 않은 항목 ↔ 후속 계획의 표 (F229) ──────────────────
+  //
+  // 무엇을 기다리는지 적히지 않은 항목은 아무도 열지 않는다. 포인터 검사(`ownerTasks`)는 헤더에 태스크 번호가
+  // 있는 항목만 보므로, 소유가 없는 항목은 조용히 통과했다. 그래서 표와 헤더를 **양쪽으로** 맞춘다.
+
+  const FOLLOWUP = 'docs/superpowers/plans/2026-12-26-audit-followup.md'
+
+  /** 표의 행 — `| B-n | 기다리는 것 |`. 둘째 칸이 비면 행으로 세지 않는다. */
+  const waitingRows = (text: string): number[] => {
+    const body = text.split(/^## 열린 항목이 기다리는 것\r?$/m)[1]?.split(/^## /m)[0] ?? ''
+    return [...body.matchAll(/^\| B-(\d+) \| *[^|\s][^|]*\|/gm)].map((m) => Number(m[1]))
+  }
+
+  it('닫히지 않은 항목이 전부 무엇을 기다리는지 후속 계획에 있다', () => {
+    const open = [...headerState()].filter(([, s]) => s !== 'DONE').map(([id]) => id)
+    expect(waitingRows(read(FOLLOWUP)).sort((a, b) => a - b)).toEqual(open.sort((a, b) => a - b))
+  })
+
+  it('표의 행을 실제로 읽는다 — 빈 칸 · 다른 절은 세지 않는다 (자기 검사)', () => {
+    const doc = ['| B-1 | 앞 절 |', '## 열린 항목이 기다리는 것', '| B-2 | 소유자 |', '| B-3 | |', '## 뒤', '| B-4 | 뒤 절 |']
+    expect(waitingRows(doc.join('\n'))).toEqual([2])
+    expect(waitingRows(doc.join('\r\n'))).toEqual([2])
+  })
+
   // ── 5-c. 살아 있는 상태 문서 ↔ 백로그 헤더 (라운드80) ────────────────
   //
   // **[B-93] 은 계획의 *도장* 만 본다** — `**DONE**` 같은 표기다. 그래서 같은 주장을
