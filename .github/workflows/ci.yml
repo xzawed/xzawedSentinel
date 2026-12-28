@@ -40,8 +40,8 @@ concurrency:
 # 잡의 이름과 매트릭스 값은 저장소 규칙(ruleset)이 필수 검사로 요구한다. 바꾸면 규칙도 같이 바꾼다 — 안 그러면 병합이 전부 막힌다(B-179).
 jobs:
   # ── 유닛 · 타입 · lint ────────────────────────────────────────────────
-  # Node 축을 **경계에서** 고정한다. `engines` 가 `^20.19.0 || >=22.12.0` 이므로 두 가지의
-  # 하한 각각과 현행 LTS 를 본다 — 중간값만 돌리면 하한을 내려도 아무도 울지 않는다([B-56]).
+  # Node 축을 **경계에서** 고정한다. 첫 값이 `engines` 의 하한이고(`repo-hygiene.test.ts` 가 둘을 맞댄다) 나머지는 지원이 남은 LTS 다 —
+  # 중간값만 돌리면 하한을 내려도 아무도 울지 않는다([B-56]). 지원이 끝난 판은 빼고, 그때 `engines` 와 저장소 규칙도 같이 고친다.
   check:
     name: check (node ${{ matrix.node }})
     runs-on: ubuntu-latest
@@ -49,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['20.19', '22.12', '24']
+        node: ['22.12', '24', '26']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

@@ -362,7 +362,7 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
       check: {
         name: 'check (node ${{ matrix.node }})',
         'runs-on': 'ubuntu-latest',
-        strategy: { 'fail-fast': false, matrix: { node: ['20.19', '22.12', '24'] } },
+        strategy: { 'fail-fast': false, matrix: { node: ['22.12', '24', '26'] } },
         steps: [...setup('${{ matrix.node }}'), { run: 'npm run check' }],
       },
       'audit-lock': {
@@ -455,7 +455,7 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     ['런타임 권고의 등급을 낮춘다', '--omit=dev --audit-level=high', '--omit=dev --audit-level=critical'],
     ['개발 의존의 권고를 안 본다', '      - run: npm audit --audit-level=moderate\n', '      # - run: npm audit --audit-level=moderate\n'],
     ['매트릭스에서 하나를 뺀다', '        node: [', "        exclude: [{ node: '24' }]\n        node: ["],
-    ['매트릭스 값을 바꾼다', "'22.12', '24']", "'22.13', '24']"],
+    ['매트릭스 값을 바꾼다', "['22.12', ", "['22.13', "],
     ['잡의 이름을 바꾼다', 'name: integration (real sshd)', 'name: integration'],
     ['잡을 더한다', '\njobs:\n', '\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    steps: []\n'],
   ])('표가 문다 — %s', (_n, from, to) => {
@@ -499,11 +499,20 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
       'audit (deps)',
       'audit lock (macos-latest)',
       'audit lock (windows-latest)',
-      'check (node 20.19)',
       'check (node 22.12)',
       'check (node 24)',
+      'check (node 26)',
       'integration (real sshd)',
     ])
+  })
+
+  /** 재지 않는 판을 된다고 적지 않는다 — 하한을 내리면서 행렬을 그대로 두면 아무도 울지 않았다([B-56]). */
+  it('적어 둔 Node 의 하한이 CI 가 돌리는 가장 낮은 판이다', () => {
+    const lowest = EXPECTED.jobs.check.strategy.matrix.node[0]
+    const root = JSON.parse(repoText('package.json')) as { engines: unknown }
+    const lock = JSON.parse(repoText('package-lock.json')) as { packages: { '': { engines: unknown } } }
+    expect([root.engines, lock.packages[''].engines]).toEqual([{ node: `>=${lowest}.0` }, { node: `>=${lowest}.0` }])
+    for (const f of ['README.md', 'README.ko.md']) expect(repoText(f), f).toContain(`badge/node-%3E%3D${lowest}-`)
   })
 
   /** CI 가 부르는 이름의 속이다. 여기가 비면 위의 표는 그대로인데 아무것도 검사하지 않는다. */
