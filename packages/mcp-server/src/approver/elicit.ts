@@ -5,6 +5,7 @@ import {
   type Approver,
 } from '@sentinel-ssh/core'
 import { fitsScreen, forApprovalDisplay, orderLine, orderLines, taintLines } from './display.js'
+import { grantForm } from './form.js'
 import type { HandlerCtx } from '../server.js'
 import { toldUnavailable } from './unavailable.js'
 
@@ -83,18 +84,7 @@ export function createElicitApprover(
         // 시그널을 넘겨야 SDK 가 클라이언트에 취소를 알린다 — 안 그러면 죽은 요청의 화면이 남는다(B-168).
         r = await ctx.mcpReq.elicitInput({
           message,
-          requestedSchema: {
-            type: 'object',
-            properties: {
-              grant: {
-                type: 'string',
-                enum: req.sessionOffered ? ['once', 'session'] : ['once'],
-                enumNames: ['이번 한 번만', ...(req.sessionOffered ? [`${String(minutes)}분간 세션`] : [])],
-                default: 'once',
-              },
-            },
-            required: ['grant'],
-          },
+          requestedSchema: grantForm(req.sessionOffered ? `${String(minutes)}분간 세션` : undefined),
         }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse })
       } catch (e) {
         /**

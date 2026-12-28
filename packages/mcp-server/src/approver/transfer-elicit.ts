@@ -1,6 +1,7 @@
 import { APPROVAL_TIMEOUT_MS, SentinelError, type TransferApprovalRequest, type TransferApprover } from '@sentinel-ssh/core'
 import type { HandlerCtx } from '../server.js'
 import { fitsScreen, forApprovalDisplay, orderLine, taintLines } from './display.js'
+import { EMPTY_FORM } from './form.js'
 import { toldUnavailable } from './unavailable.js'
 
 /** 읽은 바이트가 화면에 없으면 사람은 무엇이 올라가는지 모른 채 승인한다. 그래서 묻지 않는다. */
@@ -51,7 +52,7 @@ export function createTransferApprover(ctx: HandlerCtx, warn: (message: string) 
 
       try {
         const r = await ctx.mcpReq.elicitInput(
-          { message, requestedSchema: { type: 'object', properties: {} } },
+          { message, requestedSchema: EMPTY_FORM },
           // 시그널이 없으면 취소된 요청의 화면이 남고, 시한이 없으면 SDK 가 60초에 끊는다.
           { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse },
         )

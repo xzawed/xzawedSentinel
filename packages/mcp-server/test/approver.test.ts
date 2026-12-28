@@ -397,6 +397,28 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
     return { answer, warns, ...(seen[0] as Seen) }
   }
 
+  /** 양식은 나눠 쓴다(B-210) — 섞이면 사람이 고른 것과 준 것이 다르다. */
+  it('고를 것의 이름은 화면마다 제 창을 말한다 — 앞에 무엇을 물었든', async () => {
+    const seen: Seen[] = []
+    const exec = (ms: number, sessionOffered: boolean) =>
+      createElicitApprover(ctxOf(seen, {}), ms, () => undefined).request({ ...req, sessionOffered } as never)
+    const tunnel = (ms: number) =>
+      createTunnelApprover(ctxOf(seen, {}), ms, () => undefined).request({ hostId: 'd', remoteHost: 'r', remotePort: 1, reason: 'x', recentTaints: [], refuse: REFUSE })
+    await exec(300_000, true)
+    await exec(300_000, false)
+    await tunnel(300_000)
+    await exec(600_000, true)
+    await exec(300_000, true)
+    const once = '이번 한 번만'
+    expect(seen.map(({ schema }) => schema.properties.grant)).toMatchObject([
+      { enum: ['once', 'session'], enumNames: [once, '5분간 세션'] },
+      { enum: ['once'], enumNames: [once] },
+      { enum: ['once', 'session'], enumNames: [once, '5분간 이 자원'] },
+      { enum: ['once', 'session'], enumNames: [once, '10분간 세션'] },
+      { enum: ['once', 'session'], enumNames: [once, '5분간 세션'] },
+    ])
+  })
+
   describe.each(['exec', 'tunnel'] as const)('%s', (kind) => {
     it.each(['202e', '200b', '2028', 'feff', '3164', '2800'])('U+%s 가 원문으로 나가지 않는다', async (hex) => {
       const raw = String.fromCharCode(parseInt(hex, 16))

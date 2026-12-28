@@ -1,5 +1,6 @@
 import { APPROVAL_TIMEOUT_MS, type ApprovalAnswer, type Refuse, type TaintRef } from '@sentinel-ssh/core'
 import { forApprovalDisplay, orderLine, taintLines } from './display.js'
+import { grantForm } from './form.js'
 import type { HandlerCtx } from '../server.js'
 import { toldUnavailable } from './unavailable.js'
 
@@ -73,18 +74,7 @@ export function createTunnelApprover(ctx: HandlerCtx, ttlMs: number, warn: (mess
         // 시그널을 넘겨야 SDK 가 클라이언트에 취소를 알린다 — 안 그러면 죽은 요청의 화면이 남는다(B-168).
         r = await ctx.mcpReq.elicitInput({
           message,
-          requestedSchema: {
-            type: 'object',
-            properties: {
-              grant: {
-                type: 'string',
-                enum: ['once', 'session'],
-                enumNames: ['이번 한 번만', `${String(minutes)}분간 이 자원`],
-                default: 'once',
-              },
-            },
-            required: ['grant'],
-          },
+          requestedSchema: grantForm(`${String(minutes)}분간 이 자원`),
         }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse })
       } catch (e) {
         /**

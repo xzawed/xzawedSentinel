@@ -18,6 +18,7 @@ import {
 } from '@sentinel-ssh/core'
 import { McpServer, type Transport } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElicitApprover } from '../src/approver/elicit.js'
 import { createTransferApprover } from '../src/approver/transfer-elicit.js'
@@ -789,6 +790,45 @@ describe('옛 판의 거부는 스키마를 깨는 값이 딸려 와도 거부�
     w.send({ id: await screens(4), result })
     await w.reply('evil again')
     expect(refusals()).toMatchObject([{ code: 'APPROVAL_DENIED' }, { code: 'APPROVAL_DENIED' }])
+  })
+})
+
+/** SDK 의 검사기는 받은 양식 객체마다 하나를 만들어 서버가 끝날 때까지 쥔다 — 물을 때마다 새 객체를 주면 승인마다 는다. */
+describe('같은 양식은 몇 번을 물어도 검사기가 하나다 (B-210)', () => {
+  const COMMON = { principal: localPrincipal('local'), hostId: 'h', reason: 'x', recentTaints: [], refuse: REFUSE }
+  const EXEC = { ...COMMON, wireHash: 'w', sourceKind: 'exec', argvCanonical: ['ls'], cwd: null, env: [], repeat: undefined }
+  it.each([
+    ['터널', (c: never) => createTunnelApprover(c, 60_000, () => undefined).request({ ...COMMON, remoteHost: 'r', remotePort: 1 })],
+    ['명령', (c: never) => createElicitApprover(c, 60_000, () => undefined).request({ ...EXEC, sessionOffered: true } as never)],
+    ['창을 못 여는 명령', (c: never) => createElicitApprover(c, 60_000, () => undefined).request({ ...EXEC, sessionOffered: false } as never)],
+    ['전송', (c: never) => createTransferApprover(c, () => undefined).request({
+      ...COMMON, direction: 'download', localResolved: '/w/a', remotePath: '/srv/a', remoteRoot: '/srv', maxBytes: 1,
+    })],
+  ])('%s', async (_what, request) => {
+    const made = vi.spyOn(AjvJsonSchemaValidator.prototype, 'getValidator')
+    try {
+      const w = await dial([], (s) => {
+        s.registerTool('form', { description: 'x' }, async (ctx) => ({ content: [{ type: 'text', text: (await request(ctx as never)).kind }] }))
+      })
+      w.send(init('2025-11-25'))
+      await w.reply('init')
+      w.send({ method: 'notifications/initialized' })
+      made.mockClear()
+      for (const id of ['a', 'b']) {
+        const n = w.seen('elicitation/create').length
+        w.send(ask(id, { name: 'form' }))
+        await vi.waitFor(() => expect(w.seen('elicitation/create')).toHaveLength(n + 1))
+        w.send({ id: w.seen('elicitation/create')[n]?.id, result: { action: 'accept', content: { grant: 'once' } } })
+        expect((await w.reply(id)).result?.['content']).toEqual([{ type: 'text', text: 'accept' }])
+      }
+      const forms = made.mock.calls.map(([schema]) => schema)
+      expect(forms).toHaveLength(2)
+      expect(forms[1]).toBe(forms[0])
+      // 나눠 쓰는 것이라 하나가 고치면 다음 화면이 바뀐다.
+      expect(Object.isFrozen((forms[0] as { properties: object }).properties)).toBe(true)
+    } finally {
+      made.mockRestore()
+    }
   })
 })
 
