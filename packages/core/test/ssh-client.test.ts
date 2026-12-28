@@ -236,7 +236,8 @@ describe('로그인 서명 (B-214)', () => {
 
   class Agent extends ssh2.BaseAgent {
     readonly signed: string[] = []
-    constructor(private readonly keys: readonly Key[]) {
+    /** `old` 는 부탁한 방식을 모르는 옛 에이전트다 — RSA 를 늘 SHA-1 로 서명한다. */
+    constructor(private readonly keys: readonly Key[], private readonly old = false) {
       super()
     }
     override getIdentities(cb: (err: Error | undefined, keys?: Key[]) => void): void {
@@ -245,12 +246,12 @@ describe('로그인 서명 (B-214)', () => {
     override sign(key: Key, data: Buffer, options: unknown, cb?: unknown): void {
       const { hash } = options as { hash?: string }
       this.signed.push(`${key.type} ${String(hash)}`)
-      ;(cb as (err: Error | undefined, sig?: Buffer) => void)(undefined, key.sign(data, hash))
+      ;(cb as (err: Error | undefined, sig?: Buffer) => void)(undefined, key.sign(data, this.old ? undefined : hash))
     }
   }
 
   /** 서버가 받은 로그인 요청. `물음` 은 이 키를 쓰겠다는 말이고 `서명` 은 서명이 온 것이다. */
-  const login = async (cfg: Partial<ConnectConfig>, announced?: readonly string[] | 'as-is', ident?: string) => {
+  const login = async (cfg: Partial<ConnectConfig>, announced?: readonly string[] | 'as-is', ident?: string, accepts = true) => {
     const asked: string[] = []
     const s = new ssh2.Server({ hostKeys: [ed], ...(ident === undefined ? {} : { ident }) }, (c) => {
       c.on('error', () => undefined)
@@ -258,14 +259,23 @@ describe('로그인 서명 (B-214)', () => {
         if (a.method !== 'publickey') return a.reject(['publickey'])
         const hash = (a as { hashAlgo?: string }).hashAlgo
         asked.push(`${a.signature === undefined ? '물음' : '서명'} ${a.key.algo}${hash === undefined ? '' : ` ${hash}`}`)
-        a.accept()
+        if (accepts) a.accept()
+        else a.reject(['publickey'])
       })
     })
     cleanups.push(() => void s.close())
     await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
     const client = createClient()
     cleanups.push(() => void client.destroy())
-    const end = new Promise<Error | 'ready'>((resolve) => void client.on('ready', () => resolve('ready')).on('error', resolve))
+    // 까닭은 제품처럼 **듣는 그 자리에서** 묻는다 — 표가 뒤늦게 달리면 여기서 드러난다.
+    let said = ''
+    const end = new Promise<Error | 'ready'>((resolve) => {
+      client.on('ready', () => resolve('ready'))
+      client.on('error', (e) => {
+        said = connectReason(e)
+        resolve(e)
+      })
+    })
     client.connect({ host: '127.0.0.1', port: (s.address() as AddressInfo).port, username: 'u', algorithms: ALGORITHMS, ...cfg })
     if (announced !== 'as-is') {
       // ssh2 의 서버는 늘 다 안다고 알린다. 알림을 받는 자리에서 바꿔, 안 알리는 서버와 적게 알리는 서버를 만든다.
@@ -273,7 +283,7 @@ describe('로그인 서명 (B-214)', () => {
       const heard = on['EXT_INFO']
       on['EXT_INFO'] = (p) => void (announced && heard?.(p, [{ name: 'server-sig-algs', algs: announced }]))
     }
-    return { end: await end, asked }
+    return { end: await end, asked, said, listeners: client.listenerCount('error') }
   }
 
   it.each<[string, readonly string[] | undefined]>([
@@ -296,7 +306,8 @@ describe('로그인 서명 (B-214)', () => {
 
   it('못 쓰는 키를 건너뛰고 에이전트의 다음 키로 붙는다', async () => {
     const agent = new Agent([parsed(rsa), dsa, parsed(ed)])
-    expect(await login({ agent })).toEqual({ end: 'ready', asked: ['물음 ssh-ed25519', '서명 ssh-ed25519'] })
+    // 듣는 것은 시험의 하나와 까닭을 다는 하나다 — 키마다 달면 키가 많은 에이전트에서 쌓인다.
+    expect(await login({ agent })).toEqual({ end: 'ready', asked: ['물음 ssh-ed25519', '서명 ssh-ed25519'], said: '', listeners: 2 })
     expect(agent.signed).toEqual(['ssh-ed25519 undefined'])
   })
 
@@ -307,31 +318,46 @@ describe('로그인 서명 (B-214)', () => {
     ['ecdsa-sha2-nistp521', make('ecdsa', 521), ''],
     ['ssh-rsa', rsa, ' sha256'],
   ])('%s 키는 그대로 붙는다 — 파일도 에이전트도', async (type, key, hash) => {
-    const want = { end: 'ready', asked: [`물음 ${type}${hash}`, `서명 ${type}${hash}`] }
+    const want = { end: 'ready', said: '', listeners: 1, asked: [`물음 ${type}${hash}`, `서명 ${type}${hash}`] }
     expect(await login({ privateKey: key }, 'as-is')).toEqual(want)
     expect(await login({ agent: new Agent([parsed(key)]) }, 'as-is')).toEqual(want)
   })
 
   it('rsa-sha2-512 만 안다는 서버에는 그것으로 붙는다', async () => {
-    expect(await login({ privateKey: rsa }, ['rsa-sha2-512'])).toEqual({ end: 'ready', asked: ['물음 ssh-rsa sha512', '서명 ssh-rsa sha512'] })
+    expect(await login({ privateKey: rsa }, ['rsa-sha2-512'])).toMatchObject({ end: 'ready', asked: ['물음 ssh-rsa sha512', '서명 ssh-rsa sha512'] })
   })
 
   /** 알면서 알리지 않는 판이다 — ssh2 가 이름을 보고 SHA-2 로 서명한다. 막으면 멀쩡한 서버를 잃는다. */
   it('OpenSSH 7.4 는 안 알려도 SHA-2 로 붙는다', async () => {
-    expect(await login({ privateKey: rsa }, undefined, 'OpenSSH_7.4')).toEqual({ end: 'ready', asked: ['물음 ssh-rsa sha256', '서명 ssh-rsa sha256'] })
+    expect(await login({ privateKey: rsa }, undefined, 'OpenSSH_7.4')).toMatchObject({ end: 'ready', asked: ['물음 ssh-rsa sha256', '서명 ssh-rsa sha256'] })
   })
 
-  it('까닭을 말한다 — 키를 건너뛰어 실패한 것과 서버가 거부한 것이 다르다', async () => {
-    const skipped = connectReason((await login({ privateKey: rsa })).end as Error)
-    expect(skipped).toMatch(/SHA-1.*ed25519.*되풀이/)
-    const refused = connectReason((await login({}, 'as-is')).end as Error)
-    expect(refused).toMatch(/로그인이 거부됐다/)
-    expect(refused).not.toMatch(/SHA-1/)
+  it('부탁한 방식으로 서명하지 않은 에이전트의 서명은 보내지 않고 다음 키로 간다', async () => {
+    const agent = new Agent([parsed(rsa), parsed(ed)], true)
+    expect(await login({ agent }, 'as-is')).toMatchObject({ end: 'ready', asked: ['물음 ssh-rsa sha256', '물음 ssh-ed25519', '서명 ssh-ed25519'] })
+    expect(agent.signed).toEqual(['ssh-rsa sha256', 'ssh-ed25519 undefined'])
+    const alone = await login({ agent: new Agent([parsed(rsa)], true) }, ['rsa-sha2-512'])
+    expect(alone).toMatchObject({ end: { level: 'client-authentication' }, asked: ['물음 ssh-rsa sha512'], said: expect.stringMatching(/로그인할 키가 없다/) as string })
+  })
+
+  it('까닭을 말한다 — 쓸 키가 없었던 것과 서버가 거부한 것은 할 일이 다르다', async () => {
+    const none = await login({ privateKey: rsa })
+    expect(none.said).toMatch(/로그인할 키가 없다.*SHA-1.*ed25519/)
+    // 옛 키를 건너뛰었어도 다른 키를 서버가 거부했으면 볼 것은 user 와 키다.
+    const both = await login({ agent: new Agent([dsa, parsed(ed)]) }, 'as-is', undefined, false)
+    expect(both.asked).toEqual(['물음 ssh-ed25519'])
+    expect(both.said).toMatch(/로그인이 거부됐다.*user.*SHA-1.*건너뛰/)
+    // 서버가 RSA 를 아예 안 받는다고 알리면 ssh2 가 스스로 뺀다. SHA-1 탓이 아니다.
+    for (const r of [await login({ privateKey: ed }, 'as-is', undefined, false), await login({ privateKey: rsa }, ['ssh-ed25519'])]) {
+      expect(r.said).toMatch(/로그인이 거부됐다/)
+      expect(r.said).not.toMatch(/SHA-1/)
+    }
   })
 
   it.each(['authPK', '_handlers'])('ssh2 에서 %s 를 잃으면 연결을 거부한다', (name) => {
     const client = createClient()
     client.on('error', () => undefined)
+    const destroy = vi.spyOn(client, 'destroy')
     let proto: object | undefined
     Object.defineProperty(client, '_protocol', {
       get: () => proto,
@@ -341,6 +367,7 @@ describe('로그인 서명 (B-214)', () => {
       },
     })
     expect(() => client.connect({ sock: new PassThrough(), username: 'u' })).toThrow(/로그인 요청/)
+    expect(destroy).toHaveBeenCalled()
   })
 })
 

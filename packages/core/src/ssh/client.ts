@@ -53,8 +53,10 @@ type InnerChannel = Stream & {
   readonly outgoing: { readonly packetSize: number }
 }
 type ChannelTable = { update(id: number, channel: InnerChannel): void }
+type LoginKey = { readonly type: string; verify(data: Buffer, signature: Buffer, hash: string): boolean | Error }
+type Signer = (data: Buffer, done: (signature: Buffer) => void) => void
 type LoginSender = {
-  authPK(username: string, key: { readonly type: string }, algorithm?: string, sign?: unknown): void
+  authPK(username: string, key: LoginKey, algorithm?: string, sign?: Signer): void
   readonly _handlers?: { readonly USERAUTH_FAILURE?: (protocol: unknown, methodsLeft: readonly string[], partial: boolean) => void }
 }
 
@@ -114,7 +116,10 @@ function agentClosedWith(client: Client, socketPath: string): BaseAgent {
  * **SHA-1 로 서명할 로그인 요청을 내보내지 않는다 (B-214).** 파일의 키도 에이전트의 키도 ssh2 의 `authPK` 하나로 나간다.
  *
  * 서버가 그 키를 거절한 것처럼 답해 **다음 키로 넘긴다.** 서명하는 자리에서 거절하면 연결이 통째로 끝나, 에이전트의 앞에 옛 키가
- * 하나 있다는 까닭으로 뒤의 멀쩡한 키를 못 쓴다. 다 넘겨 실패하면 `connectReason` 이 까닭을 말하게 오류에 표를 단다.
+ * 하나 있다는 까닭으로 뒤의 멀쩡한 키를 못 쓴다. 끝내 실패하면 `connectReason` 이 까닭을 말하게 오류에 표를 단다.
+ *
+ * **이름만 보지 않는다.** `rsa-sha2-*` 를 모르는 옛 에이전트는 부탁을 무시하고 SHA-1 로 서명하는데, ssh2 는 그것을 부탁한 이름으로 보낸다.
+ * 그래서 돌아온 RSA 서명은 보내기 전에 공개키로 확인한다.
  */
 function refuseSha1Login(client: Client): void {
   const proto = (client as unknown as { _protocol?: LoginSender })._protocol
@@ -125,14 +130,34 @@ function refuseSha1Login(client: Client): void {
   }
   const send = proto.authPK.bind(proto)
   let skipped = false
+  /** 서버에 내민 키의 수. 하나라도 있으면 실패는 서버의 거부이기도 하다. */
+  let offered = 0
+  const skip = (): void => {
+    if (!skipped) client.prependOnceListener('error', (err) => void Object.assign(err, { sha1KeySkipped: offered > 0 ? 'some' : 'all' }))
+    skipped = true
+    refused(proto, [], false)
+  }
   proto.authPK = (username, key, algorithm, sign) => {
-    if (LOGIN_ALGORITHMS.has(algorithm ?? key.type)) {
+    if (!LOGIN_ALGORITHMS.has(algorithm ?? key.type)) {
+      skip()
+      return
+    }
+    if (sign === undefined) offered += 1
+    const hash = algorithm?.startsWith('rsa-sha2-') === true ? `sha${algorithm.slice('rsa-sha2-'.length)}` : undefined
+    if (sign === undefined || hash === undefined) {
       send(username, key, algorithm, sign)
       return
     }
-    if (!skipped) client.prependOnceListener('error', (err) => void Object.assign(err, { sha1KeySkipped: true }))
-    skipped = true
-    refused(proto, [], false)
+    send(username, key, algorithm, (data, done) =>
+      sign(data, (signature) => {
+        if (key.verify(data, signature, hash) === true) {
+          done(signature)
+          return
+        }
+        offered -= 1
+        skip()
+      }),
+    )
   }
 }
 
