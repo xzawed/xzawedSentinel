@@ -275,7 +275,7 @@ export function registerAll(registrar: ToolRegistrar, ctx: RegisterContext): voi
        * open 이 착지한다. 그래서 등록 표면 자체를 갈라 둔다.
        *
        * 승인 화면도 **전용**이다(`createTunnelApprover`). exec 화면은 `"session" 을
-       * 고르면 … allowlist 밖 **exec** 을 다시 묻지 않습니다` 라고 적으므로, 재사용하면
+       * 고르면 … **exec** 을 묻지 않고 실행합니다` 라고 적으므로, 재사용하면
        * 사람이 **exec 세션을 준 줄 알고 터널 창을 준다**(라운드53 A3 · 라운드48 클래스).
        */
       const op = policy.op
@@ -1074,6 +1074,8 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
      * (불변조건 9). 하나를 두 판에 주면 탐침 뒤의 `initialize` 가 깨진다.
      *
      * `legacyShim` 은 옛 판을 대신해 SDK 가 묻는 길이다. 실패가 핸들러로 돌아오지 않아 감사와 자리를 잃는다.
+     *
+     * ⚠ SDK 의 `openTelemetry` 는 켜지 않는다 — 툴 이름과 세션 id 가 밖으로 나간다. 켜려면 검증 라운드가 먼저다(라운드107).
      */
     const newServer = (): ToolRegistrar =>
       new McpServer({ name: 'sentinel-ssh', version: '0.1.0' }, { inputRequired: { legacyShim: false } })

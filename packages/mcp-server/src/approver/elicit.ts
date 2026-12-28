@@ -91,10 +91,8 @@ export function createElicitApprover(
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).**
          *
          * 전송 장애로 `elicitInput` 이 거부되면 사람에게 물어보지 못한 것이지 거부당한
-         * 게 아니다 — 그래도 "승인 없음" 이라는 결과는 같다. 여기서 놓치면 예외가
-         * `pipeline.ts` 의 `await deps.approver.request(...)` 를 통과해 `fail()` 을
-         * 거치지 않고 새어 나가고, 아무것도 실행되지 않았는데도 **감사 기록이 남지
-         * 않는다** — 다른 모든 거부 경로와 다르게 흔적이 없다.
+         * 게 아니다 — 그래도 "승인 없음" 이라는 결과는 같다. 여기서 놓치면 `pipeline.ts` 가
+         * 그것을 `INTERNAL` 로 적는다 — 승인을 못 받은 것이 서버의 고장으로 읽힌다.
          */
         return toldUnavailable(e, ctx.mcpReq.signal, warn, '실행하지')
       }

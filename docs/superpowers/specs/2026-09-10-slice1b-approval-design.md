@@ -5,9 +5,9 @@
 ([2026-08-10](2026-08-10-sentinel-ssh-slice1-design.md))의 §5 Approver 이음매를 채우는 문서이며,
 그 문서를 **대체하지 않는다** — 충돌하는 자리는 여기서 명시적으로 지목한다.
 
-**전제**: 1-A 가 착지했다. `Approver` 이음매 · `ApprovalRequest`(`recentTaints` 포함) ·
-요청 경계를 넘어 지속하는 taint 세션 · `APPROVAL_UNAVAILABLE` 은 **이미 있다.**
-1-B 는 그 이음매에 실물을 끼우는 일이지 새 구조를 세우는 일이 아니다.
+**1-B 는 착지했다.** 동작은 실물 코드가 진실원이고(`core/src/approve/` · `core/src/pipeline.ts` ·
+`mcp-server/src/approver/elicit.ts`) 이 문서는 까닭을 갖는다. 1-A 가 만든 `Approver` 이음매에 실물을
+끼운 것이지 새 구조를 세운 것이 아니다.
 
 ---
 
@@ -49,27 +49,27 @@ exec 이라 셸 · cwd · env 를 argv 로 되살린다. 그래서 위험 argv0 
 
 ## 3. 세션 grant
 
-### 3-1. 서명
+### 3-1. 열쇠
+
+창은 메모리의 맵에 있고, 그것을 찾는 열쇠가 범위의 HMAC 이다(`approve/grant.ts`):
 
 ```
-Grant = HMAC-SHA256(sessionKey, canonicalJson({
-  v: 1,
-  principal:   { tenantId, id },
-  hostId,
-  sourceKind:  'exec',        // G3 — shell 은 서명 대상이 아니다
+열쇠 = HMAC-SHA256(sessionKey, canonicalJson({
+  tenantId, principalId, hostId,
+  sourceKind:  'exec',        // G3 — shell 은 범위에 없다
   policyEpoch,
   inventoryEpoch,
-  exp,                        // 발급 시각 + TTL
-  jti,                        // grant id. 감사가 이것으로 탑승을 묶는다
 }))
 ```
+
+만료 시각과 id(감사가 이것으로 탑승을 묶는다)는 열쇠가 아니라 맵의 레코드에 있다.
 
 `sessionKey` 는 프로세스 시작 시 랜덤 32바이트, **메모리 전용**. 슬라이스 1 설계의 규정을
 그대로 유지한다 — 재시작이 미결 grant 를 전부 무효화하는 것은 **의도된 동작**이다.
 
-`policyEpoch`·`inventoryEpoch` 를 서명에 남기는 이유: D14 는 `wireHash` 를 풀라는 결정이지
-epoch 을 풀라는 결정이 아니었다. **설정을 리로드해 allowlist 를 조였는데 창이 안 닫히면
-조인 의미가 없다.** R37-03 이 세운 "판정 시점 epoch 을 실행 직전 live 와 대조" 원칙을
+`policyEpoch`·`inventoryEpoch` 를 열쇠에 넣는 이유: D14 는 `wireHash` 를 풀라는 결정이지
+epoch 을 풀라는 결정이 아니었다. **allowlist 를 조였는데 창이 안 닫히면 조인 의미가 없다.**
+지금은 설정 리로드가 없어 조인 설정은 재시작으로만 들어오고, 재시작이 창을 전부 닫는다. R37-03 이 세운 "판정 시점 epoch 을 실행 직전 live 와 대조" 원칙을
 grant 에도 그대로 적용한다.
 
 ### 3-2. 탑승 조건 — **전부** 참이어야 한다
@@ -79,7 +79,7 @@ grant 에도 그대로 적용한다.
                                           denied 는 grant 로 뚫리지 않는다
 2. sourceKind === 'exec'               ← G3
 3. cwd === null && envKeys.length === 0 ← G4
-4. grant 가 살아 있다                   ← exp · epoch 일치 · 프로세스 동일
+4. grant 가 살아 있다                   ← 만료 전 · epoch 일치 · 프로세스 동일
 5. deps.approver !== undefined         ← 아래 설명
 6. 사람이 거부한 바로 그 요청이 아니다  ← §3-3
 7. argv0 이 RISKY_ARGV0 이 아니다       ← 셸 · cwd · env 를 argv 로 되살리는 프로그램 (2026-12-27 결정 3)
@@ -96,14 +96,14 @@ fail-closed 는 "승인이 가능한 상태" 를 요구하는 것이지 "과거�
 
 | 사건 | 결과 |
 |---|---|
-| `exp` 경과 | 만료 |
+| 만료 시각(`expMs`) 경과 | 만료 |
 | `policyEpoch` 또는 `inventoryEpoch` 가 live 와 다름 | 즉시 무효 |
 | 프로세스 재시작 | 전부 무효 (`sessionKey` 가 메모리 전용) |
 | 사람이 같은 호스트의 명령 · 터널 · 전송을 거부 | 그 사람의 exec 창을 세대와 무관하게 전부 닫는다. 화면이 둘이면 창이 거부 **뒤에** 열리므로, 거부한 명령도 사람이 그것을 승인할 때까지 기억한다. 터널 창은 닫지 않는다 (2026-12-27 — [후속 계획](../plans/2026-12-26-audit-followup.md) 결정 11). `2026-07-28` 판에서는 화면이 만료된 뒤에 누른 거부도 같다([B-164 설계](2026-12-27-b164-input-required-design.md) §6). 2025 판은 만료된 화면을 거두고 그 뒤에 온 답을 읽지 않는다 |
 | 호스트키 변경 | **추가 조치 불필요** — 어댑터가 연결마다 검증하므로 grant 와 무관하게 하드 실패한다 |
 
-**명시적 revoke 명령은 1-B 범위 밖이다**(YAGNI). 만료·거부·리로드·재시작이면 창을
-닫을 수 있다.
+**명시적 revoke 명령은 1-B 범위 밖이다**(YAGNI). 창을 닫는 것은 만료·거부·재시작이다. **설정 파일을
+고치는 것만으로는 닫히지 않는다** — 리로드가 없다.
 
 ---
 
@@ -160,23 +160,23 @@ G4 가 `cwd`·`env` 를 grant 범위 밖에 두므로 5 는 글자 그대로 유
 
 ## 5. 파이프라인 배선
 
-현행 approve 단계(`pipeline.ts` §4)를 **조회 → 없으면 승인 → 발급** 으로 바꾼다.
+approve 단계(`pipeline.ts`)는 **조회 → 없으면 승인 → 발급** 이다.
 
 ```
 decision.kind === 'needs-approval'
   │
+  ├─ approver === undefined → APPROVAL_UNAVAILABLE      (불변조건 3)
   ├─ grant 조회 (§3-2 의 조건)
   │    ├─ 탑승 → finalDecision = 'approved'
   │    │          via = { grantId, use: n }
   │    └─ 없음 ↓
-  ├─ approver === undefined → APPROVAL_UNAVAILABLE      (불변조건 3)
   ├─ approver.request(req + scope)  →  decline → 창을 닫고 APPROVAL_DENIED (§3-3)
-  └─ accept → grant 발급(jti) → finalDecision = 'approved'
-              via = { grantId, use: 1, minted: true }
+  └─ accept → finalDecision = 'approved'
+              세션이면 begin 바로 앞에서 grant 를 연다 — via = { grantId, use: 1, minted: true }
 ```
 
-**`Approver` 인터페이스가 바뀐다.** 현행은 `'accept' | 'decline'` 만 돌려준다. 세션 승인은
-"무엇을 승인했는가" 를 사람이 정하므로 응답에 **범위와 기간**이 실려야 한다:
+**`Approver` 의 답은 범위와 기간을 싣는다.** 1-A 의 답은 `'accept' | 'decline'` 뿐이었는데, 세션 승인은
+"무엇을 승인했는가" 를 사람이 정한다:
 
 ```ts
 type ApprovalAnswer =
@@ -229,8 +229,8 @@ type ApprovalAnswer =
   유도했고 클라이언트마다 그려 보지는 않았다.
 - 답을 기다리는 시간은 `APPROVAL_TIMEOUT_MS` 다. 만료는 "답 없음" 이지 사람의 거부가 아니다 — 창을 닫지 않는다(결정 5).
   `2026-07-28` 판은 띄운 화면을 거둘 수 없어 끝나는 시각을 화면에 적는다.
-- 표시 내용의 위생은 [B-39] 가 소유한다. 원격 출력이 이 화면을 위조하면 위 문장 전체가
-  무의미하므로 **1-B 와 함께 착지해야 한다.**
+- 표시 내용의 위생은 `approver/display.ts` 가 갖는다([B-39]). 원격 출력이 이 화면을 위조하면 위 문장 전체가
+  무의미하다.
 
 ---
 
@@ -247,7 +247,7 @@ type ApprovalAnswer =
 `decision: 'approved'` 만으로는 **민트와 탑승이 구별되지 않는다.** 구별되지 않으면 감사가
 "사람이 N번 승인했다" 로 읽힌다 — 사실은 1번이다.
 
-승인 사건(민트) 자체도 레코드로 남긴다: 누가 · 어느 호스트 · TTL · 그때의 `recentTaints`.
+승인 사건(민트)은 그 `begin` 이 같이 갖는다: 누가 · 어느 호스트 · TTL(`grantTtlMs`) · 그때의 `recentTaints`(`mintTaintIds`).
 
 > **증적의 한계**: 부팅이 테넌트마다 체인의 지금 조각을 한 번 검증하고 실패하면 멈춘다([B-83] —
 > 꼬리 캐시를 타지 않고 전부 다시 읽는다). 그래서 실행 중에 같은 크기로 바뀐 중간 줄은 다음
@@ -258,8 +258,7 @@ type ApprovalAnswer =
 
 ## 8. `ssh_exec_shell`
 
-로드맵이 1-B 에 배치한 툴이다. 코어의 `Intent` 는 `kind: 'shell'` 을 이미 알지만
-**MCP 툴이 없어 도달할 수 없다.** 1-B 가 그 툴을 낸다.
+로드맵이 1-B 에 배치한 툴이다(`tools/exec-shell.ts`).
 
 - 정책 엔진은 이미 "셸은 **항상** 승인" 이다. 그 규칙을 바꾸지 않는다.
 - **셸은 grant 를 발급하지도 타지도 않는다**(G3). 창이 열려 있어도 매번 묻는다.
@@ -273,15 +272,12 @@ type ApprovalAnswer =
 
 ---
 
-## 10. 함께 착지해야 하는 것
+## 10. 함께 착지한 것
 
 | 항목 | 왜 |
 |---|---|
 | [B-39] 승인 화면 위생 | 1-B 가 그 렌더러다. 화면이 위조되면 §6 전체가 무의미 |
 | [B-85] `fail().detail` 화이트리스트 | grant 오류가 `ApprovalRequest` 를 무검사 감사 싱크에 싣는 첫 경로 |
-
-[B-83](부팅 시 체인 전수 검증)은 **독립**이다 — §7 의 계수를 증거로 주장할 때만 선행이 된다.
-[B-89](`trust add`)도 독립이다.
 
 ---
 
@@ -294,7 +290,7 @@ type ApprovalAnswer =
 | 탑승 조건에서 `sourceKind` 검사 제거 | `exec` 승인을 `shell` 이 탄다 — G3 붕괴 |
 | 탑승 조건에서 `cwd`/`env` 검사 제거 | 불변조건 5 붕괴 |
 | 탑승 조건에서 `approver !== undefined` 제거 | 불변조건 3 이 창 크기만큼 약해진다 |
-| 서명에서 `policyEpoch` 제거 | 리로드가 창을 닫지 못한다 |
+| 열쇠에서 `policyEpoch` 제거 | 정책 세대가 달라도 창이 산다 |
 | `denied` 를 탑승 가능으로 | 정책 거부가 grant 로 뚫린다 |
 | `session: false` 를 기본값으로 | 사람이 고르지 않은 세션이 열린다 |
 | 감사에서 `viaGrant` 제거 | 승인 1회가 N회로 읽힌다 |
@@ -310,6 +306,6 @@ type ApprovalAnswer =
 2. **taint 경고가 창 안에서 침묵한다.** 슬라이스 1 설계 §1-1 이 겨냥한 공격 —
    오염된 출력이 다음 명령을 유도하는 것 — 의 경고 지점이 창 크기만큼 사라진다.
    taint 전파와 등급 자동 상향(슬라이스 3)이 오기 전까지 이 구멍은 열려 있다.
-3. **`principal.id` 는 아직 `local` 하나다.** HMAC 은 사용자 키가 아니라 테넌트 키다.
+3. **`principal.id` 는 아직 `local` 하나다.** 열쇠의 입력에 테넌트와 사용자가 들어가지만 지금은 갈리지 않는다.
    다중 사용자는 슬라이스 7(HTTP 전송 + 인증)에서 실제 값을 얻는다.
 4. **TTL 5분은 재서 고른 값이 아니라 소유자가 정한 값이다**(G5). 상수는 한 곳(`server.ts`)에만 둔다.

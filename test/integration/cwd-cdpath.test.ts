@@ -6,7 +6,7 @@ import { clientFor } from './client.js'
  * **B-21 · B-18 잔여 — `CDPATH` 가 실제로 설정된 sshd 에 대고 상대 `cwd` 를 잰다.**
  *
  * 백로그는 "`CDPATH= ` 접두로 고쳤으나 실제로 `CDPATH` 가 설정된 sshd 에 대고 확인한 적이
- * 없다" 고 적는다. 그런데 **그 모양으로 지으면 공허하다** — 라운드50 A4 가 짓기 전에 잡았다.
+ * 없다" 고 적었다. 그런데 **그 모양으로 지으면 공허하다** — 라운드50 A4 가 짓기 전에 잡았다.
  *
  * 방어가 **둘**이기 때문이다:
  *
@@ -20,7 +20,7 @@ import { clientFor } from './client.js'
  *     정규화만 제거 (CDPATH= proj) REAL         ← 안 바뀐다
  *     둘 다 제거 (proj)          DECOY + 오염   ← 여기서만 뚫린다
  *
- * 즉 **어느 한쪽만 지운 mutant 는 초록이다.** `assemble.ts:101-107` 이 이미
+ * 즉 **어느 한쪽만 지운 mutant 는 초록이다.** `assemble.ts` 의 `CDPATH_GUARD` 주석이 이미
  * "이 가드가 막는 경로는 0개다" 라고 적어 두었는데 백로그가 그것과 갈려 있었다.
  *
  * **그래서 오라클 팔이 필수다.** 같은 상자에서 두 가드가 모두 빠진 모양을 돌려
@@ -51,8 +51,8 @@ beforeAll(() => {
       `echo DECOY > ${DECOY_ROOT}/${REL}/marker && ` +
       `chown -R tester:tester /home/tester/${REL}`)
     /**
-     * 원격 프로필이 `CDPATH` 를 설정한 상태를 만든다. **`~/.bashrc` 로는 안 된다** —
-     * `ssh host 'cmd'` 는 비대화형·비로그인이라 시작 파일을 소싱하지 않는다(라운드50 A1).
+     * 원격 프로필이 `CDPATH` 를 설정한 상태를 만든다. **이 상자에서는 `~/.bashrc` 로 안 된다** —
+     * alpine 의 bash 는 ssh exec 에서 그것을 읽지 않는다. Debian 계열의 bash 는 읽는다(라운드51 A4).
      * `~/.ssh/environment` 는 sshd 가 **세션마다** 읽으므로 재시작이 필요 없다.
      */
     inContainer(box.id, 'sh', '-c',

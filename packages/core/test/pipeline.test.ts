@@ -23,7 +23,7 @@ import { assemble } from '../src/wire/assemble.js'
 import { runPipeline, type ApprovalRequest, type Approver, type PipelineDeps } from '../src/pipeline.js'
 
 /**
- * **모든 원격 작업이 여기를 통과한다.** `inventory.resolve()` 를 호출하는 유일한 파일이고,
+ * **모든 원격 명령이 여기를 통과한다** — 터널과 전송은 전용 경로다. 명령에 대해
  * **보안 불변조건 1(무감사 실행 금지)이 실제로 집행되는 지점**이다.
  *
  * 라운드37(사전 검증)이 계획 스니펫에서 연 것들. 전부 실측으로 재현했다:
@@ -214,7 +214,7 @@ describe('runPipeline — 실행 전 거부는 결말을 남기지 않는다', (
     expect(types(d)).toEqual(['security'])
   })
 
-  it('allowlist 밖은 승인 경로가 없으므로 거부다 (A단계 절단)', async () => {
+  it('allowlist 밖은 승인 경로가 없으므로 거부다', async () => {
     const d = deps()
     expect(await codeOf(run(d, DENIED))).toBe('APPROVAL_UNAVAILABLE')
     expect(types(d)).toEqual(['security'])
@@ -479,7 +479,7 @@ describe('B-33 — 남는 싱크에 env 값이 없다', () => {
 
   it('감사 begin 에 env 값도 wireText 도 없다', async () => {
     const d = deps()
-    // env 가 있으면 auto-allow 되지 않으므로 승인 경로다 — A단계에서는 거부된다.
+    // env 가 있으면 auto-allow 되지 않으므로 승인 경로다 — 승인자가 없으면 거부된다.
     await codeOf(run(d, withEnv))
     expect(JSON.stringify(d.audit.read('local'))).not.toContain('hunter2')
   })
@@ -1020,7 +1020,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
   it.each([['ACCEPT'], ['accepted'], [''], ['yes']])(
     '승인 답이 %s 면 실행하지 않는다 (fail-closed)',
     async (answer) => {
-      // `Approver` 는 주입 경계다 — B단계에서 전송·사람 UI 를 감싸므로 답은 모듈
+      // `Approver` 는 주입 경계다 — 전송·사람 UI 를 감싸므로 답은 모듈
       // **밖에서** 온다. 술어를 화이트리스트가 아니라 블랙리스트로 바꾸면 위 어떤 값도
       // 통과한다. 타입 유니온은 런타임에 아무것도 사 주지 않는다(불변조건 3).
       // `kind` 를 뭉갠 값(대소문자·오탈자)이 오면 `answer.kind !== 'accept'` 가 그것을
@@ -1317,7 +1317,7 @@ describe('runPipeline — 아무도 읽지 않던 출력 (라운드38 · Grok)',
  *
  * 호스트의 `defaultTimeoutMs` 는 설정 스키마가 이미 같은 범위로 막고 있었다. 막히지
  * 않던 것은 **요청이 들고 오는 `intent.timeoutMs`** 뿐이다. 방어가 MCP 층의 zod 하나면
- * B단계에서 다른 전송이 붙는 날 열린다 — 그래서 여기서 건다.
+ * 다른 전송이 붙는 날 열린다 — 그래서 여기서 건다.
  */
 describe('runPipeline — timeoutMs 정의역 (B-24)', () => {
   const withTimeout = (timeoutMs: number) => ({ ...EXEC, timeoutMs })
@@ -1494,12 +1494,12 @@ describe('1-B — 세션 grant', () => {
   /**
    * **F3 후속 — principalId 축도 같은 구조적 맹점을 갖는다.**
    *
-   * `tenantId` 축은 이 스위트에서 구조적으로 볼 수 없다: A단계 인벤토리는 설정
+   * `tenantId` 축은 이 스위트에서 구조적으로 볼 수 없다: 인벤토리는 설정
    * 전체가 단일 `tenantId` 이고(`cfg().tenantId`), `inventory.resolve()` 가 principal
    * 의 tenantId 불일치를 `HOST_NOT_FOUND` 로 먼저 끊는다(위 "denied 는 grant 로
    * 뚫리지 않는다" 테스트 주석과 같은 실측) — 그래서 "같은 호스트·다른 tenantId" 를
    * 만드는 조합 자체가 파이프라인에 도달하지 못한다. `principalId` 는 다르다 —
-   * 같은 테넌트 안에서 두 principal 이 같은 호스트를 쓰는 것은 A단계에서도 만들 수
+   * 같은 테넌트 안에서 두 principal 이 같은 호스트를 쓰는 것은 지금도 만들 수
    * 있는 조합이라 여기서 직접 잠근다.
    */
   it('세션 승인은 principal 을 넘지 않는다 — 다른 principal 은 다시 묻는다 (principalId 축)', async () => {
@@ -1612,8 +1612,8 @@ describe('1-B — 세션 grant', () => {
   })
 
   /**
-   * **리뷰 라운드 2 — mint 지점의 독립 게이트 (`pipeline.ts:269`).** `rideable` 은
-   * 두 곳을 가른다 — 조회(`~247`)와 발급(`~269`). G3·G4 는 **조회** 쪽만 잠갔다:
+   * **리뷰 라운드 2 — mint 지점의 독립 게이트.** `pipeline.ts` 의 `rideable` 은
+   * 두 곳을 가른다 — 조회와 발급. G3·G4 는 **조회** 쪽만 잠갔다:
    * "좁은 요청을 승인한 *다음* exec 호출이 이미 발급된 exec grant 를 타는가" 는 봤지만,
    * "좁은 요청 자체를 `session:true` 로 승인하면 **무엇이 발급되는가**" 는 아무도 안 봤다.
    * `GrantScope` 에 `cwd`/`env` 필드가 없으므로, `mint` 쪽 게이트가 빠지면 `shell` 이나
@@ -1910,9 +1910,9 @@ describe('1-B — 세션 grant', () => {
    * **계획 결함 (코디네이터 확인·옵션2 채택).**
    *
    * 브리프 원안은 다른 테넌트의 `principal` 로 `POLICY_DENIED` 를 끌어내려 했다. 실측:
-   * `inventory.resolve`(pipeline.ts:139)가 `policy.evaluate`(pipeline.ts:198)보다 먼저
-   * 테넌트 불일치를 `HOST_NOT_FOUND` 로 끊는다 — `policy/engine.ts:68` 의 테넌트 분기는
-   * 주석이 스스로 "Phase A 에서 절대 발생하지 않는다" 고 적어 둔 죽은 가지다(멀티테넌트가
+   * `inventory.resolve` 가 `policy.evaluate` 보다 먼저
+   * 테넌트 불일치를 `HOST_NOT_FOUND` 로 끊는다 — `policy/engine.ts` 의 테넌트 분기는
+   * 주석이 스스로 "지금 배선에서 발생하지 않는다" 고 적어 둔 죽은 가지다(멀티테넌트가
    * 오는 날을 위해 남겨 뒀을 뿐). 그래서 같은 테넌트·같은 principal 을 유지한 채
    * **정책 자체를 스텁**해야만 오늘 `denied` 에 닿는다.
    *
@@ -2191,7 +2191,7 @@ describe('runPipeline — detail 화이트리스트 (B-85)', () => {
    * "모르는 키" 테스트는 여전히 초록이다(원래도 아무것도 안 남아야 하므로). 그러면
    * 진단(§B-85 가 지키려던 나머지 절반 — "정당한 detail 은 감사에 남아야 한다")이
    * 조용히 사라져도 아무 테스트도 잡지 못한다. `DETAIL_KEYS` 의 실제 항목 하나
-   * (`vettedFor` — `policy/vet.ts:142-145` 유래)를 실제 값과 함께 실어, 그 값이
+   * (`vettedFor` — `policy/vet.ts` 의 `vetRecordOf` 유래)를 실제 값과 함께 실어, 그 값이
    * 감사 체인에 **그대로** 남는지를 본다.
    */
   it('화이트리스트에 있는 키는 값을 그대로 감사 체인에 남긴다', async () => {

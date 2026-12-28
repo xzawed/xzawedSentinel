@@ -11,7 +11,7 @@ import { uploadTool } from './tools/upload.js'
 
 export type { PolicyMeta, ToolDef } from './tool-types.js'
 
-/** A단계의 MCP 툴 표면 전부. **툴 개수가 곧 공격 표면이다.** */
+/** MCP 툴 표면 전부. **툴 개수가 곧 공격 표면이다.** */
 export const ALL_TOOLS: readonly ToolDef[] = [execTool, execShellTool, listHostsTool, ...TUNNEL_TOOLS, uploadTool, downloadTool]
 
 /**

@@ -8,8 +8,8 @@ import type { HandlerCtx } from '../src/server.js'
  *
  * exec 화면은 이렇게 끝난다:
  *
- *     "session" 을 고르면 앞으로 N분간 <host> 의 allowlist 밖 **exec** 을 다시 묻지
- *     않습니다. 셸 · cwd · env 는 제외이며 …
+ *     "session" 을 고르면 앞으로 N분간 <host> 의 **exec** 을 묻지 않고
+ *     실행합니다. 셸 · cwd · env 는 제외이며 …
  *
  * 터널이 이 화면을 그대로 쓰면 **사람은 exec 세션을 준 줄 알고 터널 창을 준다.**
  * 화면 ≠ 실제 — 라운드48이 `wireHash` 에서 겪은 바로 그 형태다.

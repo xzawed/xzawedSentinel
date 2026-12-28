@@ -6,7 +6,8 @@
 > [라운드52](../reviews/2026-09-11-grok-round52-1t-grant-design.md)다.
 >
 > 이 문서는 **무엇을 왜 막는지**를 갖는다(WORKFLOW 1단계). 스텝·산출물 목록은
-> 실행계획이 갖는다.
+> 실행계획이 갖는다. **터널은 착지했다** — 동작은 실물 코드가 진실원이다(`core/src/tunnel/` ·
+> `mcp-server/src/server.ts` 의 `openTunnelOp` · `approver/tunnel-elicit.ts`).
 
 ---
 
@@ -62,19 +63,18 @@ OpenSSH 기본값):
     {...execScope, resource:undefined} 의 JSON == execScope 의 JSON  → **같은 HMAC**
 
 공유 타입에 `resource?` 를 optional 로 얹으면 **`resource` 를 빠뜨린 터널 조회가 exec
-세션 grant 를 찾아낸다**(`grant.ts:39-40`). 그리고 같은 키로 `mint` 하면 다른 종류 grant 를
-지운다(`grant.ts:45-46`).
+세션 grant 를 찾아낸다.** 그리고 같은 키로 `mint` 하면 다른 종류 grant 를 지운다.
 
-그래서 터널 범위는 **튜플 없이 만들 수 없는 모양**이어야 한다. 대략:
+그래서 터널 범위는 **튜플 없이 만들 수 없는 모양**이다(`approve/grant.ts` 의 `GrantScope`):
 
 ```ts
 type GrantScope =
-  | { kind: 'exec';   tenantId; principalId; hostId; policyEpoch; inventoryEpoch }
-  | { kind: 'tunnel'; tenantId; principalId; hostId; policyEpoch; inventoryEpoch;
+  | { sourceKind: 'exec';   tenantId; principalId; hostId; policyEpoch; inventoryEpoch }
+  | { sourceKind: 'tunnel'; tenantId; principalId; hostId; policyEpoch; inventoryEpoch; tunnelEpoch;
       remoteHost: string; remotePort: number }   // ← optional 이 아니다
 ```
 
-**게이트**: 이종 `find()` 가 `undefined` 인가. 이 테스트가 없으면 D1 을 착지시키지 않는다.
+**게이트**: 이종 `find()` 가 `undefined` 인가.
 
 ---
 
@@ -93,6 +93,7 @@ type GrantScope =
 - **미등재 = 거부다. 에스컬레이션이 아니다**(불변조건 4 둘째 문장). 사람이 승인해도
   열 수 없는 **천장**이다.
 - `tunnels` 절이 없으면 **터널 툴은 비활성**이다(fail-closed — `transfer` 와 같은 규율).
+- 유예와 동시 연결 상한도 이 절에 있다(`config/schema.ts` 의 `TunnelsSchema`).
 - `remoteHost` 는 운영자가 **한 형태로** 적는다. `localhost` 와 `127.0.0.1` 은 다른
   문자열이고, 우리는 이름을 해석하지 않는다 — **원격이 해석하므로 우리가 정규화하면
   검사한 것과 실행된 것이 갈린다.**
@@ -140,23 +141,23 @@ type GrantScope =
 | 툴 | 반환 |
 |---|---|
 | `ssh_tunnel_open` | `{tunnelId, hostId, remoteHost, remotePort, expiresAt}` — **`localPort` 없음**(§5-1) |
-| `ssh_tunnel_close` | `{tunnelId, bytesUp, bytesDown, durationMs}` |
-| `ssh_tunnel_list` | 위 열림 목록 (역시 `localPort` 없음) |
+| `ssh_tunnel_close` | `{tunnelId, closed}` — 바이트 합계는 감사의 `tunnel.close` 에만 있다. 그 기록에 실패했으면 `auditIncomplete` 가 붙는다 |
+| `ssh_tunnel_list` | 살아 있는 터널의 `{tunnelId, hostId, expiresAt}` (역시 `localPort` 없음) |
 
 **어느 것도 페이로드 바이트를 반환하지 않는다.** 이것이 §2-1 이 만든 유일한 집행선이고,
 §5-1 이 그 선을 **포트 번호까지** 넓힌다.
 
 ### 6-1. 터널 툴은 **자기 `PolicyMeta` 모드**를 갖는다 (라운드53 · CRITICAL)
 
-`PolicyMeta` 는 지금 `pipeline | local-only` **폐쇄 유니온**이다(`tool-types.ts:23-32`).
+`PolicyMeta`(`tool-types.ts`)는 **폐쇄 유니온**이고 착수 때는 `pipeline | local-only` 였다.
 `pipeline` 의 `extract` 는 `Intent`(exec|shell)만 돌려주므로 터널이 들어갈 자리가 없고,
-`local-only` 핸들러는 **인자를 무시하고 `listHosts()` 만** 반환한다(`server.ts:130-142`).
+`local-only` 핸들러는 **인자를 무시하고** 호스트 목록만 반환한다.
 
 **가장 싼 착지는 `registerAll` 에 이름 분기를 넣는 것이고, 그것이 정확히 레퍼런스가
 비게이트 RCE 를 만든 형태다** — `tool-types.ts` 주석이 그 사고를 적어 두고 있다.
 
-그러므로 **세 번째 모드를 만든다.** 그 모드의 핸들러는 승인 · 감사 · 동결 dst 를
-**타입으로** 요구해야 하고, 새 모드를 더하면 등록기의 `never` 가 깨져 컴파일이 막힌다 —
+그래서 **`tunnel` 모드를 만들었다.** 그 모드의 `open` 은 승인 · 감사 · 동결 dst 를
+전부 거치고, 새 모드를 더하면 등록기의 `never` 가 깨져 컴파일이 막힌다 —
 그 마찰이 이 유니온의 존재 이유다.
 
 ### 6-2. `-R`(`forwardIn`)은 만들지 않는다
@@ -174,16 +175,16 @@ TCP 라 표면을 더 열 근거가 없다. **스펙에 "열지 않는다" 를 �
 
 ## 7. 감사 — 수명주기이지 실행이 아니다
 
-`AuditEvent` 는 지금 `begin|end|security` **폐쇄 유니온**이고 `begin.sourceKind` 는
-`'exec'|'shell'` 뿐이다(`chain.ts:28-35`). **`tunnel.open`·`tunnel.close` 를 유니온에
-더한다** — `begin` 을 빈 `argvCanonical`·가짜 `wireHash` 로 채워 재사용하면 타입은
+**`AuditEvent`(`audit/chain.ts`)에 터널 이벤트가 따로 있다** — `begin` 을 빈 `argvCanonical`·가짜 `wireHash` 로 채워 재사용하면 타입은
 통과하고 exec 테스트도 초록이지만 **증적이 가짜 exec 를 말한다.**
 
 ```
-tunnel.open   { hostId, remoteHost, remotePort, grantId, tunnelId }
+tunnel.open   { hostId, remoteHost, remotePort, grant, tunnelId }     ← grant 는 이번 한 번인가, 어느 창인가
 tunnel.bound  { tunnelId, localPort }                       ← 별도 이벤트
-tunnel.close  { tunnelId, bytesUp, bytesDown, durationMs }
+tunnel.close  { tunnelId, bytesUp, bytesDown, durationMs, reason?, incomplete? }
 ```
+
+셋 다 `tenantId` 와 `principalId` 를 같이 싣는다.
 
 **`localPort` 가 `open` 에 없는 이유는 순서다**(라운드53 A4). `open` 이 그것을 요구하면
 `listen → append → forwardOut` 이 되고, **append 가 실패하는 시점에 리스너가 이미 묶여
@@ -196,10 +197,9 @@ tunnel.close  { tunnelId, bytesUp, bytesDown, durationMs }
 
 - **`open` 은 `audit.begin` 과 같은 fail-closed 다** — append 실패면 아무것도 열지 않는다.
   **이것은 이제 헌법이다**(불변조건 1 · 2026-09-11 소유자 결정) — §7 의 판단이 아니다.
-  새 이벤트 타입은 기존 begin 게이트(`pipeline.ts:437-470`)를 **상속하지 않으므로** 이
-  배선을 따로 해야 하고, 안 하면 exec 테스트는 전부 초록인 채로 뚫린다(B-114).
-  ⚠ `securityEvent` 의 베스트에포트 try/catch(`pipeline.ts:171-184`)를 **복사하면 안 된다** —
-  그것은 흔적용이고 이것은 게이트다.
+  새 이벤트 타입은 `pipeline.ts` 의 begin 게이트를 **상속하지 않으므로** 배선이 따로 있고
+  (`tunnel/open.ts`), 그것이 빠져도 exec 테스트는 전부 초록이다(B-114).
+  ⚠ `securityEvent` 의 베스트에포트 try/catch 를 **복사하면 안 된다** — 그것은 흔적용이고 이것은 게이트다.
 - **크래시는 `incomplete` 로 표시되지 않는다.** 프로세스가 죽으면 close 경로를 안 타므로
   플래그를 세울 주체가 없다 — 남는 것은 **open-only** 이고, 그것이 정직한 서술이다.
   초판이 "실패해도 `incomplete` 를 남긴다" 라고 적은 것은 **close 가 불리는 경우**에만 참이다.
@@ -212,7 +212,7 @@ tunnel.close  { tunnelId, bytesUp, bytesDown, durationMs }
 
 | 상황 | 처리 |
 |---|---|
-| `AllowTcpForwarding no` | **흔하다** — alpine 배포 기본값이다(`sshd_config:92`, 실측). ssh2 가 주는 것은 `Channel open failure: open failed` 뿐이라 **운영자에게 정보가 0** 이다. 그 문자열을 만나면 `AllowTcpForwarding` 를 지목하는 메시지로 바꾼다 |
+| `AllowTcpForwarding no` | **흔하다** — alpine 배포 기본값이다(`sshd_config:92`, 실측). ssh2 가 주는 문구는 `Channel open failure: open failed` 뿐이라 **운영자에게 정보가 0** 이다. 문구가 아니라 채널 거절의 **이유 번호**로 갈라 `AllowTcpForwarding` 를 지목한다(`tunnel/open.ts` 의 `tunnelChannelHint`) |
 | 미등재 자원 | DENY. 승인 화면을 띄우지 않는다(천장이므로 물어도 소용없다) |
 | grant 만료 | 다음 open 은 다시 묻는다. 살아 있는 터널 처리는 **§8-1** |
 | 등재됐는데 승인자 부재·타임아웃 | **DENY**(불변조건 3). 미등재(천장)와 구별해 다른 코드로 낸다 |
@@ -220,17 +220,17 @@ tunnel.close  { tunnelId, bytesUp, bytesDown, durationMs }
 
 ### 8-1. 만료는 **GrantStore 가 못 한다** (라운드53 A2)
 
-초판은 "grant 가 만료되면 열려 있던 터널을 닫는다" 고 적었다. **현행 `GrantStore` 로는
-구현 불가능하다** — `find()` 는 **조회될 때만** 만료분을 맵에서 지우고(`grant.ts:57-64`)
-타이머도 콜백도 없다. 아무도 조회하지 않으면 만료는 아무 일도 일으키지 않는다.
+초판은 "grant 가 만료되면 열려 있던 터널을 닫는다" 고 적었다. **`GrantStore` 로는
+구현 불가능하다** — `find()` 는 **조회될 때만** 만료분을 맵에서 지우고 타이머도 콜백도
+없다. 아무도 조회하지 않으면 만료는 아무 일도 일으키지 않는다.
 
-그러므로 **터널 레지스트리를 grant 와 분리해 따로 둔다** — `tunnelId → {server, channels,
-counters, expiresAt, timer}`. 만료 시 닫는 주체는 그 레지스트리다.
+그러므로 **터널 레지스트리가 grant 와 따로 있다**(`tunnel/registry.ts`). 만료 시 닫는 주체는
+그 레지스트리다 — 터널마다 타이머를 두지 않고 부팅이 건 하나가 `sweep()` 을 부른다.
 
 ⚠ 그리고 **살아 있는 터널을 끊는 것은 새 손실 경로다.** 승인된 psql/JDBC 세션이 RST 로
 죽고, 드레인이나 반쯤 닫힘은 없다. 같은 질문이 **설정 강화**에도 있다 — `allowOpen` 을
-좁히거나 `policyEpoch` 가 바뀌어도 `grant.ts:31-32` 는 **다음 `find` 만** 무효화하므로
-이미 열린 터널은 남는다. 즉 `allowOpen` 의 "천장" 은 **아직 안 열린 것에만** 천장이다.
+좁히거나 `policyEpoch` 가 바뀌어도 그것은 **다음 `find` 만** 무효화하므로 레지스트리가 없으면
+이미 열린 터널은 남는다. 그러면 `allowOpen` 의 "천장" 은 **아직 안 열린 것에만** 천장이다.
 
 **✅ 소유자 결정(2026-09-11): 유예 후 끊는다.**
 
@@ -240,6 +240,9 @@ counters, expiresAt, timer}`. 만료 시 닫는 주체는 그 레지스트리다
 즉시 끊지 않는 이유는 **진행 중인 트랜잭션이 끝날 틈**을 주기 위해서다. 두지 않는 이유는
 그러면 `allowOpen` 의 천장이 **아직 안 열린 것에만** 천장이 되기 때문이다 — 설정을 조인
 운영자의 의도가 살아 있는 터널에 닿지 않는다.
+
+지금 이 길을 타는 것은 **만료뿐이다.** 설정 리로드가 없어 조인 설정은 재시작으로만 들어오고, 재시작은
+아래의 종료로 터널을 전부 닫는다. 리로드가 생기면 `registry.revoke` 를 불러야 한다([B-115]).
 
 유예 길이는 **상수가 아니라 설정**으로 둔다(기본값은 짧게). 값을 문서에 박으면
 [B-105] 클래스(미검증 상수가 문서를 건너오며 사실이 됨)를 반복한다.
@@ -291,10 +294,9 @@ counters, expiresAt, timer}`. 만료 시 닫는 주체는 그 레지스트리다
 - **로컬 포트에 붙는 것이 누구인지 모른다.** `127.0.0.1` 바인드가 기계 밖은 막지만
   같은 기계의 다른 프로세스는 막지 않는다 — **모델 자신을 포함한다.** §5-1 이 포트를
   안 돌려주는 것은 마찰이지 봉인이 아니다.
-- **승인 화면을 재사용하면 안 된다.** 지금 `elicit.ts:77-78` 은 `"session" 을 고르면
-  … allowlist 밖 **exec** 을 다시 묻지 않습니다` 라고 적는다. 터널이 이 화면을 그대로
-  쓰면 **사람은 exec 세션을 준 줄 알고 터널 창을 준다** — 라운드48(화면 ≠ 실제)과 같은
-  클래스다. 터널 elicitation 은 **자원 튜플을 화면에 박고** exec 세션 문장을 쓰지 않는다.
+- **exec 의 승인 화면을 재사용하면 안 된다.** `elicit.ts` 는 세션을 고르면 allowlist 밖
+  **exec** 을 다시 묻지 않는다고 적는다. 터널이 이 화면을 그대로 쓰면 **사람은 exec 세션을 준 줄 알고 터널 창을 준다** — 라운드48(화면 ≠ 실제)과 같은
+  클래스다. 터널 화면(`tunnel-elicit.ts`)은 **자원 튜플을 화면에 박고** exec 세션 문장을 쓰지 않는다.
 - **원격이 dst 를 어떻게 해석하는지 모른다.** 우리는 설정의 문자열을 그대로 넘길 뿐이고,
   DNS 가 바뀌면 같은 문자열이 다른 곳을 가리킬 수 있다. `remoteHost` 에 IP 를 쓰는 것이
   더 강하지만 강제하지는 않는다 — 강제하면 정당한 내부 이름 사용을 막는다.

@@ -38,7 +38,7 @@ function deadRuleIssue(s: string): string | undefined {
    * `UNQUOTABLE_ARG` 로 죽인다. 그 규칙은 **영원히 발동하지 않는다.**
    *
    * ⚠ 여기서 닫는 것은 **와이어 정의역**(NUL · 고립 서로게이트)뿐이다. BiDi·zero-width
-   * 같은 표시 계열은 [B-129] 소관이고 아직 소유자 결정을 기다린다 — 섞지 않는다.
+   * 같은 표시 계열은 와이어를 지나므로 죽은 규칙이 아니다 — 이름에서는 아래 `notDeceptive` 가 막는다.
    */
   const wire = wireEncodableIssue(s)
   if (wire !== undefined) {
@@ -154,7 +154,7 @@ export function pathUnderIssue(p: string): string | undefined {
  * "조용히 죽은 규칙보다 부팅 오류가 낫다" 와 같은 원칙이다.
  *
  * 규칙은 하나뿐이다: **수량자가 걸린 그룹 안에 또 수량자가 있으면 거부.** 실측으로 고른
- * 경계이며(인자 24바이트 기준) 정상 규칙에 오탐이 없다:
+ * 경계다(인자 24바이트 기준). 아래 표에는 오탐이 없지만 `(?:\d+\.)+\d+` 처럼 폭발하지 않는 꼴도 거부한다([B-171]):
  *
  *     거부                          허용
  *     (a+)+$      1,043.9 ms       a+$               0.0 ms
@@ -259,11 +259,11 @@ function nestedQuantifierIssue(p: string): string | undefined {
 }
 
 /**
- * `tenantId` 는 상태 파일명의 조각이 된다 — `trust/<tenantId>.json` ·
- * `audit/<tenantId>.jsonl` (스펙 §6-3). 제한하지 않으면 상태 파일이 의도한 디렉터리
+ * `tenantId` 는 상태 파일명의 조각이 된다 — `state/<tenantId>.json` ·
+ * `state/audit/<tenantId>.jsonl` (스펙 §6-3). 제한하지 않으면 상태 파일이 의도한 디렉터리
  * 밖에 쓰인다. 실측:
  *
- *     "../evil"               → ~/.sentinel-ssh/evil.json          (trust 밖)
+ *     "../evil"               → ~/.sentinel-ssh/evil.json          (state 밖)
  *     "foo/../../etc/passwd"  → ~/.sentinel-ssh/etc/passwd.json    (두 단계 위)
  *
  * 운영자가 쓰는 값이라 외부 공격 경로는 아니지만, **설정 게이트는 이 설계가 fail-closed
@@ -338,7 +338,8 @@ export function isValidTimeoutMs(ms: number): boolean {
  * 갈린다 — 불변조건 9 는 부분 로드를 금지한다.
  *
  * ⚠ **`argPattern` 에는 걸지 않는다.** 정규식 소스는 연결 문자열도 사람이 읽는
- * 표면도 아니고, 인자에 기만 코드포인트가 오면 **와이어가 먼저 거부한다.**
+ * 표면도 아니다. 인자에 온 기만 코드포인트는 와이어를 지나고(와이어는 NUL · 고립
+ * 서로게이트만 거부한다) 승인 화면이 이스케이프해 보인다. 감사에는 값 그대로 남는다.
  * `tenantId` 도 걸지 않는다 — 이미 정규식이 닫는다(실측: 표본 전부 거부).
  */
 const notDeceptive = (v: string): boolean => !hasDeceptive(v)

@@ -59,16 +59,16 @@ describe('assemble — exec', () => {
    * `ENV_KEY` 는 식별자 모양만 봐서 `__proto__` · `constructor` · `prototype` 을
    * 통과시켰다. `envPrefix` 자체는 문자열 접합이라 오늘은 안전하다 — 실측으로 확인했다.
    * 문제는 **소비 측**이다. `JSON.parse` 가 만든 `Intent.env` 에서는(MCP 로 온 것은 그 전에
-   * 지워진다 — `assemble.ts`) `__proto__` 는 **own 프로퍼티로 실재**한다(리터럴과 다르다). Task 9 가 감사
-   * 레코드로, Task 11 이 승인 화면 객체로 그 키를 복사하는 순간:
+   * 지워진다 — `assemble.ts`) `__proto__` 는 **own 프로퍼티로 실재**한다(리터럴과 다르다). 감사 레코드나
+   * 승인 화면이 그 키를 일반 객체로 복사하는 순간:
    *
    *     Object.assign({}, JSON.parse('{"__proto__":{"polluted":true}}')).polluted === true
    *
    * 전역 `Object.prototype` 오염은 아니지만 **그 레코드 하나의 프로토타입이 갈린다** —
    * 감사 레코드에 없는 필드가 있는 것처럼 읽히는 자리다.
    *
-   * 소비 측에서 `Object.create(null)` 을 쓰는 것이 정공법이지만, 그것은 아직 없는 코드에
-   * 거는 약속이다. **경계에서 막는 것이 fail-closed 다** — 그리고 `__proto__` 를 환경변수
+   * 소비 측에서 `Object.create(null)` 을 쓰는 것이 정공법이지만, 그것은 소비 측마다
+   * 지켜야 하는 약속이다. **경계에서 막는 것이 fail-closed 다** — 그리고 `__proto__` 를 환경변수
    * 이름으로 쓸 정당한 이유가 없다. 막아서 잃는 것이 없다.
    */
   it.each(['__proto__', 'constructor', 'prototype', '__defineGetter__'])(
@@ -405,9 +405,10 @@ describe('assemble — sourceKind 와 해시 경계 (Grok 라운드7 치명 2)',
 })
 
 describe('normalizeCwd — B-26 계약 (스펙 §4-3)', () => {
-  // 이 함수 때문에 Intent.cwd 원본과 실행되는 피연산자가 갈린다. A단계에서는 발현하지
+  // 이 함수 때문에 Intent.cwd 원본과 실행되는 피연산자가 갈린다. 지금은 발현하지
   // 않는다 — allowlist 가 `intent.cwd !== undefined` 로 존재만 보기 때문이다. 그러나
-  // cwd 값으로 경로 판정을 하는 코드가 생기면 그 코드는 **이 함수를 써야** 한다.
+  // cwd 값으로 경로 판정을 하는 코드가 생기면 그 코드는 **이 함수를 써야** 한다
+  // (값이 정규형은 아니다 — 함수의 주석).
   // 정의가 둘이 되면 "정책이 본 값 ≠ 실행된 값"(불변조건 8)이 다시 열린다.
 
   it('export 돼 있다 — 소비자가 같은 정의를 부를 수 있다', () => {

@@ -21,8 +21,8 @@ export const CEILING_MAX_ENTRIES = 4_096
  * 모델이 주는 경로(원격 · 로컬)의 길이 상한, UTF-16 코드 유닛 기준.
  *
  * 툴 스키마의 `.max` 와 core 의 판정이 **이 하나를 같이 쓴다** — 리터럴을 두 군데 적으면 하나만 고쳐진다
- * (`MAX_TIMEOUT_MS` 와 같은 이유). 승인 화면의 `forApprovalDisplay` 는 4,000 코드포인트에서 자르고 그
- * 안내문이 "위 wireHash" 를 가리키는데 **전송 화면에는 `wireHash` 가 없다.** 잘린 경로를 승인하게 하지 않는다.
+ * (`MAX_TIMEOUT_MS` 와 같은 이유). 승인 화면은 값을 자르지 않고, 하나가 `SCREEN_VALUE_MAX` 를
+ * 넘으면 묻지 않는다 — 이 상한은 그보다 작다.
  */
 export const MAX_TRANSFER_PATH_CHARS = 1_024
 

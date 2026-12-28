@@ -48,6 +48,10 @@ Two limits of file transfer are stated the same way (GOVERNANCE.md §2-2) and ar
 - a local process that swaps a directory under the local transfer root for a link between our
   check and the open.
 
+Five narrower limits of the local side are accepted as well. They are listed, in Korean, in
+section 4-5 of the
+[transfer design](docs/superpowers/specs/2026-10-29-slice1c-transfer-design.md).
+
 Reading or writing the configuration directory or any configured private key through a
 transfer **is** in scope, even with such a race.
 
@@ -79,5 +83,7 @@ review round is. Credit is given unless you ask otherwise.
 - 원격 전송 루트를 SSH 사용자 말고 다른 계정도 쓸 수 있는 경우 — 검사와 열기 사이에 경로를 바꾸거나 하드 링크를 심을 수
   있고, SFTP 에는 막을 수단이 없다.
 - 로컬 프로세스가 검사와 열기 사이에 로컬 전송 루트 아래의 디렉터리를 링크로 바꾸는 경우.
+
+로컬 쪽의 더 좁은 한계 다섯도 받아들였다 — [전송 설계](docs/superpowers/specs/2026-10-29-slice1c-transfer-design.md) §4-5 의 표에 있다.
 
 전송으로 설정 디렉터리나 설정된 개인키를 읽거나 쓰는 것은 그런 경주가 있어도 **취약점이다.**

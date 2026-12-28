@@ -1,5 +1,8 @@
 # 1-C 전송(SFTP) 실행계획
 
+> ⚠ **전부 착지했다 — 실물이 진실원이다.** 빈 체크박스는 미착수가 아니다. 계획이 적은 이웃 코드의 모습도 그때의 것이다 —
+> 승인 화면은 이제 요청의 값을 자르지 않고, 다 실리지 않으면 묻지 않는다(`approver/display.ts` 의 `fitsScreen`).
+
 > **에이전트 작업자에게:** 필수 하위 스킬 — `superpowers:subagent-driven-development`(권장) 또는
 > `superpowers:executing-plans` 로 태스크 단위로 구현한다. 단계는 체크박스(`- [ ]`)다.
 
@@ -1979,7 +1982,7 @@ export function publicTransferView(t: TransferConfig | undefined): PublicTransfe
 - 스펙은 적힌 자리 말고도 §5-2 · §5-3 · §5-4 · §5-5 · §10-1 이 같은 사실을 옛 모양으로 적고 있어 함께 고쳤다.
 - 넷째 게이트(승인 대기 중 바뀐 파일)를 실제로 바꿔 보는 시험은 `transfer-loopback.test.ts` 에 있다. `transfer-run.test.ts` 는 한 번만
   읽는 순서를 본다. 다시 읽는 mutant 는 둘 다에서 죽는다.
-- 백로그는 PR 을 여는 쪽이 고친다 — [B-154] 는 `test/integration/transfer.test.ts` 가 통과한 뒤다.
+- 백로그는 PR 을 여는 쪽이 고쳤다 — [B-154] 는 `test/integration/transfer.test.ts` 가 통과한 뒤다.
 
 ## 완료 게이트
 

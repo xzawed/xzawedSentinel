@@ -51,7 +51,7 @@ describeIf('B-117 — exit 래치 산발성 하네스', () => {
   const tally = async (runs: number): Promise<Tally> => {
     const t: Tally = { runs, nullExit: 0, nonZero: 0, timedOut: 0, aborted: 0, emptyBody: 0 }
     for (let i = 0; i < runs; i += 1) {
-      // 매번 새 연결이다 — A단계는 호출마다 연결을 연다(커넥션 풀은 1-C).
+      // 매번 새 연결이다 — 호출마다 연결을 연다(커넥션 풀은 [B-158]).
       const r = await clientFor(box).exec({ kind: 'exec', argv: ['echo', 'ok'] })
       if (r.exitCode === null) t.nullExit += 1
       else if (r.exitCode !== 0) t.nonZero += 1

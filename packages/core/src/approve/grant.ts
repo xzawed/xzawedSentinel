@@ -97,7 +97,7 @@ export const DECLINED_MAX = 1000
  * (스펙 §3-1). 디스크에 쓰지 않는다.
  *
  * 필드를 빼면 그 축이 grant 를 안 가른다. `policyEpoch`·`inventoryEpoch` 가 여기 있는
- * 이유가 그것이다 — 설정을 리로드해 allowlist 를 조였는데 창이 안 닫히면 조인 의미가 없다.
+ * 이유가 그것이다 — 도는 중에 설정이 바뀌는 구현이 오면, allowlist 를 조였는데 창이 안 닫히면 안 된다(지금은 리로드가 없다).
  */
 export function createGrantStore(now: () => number): GrantStore {
   const key = randomBytes(32)

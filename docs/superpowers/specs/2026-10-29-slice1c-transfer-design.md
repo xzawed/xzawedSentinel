@@ -42,9 +42,11 @@
  0  transfer 절이 없다                    TRANSFER_DISABLED                    원격 0 · 화면 없음
  1  호스트 해석                            HOST_NOT_FOUND                       원격 0
  2  원격 경로 — 어휘 판정만(§4-1)          PATH_INVALID · PATH_OUTSIDE_ROOT     원격 0 · 화면 없음
- 3  로컬 경로 — 풀어서 판정 · 천장(§4)     PATH_* · TRANSFER_*                  원격 0 · 화면 없음
+    동시 전송의 자리(§10)                  TOO_MANY_IN_FLIGHT                   원격 0 · 화면 없음
+ 3  로컬 경로 — 풀어서 판정 · 천장(§4)     PATH_* · TRANSFER_* · CONFIG_INVALID 원격 0 · 화면 없음
     업로드면 여기서 한 번 읽는다(§3-2)
  4  승인 — 전송 전용 화면(§6)              APPROVAL_DENIED · _UNAVAILABLE       원격 0
+    그 사이 호스트 설정이 바뀌었나         EPOCH_MISMATCH                       원격 0
  5  append(transfer.begin)                 AUDIT_WRITE_FAILED                   원격 0   ← 불변조건 1
  6  연결(호스트키) → sftp() → 확장 확인(업로드) → realpath(루트) · realpath(대상 — 업로드는 부모까지만) → 포함 판정
  7  업로드: lstat → 모드 정하기 → open(임시,'wx',0600) → write(버퍼) → fsetstat(모드) → close → sha256 재확인 → posix-rename
@@ -213,7 +215,7 @@ OS 내부 순서에 달렸고 **재지 않았다**(라운드102 가 그 점을 �
 
 ### 4-1. 원격
 
-- 입력 `remotePath` 는 `canonicalAbsPathIssue(p) ?? wireEncodableIssue(p)` 를 탄다 — **`remoteRoots` 와 같은
+- 입력 `remotePath` 는 길이를 본 뒤 `remotePathIssue`(`config/schema.ts`)를 탄다 — **`remoteRoots` 와 같은
   술어를 호출한다**(사본 없음). 라운드100 Q3 이 "`canonicalAbsPathIssue` 호출은 모순" 이라고 한 것은 **로컬**
   검사다 — POSIX 술어라 Windows 경로를 거부한다. 원격 경로는 POSIX 다.
 - **어휘 포함**: 가장 긴 루트 `R` 에 대해 `R === '/'` 이거나 `p.startsWith(R + '/')`, 그리고 `p !== R`. 밖이면
@@ -236,8 +238,8 @@ OS 내부 순서에 달렸고 **재지 않았다**(라운드102 가 그 점을 �
 
 모델이 주는 `localPath` 는 `localRoot` 기준 상대 경로이고 구분자는 `/` 하나다. 조각마다:
 
-    비어 있지 않다 · "." / ".." 가 아니다 · "\" 와 ":" 가 없다 · Cc 제어문자가 없다
-    끝이 공백·점이 아니다 · Windows 장치 이름(CON PRN AUX NUL COM1-9 LPT1-9, 확장자가 붙어도)이 아니다
+    비어 있지 않다 · "." / ".." 가 아니다 · "\" 와 ":" 가 없다 · 화면을 속이는 문자가 없다(`text/deceptive.ts` 의 `hasDeceptive`)
+    끝이 공백·점이 아니다 · Windows 장치 이름(`transfer/win32-names.ts` — 확장자가 붙어도)이 아니다
 
 **모든 플랫폼에서 같은 규칙이다** — 모델이 플랫폼 차이를 보지 않는다. 절대 경로를 받지 않는 이유는 그것이
 **플랫폼 문법**이라서다: 드라이브 상대(`C:x`) · UNC · `\\?\` · 대체 데이터 스트림(`a:b`) · 끝 점 제거 · 장치
@@ -301,13 +303,11 @@ LC-2 가 그것을 깼다 — 천장은 트리 전체인데 정체 집합이 직
 `trustFileOf` · `auditFilesOf`) — 사본을 두면 한쪽이 옮겨 갈 때 천장이 빈 디렉터리를 지킨다. 그 자리가 링크면 **진짜 자리도**
 지킨다: 디렉터리는 트리로, 파일은 `identityFile` 처럼([B-176] · [B-199]). 설정 파일은 부팅이 **연** 것이다 — 경로에 `..` 가
 있으면 글자로 접지 않고 디렉터리를 푼다([B-207]). 매달린 링크면
-다운로드를 거부한다. 회전한 감사 조각의 이름은 설정에 없으므로 판정할 때 감사 디렉터리에서 읽는다.
+다운로드를 거부한다. **없는** 상태 파일(예: 첫 `trust add` 전의 신뢰 저장소)의 자리는 없는 `identityFile` 자리처럼 본다.
+회전한 감사 조각의 이름은 설정에 없으므로 판정할 때 감사 디렉터리에서 읽는다.
 
 정체 규칙은 `lstat` 과 `fstat` 이 같은 답을 준다는 전제 위에 있다. 지원 범위 안의 Node 몇은 Windows 에서 그렇지 않다 —
 전송마다 설정 디렉터리 하나로 먼저 재고, 다르면 아무것도 하지 않고 거부한다.
-
- 다운로드가 존재하지 않는 상태
-파일(예: 첫 `trust add` 전의 신뢰 저장소)을 새로 만드는 길이 다운로드 쪽 스캔이 막는 바로 그 자리다.
 
 트리를 걷는 일 자체는 경주의 대상이 아니다 — 설정 디렉터리를 쓸 수 있는 OS 사용자는 위협 모델 밖이다([B-131]).
 
@@ -343,7 +343,7 @@ Node 에는 이식 가능한 `openat` · 조각별 `O_NOFOLLOW` · fd → 경로
 닫으려면 **네이티브 애드온**(새 공급망 의존)이 필요하다. 저자 실측(Windows 11 · node v22.18.0):
 `fs.constants.O_NOFOLLOW` = `undefined` · procfs 없음. **리눅스는 다르다** — `/proc/self/fd/<fd>` 를 읽으면 연 파일의
 실제 경로가 나와 일반 범위까지 닫을 수 있다(이 호스트에서는 재지 않았다). 그러나 플랫폼마다 보증이 갈리면 선언도
-둘이 된다 — 소유자 질문 1 의 선택지로 둔다. 그리고 링크를 만드는 것은 파일 쓰기가 아니라 **명령 실행**이다 —
+둘이 된다 — 그래서 소유자에게 물었다. 그리고 링크를 만드는 것은 파일 쓰기가 아니라 **명령 실행**이다 —
 그 주체는 로컬에서 명령을 돌릴 수 있는 자(예: MCP 클라이언트 자신의 셸 툴을 쓰는 모델)이고, 그 능력의 경계는
 클라이언트의 권한 체계다.
 
@@ -382,7 +382,7 @@ PolicyMeta |= { mode: 'transfer'; direction: 'upload' | 'download' }
   auditIncomplete, note }`. `note` 는 본문의 첫머리(한 일 · 증적이 온전하지 않다는 말)다 — 구조화 필드만 모델에게 주는 클라이언트가 있다([B-208]). `outcome` 은 업로드면 `'renamed'`, 다운로드면 `'created'` 다 — `transfer.end` 와 **같은 말**이다
   (라운드101 R1). `localPath`·`remotePath` 는 **요청한 그대로**다 — 풀린 원격 경로는 감사만 받는다(§3-1).
   `localResolved` 는 풀어 본 **로컬** 절대 경로다(업로드는 원본 · 다운로드는 만든 파일) — 모델이 받은 파일을 자기
-  툴로 열 자리다. 파이프라인의 12필드 스키마를 재사용하지 않는다 — `wireHash`·`exitCode` 가 없는 결과에 그 필드를
+  툴로 열 자리다. 파이프라인의 출력 스키마를 재사용하지 않는다 — `wireHash`·`exitCode` 가 없는 결과에 그 필드를
   채우면 거짓이 된다.
 - **모델이 루트를 아는 길 — 소유자 결정(2026-10-29)**(빌더 점검 2). `localPath` 가 상대 경로라 모델은 루트를 알아야
   올릴 파일을 둘 수 있다. **`ssh_list_hosts` 결과에 최상위 `transfer: { localRoot, remoteRoots } | null`** 을 더한다
@@ -401,7 +401,7 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
   파일의 권한은 서버 기본값이다. 이름이 링크면 거부한다. 바꿔 놓은 뒤 그 이름의 바이트는 다시 확인하지 않는다"(라운드101 R1 — 화면도 rename 을 "바이트가 거기 있다" 로 말하지 않는다)
 - 다운로드: 상한 · "로컬에 같은 이름이 있으면 거부한다"
 - "원격 경로는 **승인 뒤에** 원격에서 풀어 루트 안인지 다시 본다 — 밖이면 보내지 않는다"
-- 직전 taint 건수(exec 화면과 같은 문장)
+- 직전에 읽은 신뢰 불가 출력(exec 화면과 같은 `taintLines`)
 
 **세션 선택지가 없다** — 전송은 grant 가 없다. 답은 `accept` · `decline` · `unavailable` 셋이고(`unavailable` 은
 터널이 가른 것과 같은 이유 — 운영자가 고칠 곳이 다르다), 모르는 값은 `decline` 이다. 값은 전부
@@ -451,14 +451,14 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 | `mcp-server` | `tools/upload.ts` · `tools/download.ts` · `approver/transfer-elicit.ts` · `register` 의 `transfer` 분기 · `server` 배선 | 불변조건 7 — 화면·MCP 는 바깥이다 |
 
 **연결 배선은 새로 쓰지 않는다**(빌더 점검 4). "준비될 때까지" 의 실패 배선(`close` · `end` · `error` · 취소 ·
-`readyTimeout` — R31-03 · P2-08)은 이미 **두 벌**이다 — exec 의 `openChannel` 과 터널의 `createSsh2TunnelConnector`.
+`readyTimeout` — R31-03 · P2-08)은 착수 때 이미 **두 벌**이었다 — exec 의 `openChannel` 과 터널의 `createSsh2TunnelConnector`.
 전송은 셋째를 만들지 않고 **터널 쪽을 `ssh/connect.ts` 로 꺼내 터널과 전송이 같이 부른다** — 터널 커넥터가 이미
 "연결해 `ready` 에서 돌려준다" 는 모양이라 전송이 그대로 받는다. 꺼낸 함수는 **연결과 `ready` 까지만** 한다 — 채널을
 열지 않는다(라운드101 R2: 공유 배선 안에서 `subsys` 로 서브시스템을 열면 `.sftp` 셈에 걸리지 않는다). exec 의
 `openChannel` 은 그대로 둔다 — 합치는 것은 착지한 exec 경로를 건드리는 별 일이다([B-160]). 터널 쪽을 꺼내는 것은
 **착지한 1-T 코드**를 건드리므로 게이트 4(`tunnel-wiring.test.ts`)가 그대로 초록이어야 하고, 구현 뒤 Grok 사후
 라운드가 그 이음매를 본다(`resolveAuth` 를 꺼낸 1-T Task 7b 와 같은 논거 — 사본은 한쪽만 고쳐지는 날이 온다).
-성공이면 `sftp.end()` · `client.end()`, 실패면 `client.destroy()` 와 `endClient` 다 — 원격이
+성공이면 `sftp.end()` 와 `endClient`, 실패면 `client.destroy()` 와 `endClient` 다 — 원격이
 먼저 닫은 소켓에는 `destroy` 가 듣지 않는다.
 
 ## 9. 실패 경로
@@ -497,7 +497,7 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
 
 ## 11. 구조 게이트 확장 (T4)
 
-`structure-gates.test.ts` 에 더한다 — 셈법(꺼냄 · 식별자 쓰임 · 함수 단위 · 지정자 일곱 형태)은 그대로다.
+`structure-gates.test.ts` 가 센다 — 셈법(꺼냄 · 식별자 쓰임 · 함수 단위 · 지정자 일곱 형태)은 그대로다.
 
     ssh2 를 가리키는 src 파일        정확히 {core ssh/client.ts · ssh/exec.ts · mcp-server cli.ts} — 지정자의 모든 형태 ·
                                     ssh2/lib/… 깊은 경로 포함. 클라이언트는 `createClient` 만 만든다
@@ -514,7 +514,7 @@ exec 화면은 "session 을 고르면 … exec 을 다시 묻지 않습니다" �
     issueTicket 쓰임                  정의 + 호출 하나 — transfer/run.ts runTransfer. redeemTicket 은 정의 + 어댑터의 두 방향
     inventory.resolve 허용 집합        += transfer/run.ts runTransfer
 
-라운드100 ⑤ 가 짚은 자리다 — 지금 게이트는 `adapter.exec` 만 센다. **라운드101 R2 가 이 절의 첫 판을 깼다**: `.sftp`
+라운드100 ⑤ 가 짚은 자리다 — 그때 게이트는 `adapter.exec` 만 셌다. **라운드101 R2 가 이 절의 첫 판을 깼다**: `.sftp`
 꺼냄만 세면 `client.subsys('sftp')` 가 서브시스템을 열고 날 바이트로 REALPATH 를 보내도 초록이다. 저자 재현(node
 v22.18.0 · ssh2 1.17.0 · 같은 프로세스의 루프백 ssh2 서버, 클라이언트는 `.sftp(` 를 한 번도 부르지 않는다):
 
@@ -580,9 +580,9 @@ v22.18.0 · ssh2 1.17.0 · 같은 프로세스의 루프백 ssh2 서버, 클라�
   근거는 경로와 크기다.
 - **원격 `ForceCommand`·chroot 가 바꾸는 경로의 뜻** — 스펙 §9-2 와 같은 클래스다.
 
-## 14. 저자가 정한 것 · 판정 · 소유자 질문
+## 14. 저자가 정한 것 · 판정 · 소유자 결정
 
-**저자 판단** — 빌더 몫을 이 문서가 정했다. 소유자는 읽으면서 이것만 확인하면 된다:
+**저자 판단** — 빌더 몫을 이 문서가 정했다:
 
 1. **다운로드는 새 파일만**(§3-4) — 천장을 경주에도 닫는 형태라서
 2. 다운로드가 파일을 만든 뒤 실패하면 빈 파일을 남기고 **이름으로 지우지 않는다**(§3-4)

@@ -40,7 +40,7 @@ import { createFakeLocalFs, type FakeLocalFs } from './helpers/fake-local-fs.js'
  * 바꾸는 mutant 가 288개를 전부 통과했다.
  *
  * 코드는 장식이 아니다 — 스펙 §8 오류 표가 **코드별로** `securityEvent` 기록 여부와
- * 감사 등급을 가른다. 코드가 뒤바뀌면 감사가 다른 등급으로 남고, B단계의 승인 라우팅도
+ * 감사 등급을 가른다. 코드가 뒤바뀌면 감사가 다른 등급으로 남고, 모델에게 가는 코드도
  * 갈린다. 그런데 게이트가 안 운다.
  *
  * 여기서는 개별 테스트를 48개 고치는 대신 **매핑 자체를 표로 고정**한다. 새 거부 경로가
@@ -417,7 +417,7 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       '정책이 거부 판정을 냈다',
       'POLICY_DENIED',
       () => {
-        // ⚠ A단계 실제 배선에서는 **도달하지 않는다** — `inventory.resolve` 가 다른
+        // ⚠ 실제 배선에서는 **도달하지 않는다** — `inventory.resolve` 가 다른
         // 테넌트를 먼저 `HOST_NOT_FOUND` 로 막기 때문이다(engine.ts 의 B-5 주석).
         // 그래도 표에 넣는 이유는 **그 코드를 던지는 자리가 src 에 있기 때문**이다.
         const d = pipeDeps()
@@ -434,7 +434,7 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
       },
     ],
     [
-      '승인이 필요한데 승인자가 없다 (A단계 절단)',
+      '승인이 필요한데 승인자가 없다',
       'APPROVAL_UNAVAILABLE',
       () =>
         runPipeline(pipeDeps(), localPrincipal('local'), 'web1', { kind: 'exec', argv: ['rm', '-rf', '/'] }, new AbortController().signal),
@@ -614,7 +614,6 @@ describe('상황 → 오류 코드 (스펙 §8)', () => {
    *
    * 이 검사는 `src` 를 스캔해 **실제로 던져지는 코드 집합을 유도**한다. 새 거부 경로가
    * 생기면 이 테스트가 즉시 빨간불이 되고, 표에 한 줄을 더해야 초록이 된다.
-   * 유니온 18개 중 11개가 아직 미구현이므로 **앞으로가 더 중요하다.**
    */
   const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
 

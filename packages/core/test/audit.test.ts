@@ -28,7 +28,7 @@ import {
  *             가 통과하고, `a.jsonl` 을 `b.jsonl` 로 복사해도 `verifyChain` 이 ok 다.
  *             `end` 에는 테넌트가 아예 없어 아무 체인에나 꽂힌다
  *     R33-02  warm tail 캐시가 파일과 갈린다 — 절단 뒤에도 append 가 성공하고,
- *             서버+CLI 두 싱크가 `seq 1,2,2` 를 만든다(Task 12 가 그 구성을 만든다)
+ *             한 디렉터리의 두 싱크가 `seq 1,2,2` 를 만든다
  *     R33-03  `redact` 가 `__proto__` 세터를 타고, DAG 를 거짓 circular 로 만들며,
  *             `toJSON` 때문에 **저장 바이트 ≠ 해시 바이트**가 된다
  */
@@ -518,7 +518,7 @@ describe('createFileAuditSink', () => {
    * **R33-02 — warm tail 캐시가 파일과 갈리면 체인이 갈라진다.**
    *
    * 실측: 절단 뒤에도 `append` 가 성공해 빈 파일에 `seq 2` 를 썼고, 같은 디렉터리의
-   * 두 싱크(Task 12 가 만들 서버+CLI 구성)가 `seq 1,2,2` 를 만들었다.
+   * 두 싱크(서버를 둘 띄우면 그 구성이다)가 `seq 1,2,2` 를 만들었다.
    */
   it('프로세스 생존 중 파일이 절단되면 이어 쓰지 않는다', () => {
     const sink = createFileAuditSink(dir, clockFrom())
@@ -546,7 +546,7 @@ describe('createFileAuditSink', () => {
   /**
    * **B-83 — 중간 레코드 변조는 꼬리·크기 캐시의 사각지대다.**
    *
-   * `tailOf` 는 파일 크기와 **마지막 한 줄의 해시**만 대조한다. 그러므로 중간 줄을
+   * warm 캐시는 파일 크기와 **마지막 한 줄의 해시**만 대조한다. 그러므로 중간 줄을
    * 같은 크기로 갈아끼우면 크기도 꼬리도 그대로라 warm 캐시가 통과하고, `append` 도
    * `read` 도 아무 말을 하지 않는다. 앵커도 `{seq, hash}` 라 꼬리만 본다.
    *

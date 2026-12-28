@@ -196,7 +196,7 @@ export type AuditEvent =
       readonly remoteHost: string
       readonly remotePort: number
       readonly tunnelId: string
-      /** **무엇이 이 open 을 허가했는가.** 아래 `TunnelGrantRef` 주석이 이유를 갖는다. */
+      /** **무엇이 이 open 을 허가했는가.** 위 `TunnelGrantRef` 주석이 이유를 갖는다. */
       readonly grant: TunnelGrantRef
     }
   /**
@@ -510,7 +510,7 @@ export function createMemoryAuditSink(clock: Clock): AuditSink {
  * 그 경우 앵커가 뒤처진 채로 남아 **다음 부팅이 거부한다**(실측) — 그것이 옳은 답이다.
  *
  * 반대로 **작으면 우리 줄이 부분만 써진 것**이다(파일을 줄이는 쓰는 이는 없다).
- * 그 반쪽은 정규형이 아니라 다음 `readRaw` 가 거부하므로, 잘라 내는 편이 낫다.
+ * 그 반쪽도 잘라 낸다 — 남겨 두면 다음 쓰기가 `traceOf` 로 크래시의 흔적이라고 적는다.
  *
  * ⚠ **export 인 이유**: 이 조건은 단일 프로세스 테스트로 `append` 를 통해 도달할 수
  * 없다(잠금 안의 동기 코드 사이에 남이 끼어들 수 없다). 변이로 확인했다 — 조건을 지워도 전부
@@ -523,8 +523,8 @@ export function rollbackOwnLine(target: string, sizeBefore: number, line: string
     if (fs.statSync(target).size > expected) return
     fs.truncateSync(target, sizeBefore)
   } catch {
-    // 되돌리기 실패는 원래 오류를 가리지 않는다 — 앵커가 뒤처진 상태로 남고
-    // 다음 부팅의 `verify` 가 그것을 거부한다.
+    // 되돌리기 실패는 원래 오류를 가리지 않는다 — 우리 줄이나 그 반쪽이 남고
+    // 다음 쓰기나 부팅이 `traceOf` 로 잇고 그 사실을 적는다.
   }
 }
 

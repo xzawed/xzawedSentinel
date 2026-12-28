@@ -28,7 +28,7 @@ import { assemble } from './wire/assemble.js'
  *
  * `wire.text` 는 `PGPASSWORD='hunter2' 'psql'` 을 담고, 이 객체는 사람이 보는 화면과
  * 모델 컨텍스트로 나간다. Task 9(감사)·Task 10(taint)이 같은 이유로 같은 집합을 골랐고
- * 여기가 세 번째 싱크다 — **셋이 같은 모양이어야 하나만 고쳐지는 일이 없다.**
+ * 여기가 세 번째 싱크다 — **셋이 `describe()` 하나에서 뽑아야 하나만 고쳐지는 일이 없다.** 여기만 다른 것은 `env` 다.
  */
 export type ApprovalRequest = {
   readonly principal: Principal
@@ -248,10 +248,10 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  * 필요가 없다.
  *
  * 아래 키는 core 에서 실행 **전에** `detail` 을 만드는 자리에서 왔다:
- *   - `chain` · `event`         ← `audit/chain.ts:134-137` (`AUDIT_WRITE_FAILED`)
- *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
+ *   - `chain` · `event`         ← `audit/chain.ts` 의 `assertTenant` (`AUDIT_WRITE_FAILED`)
+ *   - `issues`                  ← `config/load.ts` 의 `parseConfig` (`CONFIG_INVALID`),
  *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
- *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
+ *   - `vettedFor` · `executingOn` ← `policy/vet.ts` 의 `vetRecordOf` (`NOT_VETTED`)
  *   - `approval`                ← `approve/types.ts` (`APPROVAL_UNAVAILABLE`). 왜 답이 없었는지, 정해진 낱말(`UnansweredWhy`) 가운데 하나
  *   - `windowsClosed`           ← `approve/denial.ts` (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
  *
@@ -273,12 +273,11 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set([
  *
  * 라운드73 D1-1 은 불일치의 `known`/`offered` 를 이 집합에 더하라고 제안했다.
  * **실측으로 틀렸다**: 이 화이트리스트는 `security` 이벤트에만 걸리는데
- * `HOST_KEY_MISMATCH` 는 실행 **중**(어댑터)에 나므로 `end` 레코드로 간다. 그리고
- * `end` 에는 `detail` 필드가 **아예 없다**(`audit/chain.ts` 의 이벤트 타입).
+ * `HOST_KEY_MISMATCH` 는 실행 **중**(어댑터)에 나므로 `end` 레코드로 간다.
  * 여기에 키를 더해도 아무 일도 일어나지 않는다 — 죽은 항목만 는다.
  *
- * 그래서 지문은 **운영자 stderr 로** 간다(B-137 의 통보기). 증적 쪽은 **[B-138] 이
- * 닫았다**(라운드75) — `audit/detail.ts` 의 `END_DETAIL_KEYS` 가 `fingerprint` 를 싣는다.
+ * 지문은 **운영자 stderr**(B-137 의 통보기)와 `end` 의 `detail` 로 간다 — `end` 의 화이트리스트는
+ * `audit/detail.ts` 의 `END_DETAIL_KEYS` 다.
  */
 
 /** 한 스트림을 본문 조각으로. 가운데가 빠졌으면 **그 자리에서** 말한다 — 앞뒤가 이어진 글로 읽히면 거짓이다(B-193). */
@@ -436,7 +435,7 @@ async function runInSlot(
    * 들고 오는 값**뿐이었다. 실측: `2_147_483_648` 이 어댑터까지 그대로 갔고
    * `setTimeout` 이 그것을 **1ms 로 접었다** — 거대한 값을 넣으면 타임아웃이 사라진다.
    *
-   * MCP 툴 스키마도 같은 범위를 걸지만 **그것 하나에 기대지 않는다.** B단계에서 다른
+   * MCP 툴 스키마도 같은 범위를 걸지만 **그것 하나에 기대지 않는다.** 다른
    * 전송이 붙는 날 열린다. 술어는 `config/schema.ts` 가 갖는다 — 정의는 하나다.
    */
   /**
@@ -571,7 +570,7 @@ async function runInSlot(
        *
        * `Approver` 계약은 `Promise<ApprovalAnswer>` 다 — `reject` 도 계약이 허용하는
        * 결과다. 그런데 이 호출은 이 try 가 생기기 전까지 아무 곳에도 감싸이지 않았다.
-       * `elicit.ts` 가 `elicitInput` 자신의 실패를 내부에서 `{kind:'decline'}` 으로
+       * `elicit.ts` 가 `elicitInput` 자신의 실패를 내부에서 `{kind:'unavailable'}` 로
        * 바꾸는 것은 **그 한 구현의 그 한 실패 경로**만 덮는다 — `Approver` 계약 자체를
        * 구현하는 다른 어떤 것(장래의 out-of-band 승인자·버그·전송 결함)이 `reject` 하면
        * 그 예외는 여기서 `fail()` 을 거치지 않고 `runPipeline` 밖으로 그대로 샜다.
@@ -643,9 +642,9 @@ async function runInSlot(
    * 갈릴 수 있는 축은 `deps.inventory.epoch`·`deps.policy.epoch` 이고, 스니펫은
    * 인벤토리 쪽을 한 번도 읽지 않았다.
    *
-   * A단계는 핫리로드가 없어 항상 통과한다. 그래도 **지금** 넣는 이유는, 나중에
+   * 핫리로드가 없는 동안은 항상 통과한다. 그래도 넣는 이유는, 나중에
    * 핫리로드가 붙을 때 vet↔execute 사이의 TOCTOU 가 **조용히** 생기지 않게 하기
-   * 위해서다(스펙 §5-1). 승인이 `await` 를 끼우므로 창은 A단계에도 이미 있다.
+   * 위해서다(스펙 §5-1). 승인이 `await` 를 끼우므로 창은 이미 있다.
    */
   if (rec.policyEpoch !== deps.policy.epoch || rec.inventoryEpoch !== deps.inventory.epoch) {
     return fail(new SentinelError('EPOCH_MISMATCH', '검증 이후 정책 또는 인벤토리가 바뀌었다'))
@@ -885,8 +884,8 @@ async function runInSlot(
      * 실행 여부를 사후에 알 수 있도록 결말을 남긴다.
      *
      * **아는 것은 싣고 모르는 것만 비운다 (B-94).** `executed` 가 있으면 원격은 이미
-     * 돌았으므로 그 결과가 증적의 진실이다. `taintId` 는 여전히 `null` 이다 — taint 는
-     * 봉투와 함께 만들어지므로 여기 왔다는 것은 그것을 못 받았다는 뜻이다.
+     * 돌았으므로 그 결과가 증적의 진실이다. `taintId` 는 여전히 `null` 이다 — 봉투를
+     * 만들다 던졌으면 이미 발급한 id 도 여기서는 비운다([B-167]).
      */
     endRecord({
       exitCode: executed?.exitCode ?? null,

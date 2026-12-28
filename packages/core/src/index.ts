@@ -12,11 +12,11 @@
  * ⚠ 이 규칙이 **막지 못하는 것**도 스펙이 적어 뒀다: **감사 없는 실행.** 어댑터는
  * `vetRecordOf` 멤버십만 보고 `audit.begin` 증명을 요구하지 않는다. 패키지 **안**의
  * 잘못된 배선이 `vet` → `adapter.exec` 를 `begin` 없이 부르는 것은 여전히 가능하다.
- * 그 층을 지키는 것은 **파이프라인 단일 진입점**과 Task 12 의 T4(핸들러 본문에서
- * `adapter.*` 직접 호출 0건)이며, **둘 다 마찰이지 봉인이 아니다.**
+ * 그 층을 지키는 것은 **파이프라인 단일 진입점**과 `structure-gates.test.ts`(어댑터를
+ * 꺼내 실행하는 자리를 센다)이며, **둘 다 마찰이지 봉인이 아니다.**
  */
 
-// ── 파이프라인 — 유일한 진입점 ──────────────────────────────────────
+// ── 파이프라인 — 명령의 유일한 진입점 ──────────────────────────────────────
 export { runPipeline } from './pipeline.js'
 export type {
   ApprovalRequest,
@@ -84,7 +84,8 @@ export { REDACT_KEYS, redact } from './audit/redact.js'
 
 // ── SSH ─────────────────────────────────────────────────────────────
 // `createSsh2Adapter` 는 **export 한다** — 부팅 배선이 어댑터를 조립해 주입해야 한다.
-// `exec` 가 `Vetted` 를 요구하므로, 공개 API 만 가진 코드는 넘길 값을 만들지 못한다.
+// `exec` 가 `Vetted` 를 요구하므로, 공개 API 만 가진 코드는 넘길 값을 만들지 못한다
+// (주입한 어댑터는 자기가 받은 것을 다시 쓸 수 있다 — [B-182]).
 export { createSsh2Adapter } from './ssh/exec.js'
 export type { SshAdapter } from './ssh/exec.js'
 export { createFileTrustStore, createMemoryTrustStore, trustFileOf } from './ssh/trust-store.js'

@@ -21,7 +21,7 @@ import type { HostVerifier, VerifyOutcome } from '../src/ssh/host-verifier.js'
  * **둘 다 `'error'` 를 내지 않고, 게다가 핸드셰이크 타임아웃을 지운다.** 서버가 greeting
  * 직후 소켓을 닫으면 `ready` 도 `error` 도 오지 않아 Promise 가 **영원히 대기**하고,
  * `client.destroy()` 도 안 불리며, `finally { client.end() }` 는 await 뒤라 도달조차 못 한다.
- * A단계는 호출마다 새 연결을 여므로 누수가 호출 수만큼 쌓인다.
+ * 호출마다 새 연결을 여므로 누수가 호출 수만큼 쌓인다.
  *
  * 그리고 `readyTimeout` 기본값은 20,000ms 이고 `opts.timeoutMs` 와 아무 관계가 없다
  * (`client.js:141-144`, 실물 확인).

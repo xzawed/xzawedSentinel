@@ -16,7 +16,7 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
  *
  *     Object.assign({}, JSON.parse('{"__proto__":{"polluted":true}}')).polluted === true
  *
- * 소비 측 `Object.create(null)` 이 정공법이지만 그건 아직 없는 코드에 거는 약속이다.
+ * 소비 측 `Object.create(null)` 이 정공법이지만 그건 소비 측마다 지켜야 하는 약속이다.
  * **경계에서 막는 것이 fail-closed** 이고, `__proto__` 를 환경변수 이름으로 쓸 정당한
  * 이유가 없으므로 막아서 잃는 것이 없다.
  *
@@ -77,13 +77,16 @@ function assertCwd(cwd: string | undefined): void {
  * **export 하는 이유 — B-26 계약 (스펙 §4-3).**
  *
  * 이 함수 때문에 `Intent.cwd` 원본과 실제 실행되는 피연산자가 갈린다
- * (`'proj'` → `'./proj'` · `'-'` → `'./-'`). A단계에서는 발현하지 않는다 — allowlist 가
+ * (`'proj'` → `'./proj'` · `'-'` → `'./-'`). 지금은 발현하지 않는다 — allowlist 가
  * `intent.cwd !== undefined` 로 **존재만** 보고 값을 비교하지 않기 때문이다.
  *
  * **cwd 값으로 경로 판정을 하는 코드가 생기는 날**, 그 코드는 반드시 이 함수의 결과
  * (또는 wire 의 `cd` 피연산자)를 써야 한다 — 원본 `Intent.cwd` 단독 판정은 금지다.
  * 그래야 "정책이 본 값 = 실행된 값"(불변조건 8)이 유지된다. 그 코드가 **같은 함수를
  * 부르도록** 정의를 하나로 둔다.
+ *
+ * ⚠ **결과는 정규형이 아니다** — `..` 도 `//` 도 남는다(`/srv/app/../../etc` 는 그대로다). 접두를
+ * 견주기 전에 `canonicalAbsPathIssue`(`config/schema.ts`)를 통과시켜라.
  *
  * 멱등이다: `normalizeCwd(normalizeCwd(x)) === normalizeCwd(x)`. 그래서 나중에 파이프라인
  * 초입에서 Intent 를 정규화하더라도 `assemble` 안의 이 호출을 제거할 필요가 없다 —
@@ -212,12 +215,10 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
        *
        * 4096바이트(`MAX_AUTO_ALLOW_ARG_BYTES`)는 **auto-allow 임계값**이지 실행 상한이
        * 아니다. 넘는 인자는 `isAutoAllowed` 가 false 를 내어 **승인 에스컬레이션**이 되고,
-       * 승인되면 실행된다(스펙 §6-2 가드 2 · §8 오류표 vet 행).
+       * 승인되면 실행된다(스펙 §6-2 가드 2 · §8 오류표 policy 행).
        *
        * 여기서 던지면 그 등급이 **거부**로 바뀐다 — 승인으로도 못 가는 명령이 된다.
-       * 스펙 §8 표가 한동안 "assemble 의 거부" 로 적고 있었고 그것이 잔재였다.
-       * B단계에서 Approver 가 붙는 순간 "승인만 받으면 실행" 과 "승인으로도 못 감" 이
-       * 갈리므로, 그 갈림을 여기서 조용히 결정하지 않는다.
+       * "승인만 받으면 실행" 과 "승인으로도 못 감" 의 갈림을 여기서 조용히 결정하지 않는다.
        *
        * 길이 판정의 주인은 `policy/allowlist.ts` 의 전역 가드다.
        */

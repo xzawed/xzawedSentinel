@@ -1,5 +1,9 @@
 # 1-B 승인 에스컬레이션 실행계획
 
+> ⚠ **전부 착지했다 — 실물이 진실원이다.** 빈 체크박스는 미착수가 아니고, 아래 스니펫은 착지 이후 수정을 담고 있지
+> 않으므로 복사하지 않는다. 실물은 `core/src/approve/` · `core/src/pipeline.ts` · `mcp-server/src/approver/elicit.ts` ·
+> `mcp-server/src/tools/exec-shell.ts` 다.
+
 > **에이전트 작업자에게:** 필수 하위 스킬 — `superpowers:subagent-driven-development`(권장)
 > 또는 `superpowers:executing-plans` 로 태스크 단위로 구현한다. 단계는 `- [ ]` 체크박스다.
 

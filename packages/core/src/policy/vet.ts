@@ -59,7 +59,8 @@ function hostIdentityOf(host: ResolvedHost): string {
  * (R21-01, 실측). 그리고 `Object.isFrozen(undefined) === true` 라서 `{wire: undefined}`
  * 도 통과했다(R21-02).
  *
- * 그래서 세 가지를 본다: **데이터 프로퍼티일 것** · **객체일 것** · **3단 다 동결일 것**.
+ * 그래서 본다: `Operation` 과 `wire` **둘 다 동결일 것** · 읽는 필드가 **데이터 프로퍼티일 것** ·
+ * `wire.text` 가 **문자열일 것** · `hash` 가 그 문자열을 **서술할 것**(B-127).
  */
 function isDataProp(o: object, key: string): boolean {
   const d = Object.getOwnPropertyDescriptor(o, key)
