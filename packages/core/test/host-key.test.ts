@@ -88,6 +88,7 @@ describe('parseKeyType — 절대 던지지 않는다', () => {
   it('정상 blob 에서 알고리즘 이름을 읽는다', () => {
     expect(parseKeyType(blobOf('ssh-ed25519'))).toBe('ssh-ed25519')
     expect(parseKeyType(blobOf('ecdsa-sha2-nistp256'))).toBe('ecdsa-sha2-nistp256')
+    expect(parseKeyType(blobOf('a'.repeat(64)))).toBe('a'.repeat(64))
   })
 
   it.each([
@@ -96,6 +97,8 @@ describe('parseKeyType — 절대 던지지 않는다', () => {
     ['길이가 거짓 (9999)', blobWithLen(9999, 10)],
     ['길이가 64 초과', blobWithLen(65, 65)],
     ['길이 0', blobWithLen(0, 10)],
+    ['적힌 길이보다 짧게 온 이름', blobOf('ssh-rsa').subarray(0, 4 + 6)],
+    ['글자는 맞지만 65자인 이름', blobOf('a'.repeat(65))],
   ])('%s 는 빈 문자열이다 (던지지 않는다)', (_label, blob) => {
     expect(() => parseKeyType(blob)).not.toThrow()
     expect(parseKeyType(blob)).toBe('')

@@ -9,8 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
  * **불변조건 10을 프로세스 수준에서 잰다** ([B-88] · [B-19] 잔여).
  *
  * 유닛은 `main` 에 페이크 io 를 주입해 잰다 — 그것으로는 전송 배선과
- * **실제 파일 서술자 1번**을 못 본다. `installStdoutGuard` 는 `console.log`·`info`·
- * `debug` 만 stderr 로 돌리므로 `process.stdout.write`·`fs.writeSync(1,…)` 는 그대로
+ * **실제 파일 서술자 1번**을 못 본다. `installStdoutGuard` 는 `console` 의
+ * 메서드만 stderr 로 돌리므로 `process.stdout.write`·`fs.writeSync(1,…)` 는 그대로
  * 샌다. 한 줄이면 stdio MCP 가 죽는다. **그것은 프로세스를 띄워야만 잴 수 있다.**
  *
  * ⚠ 이 파일은 `dist` 를 **import 하지 않는다** — 자식 프로세스로 띄울 뿐이다.

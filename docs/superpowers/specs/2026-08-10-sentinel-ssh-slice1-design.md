@@ -1270,7 +1270,7 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
 ### 10-2. 그 외
 
 - **T5 호스트키** — 미등록 연결 → 하드 실패 / 키 변경 → 하드 실패 / 같은 호스트 다른 포트 →
-  별개 엔트리 / 저장 blob과 다른 키 타입 협상 시 동작.
+  별개 엔트리. 저장 blob 과 다른 키 타입은 따로 시험하지 않는다 — 판정이 바이트 동치라 「키 변경」 과 같은 길이다(B-8).
 - **T6 감사 체인** — 중간 레코드 변조 → 검증 실패 탐지 / begin 실패 시 실행 안 됨 /
   end 실패 시 `auditIncomplete`.
 - **T7 커넥션 풀 (1-C)** — 동일 호스트 동시 호출 시 인스턴스 1개 (in-flight 맵) / abort 시 채널
@@ -1283,8 +1283,8 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
 
 ### 10-3. 하네스와 CI
 
-Docker sshd 매트릭스: **로그인 셸**(dash · bash · ash) × **AcceptEnv** 유무 ×
-**ForceCommand** 유무 × 심링크 픽스처.
+Docker sshd 매트릭스: **로그인 셸**(dash · bash · ash) × 심링크 픽스처. **ForceCommand** 는 셸과 무관해
+한 상자로 본다(`forced-command.test.ts`). **AcceptEnv** 는 축이 아니다 — SSH `env` 채널을 쓰지 않는다(§4-3 · B-9).
 
 CI 게이트 (전부 통과해야 머지): `tsc --noEmit`(strict) · eslint(커스텀 룰 포함) ·
 단위 + 계약 테스트 · Docker 통합 · 메타테스트.

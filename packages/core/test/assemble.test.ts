@@ -58,8 +58,8 @@ describe('assemble — exec', () => {
    *
    * `ENV_KEY` 는 식별자 모양만 봐서 `__proto__` · `constructor` · `prototype` 을
    * 통과시켰다. `envPrefix` 자체는 문자열 접합이라 오늘은 안전하다 — 실측으로 확인했다.
-   * 문제는 **소비 측**이다. `Intent.env` 는 MCP 로 오는 JSON 이라 `JSON.parse` 를 거치고,
-   * 그때 `__proto__` 는 **own 프로퍼티로 실재**한다(리터럴과 다르다). Task 9 가 감사
+   * 문제는 **소비 측**이다. `JSON.parse` 가 만든 `Intent.env` 에서는(MCP 로 온 것은 그 전에
+   * 지워진다 — `assemble.ts`) `__proto__` 는 **own 프로퍼티로 실재**한다(리터럴과 다르다). Task 9 가 감사
    * 레코드로, Task 11 이 승인 화면 객체로 그 키를 복사하는 순간:
    *
    *     Object.assign({}, JSON.parse('{"__proto__":{"polluted":true}}')).polluted === true

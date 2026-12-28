@@ -854,14 +854,14 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
   /** 실행 뒤의 실패는 아는 것을 다 싣고, 실행 전의 실패는 아무것도 지어내지 않는다(B-94 · B-180). */
   const BROKE = new SentinelError('HOST_KEY_MISMATCH', '바뀌었다')
   it.each([
-    ['실행 뒤', okAdapter({ ...VARIED, failure: BROKE }), [null, 'SIGTERM', 1007, 11, true, true, undefined]],
-    ['실행 뒤 · 종료 정보 없음', okAdapter({ exitCode: null, noExitStatus: true, failure: BROKE }), [null, null, 5, 5, false, false, true]],
-    ['실행 전', throwingAdapter(BROKE), [null, null, 0, 0, false, false, undefined]],
+    ['실행 뒤', okAdapter({ ...VARIED, coreDumped: true, failure: BROKE }), [null, 'SIGTERM', true, 1007, 11, true, true, undefined]],
+    ['실행 뒤 · 종료 정보 없음', okAdapter({ exitCode: null, noExitStatus: true, failure: BROKE }), [null, null, false, 5, 5, false, false, true]],
+    ['실행 전', throwingAdapter(BROKE), [null, null, undefined, 0, 0, false, false, undefined]],
   ])('실패 end 의 종료 · 바이트 · 표시가 값까지 맞다 — %s', async (_label, adapter, want) => {
     const d = deps({ adapter })
     await expect(run(d)).rejects.toBe(BROKE)
     const e = endOf(d)
-    expect([e.exitCode, e.exitSignal, e.bytesRaw, e.bytesReturned, e.truncated, e.timedOut, e.noExitStatus]).toEqual(want)
+    expect([e.exitCode, e.exitSignal, e.coreDumped, e.bytesRaw, e.bytesReturned, e.truncated, e.timedOut, e.noExitStatus]).toEqual(want)
     // 봉투를 못 만들었으므로 taint 도 없다. 해시는 같은 실행의 `begin` 과 같다.
     expect(e.taintId).toBeNull()
     expect(e.wireHash).toBe(beginOf(d).wireHash)

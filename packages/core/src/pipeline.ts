@@ -891,6 +891,7 @@ async function runInSlot(
     endRecord({
       exitCode: executed?.exitCode ?? null,
       exitSignal: executed?.exitSignal ?? null,
+      ...(executed === undefined ? {} : { coreDumped: executed.coreDumped }),
       bytesRaw:
         executed === undefined ? 0 : executed.bytesRawStdout + executed.bytesRawStderr,
       bytesReturned:

@@ -460,7 +460,8 @@ stdout 청정·exit(2)·exit(1) 을 잰다. 잔여를 진 항목이 닫혔는데
     writeSync(1, "x")           → 무경고                            (진짜 잔여)
     console.error("x")          → 무경고                            (오탐 가드 통과)
 
-**실제 잔여는 `fs.writeSync(1, …)` 와 동적 접근 둘뿐이다.** 문장을 거기로 좁혔다.
+[B-180] 이 `writeSync(1, …)` 와 `globalThis.process` · `node:process` 의 import 까지 막았다. **지금의 잔여는 변수에 담은 fd ·
+`/dev/stdout` 을 여는 것 · 다른 이름에 담은 전역(`const c = console`)이다** — `eslint.config.js` 의 주석이 같은 목록을 갖는다.
 
 ### B-41 · `DONE` · C1 구조 가드 열거 범위가 `packages/core` 고정
 `packages/mcp-server/` 가 생기면 그 안의 제2 해석기가 **파일 열거 단계에서** 안 보인다.
@@ -2663,9 +2664,9 @@ MCP 표면이 착지했다(Task 9 · 10): `ssh_upload` · `ssh_download` · `tra
 착지(2026-12-27 · 결정 9): 저장소 규칙이 검사 일곱을 요구한다 — `check (node 20.19)` · `check (node 22.12)` · `check (node 24)` · `integration (real sshd)` · `audit lock (windows-latest)` · `audit lock (macos-latest)` · `audit (deps)`. `repo-hygiene.test.ts` 가 `ci.yml` 에서 이름을 끌어내 이 일곱과 대조한다 — 이름이 바뀌면 옛 이름이 영영 보고되지 않아 모든 PR 이 막힌다. 잡의 모르는 열쇠는 던진다: 다른 워크플로를 부르는 `uses` 는 다른 이름을 내고, `if` 와 `needs` 는 건너뛴 잡을 초록으로 세게 한다. `CLAUDE.md` 와 `WORKFLOW.md` 의 문장도 고쳤다.
 남은 것: 등록부의 나머지 줄. `pull_request` 의 경로 필터와 단계를 비우는 길은 아직 세지 않는다. 규칙은 PR 이 최신 `main` 위에 있기를 요구하지 않는다(`strict` 꺼짐) — 옛 `main` 에서 초록인 PR 이 병합된 뒤 빨갈 수 있다. PR 에 달린 지적이 남아 있어도 병합을 막지 않으므로 사람이 읽는다.
 
-### B-180 · 감사 후속 · 지워도 초록인 방어 — 시험 빈칸 묶음
+### B-180 · 감사 후속 · `DONE` · 지워도 초록인 방어 — 시험 빈칸 묶음
 불변조건 6 의 연결 코드 · 감사 begin 의 필드 · 테넌트 배선 · 구조 게이트의 우회로 등 시험이 없거나 이름과 다른 것을 재는 자리.
-처리: 같은 파일을 여는 PR 이 그 줄을 닫는다. 남은 것은 1-C 착지 뒤 한 번에.
+처리: 줄마다 적힌 변이를 지금 코드에 다시 걸어, 살아남은 것에 시험을 달았다. 재다가 제품의 결함 둘을 찾아 고쳤다 — stdout 가드가 `console.dir` · `table` · `group` 등을 놓쳤고, 실행 뒤에 실패한 `end` 에 `coreDumped` 가 없었다. 남는 것: 비밀번호의 이름을 세는 게이트는 조립한 이름(`'pass' + 'word'`)을 못 본다(`structure-gates.test.ts` 의 머리말).
 테스트: 줄마다 적힌 변이가 죽는가.
 
 ### B-181 · 감사 후속 · 문서가 사실과 다른 자리 묶음
