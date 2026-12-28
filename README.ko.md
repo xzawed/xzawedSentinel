@@ -121,8 +121,8 @@ npm run check                  # typecheck + lint + test
 스모크한다. **Docker 가 필요하고** 컨테이너를 띄우느라 몇 분이 걸려 `npm run check` 는
 이것을 포함하지 않는다. 보안 경계를 건드렸으면 따로 돌린다 — 인용기는 실제 셸로만 증명된다.
 
-`engines.node` 는 `>=22.12.0` 이다 — 22 에서는 vitest 가 끌어오는 vite 8 이 그것을 요구하고, 20 은 지원이
-끝나 CI 가 더는 돌리지 않는다. 검증된 툴체인과 다른 PC 에서 이어받는 절차는 [HANDOFF.md](HANDOFF.md) 에 있다.
+`engines.node` 는 `>=22.12.0` 이다 — 22 에서는 vitest 5 가 그것을 요구하고, 20 은 지원이
+끝났다. 검증된 툴체인과 다른 PC 에서 이어받는 절차는 [HANDOFF.md](HANDOFF.md) 에 있다.
 
 ## 문서
 

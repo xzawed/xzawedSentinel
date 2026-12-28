@@ -528,7 +528,7 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
 
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
   it('추적되는 시험 파일이 전부 어느 프로젝트에 든다', () => {
-    const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[] } }[]
+    const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[]; taskTitleValueFormatTruncate?: number } }[]
     // `test` 옆의 열쇠도 본다 — `define` 이나 `plugins` 하나로 시험의 속을 통째로 바꿀 수 있다.
     expect(Object.keys(vitestConfig)).toEqual(['test'])
     expect(Object.keys(vitestConfig.test ?? {})).toEqual(['projects'])
@@ -540,7 +540,9 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
       ['unit', ['packages/*/test/**/*.test.ts']],
       ['integration', ['test/integration/**/*.test.ts']],
     ])
-    const allowed = ['name', 'include', 'testTimeout', 'hookTimeout', 'fileParallelism']
+    const allowed = ['name', 'include', 'testTimeout', 'hookTimeout', 'fileParallelism', 'taskTitleValueFormatTruncate']
+    // 0 은 자르지 않는 것이다. 자르면 다른 시험이 같은 이름이 된다.
+    expect(projects.map((p) => p.test.taskTitleValueFormatTruncate)).toEqual([0, 0])
     expect(projects.flatMap((p) => Object.keys(p.test)).filter((k) => !allowed.includes(k))).toEqual([])
     const tests = trackedUnder().filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f))
     expect(tests.length).toBeGreaterThan(50)

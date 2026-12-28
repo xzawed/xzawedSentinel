@@ -29,8 +29,7 @@ npm run check                    # 전부 초록이 정상
 버전은 `package-lock.json` 이, 도는 Node 의 범위는 `engines.node` 와 `ci.yml` 의 행렬이 갖는다. 여기는 까닭만 적는다.
 
 vitest 를 2.x 로 내리면 `test.projects` 문법이 깨지고 npm audit critical 1건이 되살아난다(B-17).
-`engines.node` 의 하한은 vitest 가 끌어오는 vite 8 이 Node 22 에서 요구하는 하한이다. vite 는 20.19 도 받지만 20 은 지원이 끝나 뺐다 —
-CI 가 더는 재지 않는다.
+`engines.node` 의 하한은 vitest 5 가 Node 22 에서 요구하는 하한이다. 20 은 vitest 도 받지 않고 지원도 끝났다.
 하한을 `>=20` 이라 적었을 때는 20.0~20.18 에서 **조용히 통과**했다(B-56, 실측으로 고쳤다).
 
 ⚠ **Windows 에서는 22 의 최신 패치를 쓴다.** 22.12~22.16 은 파일의 정체를 제대로 말하지 않아 전송이 거부되고 유닛 백여 개가 빨갛다(실측 22.12.0).
@@ -72,7 +71,7 @@ dependabot 은 `cooldown` 으로 같은 만큼 기다린다. 보안 권고를 �
 `npm@11.19.0` 은 이 저장소가 검증한 그 바이너리다. 자주 갱신한다면 `npm i -g npm@11.19.0`
 으로 한 번만 받아 두는 편이 낫다.
 
-`npm ci` 는 **락파일을 그대로 설치하고 peer 를 다시 풀지 않으므로** npm 10 에서도 돈다
+`npm ci` 는 **peer 가 맞는 락파일이면 그대로 설치하므로** npm 10 에서도 돈다. 어긋나면 `ERESOLVE` 로 멈춘다([B-217])
 (실측: npm 10.9.3 · `added 166 packages` · `found 0 vulnerabilities`). CI 가 `npm ci` 만
 쓰는 이유가 그것이기도 하다.
 

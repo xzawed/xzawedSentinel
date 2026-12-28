@@ -136,8 +136,8 @@ plus a process-level smoke of the CLI. **It needs Docker**, and `npm run check` 
 because bringing containers up takes minutes. Run it whenever you touch a security
 boundary — the quoter is only actually proven by a real shell.
 
-`engines.node` is `>=22.12.0`: vite 8 (pulled in by vitest) requires it on Node 22,
-and Node 20 is past its end of life, so CI no longer runs it. The verified toolchain and the procedure for picking this
+`engines.node` is `>=22.12.0`: vitest 5 requires it on Node 22,
+and Node 20 is past its end of life. The verified toolchain and the procedure for picking this
 up on another machine are in [HANDOFF.md](HANDOFF.md).
 
 ## Documentation
