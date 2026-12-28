@@ -1739,6 +1739,100 @@ describe('페이크 — 운영자만 고칠 수 있는 거부는 detail.operator
   })
 })
 
+/**
+ * **지키는 설정 파일은 부팅이 연 그 파일이다 ([B-207]).** POSIX 의 커널은 링크를 따른 뒤에 `..` 를 푼다 — 글자로 접으면
+ * `near/link/../config.json` 대신 `near/config.json` 을 지키고, 링크인 진짜 설정은 올릴 수 있고 없을 때는 심을 수 있었다.
+ */
+describe('설정 파일의 경로에 `링크/..` 가 있어도 연 파일을 지킨다 (B-207)', () => {
+  const config = parseConfig({
+    tenantId: 'local',
+    hosts: [{ id: 'a', hostname: 'h1', user: 'u', auth: { kind: 'agent' } }],
+    policy: { autoAllow: [] },
+  })
+  const DOWN = 'work/real.json'
+  const plan = (fs: LocalFs, root: string, c: Ceiling): string => codeOf(() => planDownloadTarget(fs, root, DOWN, c))
+  const write = (fs: LocalFs, root: string, c: Ceiling): string =>
+    codeOf(() => writeDownloadTarget(fs, `${root}/${DOWN}`, Buffer.from('PLANTED'), c))
+  const world = (platform: 'posix' | 'win32', d: string, present: boolean): FakeLocalFs => {
+    const fs = createFakeLocalFs(platform)
+    fs.mkdir(`${d}/far/inner`)
+    fs.mkdir(`${d}/near`)
+    fs.mkdir(`${d}/root/work`)
+    fs.file(`${d}/root/a.txt`, 'hello')
+    fs.symlink(`${d}/near/link`, `${d}/far/inner`)
+    if (present) fs.file(`${d}/root/${DOWN}`, 'CONFIG')
+    return fs
+  }
+  const at = (p: string): Ceiling => ({ ...NO_KEYS, configDir: path.posix.dirname(p), stateFiles: [p] })
+
+  it.each(['/w/near/link/../config.json', '/w/near/./link/..//config.json'])('있으면 올리지도 덮지도 못한다 — %s', (p) => {
+    const fs = world('posix', '/w', true)
+    fs.symlink('/w/far/config.json', `/w/root/${DOWN}`)
+    expect(codeOf(() => readUploadSource(fs, '/w/root', DOWN, at(p)))).toBe('PATH_PROTECTED')
+    expect(plan(fs, '/w/root', at(p))).toBe('PATH_PROTECTED')
+    // 판정 뒤에 그 실물로 바뀌어도 정체가 막는다.
+    fs.hooks.onOpen = () => `/w/root/${DOWN}`
+    expect(codeOf(() => readUploadSource(fs, '/w/root', 'a.txt', at(p)))).toBe('PATH_PROTECTED')
+  })
+
+  it('없으면 그 자리에 심지 못한다 — 다음 부팅이 그것을 설정으로 읽는다', () => {
+    const fs = world('posix', '/w', false)
+    fs.symlink('/w/far/config.json', `/w/root/${DOWN}`)
+    const c = at('/w/near/link/../config.json')
+    expect([plan(fs, '/w/root', c), write(fs, '/w/root', c)]).toEqual(['PATH_PROTECTED', 'PATH_PROTECTED'])
+    expect(fs.exists(`/w/root/${DOWN}`)).toBe(false)
+    expect(readUploadSource(fs, '/w/root', 'a.txt', c).data.toString()).toBe('hello')
+  })
+
+  /** 상대 경로의 설정(`../cfg/c.json`)이면 상태 파일의 이름에도 `..` 가 남는다. */
+  describe('`..` 가 남은 상태 파일', () => {
+    const c: Ceiling = { ...NO_KEYS, configDir: '/w/near', stateFiles: ['/w/far/../near/state/local.json'] }
+
+    it('그 디렉터리가 아직 없으면 전처럼 전송이 된다 — 없는 자리는 지킨다', () => {
+      const fs = world('posix', '/w', false)
+      expect(readUploadSource(fs, '/w/root', 'a.txt', c).data.toString()).toBe('hello')
+      expect(planDownloadTarget(fs, '/w/root', DOWN, c).localResolved).toBe(`/w/root/${DOWN}`)
+      const inside: Ceiling = { ...c, stateFiles: ['/w/far/../root/work/gone/../real.json'] }
+      expect(plan(fs, '/w/root', inside)).toBe('PATH_PROTECTED')
+    })
+
+    it('볼 수 없으면 없다고 치지 않는다 — 쓰기의 거부는 단계를 싣는다', () => {
+      const fs = world('posix', '/w', false)
+      fs.hooks.fail = { realpath: { code: 'EACCES', path: '/w/far/../near/state' } }
+      expect(plan(fs, '/w/root', c)).toBe('PATH_PROTECTED')
+      const e = rejection(() => writeDownloadTarget(fs, `/w/root/${DOWN}`, Buffer.from('X'), c))
+      expect([e.code, e.detail]).toEqual(['PATH_PROTECTED', { stage: 'local', operator: 'unreadable' }])
+      expect(fs.exists(`/w/root/${DOWN}`)).toBe(false)
+    })
+  })
+
+  it('Windows 는 `..` 를 글자로 접어 연다 — 접은 자리를 지킨다', () => {
+    const fs = world('win32', 'C:/w', true)
+    fs.symlink('C:/w/near/config.json', `C:/w/root/${DOWN}`)
+    for (const p of ['C:/w/near/link/../config.json', 'C:\\w\\near\\link\\..\\config.json']) {
+      const c: Ceiling = { ...NO_KEYS, configDir: 'C:/w/near', stateFiles: [p] }
+      expect(codeOf(() => readUploadSource(fs, 'C:\\w\\root', DOWN, c)), p).toBe('PATH_PROTECTED')
+    }
+  })
+
+  it.skipIf(process.platform === 'win32').each([true, false])('실 fs(POSIX) — 대상이 있음=%s', (present) => {
+    withTempTree('sentinel-cfgdots-', (b) => {
+      for (const d of ['far/inner', 'near', 'root/work']) mkdirSync(path.join(b, d), { recursive: true })
+      symlinkSync(path.join(b, 'far/inner'), path.join(b, 'near/link'))
+      symlinkSync(path.join(b, 'root', DOWN), path.join(b, 'far/config.json'))
+      if (present) writeFileSync(path.join(b, 'root', DOWN), 'CONFIG')
+      const configPath = `${b}/near/link/../config.json`
+      if (present) expect(readFileSync(configPath, 'utf8')).toBe('CONFIG') // 전제: 부팅이 여는 것이 그 파일이다
+      const c = ceilingOf(config, { configPath, stateDir: path.join(b, 'near', 'state') })
+      const root = path.join(b, 'root')
+      if (present) expect(codeOf(() => readUploadSource(realLocalFs, root, DOWN, c))).toBe('PATH_PROTECTED')
+      expect(plan(realLocalFs, root, c)).toBe('PATH_PROTECTED')
+      if (!present) expect(write(realLocalFs, root, c)).toBe('PATH_PROTECTED')
+      expect(existsSync(path.join(root, DOWN))).toBe(present)
+    })
+  })
+})
+
 describe('ceilingOf — 천장은 설정 디렉터리와 key 인증의 identityFile 전부다', () => {
   it('agent 호스트는 identityFile 이 없다 · key 호스트는 전부 모은다', () => {
     const config = parseConfig({

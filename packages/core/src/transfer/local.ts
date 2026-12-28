@@ -4,6 +4,7 @@ import path from 'node:path'
 import { auditDirOf, auditFilesOf, auditSegmentsIn } from '../audit/files.js'
 import { HOST_PLATFORM, type PathPlatform, type SentinelConfig } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
+import { hasDotDotSegment } from '../policy/rules.js'
 import { trustFileOf } from '../ssh/trust-store.js'
 import { CEILING_MAX_ENTRIES, MAX_TRANSFER_BYTES } from './limits.js'
 import { isSameOrUnder, localPathIssue } from './paths.js'
@@ -458,7 +459,6 @@ function resolveNearest(fs: LocalFs, lexical: string): string | undefined {
 function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, unknown>): CeilingPaths {
   const configDirReal = configDirRealOf(fs, ceiling, detail)
   assertIdentityHolds(fs, configDirReal, detail)
-  const mod = pathOf(fs.platform)
   const keyPaths: string[] = []
   const keyReals: string[] = []
   const missingKeyPaths: string[] = []
@@ -470,7 +470,7 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
     else if (isDanglingKeyLink(fs, dir)) danglingKeyLink = true
   }
   for (const file of [...ceiling.identityFiles, ...ceiling.stateFiles, ...auditSegmentPathsOf(fs, ceiling, detail)]) {
-    const lexical = mod.resolve(file)
+    const lexical = openedAt(fs, file, detail)
     const real = realOrMissing(fs, lexical, 'identityFile 이나 설정 · 상태 파일을', detail)
     if (real !== undefined) {
       keyPaths.push(real)
@@ -485,6 +485,18 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
     missingKeyPaths.push(...positions)
   }
   return { roots: outermost(trees, fs.platform), keyPaths, keyReals, missingKeyPaths, danglingKeyLink }
+}
+
+/**
+ * 그 파일을 여는 쪽이 닿는 이름. `..` 가 있으면 글자로 접지 않고 디렉터리를 푼다 — POSIX 의 커널은 링크를 따른 **뒤에** `..` 를 풀어,
+ * 접은 자리는 부팅이 연 파일이 아닐 수 있다([B-207]). `..` 는 설정 파일의 경로와, 그것이 상대 경로일 때 상태 파일에 온다(`identityFile` 은 부팅이
+ * 거부한다). 디렉터리가 없으면 연 파일도 없다 — 접은 자리를 지킨다.
+ */
+function openedAt(fs: LocalFs, file: string, detail?: Record<string, unknown>): string {
+  const mod = pathOf(fs.platform)
+  if (!hasDotDotSegment(file)) return mod.resolve(file)
+  const dir = realOrMissing(fs, mod.dirname(file), '설정 · 상태 파일의 디렉터리를', detail)
+  return dir === undefined ? mod.resolve(file) : mod.join(dir, mod.basename(file))
 }
 
 /** 지금 있는 감사 조각들. 디렉터리가 없으면 조각도 없다 — 그 밖의 실패는 「모른다」 이므로 `PATH_PROTECTED` 다. */
