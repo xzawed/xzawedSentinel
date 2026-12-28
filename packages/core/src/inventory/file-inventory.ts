@@ -82,8 +82,8 @@ const DECEPTIVE = deceptiveMatcher()
  * **감사 레코드용 정제 (B-138).**
  *
  * `forMessage` 와 **같은 술어**(`DECEPTIVE`)를 쓰되 `JSON.stringify` 로 감싸지 않는다 —
- * 감사 레코드는 그 자체가 직렬화되므로 여기서 감싸면 따옴표가 두 겹이 된다. 술어를 이
- * 모듈에 두고 공유하는 이유는, 복사하면 **두 번째 해석기**가 되기 때문이다.
+ * 감사 레코드는 그 자체가 직렬화되므로 여기서 감싸면 따옴표가 두 겹이 된다. 술어는
+ * 복사하지 않는다 — 복사하면 **두 번째 해석기**가 된다.
  *
  * 상한은 호출자가 정한다 — 지문(유계)과 라이브러리 원문(무계)은 다른 값이다.
  */
@@ -130,9 +130,9 @@ export function createFileInventory(cfg: SentinelConfig): HostInventory {
    *     누출된 auth.identityFile             /home/u/.ssh/id_ed25519
    *     cfg.tenantId = '../evil' → 봉투 tenantId '../evil'   ← 스키마 TENANT_ID 우회
    *
-   * 마지막 줄이 특히 나쁘다. `tenantId` 는 `trust/<tenantId>.json` 의 조각이 되므로
-   * (스펙 §6-3) 스키마가 막은 값이 봉투를 타고 상태 경로로 들어간다 — B-27 이 소비 측
-   * 이중 방어를 붙이기로 한 바로 그 자리다.
+   * 마지막 줄이 특히 나쁘다. `tenantId` 는 `state/<tenantId>.json` 의 조각이 되므로
+   * (스펙 §6-3) 스키마가 막은 값이 봉투를 타고 상태 경로로 들어간다. 소비 측도 같은 술어로
+   * 거부한다(`ssh/trust-store.ts` 의 `assertTenantId` · B-27).
    */
   const tenantId = cfg.tenantId
 

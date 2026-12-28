@@ -199,8 +199,8 @@ describe('게이트 1 — 자원 grant 는 exec grant 와 섞이지 않는다 (B
 /**
  * **B-121 — 실패한 open 이 창을 남기면 안 된다 (라운드56 A4).**
  *
- * exec 은 mint → abort → begin → execute 순서라 **실패해도 grant 가 남는다**. exec 의
- * 잔여는 "이 호스트에서 allowlist 밖 exec 을 해도 된다" 이고, 터널의 잔여는 **"바이트가
+ * 당시 exec 은 mint → abort → begin → execute 순서라 **실패해도 grant 가 남았다**(지금은
+ * `begin` 을 못 쓰면 되돌린다 — B-168). exec 의 잔여는 "이 호스트에서 allowlist 밖 exec 을 해도 된다" 이고, 터널의 잔여는 **"바이트가
  * 감사되지 않는다는 화면 없이 이 자원을 열어도 된다"** 다 — 무게가 다르다.
  *
  * 구체적 경로: 첫 open 이 `HOST_KEY_UNKNOWN` 으로 실패 → 운영자가 `trust add` →

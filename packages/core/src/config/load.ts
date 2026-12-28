@@ -119,9 +119,8 @@ export function parseConfig(raw: unknown, platform: PathPlatform = HOST_PLATFORM
  *
  * 패턴 개수가 아니라 **규칙 개수**를 센다 — 운영자가 설정 파일에서 보는 단위가 규칙이다.
  *
- * `checkStatePermissions` 와 같은 형태의 **순수 판정 함수**다. `console.error` 배선은
- * 서버·CLI 몫으로 남는다(Task 12). 순수해야 부팅 없이 테스트할 수 있다.
- * Task 5 가 `riskyArgv0Warnings` 를 만들 때 그 옆으로 옮겨도 된다.
+ * `checkStatePermissions` 와 같은 형태의 **순수 판정 함수**다. 경고는 서버 부팅이 낸다
+ * (`server.ts` 의 `main`). 순수해야 부팅 없이 테스트할 수 있다.
  */
 export function argPatternRuleCount(cfg: SentinelConfig): number {
   return cfg.policy.autoAllow.filter((r) => r.args.some((a) => 'argPattern' in a)).length

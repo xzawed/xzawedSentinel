@@ -39,7 +39,7 @@ const MAX_NONCE_TRIES = 8
  * 속성값을 여는 태그 안에 안전하게 넣는다.
  *
  * **저자 발견(라운드35).** 초판은 `host="${opts.hostId}"` 로 그냥 보간했고
- * `HostSchema` 의 `id` 는 `z.string().min(1)` 뿐이라 **문자 제한이 없다**(실측).
+ * `HostSchema` 의 `id` 는 **따옴표를 막지 않는다** — 거부하는 것은 보이지 않는 문자뿐이다.
  * 따옴표가 든 `id` 를 넣으면 속성이 위조된다:
  *
  *     hostId: 'a" taint="forged-t99'

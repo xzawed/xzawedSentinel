@@ -61,7 +61,7 @@ export type Opened = { readonly channel: ChannelLike; readonly latch: ExitLatch 
  *     sock.on('close') → clearTimeout(this._readyTimeout); this.emit('close')
  *
  * 즉 `ready`/`error` 만 듣는 초판은 서버가 greeting 직후 끊으면 **영원히 대기**하고
- * `destroy()` 도 안 부른다. A단계는 호출마다 새 연결을 여므로 누수가 호출 수만큼 쌓인다.
+ * `destroy()` 도 안 부른다. 호출마다 새 연결을 여므로 누수가 호출 수만큼 쌓인다.
  *
  * `readyTimeout` 도 넘긴다 — ssh2 기본값 20,000ms 는 우리 `timeoutMs` 와 무관하다
  * (`client.js:141-144`). 상한을 하나로 만든다.

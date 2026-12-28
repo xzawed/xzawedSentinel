@@ -41,7 +41,7 @@ export type TunnelCaller = {
 
 export type TunnelRegistry = {
   add(t: RegisteredTunnel): void
-  /** **자기 것만** 준다. A단계는 principal 이 하나라 잠복이지만 굳기 전에 세운다. */
+  /** **자기 것만** 준다. 지금은 principal 이 하나라 잠복이지만 굳기 전에 세운다. */
   list(by: TunnelCaller): readonly RegisteredTunnel[]
   /** 만료·유예를 진행시킨다. 호출자가 주기적으로 부른다. */
   sweep(): void

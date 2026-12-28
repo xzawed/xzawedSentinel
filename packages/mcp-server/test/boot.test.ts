@@ -490,7 +490,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
    *
    * 실측(2026-09-09): 스키마 위반 설정으로 부팅하면 stderr 가 통째로
    * `[CONFIG_INVALID] 부팅 실패: 설정 검증 실패` 한 줄이었다. `parseConfig` 는 Zod issues
-   * 를 `detail.issues` 에 싣는데(`load.ts:46-51`) `main` 이 `e.message` 만 찍어
+   * 를 `detail.issues` 에 싣는데 `main` 이 `e.message` 만 찍어
    * **그것이 도달하지 않는다.** 대조군: JSON 파싱 실패는 파서 메시지가 실려 나온다 —
    * 같은 게이트의 두 실패 경로가 운영자에게 전혀 다른 품질을 준다.
    *
@@ -1419,7 +1419,7 @@ describe('grants·approver 수명 배선 (Task 5)', () => {
 
   /**
    * **리뷰 지적 (Important).** 위 상수 테스트는 `GRANT_TTL_MS` 가 존재하고 양수라는
-   * 것만 본다 — `server.ts:122` 의 `createElicitApprover(c, GRANT_TTL_MS)` 를
+   * 것만 본다 — `server.ts` 의 `createElicitApprover(c, GRANT_TTL_MS)` 를
    * `createElicitApprover(c, 300_000)` 처럼 **하드코딩된 숫자**로 바꿔도 그 테스트는
    * 초록이다. 스펙 G5 가 "한 곳에만 둔다" 고 말한 값이 실제로 그 한 곳에서 흘러
    * 나오는지 아무도 확인하지 않았다.

@@ -45,7 +45,7 @@ export function compilePattern(pattern: string): RegExp {
  * 규칙 종류와 무관하게 먼저 적용되는 **전역 가드**.
  *
  * `matchAllowRule` 의 루프가 아니라 **판정 함수 안**에 둔다. 가드가 루프에만 있으면
- * 공개 API 인 `matchArgRule` 을 직접 부르는 다음 호출자(B단계 동적 정책 · 승인 화면
+ * `matchArgRule` 을 직접 부르는 다음 호출자(동적 정책 · 승인 화면
  * 미리보기)가 조용히 가드를 건너뛴다(T5-10, 실측 재현).
  */
 function violatesGlobalGuard(arg: string): boolean {
@@ -72,7 +72,7 @@ export function matchArgRule(rule: ArgRule, arg: string): boolean {
    *    그것도 **인자가 절대 경로일 때만** 던져서, 인자에 따라 크래시 여부가 갈렸다.
    *
    * 스키마가 이 셋을 부팅에서 이미 거부한다. 그래도 여기서 막는 이유는 **부팅을 타지
-   * 않는 호출자**(B단계 동적 정책 · 승인 화면 미리보기 · 직접 호출) 때문이며,
+   * 않는 호출자**(동적 정책 · 승인 화면 미리보기 · 직접 호출) 때문이며,
    * 전역 가드를 이 함수 안으로 옮긴 이유와 같다. 그 호출자에게 크래시를 주는 것은
    * 이 함수가 내세우는 fail-closed 와 정반대다.
    */
@@ -107,8 +107,8 @@ export function matchArgRule(rule: ArgRule, arg: string): boolean {
   // `"/srv/app/../.."` 가 조용히 `/` 가 되어 **모든 절대 경로**를 연다(3축 검증 ACC-1).
   // 정규형 요구는 `config/schema.ts` 의 `pathUnderIssue` 가 부팅에서 강제한다.
   //
-  // 아래 세 줄은 A단계에서 도달하지 않는다 — 부팅 게이트가 먼저 잡는다. 그래도 두는
-  // 이유는 **부팅을 타지 않는 규칙**(테스트 직접 호출 · B단계 동적 정책)이 들어올 때
+  // 아래 두 줄은 지금 도달하지 않는다 — 부팅 게이트가 먼저 잡는다. 그래도 두는
+  // 이유는 **부팅을 타지 않는 규칙**(테스트 직접 호출 · 동적 정책)이 들어올 때
   // 정규화해서 통과시키는 대신 거부하기 위해서다. "중복" 으로 보고 지우지 말 것.
   if (path.posix.normalize(pathUnder) !== pathUnder) return false
   if (pathUnder === '/' || pathUnder.endsWith('/')) return false
@@ -126,8 +126,8 @@ export function matchAllowRule(rule: AllowRule, argv: readonly string[]): boolea
   if (head === undefined) return false
 
   // 전역 가드는 argv0 에도 걸린다. 초판은 `rest` 에만 걸었는데, 그러면 "전역" 이라는
-  // 이름이 인자 일부에만 참이 된다(T5-12). argv0 은 운영자가 쓰므로 도달 확률은 낮지만
-  // 스키마는 `min(1)` 만 보므로 `../evil` 도 부팅을 통과한다.
+  // 이름이 인자 일부에만 참이 된다(T5-12). 스키마도 같은 값을 부팅에서
+  // 거부하지만(`deadRuleIssue`), 부팅을 타지 않는 규칙은 여기가 막는다.
   if (violatesGlobalGuard(head)) return false
 
   // argv0 은 **경로 없는 정확 일치**다. `/bin/df` 는 `df` 와 다르고 대소문자도 폴딩하지
@@ -150,8 +150,8 @@ export function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): bool
   // **표현 못 하는 것을 통과시키지 않는다.**
   //
   // `!== undefined` 이지 truthiness 가 아니다. `if (intent.cwd)` 로 바꾸면 `cwd: ''` 가
-  // auto-allow 된다(T5-08). 실행은 `assemble` 이 빈 cwd 를 거부하므로 일어나지 않지만,
-  // **정책이 "승인 불필요" 라고 판정한 사실 자체가 감사에 남는다.**
+  // auto-allow 된다(T5-08). 파이프라인에서는 `assemble` 이 빈 cwd 를 먼저 거부하지만,
+  // **정책의 답이 앞 단계의 순서에 기대면 안 된다.**
   if (intent.cwd !== undefined || intent.env !== undefined) return false
   return rules.some((r) => matchAllowRule(r, intent.argv))
 }
@@ -159,7 +159,7 @@ export function isAutoAllowed(rules: readonly AllowRule[], intent: Intent): bool
 /**
  * 부팅 시 stderr 로 낼 경고. **차단이 아니다** — 스펙 §6-2.
  *
- * 배선은 서버·CLI 몫(Task 12)이다. 순수 함수여야 부팅 없이 테스트할 수 있다.
+ * 부르는 곳은 서버 부팅(`server.ts` 의 `main`)이다. 순수 함수여야 부팅 없이 테스트할 수 있다.
  */
 export function riskyArgv0Warnings(rules: readonly AllowRule[]): readonly string[] {
   return rules

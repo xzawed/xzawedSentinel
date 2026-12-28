@@ -404,8 +404,8 @@ describe('parseConfig', () => {
    * 부팅 거부가 중첩 수량자를 없앤 뒤에도 교대 중복 잔여가 남는다(위 주석 참조). 그래서
    * "정규식 규칙이 몇 개인가" 는 여전히 운영자가 알아야 할 위험도 입력이다(스펙 §11).
    *
-   * `checkStatePermissions` 와 같은 형태로 **순수 판정 함수**로 둔다 — `console.error`
-   * 배선은 서버·CLI 몫(Task 12)이다. 순수 함수여야 부팅 없이 테스트할 수 있다.
+   * `checkStatePermissions` 와 같은 형태로 **순수 판정 함수**로 둔다 — 경고는
+   * 서버 부팅이 낸다(`server.ts` 의 `main`). 순수 함수여야 부팅 없이 테스트할 수 있다.
    */
   it('argPattern 을 쓰는 규칙 수를 센다', () => {
     const cfg = parseConfig({
@@ -547,9 +547,9 @@ describe('parseConfig', () => {
 })
 
 describe('tenantId — 파일명이 되는 값이다 (스펙 §6-3)', () => {
-  // trust/<tenantId>.json · audit/<tenantId>.jsonl 의 조각이 된다. 제한이 없으면
+  // state/<tenantId>.json · state/audit/<tenantId>.jsonl 의 조각이 된다. 제한이 없으면
   // 상태 파일이 의도한 디렉터리 밖에 쓰인다. 실측:
-  //   "../evil"              → ~/.sentinel-ssh/evil.json        (trust 밖)
+  //   "../evil"              → ~/.sentinel-ssh/evil.json        (state 밖)
   //   "foo/../../etc/passwd" → ~/.sentinel-ssh/etc/passwd.json  (두 단계 위)
   it.each([
     ['../evil', '상위 디렉터리 탈출'],
@@ -1137,7 +1137,7 @@ describe('B-129 — 설정은 기만 코드포인트를 거부한다 (불변조�
  *
  * 같은 문자열 `/srv/app/../..` 가 `pathUnder` 로는 `CONFIG_INVALID`, `remoteRoots` 로는
  * **통과**했다. [B-31] 이 세운 "규칙과 인자가 같은 계약" 이 두 번째 표면에 적용되지
- * 않았다 — 전송 툴이 C단계라 잊혔지만 `transfer` 는 **살아 있는 스키마 위에 있다.**
+ * 않았다 — 전송 툴이 없던 때라 잊혔지만 `transfer` 는 **살아 있는 스키마 위에 있다.**
  *
  * ⚠ **`pathUnderIssue` 를 통째로 걸지 않는다 (소유자 결정 2026-09-19).** 그 함수에는
  * **allowlist 전용 의미론**이 섞여 있다:
