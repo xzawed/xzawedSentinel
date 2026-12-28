@@ -2,6 +2,11 @@
 const CUT =
   '로그인이 끝나기 전에 서버가 연결을 끊었다 — 동시 연결 한도나 이 주소의 일시 차단일 수 있다. 겹쳐 부르지 말고 잠시 뒤에 다시 하라'
 
+/** 우리가 쓰지 않은 키가 있다(B-214). 남은 키를 서버가 거부했을 때도 나가므로, 그때도 맞는 말만 적는다. */
+const SHA1_KEY =
+  '로그인하지 못했다 — SHA-1 로만 서명할 수 있는 키는 쓰지 않았다(DSA 키, 또는 rsa-sha2 를 안다고 알리지 않는 서버에서의 RSA 키). ' +
+  '운영자가 이 서버에 ed25519 로그인 키를 등록하거나 서버를 올려야 한다. 되풀이하면 서버가 이 주소를 막을 수 있다'
+
 /** 실행의 자체 시한도 이것을 쓴다 — ssh2 의 시한과 같은 때에 먼저 울린다. */
 export const TIMED_OUT =
   '시한 안에 연결을 마치지 못했다 — 주소와 포트, 방화벽을 확인하라. 맞다면 서버가 느리거나 멈춘 것이다'
@@ -14,12 +19,17 @@ export const TIMED_OUT =
  */
 export function connectReason(err: Error | undefined): string {
   if (err === undefined) return CUT
-  const { level, code } = err as Error & { readonly level?: unknown; readonly code?: unknown }
+  const { level, code, sha1KeySkipped } = err as Error & {
+    readonly level?: unknown
+    readonly code?: unknown
+    readonly sha1KeySkipped?: unknown
+  }
   const errno = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code) ? code : 'UNKNOWN'
   // `code` 가 숫자면 서버가 보낸 DISCONNECT 의 사유 번호다. 인사도 못 받고 끊긴 것은 ssh2 가 이 문장으로만 알린다.
   if (typeof code === 'number' || err.message === 'Connection lost before handshake') return CUT
   switch (level) {
     case 'client-authentication':
+      if (sha1KeySkipped === true) return SHA1_KEY
       return '로그인이 거부됐다 — 운영자가 설정의 user 와 키를 확인해야 한다. 되풀이하면 서버가 이 주소를 막을 수 있다'
     case 'agent':
       return `SSH 에이전트를 쓸 수 없다 (${errno}) — 에이전트가 떠 있는지, MCP 서버 항목의 env 에 적은 SSH_AUTH_SOCK 이 맞는지 확인하라`

@@ -14,7 +14,7 @@ import { SentinelError } from '../errors.js'
  *   그룹 교환     원격이 보낸 소수를 Node 가 **메인 스레드에서** 검사한다. 고른 수에 따라 수십 초에서 수 분
  *                 동안 타이머까지 멈춘다. 호스트키를 보기 **전**이라 중간자도 할 수 있다
  *   SHA-1         호스트키의 `ssh-rsa` 서명과 MAC 둘 (B-213). RSA 호스트키는 `rsa-sha2-*` 서명으로 그대로 쓴다.
- *                 ⚠ **로그인 키의 서명은 이 목록이 못 막는다** — RSA 키인데 서버가 `rsa-sha2-*` 를 안 알리면 ssh2 가 SHA-1 로 서명한다([B-214])
+ *                 로그인 키의 서명은 이 목록이 못 막는다 — 그쪽은 아래 `LOGIN_ALGORITHMS` 가 막는다
  *
  * 대가: 뺀 것만 허용하는 서버에는 붙지 못한다(`SSH_CONNECT_FAILED`). 나가는 목록 전부는 `ssh-client.test.ts` 가 잠근다.
  */
@@ -29,6 +29,19 @@ export const ALGORITHMS: Algorithms = {
   compress: ['none'],
 }
 
+/**
+ * **로그인 키의 서명에 쓰는 방식 전부 (B-214).** 여기 없는 것은 나가지 않는다 — `ssh-rsa`(RSA 키인데 서버가 `rsa-sha2-*` 를 안다고 알리지
+ * 않을 때 ssh2 가 고른다)와 `ssh-dss` 는 SHA-1 이다.
+ */
+const LOGIN_ALGORITHMS: ReadonlySet<unknown> = new Set([
+  'ssh-ed25519',
+  'ecdsa-sha2-nistp256',
+  'ecdsa-sha2-nistp384',
+  'ecdsa-sha2-nistp521',
+  'rsa-sha2-256',
+  'rsa-sha2-512',
+])
+
 /** ssh2 공개 타입에 없는 안쪽. `ssh-client.test.ts` 가 실물로 잠근다. */
 type Stream = {
   on(event: 'error', listener: () => void): unknown
@@ -40,6 +53,10 @@ type InnerChannel = Stream & {
   readonly outgoing: { readonly packetSize: number }
 }
 type ChannelTable = { update(id: number, channel: InnerChannel): void }
+type LoginSender = {
+  authPK(username: string, key: { readonly type: string }, algorithm?: string, sign?: unknown): void
+  readonly _handlers?: { readonly USERAUTH_FAILURE?: (protocol: unknown, methodsLeft: readonly string[], partial: boolean) => void }
+}
 
 /** 작별을 보낸 뒤 원격이 TCP 를 닫아 줄 때까지 기다리는 시간. */
 const FAREWELL_MS = 2_000
@@ -94,6 +111,32 @@ function agentClosedWith(client: Client, socketPath: string): BaseAgent {
 }
 
 /**
+ * **SHA-1 로 서명할 로그인 요청을 내보내지 않는다 (B-214).** 파일의 키도 에이전트의 키도 ssh2 의 `authPK` 하나로 나간다.
+ *
+ * 서버가 그 키를 거절한 것처럼 답해 **다음 키로 넘긴다.** 서명하는 자리에서 거절하면 연결이 통째로 끝나, 에이전트의 앞에 옛 키가
+ * 하나 있다는 까닭으로 뒤의 멀쩡한 키를 못 쓴다. 다 넘겨 실패하면 `connectReason` 이 까닭을 말하게 오류에 표를 단다.
+ */
+function refuseSha1Login(client: Client): void {
+  const proto = (client as unknown as { _protocol?: LoginSender })._protocol
+  const refused = proto?._handlers?.USERAUTH_FAILURE
+  if (typeof proto?.authPK !== 'function' || typeof refused !== 'function') {
+    client.destroy()
+    throw new SentinelError('INTERNAL', 'ssh2 의 로그인 요청을 보내는 자리를 찾지 못했다 — 이 ssh2 판은 쓸 수 없다')
+  }
+  const send = proto.authPK.bind(proto)
+  let skipped = false
+  proto.authPK = (username, key, algorithm, sign) => {
+    if (LOGIN_ALGORITHMS.has(algorithm ?? key.type)) {
+      send(username, key, algorithm, sign)
+      return
+    }
+    if (!skipped) client.prependOnceListener('error', (err) => void Object.assign(err, { sha1KeySkipped: true }))
+    skipped = true
+    refused(proto, [], false)
+  }
+}
+
+/**
  * **채널이 생기는 순간부터 지키는 `Client` (B-165 · 라운드110).**
  *
  * 채널은 원격이 여는 것에 답하면 생기지만 우리 콜백은 그보다 늦다 — exec 은 원격이 **요청에까지 답해야**
@@ -114,6 +157,7 @@ export function createClient(): Client {
       client.destroy()
       throw new SentinelError('INTERNAL', 'ssh2 의 채널 표를 찾지 못했다 — 이 ssh2 판은 쓸 수 없다')
     }
+    refuseSha1Login(client)
     const update = table.update.bind(table)
     table.update = (id, channel) => {
       // 0 이면 ssh2 의 쓰기가 한 바이트도 못 나아가며 무한히 돈다. 던지면 ssh2 가 연결 오류로 끝낸다.
