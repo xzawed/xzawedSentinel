@@ -77,6 +77,27 @@ export function gitIgnoredGlobs(cwd) {
   }
 }
 
+/*
+ * **stdout 에 닿는 다른 길 (F253 · 불변조건 10).** `no-restricted-properties` 는 전역 이름으로 적은 `process.stdout` 만 문다.
+ * 못 막는 것: 변수에 담은 fd · `/dev/stdout` 을 여는 것 · 다른 이름에 담은 전역(`const c = console`). 이미 샌 것은
+ * `test/integration/cli-smoke.test.ts` 가 바이트로 본다.
+ *
+ * ⚠ 아래 `test/**` 블록은 같은 규칙을 다시 적어 앞의 옵션을 **덮는다** — 그래서 이 둘을 거기에도 싣는다.
+ */
+const STDOUT_IMPORTS = ['process', 'node:process'].map((name) => ({
+  name,
+  message: 'process 는 전역으로 쓴다 — 들여오면 stdout 을 다른 이름으로 꺼낼 수 있다(불변조건 10).',
+}))
+const STDOUT_SYNTAX = [
+  ...['callee.name', 'callee.property.name'].map(
+    (callee) => `CallExpression[${callee}=/^(write|writev|writeFile|appendFile)(Sync)?$/][arguments.0.value=1]`,
+  ),
+  "Property[key.name='fd'][value.value=1]",
+].map((selector) => ({
+  selector,
+  message: 'fd 1 은 stdout 이다 — 쓰면 stdio MCP 연결이 끊긴다. console.error 를 쓸 것.',
+}))
+
 /**
  * **타입 인지 룰을 켠다 (B-23, Task 8).**
  *
@@ -121,7 +142,12 @@ export default tseslint.config(
       'no-restricted-properties': ['error', {
         object: 'process', property: 'stdout',
         message: 'stdout 오염은 stdio MCP 연결을 끊는다. console.error 를 쓸 것.',
-      }],
+      }, ...['globalThis', 'global'].flatMap((object) => ['process', 'console'].map((property) => ({
+        object, property,
+        message: '이름을 그대로 쓴다 — 전역 객체를 거치면 stdout 을 막는 규칙이 못 본다.',
+      })))],
+      'no-restricted-imports': ['error', { paths: STDOUT_IMPORTS }],
+      'no-restricted-syntax': ['error', ...STDOUT_SYNTAX],
     },
   },
   {
@@ -136,19 +162,26 @@ export default tseslint.config(
     // ⚠ 글롭을 넓히지 마라. 패키지 안의 테스트 디렉터리까지 물면 **정당한 사용자**가
     // 빨개진다 — 거기는 공개 표면을 시험하는 것이 일이라 패키지로 들어가는 것이 옳다.
     // `repo-hygiene.test.ts` 가 그 오탐을 전수로 가드한다.
+    //
+    // `import()` 는 통째로 막는다(F254) — `no-restricted-imports` 는 정적 import 만 보고, 지정자를 변수로 주면 어디로 가는지
+    // 알 수 없다. 빌드 산출물을 **자식 프로세스로 띄우는 것**은 import 가 아니라 걸리지 않는다.
     files: ['test/**'],
     rules: {
       'no-restricted-imports': ['error', {
-        paths: [{
+        paths: [...STDOUT_IMPORTS, {
           name: '@sentinel-ssh/core',
           message:
             '루트 통합 테스트는 상대 src 경로로 들어간다 — 빌드 산출물과 섞으면 Vetted 의 WeakMap 과 SentinelError 클래스가 갈린다 (B-90).',
         }],
         patterns: [{
-          group: ['@sentinel-ssh/*'],
+          group: ['@sentinel-ssh/*', '**/dist/**'],
           message:
             '루트 통합 테스트는 상대 src 경로로 들어간다 — 빌드 산출물과 섞으면 Vetted 의 WeakMap 과 SentinelError 클래스가 갈린다 (B-90).',
         }],
+      }],
+      'no-restricted-syntax': ['error', ...STDOUT_SYNTAX, {
+        selector: 'ImportExpression',
+        message: '루트 통합 테스트는 정적 import 만 쓴다 — import() 는 빌드 산출물을 막는 규칙을 지나간다 (B-90).',
       }],
     },
   },
