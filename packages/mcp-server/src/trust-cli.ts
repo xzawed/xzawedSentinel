@@ -3,6 +3,7 @@ import {
   forMessage,
   parseKeyType,
   sameHostId,
+  sameKeyBlob,
   sha256Fingerprint,
   type HarvestedKey,
   type HostKeyStore,
@@ -74,6 +75,18 @@ export type TrustDeps = {
   readonly harvest: (host: { hostname: string; port: number; username: string }) => Promise<HarvestedKey>
   readonly now: () => Date
   readonly addedBy: string
+}
+
+/**
+ * 등록에 남기는 이름. 컨테이너를 passwd 에 없는 uid 로 돌리면 `userInfo` 가 던진다 — 이름 하나 때문에 등록이 막히지
+ * 않게 uid 로 적는다(B-198). `=` 은 계정 이름에 쓰지 않는 글자라 이름과 갈린다.
+ */
+export const operatorName = (userInfo: () => { readonly username: string }, getuid: (() => number) | undefined): string => {
+  try {
+    return `cli:${userInfo().username}`
+  } catch {
+    return getuid === undefined ? 'cli:unknown' : `cli:uid=${String(getuid())}`
+  }
 }
 
 /** `y` 만 받는다. 애매한 답은 거절이다 — 확인은 명시적이어야 한다. */
@@ -153,7 +166,7 @@ export async function trustCommand(
 
   const where = hostPortOf(host.hostname, host.port)
 
-  if (known !== undefined && known.keyBlobBase64 === key.keyBlobBase64) {
+  if (known !== undefined && sameKeyBlob(known.keyBlobBase64, key.keyBlobBase64)) {
     io.stderr(`${host.id} (${where}) 는 이미 같은 키로 등록돼 있다.\n`)
     io.stderr(`  ${keyLineOf(key.keyBlobBase64)}\n`)
     return 0
@@ -196,7 +209,7 @@ export async function trustCommand(
     return 1
   }
 
-  deps.store.put(deps.config.tenantId, {
+  const next = {
     hostId: host.id,
     hostname: host.hostname,
     port: host.port,
@@ -204,7 +217,11 @@ export async function trustCommand(
     keyBlobBase64: key.keyBlobBase64,
     addedAt: deps.now().toISOString(),
     addedBy: deps.addedBy,
-  })
+  }
+  if (!deps.store.put(deps.config.tenantId, next, { seen: known })) {
+    io.stderr(`\n등록하지 않았다 — 답하는 동안 ${host.id} 에 다른 키가 등록됐다. 다시 실행해 두 지문을 견주라.\n`)
+    return 1
+  }
   io.stderr(`\n등록했다: ${host.id}  ${fingerprintOf(key.keyBlobBase64)}\n`)
   return 0
 }

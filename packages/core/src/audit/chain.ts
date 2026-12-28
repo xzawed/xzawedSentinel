@@ -5,7 +5,8 @@ import { canonicalJson } from '../config/load.js'
 import { isValidTenantId } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
 import { auditFilesOf, auditSegmentOf, auditSegmentsIn, type AuditFiles } from './files.js'
-import { defaultLock, nap, type AuditLock } from './lock.js'
+import { replaceFile } from '../replace-file.js'
+import { defaultLock, type AuditLock } from './lock.js'
 import { redact } from './redact.js'
 
 export type Clock = () => Date
@@ -728,7 +729,7 @@ export function createFileAuditSink(
       } finally {
         fs.closeSync(fd)
       }
-      replace(tmp, target)
+      replaceFile(tmp, target)
     } catch (e) {
       drop()
       throw failed('감사 앵커를 쓸 수 없다', e)
@@ -920,7 +921,7 @@ export function createFileAuditSink(
 
   const locked = <T>(t: string, run: () => T): T => {
     try {
-      fs.mkdirSync(dir, { recursive: true })
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     } catch (e) {
       throw failed('감사 디렉터리를 만들 수 없다', e)
     }
@@ -1024,18 +1025,5 @@ export function namesIn(dir: string): readonly string[] {
   } catch (e) {
     if (codeOf(e) === 'ENOENT') return []
     throw failed('감사 디렉터리를 읽을 수 없다', e)
-  }
-}
-
-/** Windows 는 남이 대상을 잠깐 읽는 동안의 교체를 거부한다([B-198]). 금방 풀리므로 짧게 다시 한다. */
-function replace(from: string, to: string): void {
-  for (let left = 10; ; left -= 1) {
-    try {
-      fs.renameSync(from, to)
-      return
-    } catch (e) {
-      if (left === 0 || !['EPERM', 'EACCES', 'EBUSY'].includes(codeOf(e) ?? '')) throw e
-      nap(20)
-    }
   }
 }

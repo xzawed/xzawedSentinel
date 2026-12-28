@@ -325,7 +325,7 @@ describe('makeHostVerifier — never-throw 보증', () => {
     get: () => {
       throw new SentinelError('TRUST_STORE_UNREADABLE', '신뢰 저장소를 읽을 수 없다')
     },
-    put: () => undefined,
+    put: () => true,
     list: () => [],
   })
 
@@ -353,7 +353,7 @@ describe('makeHostVerifier — never-throw 보증', () => {
           why: 'EACCES: permission denied, open /state/local.json',
         })
       },
-      put: () => undefined,
+      put: () => true,
       list: () => [],
     })
     const v = makeHostVerifier(withWhy(), 'local', host())
@@ -373,7 +373,7 @@ describe('makeHostVerifier — never-throw 보증', () => {
   ])('형상이 깨진 엔트리(%s)에도 던지지 않는다', (_label, bad) => {
     const store: HostKeyStore = {
       get: () => ({ ...entry(), keyBlobBase64: bad }) as unknown as TrustEntry,
-      put: () => undefined,
+      put: () => true,
       list: () => [],
     }
     const v = makeHostVerifier(store, 'local', host())
@@ -388,7 +388,7 @@ describe('makeHostVerifier — never-throw 보증', () => {
       get: () => {
         throw new RangeError('예상 못 한 것')
       },
-      put: () => undefined,
+      put: () => true,
       list: () => [],
     }
     const v = makeHostVerifier(store, 'local', host())
@@ -658,7 +658,7 @@ describe('createFileTrustStore', () => {
     for (const ok of ['local', 'team-a', 'a', 'x.1_2']) {
       expect(() => store.put(ok, entry())).not.toThrow()
     }
-    expect(fs.readdirSync(dir).sort()).toEqual(['a.json', 'local.json', 'team-a.json', 'x.1_2.json'])
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort()).toEqual(['a.json', 'local.json', 'team-a.json', 'x.1_2.json'])
   })
 
   it.skipIf(process.platform === 'win32')('상태 파일 모드가 0600 이다', () => {
@@ -715,7 +715,7 @@ describe('createFileTrustStore', () => {
     expect(makeHostVerifier(store, 'team-a', host()).verify(blobOf('ssh-ed25519'))).toBe(false)
     // 그리고 파일이 실제로 테넌트별로 갈려 있어야 한다.
     store.put('team-a', entry({ keyBlobBase64: blobOf('ssh-rsa', 'TEAMA').toString('base64') }))
-    expect(fs.readdirSync(dir).sort()).toEqual(['local.json', 'team-a.json'])
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort()).toEqual(['local.json', 'team-a.json'])
     expect(makeHostVerifier(store, 'local', host()).verify(blobOf('ssh-ed25519'))).toBe(true)
     expect(makeHostVerifier(store, 'team-a', host()).verify(blobOf('ssh-rsa', 'TEAMA'))).toBe(true)
   })

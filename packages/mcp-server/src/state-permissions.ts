@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { auditDirOf, auditFilesOf, auditSegmentOf, auditSegmentsIn, checkStatePermissions, configPath, trustFileOf } from '@sentinel-ssh/core'
+import { auditDirOf, auditFilesOf, auditSegmentOf, auditSegmentsIn, checkStateDirectory, checkStatePermissions, configPath, trustFileOf } from '@sentinel-ssh/core'
 
 /**
  * 상태 파일을 보는 바깥 세계. **주입**이라 시험이 플랫폼과 모드를 흔들 수 있다
@@ -79,6 +79,7 @@ export const stateDirOf = (env: NodeJS.ProcessEnv, home: string): string =>
  * - **POSIX 는 모드로 판정**하므로 파일이 있어야 한다. 없는 파일은 아직 안 만들어진 것이고
  *   만들 때 0600 이다. 점검하려고 파일을 만들지 않는다.
  * - **Windows 는 경로로 판정**하므로 없는 파일도 본다 — 그래야 첫 부팅부터 경고한다.
+ * - 디렉터리는 POSIX 에서 남이 **쓸 수 있는지**만 본다(B-198).
  * - 대상은 §6-3 의 상태 파일 — 신뢰 저장소 · 감사 앵커 · 감사 체인의 모든 조각이다. 설정 파일은 운영자가 쓰는 것이라 대상이 아니다.
  */
 export function stateFileWarnings(
@@ -95,6 +96,10 @@ export function stateFileWarnings(
   const segments = found.length === 0 ? [1] : found
   const files = [trustFileOf(dir, tenantId), auditFilesOf(audit, tenantId).anchor, ...segments.map((n) => auditSegmentOf(audit, tenantId, n))]
   const out: string[] = []
+  for (const d of [dir, audit]) {
+    const w = checkStateDirectory(d, { platform: sfs.platform, mode: sfs.statMode(d) })
+    if (w !== undefined) out.push(w.message)
+  }
   for (const f of files) {
     const mode = sfs.statMode(f)
     if (sfs.platform !== 'win32' && mode === undefined) continue

@@ -71,7 +71,7 @@ const rig = async (onChannel: (accept: () => ServerChannel, c: Connection) => vo
   const key = ssh2.utils.parseKey(HOST_KEY.public)
   if (key instanceof Error) throw key
   const store = createMemoryTrustStore()
-  const trust = (blob: Buffer): void =>
+  const trust = (blob: Buffer): boolean =>
     store.put('local', {
       hostId: 'db1', hostname: '127.0.0.1', port, keyType: 'ssh-ed25519',
       keyBlobBase64: blob.toString('base64'), addedAt: 'a', addedBy: 'b',

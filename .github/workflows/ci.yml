@@ -75,7 +75,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
-      - run: npx vitest run --project unit packages/core/test/audit-lock.test.ts packages/core/test/audit.test.ts
+      - run: npx vitest run --project unit packages/core/test/audit-lock.test.ts packages/core/test/audit.test.ts packages/core/test/trust-store-edges.test.ts
 
   # ── 실셸 왕복 + CLI 프로세스 스모크 ──────────────────────────────────
   # 인용기는 **실제 셸로만** 증명된다. 러너에 docker 가 있으므로 하네스가 그대로 돈다.

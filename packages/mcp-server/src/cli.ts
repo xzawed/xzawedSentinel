@@ -9,7 +9,7 @@ import { auditCommand } from './audit-cli.js'
 import { bootConfig, main, runCli, type BootIo } from './server.js'
 import { connectStdio } from './stdio.js'
 import { stateDirOf, stateFileWarnings } from './state-permissions.js'
-import { trustCommand } from './trust-cli.js'
+import { operatorName, trustCommand } from './trust-cli.js'
 
 /**
  * **실행 진입점.** 여기만 `process` 를 만진다 — `server.ts` 는 전부 주입으로 받으므로
@@ -66,7 +66,7 @@ async function runTrust(argv: readonly string[], bio: BootIo): Promise<number> {
           timeoutMs: 20_000,
         }),
       now: () => new Date(),
-      addedBy: `cli:${userInfo().username}`,
+      addedBy: operatorName(userInfo, process.getuid),
     },
   )
 }

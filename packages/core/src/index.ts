@@ -49,7 +49,7 @@ export {
 } from './config/schema.js'
 export { deceptiveMatcher, hasDeceptive } from './text/deceptive.js'
 export type { AllowRule, ArgRule, AuthConfig, HostConfig, PathPlatform, SentinelConfig, TransferConfig } from './config/schema.js'
-export { checkStatePermissions } from './config/permissions.js'
+export { checkStateDirectory, checkStatePermissions } from './config/permissions.js'
 
 export { createFileInventory, forAuditDetail, forMessage } from './inventory/file-inventory.js'
 export type { HostInventory, ResolvedHost } from './inventory/types.js'
@@ -91,7 +91,7 @@ export { createFileTrustStore, createMemoryTrustStore, trustFileOf } from './ssh
 export type { HostKeyStore, TrustEntry } from './ssh/trust-store.js'
 export { makeHostVerifier } from './ssh/host-verifier.js'
 export type { HostVerifier, VerifyOutcome } from './ssh/host-verifier.js'
-export { parseKeyType, sha256Fingerprint } from './ssh/key-blob.js'
+export { parseKeyType, sameKeyBlob, sha256Fingerprint } from './ssh/key-blob.js'
 export { makeHostKeyHarvester, harvestHostKey } from './ssh/harvest.js'
 export type { HarvestedKey, HostKeyHarvester } from './ssh/harvest.js'
 export type { ClientLike, ConnectConfig } from './ssh/exec.js'
