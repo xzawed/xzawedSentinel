@@ -1,6 +1,6 @@
 # sentinel-ssh 슬라이스 1 설계 — 승인 게이트형 SSH MCP 서버
 
-> 작성 2026-08-10 · 상태: 사용자 검토 대기
+> 작성 2026-08-10 · 상태: 착지(커넥션 풀만 없다 — [B-158]). 이 문서는 **근거**를 갖는다 — 이름 · 필드 · 상수가 코드와 다르면 코드가 진실원이다
 > 적대 검증: `docs/superpowers/reviews/2026-08-10-grok-arch-review.md` (8개 주장 중 2 반증 / 6 조건부)
 > 조사 근거: `docs/superpowers/reviews/2026-08-10-reference-research.md`
 
@@ -55,75 +55,69 @@ sentinel-ssh는 원격 출력을 **신뢰 불가 입력으로 봉인**하고, �
 | D4 | 신뢰 모델 | allowlist = 무승인 통과 목록. 그 외 승인 에스컬레이션. 승인 불가 = DENY |
 | D5 | 승인 계층 | 교체 가능한 `Approver`. 슬라이스 1 = MCP elicitation |
 | D6 | 출력 taint | 슬라이스 1 = 봉투 + 승인 프롬프트 표시. 이후 = 전파 + 등급 자동 상향 |
-| D7 | 슬라이스 1 범위 | 코어 6툴 |
+| D7 | 슬라이스 1 범위 | 코어 툴만 (초판의 말은 「6툴」이다. 지금의 목록은 §3-1) |
 | D8 | 인증 | 키/agent 전용. 비밀번호 인증 코드 경로 없음 |
 | D9 | 코드 구조 | `core` + `mcp-server` 2패키지 (npm workspaces) |
-| D10 | MCP SDK | `@modelcontextprotocol/server@2.0.0` (Node 20+, zod4) |
+| D10 | MCP SDK | `@modelcontextprotocol/server` (zod4). 버전은 `packages/mcp-server/package.json`, Node 하한은 루트 `package.json` 의 `engines` |
 | D11 | 테스트 | Docker sshd 하네스. 실서버 의존 금지 |
 | D12 | 이름 | `sentinel-ssh` — `@sentinel-ssh/core`, `@sentinel-ssh/mcp-server` |
 | D13 | 툴 이름 | 언더스코어 (`ssh_exec`) — MCP 생태계 관례 |
 | **D14** | **Grant 범위** | **기간제 · 호스트 범위** (소유자 결정 2026-09-09). `wireHash` 결합을 푼다 — 아래 §2-1 |
 
-### 2-1. D14 가 바꾸는 것 — **불변조건 4·5 와 정면으로 만난다**
+### 2-1. D14 가 바꾼 것 — 불변조건 4·5 와의 충돌과 그 결론
 
 소유자 결정(2026-09-09): **Grant 는 토큰처럼 기간으로 간다.** 범위는 `principal + tenantId +
 hostId + exp` 이고 **`wireHash` 결합을 푼다.** 승인 1회가 그 기간 동안 그 호스트의
 비-allowlist 명령을 덮는다. TTL 은 **5분**이다(2026-12-27 소유자 확정).
 
-**§7 이 명시적으로 보장하던 둘이 사라진다:**
+**초판의 §7 이 보장하던 둘이 사라졌다:**
 
     "Grant 가 wireHash 에 묶여 있어 같은 grant 로 다른 명령을 재생할 수 없다"
     "승인 티어가 다른 두 Intent 가 같은 grant 를 공유하는 일도 없다"
         (wireHash 입력에 sourceKind 가 들어가므로 shell 승인분을 exec 경로에 못 쓴다)
 
-**그리고 불변조건 둘과 충돌한다. 이것은 B단계 계획이 반드시 결론지어야 하는 자리다:**
+**그리고 불변조건 둘과 충돌했다. 결론은 2026-09-10 에 소유자가 냈다**
+([1-B 설계](2026-09-10-slice1b-approval-design.md) §4 · 지금의 문안은 `GOVERNANCE` §2):
 
-| 불변조건 | 현행 문구 | D14 하에서 |
+| 불변조건 | 충돌 | 결론 |
 |---|---|---|
-| **4** | allowlist 매칭 실패 = 에스컬레이션. **자동 허용으로 강등 금지** | 기간 내 후속 명령은 자기 에스컬레이션 없이 통과 — 관측상 **기간제 자동 허용**이다 |
-| **5** | `cwd`/`env` 지정 시 **무승인 경로 진입 금지** | 후속 명령이 `cwd`/`env` 를 달고 기존 grant 를 타면 그대로 뚫린다 |
+| **4** | 기간 내 후속 명령은 자기 에스컬레이션 없이 통과한다 — 관측상 **기간제 자동 허용**이다 | 문안을 고쳤다 — 사람이 **세션을 승인 대상으로 고른다**. 강등이 아니라 승인의 범위다 |
+| **5** | 후속 명령이 `cwd`/`env` 를 달고 기존 grant 를 타면 그대로 뚫린다 | 문안은 그대로다 — `cwd`/`env` 는 grant 가 덮지 않는다 |
 
-**추가로 §1-1(이 프로젝트가 존재할 이유)이 겨냥한 공격이 되살아난다** — 승인 프롬프트가
-`recentTaints` 를 보여 주는 것이 오염된 출력의 유도를 사람에게 알리는 유일한 지점인데,
-기간 내 후속 명령은 **프롬프트 자체가 뜨지 않으므로** 그 경고가 나갈 자리가 없다.
+여기서 내놓았던 보상 통제 넷의 처분:
 
-**GOVERNANCE 는 불변조건 변경에 소유자의 명시적 결정을 요구한다.** D14 는 범위에 대한
-결정이지 불변조건 4·5 를 바꾸겠다는 결정으로 받지 않았다 — 그러므로 B단계 계획은
-**둘 중 하나를 명시적으로 골라야 한다**: (a) 불변조건 4·5 의 문구를 고친다, 또는
-(b) 아래 같은 보상 통제로 술어를 살린 채 D14 의 사용성을 얻는다.
-
-**(b) 후보 — 결정이 아니라 제안이다:**
-
-- **위험 등급 상한** — grant 에 승인 시점의 등급을 싣고 **그보다 위험한 명령은 다시
-  에스컬레이션**한다. 불변조건 4 의 술어가 "더 위험해지면 여전히 문다" 로 살아난다.
-- **taint 워터마크** — grant 발급 시점의 `recentTaints` 를 함께 서명하고, 그 뒤 **새 오염
-  출력을 읽으면 grant 를 무효화**한다. §1-1 의 공격면을 닫는다.
-- **`cwd`/`env` 는 grant 가 덮지 않는다** — 불변조건 5 를 절대 유지한다. 승인받지 않은
-  `cwd`/`env` 는 언제나 재승인.
-- **탑승 계수** — 감사 `begin` 에 `grantId` 와 **몇 번째 사용인지**를 남긴다. 승인 1회에
-  실행 N회가 체인에서 보여야 한다.
+- **`cwd`/`env` 는 grant 가 덮지 않는다** — 채택.
+- **탑승 계수** — 채택. 감사 `begin` 의 `grantId` · `grantUse` · `viaGrant` 가 승인 1회에 실행 N회를 보인다.
+- **위험 등급 상한** — 등급은 두지 않았다. 대신 `RISKY_ARGV0` 는 창을 열지도 타지도 못한다(1-B 설계 §3-2).
+- **taint 워터마크** — 채택하지 않았다. 그래서 §1-1 이 겨냥한 경고가 **창 안에서는 뜨지 않는다** — 화면이 그 사실을 미리
+  말할 뿐이고, 한계로 선언했다(1-B 설계 §12).
 
 ---
 
 ## 3. 범위
 
-### 3-1. 슬라이스 1 툴 (5개)
+### 3-1. 슬라이스 1 툴
 
 | 툴 | 종류 | 설명 |
 |---|---|---|
-| `ssh_list_hosts` | local-only | 인벤토리 목록. 비밀 제외, `auth: agent\|key`만 노출 |
+| `ssh_list_hosts` | local-only | 인벤토리 목록. 비밀 제외 — 인증은 종류(`authKind`)만 노출 |
 | `ssh_exec` | remote-effect | argv 배열 실행. allowlist 통과 시 무승인 |
 | `ssh_exec_shell` | remote-effect | 원시 셸 스크립트. **항상 승인** |
 | `ssh_upload` | remote-effect | 단일 파일 SFTP 업로드 |
 | `ssh_download` | remote-effect | 단일 파일 SFTP 다운로드 |
+| `ssh_tunnel_open` · `ssh_tunnel_close` · `ssh_tunnel_list` | 터널 | 1-T 가 더했다 — [터널 설계](2026-09-11-slice1t-tunnel-design.md) |
+
+목록의 원천은 `register.ts` 의 `ALL_TOOLS` 다.
 
 `local-only` 툴은 원격 파이프라인을 타지 않는다 (§5-4).
 
 **호스트키 등록은 MCP 툴이 아니라 CLI 서브커맨드다.**
 
 ```
-sentinel-ssh trust add <host> [--replace]   sentinel-ssh trust list
+trust add <host> [--replace]   trust list   audit verify
 ```
+
+`audit verify` 는 감사 체인을 센다(§9-15). 부르는 법은 [운영자 가이드](../../operator-guide.md)가 갖는다.
 
 ⚠ **`trust remove` 는 없다 — 2026-09-15 소유자 결정으로 이 줄에서 지웠다**([B-112]).
 초안은 셋을 적었지만 **지우는 문은 재-TOFU 버튼**이다: `remove` 뒤 `add` 는 옛 지문을
@@ -141,7 +135,7 @@ sentinel-ssh trust add <host> [--replace]   sentinel-ssh trust list
 구별되지 않는다(불변조건 2 위반).
 
 그래서 등록은 `ssh-keyscan` + 육안 대조와 같은 out-of-band 절차로 되돌린다.
-**elicitation이 생겨도 자동 승격하지 않는다** — 승격 여부는 그때 별도 판단이며, 승격한다면
+**elicitation이 생긴 뒤에도 승격하지 않았다** — 등록은 CLI 에만 있다. 승격한다면 별도 판단이고
 §6-4의 표시 필수 필드가 그대로 적용된다.
 
 > **TTY 검사가 무엇을 보장하는가 — 과장하지 않는다.** CLI는 stdin이 TTY가 아니면 거부하지만
@@ -188,7 +182,7 @@ OpenSSH `sshd`는 그 문자열을 `argv[0]=shell, argv[1]="-c", argv[2]=command
 
 | 조건 | 깨지면 | 대응 |
 |---|---|---|
-| 인용기가 정확 | 인용기 = 보안 경계 | 퍼즈 테스트 T1 (§8) |
+| 인용기가 정확 | 인용기 = 보안 경계 | 퍼즈 테스트 T1 (§10-1) |
 | **인자가 UTF-8로 인코딩 가능** | 정책이 본 문자열 ≠ 원격에 도달한 바이트 → **불변조건 8 붕괴** | `posixQuote`가 NUL과 **고립 서로게이트**를 `UNQUOTABLE_ARG`로 거부 |
 | 원격 로그인 셸이 POSIX sh 계열 | csh·PowerShell은 인용 규칙이 달라 계약 무효. fish 는 `exec` 의 인자만 맞는다(§4-3) | 설정 스키마가 `posix-sh` 리터럴만 받아 **부팅에서 거부**한다. 원격 셸을 프로브하지 않으므로 운영자가 잘못 적은 경우는 막지 못한다 — **알려진 한계 (§9-10)** |
 | **원격 셸이 `argv[0]`·`cd`를 함수로 재정의하지 않음** | 인용은 정확한데 실행이 다르다. `cd` 함수는 `CDPATH=`와 `\|\| exit $?`를 동시에 무력화 | 통제 불가 — **알려진 한계 (§9-17)** |
@@ -222,7 +216,7 @@ export type WireCommand = {
 //    예외는 *"정책 API 가 `Operation` 을 받게 될 때"* 를 전제로 했고 그날은 오지 않았다.
 export type Operation =
   { kind: 'exec'; sourceKind: 'exec' | 'shell'; wire: WireCommand; hash: string }
-    // hash = sha256(sourceKind + "\0" + wire.text)
+    // hash = "sha256:" + hex(sha256(sourceKind + "\0" + wire.text)) — wire/hash.ts
 
 // (3) 브랜드 + 런타임 토큰. 브랜드만으로는 `as` 캐스트로 위조된다
 declare const VettedBrand: unique symbol
@@ -231,7 +225,7 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 
 `exec`와 `shell` kind는 둘 다 `WireCommand`로 수렴한다 — `exec`는 argv를 POSIX 인용해 조립하고,
 `shell`은 스크립트 문자열을 그대로 싣는다. **차이는 조립 방식이지 실행 경로가 아니다.**
-그래서 감사·grant·정책이 보는 **명령 바이트**는 두 경우 모두 동일하게 `wire.text`다.
+그래서 감사의 `wireHash`가 묶는 **명령 바이트**는 두 경우 모두 동일하게 `wire.text`다.
 
 **그러나 바이트가 같다고 Intent가 같은 것은 아니다 — `sourceKind`가 필요한 이유.**
 `Operation.kind`는 *실행 채널*이지 *Intent 종류*가 아니다. 초안은 Intent 종류를
@@ -243,13 +237,12 @@ export type Vetted = Operation & { readonly [VettedBrand]: true }
 | `{ kind:'exec', argv:['df','-h'] }` | `'df' '-h'` | allowlist 통과 시 **무승인** |
 | `{ kind:'shell', script:"'df' '-h'" }` | `'df' '-h'` | **항상 승인** |
 
-실행되는 바이트가 같으니 "다른 명령 재생"은 아니다. 깨지는 것은 **grant와 감사가 Intent를
-식별하는 능력**이다 — §7의 grant는 `wireHash`에 묶이는데, 승인 티어가 다른 두 요청이 같은
-`wireHash`를 가지면 감사 기록만으로 "무엇이 승인됐는가"를 복원할 수 없다.
+실행되는 바이트는 같다. 깨지는 것은 **해시가 Intent를 식별하는 능력**이다 — 승인 티어가 다른 두 요청이
+같은 `wireHash`를 가지면 "무엇이 승인됐는가"를 해시로 가를 수 없다.
 
-그래서 `sourceKind`를 `Operation`에 싣고 **해시 입력에도 넣는다**:
-`hash = sha256(sourceKind + "\0" + wire.text)`. 실행 바이트가 여전히 해시 입력에 있으므로
-"grant는 실제로 보낸 바이트에 묶인다"는 성질은 그대로다. 구분자로 NUL을 쓰는 이유는
+그래서 `sourceKind`를 `Operation`에 싣고 **해시 입력에도 넣는다**.
+실행 바이트가 여전히 해시 입력에 있으므로 "`wireHash`는 실제로 보낸 바이트에 묶인다"는 성질은
+그대로다. 세션 grant 는 바이트가 아니라 `sourceKind` 로 가른다(§7-2). 구분자로 NUL을 쓰는 이유는
 `sourceKind`가 `'exec'|'shell'` 폐쇄 유니온이고 `wire.text`에는 NUL이 올 수 없기 때문이다
 (§4-1) — 접합 모호성이 원천적으로 없다.
 
@@ -276,7 +269,7 @@ ksh 계열 · ash 에서는 뜻이 같다. 따옴표 없는 `\\` 는 쓰지 않�
 |---|---|
 | `exec` (cwd·env 없음) | `quote(argv[0]) ' ' quote(argv[1]) …` |
 | `exec` + `cwd` | `CDPATH= cd -- {quote(norm(cwd))} && {quoted argv}` |
-| `exec` + `env` | `{K}={quote(V)} … {quoted argv}` (assign 접두, cd가 있으면 그 뒤) |
+| `exec` + `env` | `{K}={quote(V)} … {quoted argv}` (assign 접두, cd가 있으면 그 뒤. 키는 정렬한다 — 아래) |
 | `shell` | `script` 원문 그대로 |
 | `shell` + `cwd` | `CDPATH= cd -- {quote(norm(cwd))} \|\| exit $?` + **개행** + `script` |
 
@@ -323,12 +316,16 @@ norm(cwd) = cwd            if cwd starts with "/" or "./" or "../"
 | 해야 하는 것 | 하면 안 되는 것 |
 |---|---|
 | `normalizeCwd()` 결과로 판정 (또는 wire의 `cd` 피연산자) | 원본 `Intent.cwd` 단독 판정 |
-| 승인 화면·감사에 `wire.text` 표시 | `Intent.cwd` 원문만 표시 |
+| 판정 전에 `canonicalAbsPathIssue`(`config/schema.ts`)를 통과시킨다 | `normalizeCwd()` 결과를 정규형으로 믿기 |
+| 승인 화면·감사에 wire의 `cd` 피연산자 표시 | `Intent.cwd` 원문만 표시 |
 
 그래야 "정책이 본 값 = 실행된 값"(불변조건 8)이 유지된다. **정의를 하나로 두기 위해
 `normalizeCwd`를 export한다** — 소비자가 자기 버전을 만들면 그 순간 이원화가 삼원화된다.
 `norm`은 멱등이므로(`norm(norm(x)) === norm(x)`) 나중에 파이프라인 초입으로 옮기더라도
 `assemble` 안의 호출을 방어로 남길 수 있다.
+
+⚠ **`normalizeCwd()` 결과는 정규형이 아니다** — `./` 를 붙일 뿐 `..` 를 지우지 않는다. 그대로 접두를 비교하면
+`/srv/app/../../etc` 가 `/srv/app` 아래로 통과한다.
 
 > **초안 검토에서 기각된 안**: `WireCommand`에 `cwdCanonical` 필드를 추가해 "구조로
 > 막는다"는 안이 있었다. 기각 이유는 **타입이 강제하지 못하기 때문**이다 — 정책 API가
@@ -367,8 +364,10 @@ norm(cwd) = cwd            if cwd starts with "/" or "./" or "../"
   > 의도한 경계이고, "프로필 `CDPATH`를 전면 무력화한다"고 읽히면 과장이다.
   > (초안은 `cd`가 특수 빌트인이라고 잘못 적었다 — Grok 라운드8 반박.)
 - `env` 키는 `^[A-Za-z_][A-Za-z0-9_]*$`만 허용. 위반 시 assemble이 거부한다.
+- **`env` 는 키를 정렬해 잇는다** — UTF-16 코드 유닛 순서(인자 없는 `sort()`)다. 로케일을 타는 비교를 쓰면 같은 Intent 가
+  서버마다 다른 `wireHash` 를 갖는다.
 - **빈 `env` 객체(`{}`)와 빈 `cwd`(`''`)는 assemble이 거부한다.** 둘 다 "지정했다"와
-  "지정하지 않았다"가 같은 wire를 만들어 §7 grant·감사에서 구분이 사라진다.
+  "지정하지 않았다"가 같은 wire를 만들어 `wireHash` 로는 구분할 수 없다.
 
   > **정정**: 초안은 "`cd -- ''`는 POSIX sh에서 `cd: null directory`로 **반드시** 실패하므로"
   > 라고 적었다. **틀렸다.** POSIX는 빈 피연산자의 결과를 *미명세*로 두고, 실측하면
@@ -406,7 +405,7 @@ cd -- '/no/such/dir' && echo SAFE || echo RAN_WITHOUT_CWD
 
 **SSH `env` 채널 요청(RFC 4254 §6.4)을 쓰지 않는 이유**: 서버의 `AcceptEnv` 설정에 따라
 **조용히 무시**될 수 있어, "우리가 보낸 것 = 실행된 환경"이 깨진다. 대입 접두는 wire 문자열
-안에 남으므로 정책·감사·grant가 보는 값과 실제 환경이 일치한다 — 이 설계의 핵심 불변조건
+안에 남으므로 승인 화면의 값 · 감사의 `wireHash` 와 실제 환경이 일치한다 — 이 설계의 핵심 불변조건
 (§4)과 정합한다.
 
 ---
@@ -416,30 +415,31 @@ cd -- '/no/such/dir' && echo SAFE || echo RAN_WITHOUT_CWD
 ### 5-1. 파이프라인
 
 **명령 실행**(`exec` · `shell`)은 전부 이 단일 진입점을 통과한다. 터널과 파일 전송은 명령이 아니라 각각 전용 경로를 갖는다
-([터널 설계](2026-09-11-slice1t-tunnel-design.md) · [전송 설계](2026-10-29-slice1c-transfer-design.md) §3). 툴 핸들러는 `Intent`를 **기술만** 하고
+([터널 설계](2026-09-11-slice1t-tunnel-design.md) · [전송 설계](2026-10-29-slice1c-transfer-design.md) §3). 툴은 `Intent`를 **뽑기만** 하고
 `SshAdapter`를 주입받지 못한다(DI 경계).
 
 ```
-resolve → assemble → vet → approve → audit.begin → execute → truncate → taint → audit.end
+resolve → assemble → policy → approve → vet → epoch 대조 → audit.begin → execute → truncate → taint → audit.end
 ```
 
-- `assemble`: `Intent` → `Operation`. `exec`는 POSIX 인용 조립, `shell`은 스크립트 그대로.
-  **여기서 나온 값이 이후 전 단계의 유일한 진실이다.** 전송의 SFTP `realpath` 는
+순서의 진실원은 `core/src/pipeline.ts` 의 `runInSlot` 이다. 그 앞에서 자리를 하나 잡는다(§8 의 `TOO_MANY_IN_FLIGHT`).
+
+- `assemble`: `Intent` → `Operation`. `exec`는 POSIX 인용 조립, `shell`은 스크립트 그대로. 그 앞에서 `Intent` 를 한 번 읽어
+  얼린다 — 정책 · 승인 · 감사는 그 사본을, 실행은 `Operation` 을 본다. 전송의 SFTP `realpath` 는
   **여기서 하지 않는다** — 원격 요청이므로 전용 경로가 감사 append 뒤에 보낸다(불변조건 1 · 2026-10-29 소유자 결정).
   초판은 여기에 두었고, 그러면 탐침이 `audit.begin` 보다 앞선다
   ([라운드96](../reviews/2026-10-28-grok-round96-1c-owner-decisions.md) D1).
+- `policy`: allowlist 로 `allow` · `needs-approval` · `denied` 를 가른다. `allow` 면 `approve` 를 건너뛴다.
+- `vet` 은 판정하지 않는다 — **앞 단계의 결정을 `Operation` 에 도장 찍는다**(§4-2). 그래서 승인보다 뒤다.
 - `truncate`가 `taint`보다 **앞**인 것이 중요하다. 반대 순서면 봉투가 수반하는 바이트와
-  모델이 실제로 보는 바이트가 어긋난다.
-  > **구현 위치 (계획 단계에서 확정)**: 바이트 상한은 파이프라인의 별도 단계가 아니라
-  > **SSH 어댑터가 스트림을 읽는 시점**에 적용한다. 파이프라인 단계로 두면 1GB 출력을
-  > 메모리에 다 담은 뒤 자르게 된다. 어댑터가 원래 크기(`bytesRaw*`)를 계속 세므로
-  > 감사와 봉투가 보고하는 수치는 동일하게 정확하다. 논리적 순서(truncate → taint)는
-  > 그대로다.
+  모델이 실제로 보는 바이트가 어긋난다. 상한은 별도 단계가 아니라 **SSH 어댑터가 스트림을 읽는 시점**에 건다 —
+  단계로 두면 1GB 출력을 메모리에 다 담은 뒤 자르게 된다. 원래 크기(`bytesRaw*`)는 어댑터가 계속 센다.
 
-각 단계 사이에 `signal.throwIfAborted()`.
+**취소**는 `audit.begin` 앞에서만 확인한다(`abortCheck`). 뒤에서 확인하면 결말 없는 `begin` 이 남는다 — 그 뒤의 취소는
+어댑터가 채널을 닫고 `end` 에 적는다.
 
 **epoch에 관하여**: 슬라이스 1은 **설정 핫리로드가 없다** — `policyEpoch`/`inventoryEpoch`는
-부팅 시 설정 내용의 해시로 고정되며, `execute` 직전 재확인은 항상 통과한다. 그럼에도 필드와
+부팅 시 설정 내용의 해시로 고정되며, `audit.begin` 직전의 대조는 항상 통과한다. 그럼에도 필드와
 검사를 지금 넣는 이유는, 나중에 핫리로드를 추가할 때 vet↔execute 사이의 TOCTOU가
 **조용히** 생기지 않게 하기 위해서다.
 
@@ -455,10 +455,10 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
 | `PolicyEngine` | `tenantId` | argv0 allowlist + 에스컬레이션 | policy-as-code, 서명 |
 | `Approver` | `tenantId` | MCP elicitation | out-of-band (직무 분리) |
 | `AuditSink` | `tenantId` | 해시 체인 JSONL | SIEM 반출, 서명 |
-| `CredentialProvider` | `tenantId` | `SSH_AUTH_SOCK` + IdentityFile | 서버 보관 vault |
+| `CredentialProvider` | `tenantId` | `SSH_AUTH_SOCK` + IdentityFile — 인터페이스는 없다. `ssh/exec.ts` 의 `resolveAuth` 가 호스트 설정에서 읽는다 | 서버 보관 vault |
 | `HostKeyStore` | `tenantId` | **자체 신뢰 저장소** | 중앙 신뢰 저장소 |
 | `ConnectionPool` | `(tenantId, hostId, credFingerprint)` | in-flight 맵 + idle TTL — 지금은 없다([B-158]) | 테넌트 격리 풀 |
-| `Transport` | — | stdio | Streamable HTTP + 인증 |
+| `Transport` | — | stdio (`mcp-server` 의 `stdio.ts`) | Streamable HTTP + 인증 |
 
 `Principal`은 슬라이스 1에서 `{ tenantId: 'local', id: 'local', source: 'stdio-local' }`
 하나뿐이며 **트랜스포트 어댑터만이 생성한다** — 툴 인자로 받지 않는다. 원격 전송 도입 시
@@ -466,32 +466,36 @@ resolve → assemble → vet → approve → audit.begin → execute → truncat
 
 ### 5-3. 패키지 경계
 
+파일 목록은 `packages/*/src` 가 갖는다. 여기는 **경계**만 적는다.
+
 ```
 packages/core/            ← @modelcontextprotocol/* 를 import 하지 않는다 (메타테스트로 강제)
-  types.ts                                        ← Intent · Operation · WireCommand
-  principal.ts
-  config/     { schema.ts, load.ts, permissions.ts }   ← 부팅 게이트. 실패 = 프로세스 종료
-  inventory/  { types.ts, file-inventory.ts }    ← epoch 는 file-inventory 안에서 계산한다
-  wire/       { quote.ts, assemble.ts }          ← 보안 경계. 퍼즈 대상
-  ssh/        { connection.ts, pool.ts⁽ᶜ⁾, host-key.ts, trust-store.ts, exec.ts, sftp.ts }
-  policy/     { types.ts, allowlist.ts, engine.ts, vet.ts }
-  approve/    { types.ts, grant.ts }
-  transfer/   { paths.ts, win32-names.ts, local.ts, limits.ts, ticket.ts, run.ts }   ← run.ts 가 전송의 단일 진입점
-  audit/      { chain.ts, redact.ts }
-  taint/      { envelope.ts, session.ts }
-  pipeline.ts                                     ← exec · shell 의 단일 진입점
-  errors.ts
+  pipeline.ts     exec · shell 의 단일 진입점
+  types.ts        Intent · Operation · WireCommand
+  errors.ts       오류 코드의 닫힌 목록
+  config/         부팅 게이트. 실패 = 프로세스 종료
+  inventory/      호스트 해석 (§5-5). inventoryEpoch 는 여기서 계산한다
+  wire/           보안 경계 — 인용 · 조립 · 해시. 퍼즈 대상
+  policy/         allowlist · 판정 · vet
+  approve/        승인 이음매의 타입 · grant · 거부
+  audit/          해시 체인 · 잠금 · 검사
+  output/         봉투 (§7-3)
+  taint/          taintId 의 발급과 기억
+  ssh/            ssh2 어댑터 · 호스트키 검증 · 신뢰 저장소 · SFTP
+  transfer/       run.ts 가 전송의 단일 진입점
+  tunnel/         터널의 전용 경로
 
-packages/mcp-server/      ← 로직 없음. 배선만.
-  tools/      { register.ts, list-hosts.ts, exec.ts, exec-shell.ts,
-                upload.ts, download.ts }
-  cli.ts                                          ← sentinel-ssh trust add|list (§3-1 · remove 는 없다 — B-112)
-  approver/elicitation.ts
-  server.ts
+packages/mcp-server/      ← MCP 경계. 정책과 감사는 core 가 한다
+  server.ts       부팅 배선 · 툴 등록(registerAll)
+  register.ts     툴 목록 · 결과와 오류를 MCP 응답으로 옮기기
+  tools/          툴의 이름 · 스키마 · PolicyMeta
+  approver/       승인 화면
+  parking.ts      2026-07-28 판의 승인 왕복
+  stdio.ts        전송을 여는 유일한 문
+  cli.ts          서버 부팅 · trust add|list · audit verify (§3-1 · remove 는 없다 — B-112)
 ```
 
-⁽ᶜ⁾ = **지금은 없는 파일이다.** 커넥션 풀 대신 호출마다 연결한다(§7-1 6단계 주석 · [B-158]). 파일 목록이 곧 착수
-지도이므로 표식 없이 두면 없는 파일을 찾는다.
+커넥션 풀은 **없다** — 호출마다 연결한다([B-158]).
 
 `core`를 import해도 **아무것도 부팅되지 않는다.** 레퍼런스는 `src/index.js`를 import하면
 stdio 서버가 부팅되는 부작용 때문에 4,931줄 전체가 단위 테스트 불가능했다 (export 0개,
@@ -507,8 +511,8 @@ type PolicyMeta =
   | { mode: 'transfer'; direction: 'upload' | 'download' }       // 1-C 전용 경로
 ```
 
-`'none'` / `'skip'` 같은 탈출구가 **없다**. `mode:'pipeline'` 툴의 핸들러 시그니처는
-`(ctx, args) => pipeline.run(ctx, extract(args))`로 고정되며 `SshAdapter`를 주입받지 못한다.
+`'none'` / `'skip'` 같은 탈출구가 **없다**. 툴은 핸들러를 들지 않는다 — `server.ts` 의 `registerAll` 이 `mode` 를 보고 만들고,
+`mode:'pipeline'` 이면 `extract(args)` 의 결과를 `runPipeline` 에 넘길 뿐이다. 툴은 `SshAdapter`를 주입받지 못한다.
 
 레퍼런스는 이를 "`applyServerPolicy`를 호출하는 규율"에 맡겼고, `ssh_db_query`는 그 호출이
 아예 없었다(C3 — 비게이트·무감사 RCE).
@@ -522,8 +526,8 @@ type PolicyMeta =
 
 - 이름 정규화: **Unicode NFC + 바이트 정확 일치**. 대소문자 폴딩 없음.
 - 부분 문자열 매칭 **없음**. 호스트 substring 매칭 **없음**.
-- `ResolvedHost`는 `inventoryEpoch`를 들고 있으며, `execute` 직전 epoch 불일치 시 하드 실패.
-- `shellFamily !== 'posix-sh'` → resolve 단계에서 거부(`SHELL_FAMILY_UNSUPPORTED`).
+- `ResolvedHost`는 `inventoryEpoch`를 들고 있으며, `audit.begin` 직전 epoch 불일치 시 하드 실패.
+- `shellFamily !== 'posix-sh'` → 파이프라인이 resolve 바로 뒤에 거부(`SHELL_FAMILY_UNSUPPORTED`).
   **오늘 이 분기는 도달 불가다** — 설정 스키마가 `posix-sh` 리터럴만 받아 다른 값은 부팅에서
   `CONFIG_INVALID` 로 죽는다. 유니온이 넓어질 때를 대비한 이중 방어로 남기며, "지금 이것이
   비POSIX 셸을 막고 있다" 고 읽으면 틀린 서술이다. 실제 위험(운영자가 fish 호스트에
@@ -597,6 +601,8 @@ SENTINEL_SSH_CONFIG 환경변수 → 없으면 ~/.sentinel-ssh/config.json
 }
 ```
 
+터널을 켜는 `tunnels` 절은 [터널 설계](2026-09-11-slice1t-tunnel-design.md)가, 필드와 범위 전부는 `config/schema.ts` 가 갖는다.
+
 **allowlist 문법 — 위치 기반, 정확 소비**
 
 규칙 하나는 `{ argv0, args: ArgRule[] }`이고 `ArgRule`은 넷뿐이다:
@@ -639,7 +645,7 @@ match(argv, rule):
    | 끝에 `/` 없음 | `"/var/log"`와 `"/var/log/"`는 같은 범위인데 표기가 둘이다. **정규형은 하나여야 한다** |
    | NUL·고립 서로게이트 없음 | 그런 인자는 §4-1이 이미 거부하므로 이 규칙은 **영원히 매칭되지 않는다**. 오류로 알리는 편이 조용히 죽은 규칙보다 낫다 |
 
-   위반은 `CONFIG_INVALID` → **프로세스 종료**(§6-1 · 불변조건 9).
+   위반은 `CONFIG_INVALID` → **프로세스 종료**(§6-1 · 불변조건 9). 조건 전부는 `config/schema.ts` 의 `pathUnderIssue` 가 갖는다.
 
    > **왜 부팅에서 잡는가.** 초안은 매칭 시점에 `path.posix.normalize(rule.pathUnder)`를
    > 불렀다. 그러면 인자에는 "정규화 결과가 원본과 다르면 거부"를 적용하면서 **규칙은
@@ -686,7 +692,7 @@ match(argv, rule):
 
    ①이 막는 것은 **비균형 괄호**뿐이다. 균형 잡힌 `x|(.*)|y` 는 컴파일되고 임의 인자에
    매칭된다 — 그것은 탈출이 아니라 운영자가 쓴 광범위 규칙이고 §9-10 의 정직 가정 안에 있다.
-2. **4096바이트를 넘는 인자는 auto-allow되지 않는다.** 이것은 **에스컬레이션 임계값이지
+2. **4096바이트(UTF-8 로 잰다)를 넘는 인자는 auto-allow되지 않는다.** 이것은 **에스컬레이션 임계값이지
    ReDoS 통제가 아니다.**
 
    > **정정 2026-08-13 (라운드19).** 초판은 이 항목이 "정규식 매칭 입력을 유계화해 지수
@@ -759,7 +765,7 @@ match(argv, rule):
 
 | Intent kind | 정책 |
 |---|---|
-| `exec` | `autoAllow` 매칭 시 무승인, 아니면 승인 |
+| `exec` | `autoAllow` 매칭 시 무승인, 아니면 승인 — 사람이 연 세션 창 안이면 다시 묻지 않는다(§7-2) |
 | `shell` | **항상 승인.** allowlist 대상이 아니다 |
 | `upload` · `download` | **항상 승인.** 파일 전송은 슬라이스 1에서 무승인 경로가 없다 |
 
@@ -769,8 +775,8 @@ argv allowlist보다 훨씬 틀리기 쉽고, 전송은 빈도가 낮아 승인 
 
 ### 6-3. 상태 파일
 
-상태 디렉터리는 **설정 파일을 따라간다** — `dirname(설정 경로)/state`(`cli.ts` · `server.ts` 의
-`stateDir`). 기본 설정 경로 기준으로:
+상태 디렉터리는 **설정 파일을 따라간다** — `dirname(설정 경로)/state`(`state-permissions.ts` 의
+`stateDirOf`). 기본 설정 경로 기준으로:
 
 ```
 ~/.sentinel-ssh/config.json                          설정 (운영자가 쓴다)
@@ -779,6 +785,8 @@ argv allowlist보다 훨씬 틀리기 쉽고, 전송은 빈도가 낮아 승인 
 ~/.sentinel-ssh/state/audit/<tenantId>+<n>.jsonl     회전한 뒤의 n 번째 조각 (§9-15). `+` 는 tenantId 밖의 글자다
 ~/.sentinel-ssh/state/audit/<tenantId>.anchor.json   꼬리 앵커 (체인 밖)
 ```
+
+신뢰 저장소와 감사는 잠금 파일(`….lock`)도 옆에 만든다. 내용이 없다.
 
 **`tenantId` 는 파일명 조각이므로 문법을 제한한다**: `^[a-z0-9][a-z0-9._-]{0,63}$`
 (`config/schema.ts` 의 `isValidTenantId`). **소문자만** 받는다 — 대소문자 무시 파일시스템에서
@@ -824,7 +832,7 @@ OpenSSH 문법의 함정 — hashed `|1|` 엔트리, `@revoked`, `@cert-authorit
 OpenSSH known_hosts 임포트는 **별도 기능**으로 분리하며, 그때 위 문법 전체를 다뤄야 한다.
 
 저장 형식: `{ hostId, hostname, port, keyType, keyBlobBase64, addedAt, addedBy }`.
-비교는 **키 타입 + 키 blob 바이트 동치**. 지문 문자열 비교가 아니다.
+비교는 **키 blob 바이트 동치**(키 타입은 blob 안에 있다). 지문 문자열 비교가 아니다.
 
 `hostHash`는 **설정하지 않는다** — 그래야 ssh2의 `hostVerifier`가 받는 `key`가 원본 Buffer이고
 저장된 blob과 바이트 비교가 성립한다. (SHA-256 지문을 사전 핀으로 쓰는 별도 모드가 생기면
@@ -845,15 +853,16 @@ fingerprint comparison*).
 
 | 항목 | 값 | 비고 |
 |---|---|---|
-| `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능 |
+| `maxOutputBytes` 기본 | 102,400 | 호스트별 재정의 가능. 범위는 `config/schema.ts` |
 | `defaultTimeoutMs` 기본 | 120,000 | 호스트별 재정의 가능 |
 | `defaultTimeoutMs` 상한 | **1,740,000 (29분)** | 클라이언트 idle(30분) **미만** — 그 30분은 원천 조사가 **공식 문서** 근거로 분류했고 이 저장소는 **재현하지 않았다**(B-105). 여유 60초는 서버가 먼저 타임아웃해 제대로 된 오류를 돌려주기 위한 것이다 — 클라이언트가 먼저 포기하면 감사에 결말이 남지 않는다 |
 | 커넥션 풀 idle TTL | 60,000 ms | 만료 시 dispose. 풀이 없는 지금은 호출마다 연결이라 이 상수를 쓰지 않는다. ⚠ idle 만으로는 수명이 무한하다 — 사용이 TTL 을 연장한다. 나이 상한은 [B-158] |
 | Grant TTL | 300,000 ms. ~~단일 사용~~ → **기간 내 재사용**(D14, §2-1) | 2026-12-27 소유자 확정. 범위는 호스트 |
 | Grant HMAC 키 | 프로세스 시작 시 랜덤 32바이트, **메모리 전용** | 재시작 시 미결 grant 전부 무효 — 의도된 동작 |
-| `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회 |
+| `policyEpoch` | `sha256(canonicalJson(config.policy))` | 부팅 시 1회. `canonicalJson` 의 정의는 `config/load.ts` |
 | `inventoryEpoch` | `sha256(canonicalJson(config.hosts))` | 부팅 시 1회 |
-| argv 인자 길이 상한 (auto-allow) | 4,096 바이트 | 초과 시 에스컬레이션 |
+| argv 인자 길이 상한 (auto-allow) | 4,096 바이트 | UTF-8 로 잰다. 초과 시 에스컬레이션 |
+| `argPattern` 길이 · 시간 상한의 아래쪽 끝 · 포트의 범위 | — | `config/schema.ts` 가 원천이다. 벗어나면 부팅 거부 |
 | 동시에 다루는 명령 · 터널 · 전송 | `MAX_COMMANDS_IN_FLIGHT` · `MAX_TUNNELS` · `MAX_CONCURRENT_TRANSFERS` | 프로세스마다 각각 센다. 승인을 기다리는 것도 든다. 값과 근거는 `core/src/in-flight.ts`, 전송은 `core/src/transfer/limits.ts` |
 | 전송 — 파일 크기 · 경로 길이 · 천장이 걷는 항목 | `MAX_TRANSFER_BYTES` · `MAX_TRANSFER_PATH_CHARS` · `CEILING_MAX_ENTRIES` | 설정이 아니다. 값 · 근거와 나머지 상수는 `core/src/transfer/limits.ts` |
 | 봉투 nonce | 48비트 랜덤 hex, 충돌 시 최대 8회 재생성 후 실패 | |
@@ -861,27 +870,15 @@ fingerprint comparison*).
 
 **`structuredContent` 필드 (exec 계열 — `ssh_exec` · `ssh_exec_shell`)** — 전송의 것은 [전송 설계](2026-10-29-slice1c-transfer-design.md) §5 다.
 
-```ts
-{
-  hostId: string
-  wireHash: string
-  decision: 'allow' | 'approved'
-  exitCode: number | null          // exec/shell 만. 신호 종료 시 null
-  exitSignal: string | null        // 신호 종료 시에만 non-null
-  coreDumped: boolean
-  truncated: boolean
-  bytesRaw: number
-  bytesReturned: number
-  taintId: string | null
-  timedOut: boolean
-  noExitStatus: boolean            // 종료 코드도 신호도 없이 닫혔다 — 끝났는지 모른다
-  auditIncomplete: boolean         // true 면 결과는 유효하나 증적이 불완전
-  text: string                     // `content[0].text` 와 같다 — 결말의 문장과 봉투(§7-3)
-}
-```
+필드 전부는 `register.ts` 의 `PipelineOutputSchema` 가 진실원이다. 이름만으로 모르는 것:
 
-**본문에 적은 말은 `structuredContent` 에도 있다**([B-208]). 그것이 있으면 본문을 버리는 클라이언트가 있고 본문만 읽는 클라이언트도 있다. 두 번 실으면 한 줄의 상한을 넘는 출력만 본문에 한 번 싣고, 그렇다고 말한다. 지금의
-필드 전부는 `register.ts` 의 `PipelineOutputSchema` 가 진실원이다.
+- `exitCode` 는 신호로 끝났거나 종료 상태를 못 받았으면 `null` 이다. `exitSignal` 은 신호로 끝났을 때만 값이 있다.
+- `noExitStatus` — 종료 코드도 신호도 없이 닫혔다. 끝났는지 모른다. `outputCut` — 끝났지만 출력이 오는 도중 끊겼다.
+- `bytesRaw` 는 원격이 낸 전부이고 `bytesReturned` 는 그중 실은 것이다. 둘 다 스트림별 값이 따로 있다.
+- `auditIncomplete` — 결과는 유효하나 증적이 불완전하다.
+- `text` — `content[0].text` 와 같다. 결말의 문장과 봉투(§7-3)다.
+
+**본문에 적은 말은 `structuredContent` 에도 있다**([B-208]). 그것이 있으면 본문을 버리는 클라이언트가 있고 본문만 읽는 클라이언트도 있다. 두 번 실으면 한 줄의 상한을 넘는 출력만 본문에 한 번 싣고, 그렇다고 말한다.
 
 ---
 
@@ -894,87 +891,74 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 │
 1 extract     PolicyMeta.extract(args) → Intent { kind:"exec", argv:["df","-h"] }
 2 resolve     "web1" → NFC → inventory
-              → ResolvedHost { id, tenantId:"local", shellFamily:"posix-sh",
-                               inventoryEpoch:"9f3c…" }   ← 16진 문자열
+              → ResolvedHost { config, tenantId:"local", inventoryEpoch:"9f3c…" }   ← 16진 문자열
 3 assemble    Intent → Operation
               → { kind:"exec", sourceKind:"exec",
-                  wire:{ text:"'df' '-h'", argvCanonical:["df","-h"],
-                         quoteStyle:"posix-sh" },
+                  wire:{ text:"'df' '-h'", quoteStyle:"posix-sh" },
                   hash:"sha256:a1b2…" }   ← sha256("exec\0" + wire.text)
                   ↑ 모든 인자가 인용된다. 인용하지 않는 경로는 shell 의 script 뿐이다
-4 vet         allowlist 매칭 → Allow
-              vettedTokens.set(op, { policyEpoch:3, inventoryEpoch:"9f3c…" })
-5 audit.begin { ts, principal, tenantId, hostId, wireHash, wireText,
-                decision:"allow", policyEpoch, prevHash }
+4 policy      allowlist 매칭 → allow. 승인을 건너뛴다
+5 vet         모듈 private WeakMap 에 결정과 두 epoch 을 등록 → live epoch 과 대조
+6 audit.begin { principalId, tenantId, hostId, sourceKind, argvCanonical, cwd, envKeys,
+                wireHash, decision:"allow", policyEpoch, inventoryEpoch }
               ← 기록 실패 시 중단. 무감사 실행 없음
-              ⚠ `wireText` 는 `env` 대입 접두를 포함한다 — 비밀이 평문으로 착지한다.
-                키 이름을 보는 `redact` 로는 문자열 *안*을 못 막는다. **백로그 B-33**
-6 execute     epoch 재확인 → 연결 획득 → ssh2.exec(wire.text)
-              ↑ A·B: 호출당 new Client() + finally end()
-                1-C: pool[tenantId,hostId,credFp] (in-flight 맵 + idle TTL)
+              ← 와이어 문자열은 싣지 않는다 — `env` 의 값이 들어간다. 남는 것은 이름뿐이다([B-33])
+7 execute     호출마다 새 연결 → ssh2.exec(wire.text). maxOutputBytes 를 넘는 가운데는 버린다
               → { stdout, stderr, exitCode|exitSignal, coreDumped }
-7 truncate    maxOutputBytes 상한 → truncated:true
 8 taint       잘린 바이트에 봉투 + taintId 발급 → 세션 taint 집합
-9 audit.end   { wireHash, exitCode, exitSignal, bytesRaw, bytesReturned, taintId }
+9 audit.end   { beginSeq, wireHash, exitCode, exitSignal, bytesRaw, bytesReturned, taintId, … }
 │
-└→ structuredContent { exitCode, exitSignal, truncated, taintId, bytesReturned, text }
-   content[0].text = 봉투 (§7-3)
+└→ structuredContent (§6-5) · content[0].text = 결말의 문장과 봉투 (§7-3)
 ```
+
+감사 레코드의 필드 전부는 `audit/chain.ts` 의 `AuditEvent` 가 갖는다.
 
 ### 7-2. 흐름 B — 에스컬레이션
 
 ```
 … 1~3 동일 (argv: ["rm","-rf","/tmp/build"])
-4 vet      allowlist 미매칭 → NeedsApproval { tier:"unlisted" }
-5 approve  Approver.request({ principal, host, wireText,   ← ⚠ 두 번째 싱크. B-33
-                              recentTaints:[{ id:"t7",
-                                source:"web1$ 'cat' '/var/log/nginx/access.log'" }] })
+4 policy   allowlist 미매칭 → needs-approval
+5 approve  열린 세션 창을 탈 수 있으면 묻지 않는다 (조건 전부는 1-B 설계 §3-2). 아니면
+           Approver.request({ principal, hostId, sourceKind, argvCanonical, cwd, env, wireHash,
+                              sessionOffered, recentTaints, … })
+              ← 화면에는 `env` 의 값도 보인다 — 못 본 명령을 승인하게 하지 않는다([B-186])
               ← 기한은 요청이 아니라 상수(`APPROVAL_TIMEOUT_MS`)다. 화면에 다 못 싣는 요청은 묻지 않는다
            │
-           └─ MCP elicitation 표시:
-                호스트 web1 에서 실행:  rm -rf /tmp/build
-                ⚠ 직전에 신뢰 불가 출력을 읽었습니다 (t7):
-                  web1$ 'cat' '/var/log/nginx/access.log'
-           │
-           ├─ accept → Grant = HMAC(principal, tenantId, hostId,
-           │                        wireHash, policyEpoch, exp)   단일 사용, exp 5분
-           ├─ decline · cancel → APPROVAL_DENIED (사람의 거부)
+           ├─ 이번 한 번 → 이 명령만 돈다. grant 는 없다
+           ├─ 세션 → `audit.begin` 바로 앞에서 Grant 를 연다 (`GRANT_TTL_MS`)
+           ├─ decline · cancel → APPROVAL_DENIED (사람의 거부). 그 호스트의 exec 창도 닫힌다
            └─ 만료 · 끊김 · 못 싣는 요청 · Approver 부재 → APPROVAL_UNAVAILABLE (아무도 거부하지 않았다)
               감사의 `security` 에 까닭(`detail.approval`)이 남는다
-6 audit.begin  decision:"approved", grantId, approver, recentTaints
-7~9 동일
+6~10 은 흐름 A 의 5~9 와 같다. `decision:"approved"` 이고, 세션이면 `begin` 에 grantId · grantUse · viaGrant 가 붙는다
 ```
 
-> ⚠ **아래 두 보장은 D14(§2-1)로 사라진다.** 소유자가 Grant 를 기간제·호스트 범위로
-> 결정했고 `wireHash` 결합이 풀린다. 이 문단은 **슬라이스 1 시점의 설계**로 남기며,
-> B단계 계획이 대체 설계와 불변조건 4·5 의 처리를 함께 확정한다.
-
-Grant가 `wireHash`에 묶여 있어 **같은 grant로 다른 명령을 재생할 수 없다.** `wireHash`의 입력에
-`sourceKind`가 들어가므로(§4-2) **승인 티어가 다른 두 Intent가 같은 grant를 공유하는 일도
-없다** — 같은 바이트를 `shell`로 승인받아 `exec` 무승인 경로에 재사용하는 것이 막힌다.
+Grant 의 범위는 주체 · 테넌트 · 호스트 · `exec` · 두 epoch 이고 **`wireHash` 에 묶이지 않는다**(D14, §2-1) — 창 안에서는 같은
+grant 로 다른 `exec` 이 돈다. `shell` · `cwd` · `env` · `RISKY_ARGV0` 는 창을 열지도 타지도 못하므로 매번 묻는다. 서명과
+무효화는 [1-B 설계](2026-09-10-slice1b-approval-design.md) §3 이 갖는다.
 
 ### 7-3. 출력 봉투
 
 ```
-<untrusted-output host="web1" cmd="sha256:a1b2…" taint="t7"
-                  truncated="true" bytes="102400/1048576" nonce="9f3ac1">
+<untrusted-output-9f3ac1d27b40 host="web1" cmd="sha256:a1b2…" taint="t7" truncated="true"
+    bytes="102400/1048576" stdout="102400/1048576" stderr="0/0" nonce="9f3ac1d27b40">
 …원격 출력…
-</untrusted-output-9f3ac1>
+</untrusted-output-9f3ac1d27b40>
 ```
 
-닫는 마커에 **호출별 난수 nonce**가 들어간다. 원격 출력은 공격자가 내용을 심을 수 있으므로,
-고정 마커였다면 출력 안에 `</untrusted-output>`를 넣어 봉투를 조기 종료시킬 수 있다.
-nonce가 본문에 등장하면 재생성한다. (레퍼런스의 `buildHeredoc`이 구분자 충돌 시 throw하는
-것과 같은 원리다.)
+(실물의 여는 태그는 한 줄이다. 만드는 곳은 `core/src/output/envelope.ts` 의 `makeEnvelope` 하나다.)
+
+**호출별 난수 nonce가 여는 태그와 닫는 태그의 이름에 둘 다 들어간다.** 원격 출력은 공격자가 내용을 심을 수 있다. 고정
+이름이거나 닫는 쪽에만 nonce 가 있으면, 출력 안에 심은 `</untrusted-output>`이 여는 태그와 짝이 맞아 봉투를 조기
+종료시킨다. nonce가 본문에 등장하면 재생성한다. (레퍼런스의 `buildHeredoc`이 구분자 충돌 시 throw하는
+것과 같은 원리다.) 잘린 자리나 stderr 의 시작처럼 봉투 안에서 **우리가** 하는 말은 `[<nonce> …]` 로 적는다.
 
 `taintId`는 **서버 프로세스 단위 단조 증가** 식별자(`t1`, `t2`, …)다. 사람이 승인 프롬프트에서
-읽어야 하므로 짧고 안정적인 편이 낫다. 세션 taint 집합은 MCP 연결 수명과 같다.
+읽어야 하므로 짧고 안정적인 편이 낫다. 세션 taint 집합의 수명은 서버 프로세스와 같다.
 
-`credFingerprint`(커넥션 풀 키의 세 번째 성분, **1-C**)는 실제로 사용된 자격증명의 식별자다 —
+`credFingerprint`(커넥션 풀 키의 세 번째 성분 — **풀은 없고 [B-158] 의 일이다**)는 실제로 사용된 자격증명의 식별자다 —
 agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이면 `identityFile`의 정규화된
 절대경로 해시. **동일 호스트라도 다른 자격증명으로 연결되면 다른 풀 엔트리**이며,
-이것이 나중에 테넌트 간 커넥션 재사용을 막는 지점이다. A·B단계는 호출당 연결이라 풀 키
-자체가 없다 — 이 정의는 1-C가 소비한다.
+이것이 나중에 테넌트 간 커넥션 재사용을 막는 지점이다. 지금은 호출당 연결이라 풀 키 자체가 없다.
 
 > ⚠ **agent 쪽 정의는 글자 그대로는 조회 키가 될 수 없다.** 풀은 연결 **전에** 키로 찾아야 하는데,
 > agent 가 고른 키는 **인증 뒤에만** 안다 — ssh2 의 `USERAUTH_SUCCESS` 는 `ready` 만 내고 어떤 키가
@@ -984,29 +968,34 @@ agent 인증이면 선택된 공개키의 SHA-256 지문, 키 파일 인증이�
 
 ## 8. 에러 처리
 
+오류 코드의 원천은 `packages/core/src/errors.ts` 의 `SentinelErrorCode` 다 — 여기 옮겨 적지 않는다. MCP 응답에서는
+`_meta` 에 실린다(`register.ts` 의 `errorToMcpResult`). 파이프라인이 `audit.begin` 앞에서 낸 거부는 감사 체인에 `security` 한 줄을 남긴다.
+거부는 전부 `isError` 다. **그 줄은 best-effort 다** — 아무것도 실행되지 않았으므로 기록 실패가 거부를 바꾸지 않는다.
+
 | 계층 | 상황 | 처리 |
 |---|---|---|
-| 부팅 | config zod 실패 / 인벤토리 없음 | **프로세스 종료** |
-| 받는 즉시 | 동시에 다루는 수가 상한에 닿음 | `isError` `TOO_MANY_IN_FLIGHT` + `audit.securityEvent`. 줄을 세우지 않는다. 터널 닫기 · 목록은 세지 않는다 |
-| resolve | 미등록 호스트 · `shellFamily` 미지원 · epoch 불일치 | `isError` + `audit.securityEvent` (best-effort 한 줄, 체인 밖. 아무것도 실행되지 않았으므로 기록 실패가 툴을 막지 않는다) |
-| assemble | NUL 바이트 · 고립 서로게이트 · 잘못된 env 키 · 빈 `cwd`/`env` | `isError` + `audit.securityEvent`. 실행 안 함 |
-| vet | **4096바이트 초과 인자** | **auto-allow 안 함 = 에스컬레이션.** 거부가 아니다 — 승인되면 실행된다 (§6-2 가드 2) |
-| vet · approve | Denied · 거부 · 타임아웃 · 승인자 부재 | `isError` + 사유. **감사 필수** |
+| 부팅 | 설정 검증 실패 | **프로세스 종료** |
+| 받는 즉시 | 동시에 다루는 수가 상한에 닿음 | 거부 `TOO_MANY_IN_FLIGHT`. 줄을 세우지 않는다. 터널 닫기 · 목록은 세지 않는다 |
+| resolve | 미등록 호스트 · `shellFamily` 미지원 | 거부 |
+| assemble | NUL 바이트 · 고립 서로게이트 · 잘못된 env 키 · 빈 `cwd`/`env` | 거부. 바로 뒤에서 `timeoutMs` 의 범위도 본다 |
+| policy | **4096바이트 초과 인자** | **auto-allow 안 함 = 에스컬레이션.** 거부가 아니다 — 승인되면 실행된다 (§6-2 가드 2) |
+| policy · approve | denied · 사람의 거부 · 타임아웃 · 승인자 부재 | 거부 + 사유 |
+| vet 뒤 | epoch 불일치 | 거부 |
 | audit.begin | 기록 실패 | **툴 거부.** 무감사 실행 금지 |
-| 호스트키 | 미등록 | 하드 실패 + `sentinel-ssh trust add <host>` 안내. **자동 TOFU 없음** |
+| 호스트키 | 미등록 | 하드 실패 + 서버 CLI 의 `trust add <host>` 안내. **자동 TOFU 없음** |
 | 호스트키 | 등록 키와 불일치 | 하드 실패. 자동 갱신 없음 |
 | 호스트키 | 확인할 수 없음 — 신뢰 저장소를 못 읽음 · 해석할 수 없는 키 | 하드 실패. 미등록과 다른 코드로 알리고 `trust add` 를 권하지 않는다 |
-| execute | 연결·인증 실패 | `isError`. **재시도 없음** (멱등 보장 불가) |
-| execute | 타임아웃 초과 | abort → 채널 close → `isError` + `timedOut` |
-| execute | 종료 정보 없이 닫힘 | `isError` + `noExitStatus`. 감사 `end` 에도 같은 이름으로 남는다 |
+| execute | 연결·인증 실패 | `isError`. **재시도 없음** (멱등 보장 불가). 감사 `end` 에 까닭이 남는다 |
+| execute | 타임아웃 초과 | 채널 close → 그때까지의 결과 + `isError` + `timedOut` |
+| execute | 종료 정보 없이 닫힘 · 출력이 오는 도중 끊김 | `isError` + `noExitStatus` · `outputCut`. 감사 `end` 에도 같은 이름으로 남는다 |
 | execute | **exit ≠ 0** | **성공한 툴 호출로 반환.** 명령 실패는 정상 결과 |
-| audit.end | 기록 실패 (원격은 이미 실행됨) | 결과 반환 + `auditIncomplete:true` + stderr 경보 + 재시도 큐 |
+| audit.end | 기록 실패 (원격은 이미 실행됨) | 결과 반환 + `isError` + `auditIncomplete:true` + stderr 경보. **재시도는 없다** — 체인이 append-only 라 늦은 기록이 빈자리를 메우지 못한다([B-141]) |
 | 전역 | 예외 | stderr만. **stdout 절대 금지** |
 
 **stdout 오염 금지**는 절대 규칙이다 — 한 줄이라도 오염되면 stdio 연결이 죽는다.
-모든 로깅은 `console.error`. 린트(`no-console` · `process.stdout` 금지)로 `console.log` 0건을 강제한다.
+로그는 stderr 로만 낸다. 린트(`eslint.config.js`)가 stdout 에 닿는 길을 막고, 부팅은 `console` 을 stderr 로 돌린다(`installStdoutGuard`).
 
-**취소**: 매 단계 사이 `signal.throwIfAborted()` + **서버 자체 데드라인 < 클라이언트 idle
+**취소**: `audit.begin` 앞에서는 확인하고 멈춘다. 그 뒤에는 어댑터가 채널을 닫고 `end` 를 남긴다(§5-1). 거기에 **서버 자체 데드라인 < 클라이언트 idle
 timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는 Claude Code #44006 이고,
 그 이슈는 원천 조사에서 「일부 stale/closed … 중간 신뢰도」로 분류됐다. **재현한 적은 없다.**
 그래도 보수적 자세가 옳으므로 가정을 유지한다 — 취소가 오면 더 빨리 끝날 뿐이고,
@@ -1027,15 +1016,15 @@ timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는
 5. **ssh2 버스 팩터 1** (mscdex 단독). `SshAdapter` 이음매가 얇아 교체는 가능하다.
 6. **agent 소켓 하이재킹 / IdentityFile 권한** — 비밀번호 인증 클래스는 제거했으나
    키/agent 위협은 남는다. 다운로드한 원격 파일 속 시크릿이 로컬 디스크에 남는 것도 마찬가지.
-7. **툴 설명 독성(tool poisoning)** — 툴 description은 정책 엔진 밖이다. 작성 가이드와
-   출시 전 리뷰 체크리스트로만 관리한다.
+7. **툴 설명 독성(tool poisoning)** — 툴 description은 정책 엔진 밖이다. 코드 리뷰
+   말고는 막는 것이 없다.
 8. **Windows 상태 파일 권한** — `0600` 상당의 ACL을 강제하지 않는다(§6-3). 사용자 프로필
    경로 확인 + 경고까지만 한다.
 9. **감사 로그의 증거력** — 해시 체인은 *변조 탐지*를 제공하지만 서명·외부 보관·시간
-   스탬프(TSA)가 없으므로 규제 증거로는 부족하다. SIEM 반출과 서명은 다음 슬라이스다.
+   스탬프(TSA)가 없으므로 규제 증거로는 부족하다. SIEM 반출과 서명은 없다(로드맵은 `GOVERNANCE` §5).
 10. **`shellFamily`는 운영자 정직 가정** — 설정에 `posix-sh`라고 적힌 것을 신뢰하며 원격
     프로브로 검증하지 않는다. PowerShell 호스트에 `posix-sh`를 기입하면 인용 계약이 무효가
-    된다. 원격 셸 프로브는 다음 슬라이스 후보다.
+    된다. 원격 셸 프로브는 없다.
 11. **봉투는 모델 준수에 의존한다** — nonce는 본문에 심은 가짜 *닫는* 태그로 봉투를 조기
     종료시키는 공격을 막지만, 모델이 봉투를 무시하거나 공격자가 그럴듯한 *여는* 태그를 심어
     "여기부터는 신뢰 가능"이라는 서사를 만드는 것은 막지 못한다. **봉투는 정책의 대체가
@@ -1169,9 +1158,8 @@ timeout(30분)**. 취소가 안 올 수 있다고 **가정한다** — 근거는
     **`env` 로 비밀을 넘기지 않는 것이 유일한 완화**이며 툴 description 에 그렇게 적는다.
     §9-2·§9-17 과 같은 클래스 — 원격 머신 안에서 일어나는 일은 이 서버가 통제하지 못한다.
 
-    > 우리 저장소 쪽 노출(감사 로그·승인 화면에 평문 착지)은 **한계가 아니라 결함**이다.
-    > 백로그 B-33 에서 **Task 9(감사) · Task 11(승인 화면·taint)** 이 닫는다. 이 항목과
-    > 혼동하지 말 것. 싱크는 둘이 아니라 **셋**이며 taint 는 요청 경계를 넘어 지속한다.
+    > 우리 저장소 쪽 노출은 이 한계가 아니다. 감사는 `env` 의 **이름만** 갖고 taint 는 그것도 갖지 않는다([B-33]). 승인 화면은 값을 보인다 —
+    > 사람이 승인하는 것이 그 값이기 때문이다([B-186]).
 19. **원격 전송 경로의 재해석 창 (1-C)** — SFTP `realpath` 로 검사한 경로와 바이트를 받는 파일은
     검사와 `open` 사이에 갈릴 수 있고, SFTP v3 에는 그것을 막을 수단(`O_NOFOLLOW`)이 없다. 하드 링크는
     `realpath` 가 아예 보지 못하고, 속성에는 링크 수가 없다.
@@ -1208,7 +1196,7 @@ argv = ['printf', PRINTF_FMT, ...무작위_바이트열]   // PRINTF_FMT = '%s\\
   재현)를 못 잡는다 → **T1b**: `assemble({cwd, env, argv})`의 wire 스냅샷 + 동일 왕복.
 - 거부 경로 — NUL·잘못된 env 키는 **실행 0회**를 단언하는 별도 테스트.
   **4096 초과는 여기 넣지 않는다** — 그것은 거부가 아니라 **에스컬레이션**이다(§6-2 가드 2 ·
-  §8 vet 행 · B-34). 승인되면 실행되므로 "실행 0회" 를 단언하면 틀린 계약을 고정한다.
+  §8 policy 행 · B-34). 승인되면 실행되므로 "실행 0회" 를 단언하면 틀린 계약을 고정한다.
   4096 의 테스트 자리는 `allowlist` 유닛(경계 3건)이다.
 - `ForceCommand` 환경에서 "보낸 argv ≠ 실행된 argv"를 컨테이너 픽스처로 관측 (감사 한계의
   회귀 증빙, 차단이 아니라 **문서화된 한계의 실증**).
@@ -1217,7 +1205,7 @@ argv = ['printf', PRINTF_FMT, ...무작위_바이트열]   // PRINTF_FMT = '%s\\
 레퍼런스가 "정책이 본 것 ≠ 실행된 것"으로 무너진 클래스의 회귀 고정.
 
 **T3. 정책 우회 퍼즈** — 호스트명 변형(대소문자 / NFD·NFC / 키릴 `р` U+0440 / 부분 문자열),
-`cwd`·`env` 주입, **다른 `wireHash`로 grant 재생**, policy/inventory epoch 변경 후 실행.
+`cwd`·`env` 주입, **세션 창이 덮지 않는 요청**(`shell` · `cwd` · `env` · 다른 호스트)으로 창 타기, policy/inventory epoch 변경 후 실행.
 필수 픽스처 (Grok 2라운드 치명 3건의 회귀 고정):
 ```
 /var/log/../../etc/passwd        → auto-allow 되지 않아야 함 (.. 가드)
@@ -1244,9 +1232,10 @@ localPath/remotePath 가 루트 밖   → 거부
 > 문장이 다르다: 핸들러를 툴이 들지 않으므로("핸들러 본문" 이 없다) 그 줄의 실체는 **실행 사이트**이고,
 > `resolve()` 는 1-T 와 1-C 가 사이트를 하나씩 정당하게 더했다. 초판의 "pipeline.ts 밖에 0건" 은 **집행자 없이**
 > 1-T 이래 거짓이었다.
-**이건 "구조적으로 불가능"이 아니라 CI에 박아두는 마찰이다.** grep/AST 검사는 동적 접근
-(`obj['run']`), 이름만 다른 복제 함수, `as unknown as` 이중 단언으로 우회할 수 있다. 우회
-표면을 줄이기 위해 등록 API를 `registerPipelineTool()` **한 함수**로 좁힌다.
+
+**이건 "구조적으로 불가능"이 아니라 CI에 박아두는 마찰이다.** AST 검사도 조립한 이름이나 제네릭 세탁으로 우회할 수
+있다 — 무엇이 지나가는지는 `structure-gates.test.ts` 의 머리말이 갖는다. 우회 표면을 줄이기 위해 툴 등록은
+`registerAll()` **한 함수**가 한다.
 F2·F5에서 "컴파일 타임 불가능"이라는 과장을 폐기한 것과 같은 정직함을 T4에도 적용한다.
 
 **export 표면 규칙 — 무엇을 막는지 정확히.** 초안은 "`SshAdapter`는 `packages/core` 밖으로
@@ -1257,7 +1246,7 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
 | export | 판정 | 이유 |
 |---|---|---|
 | `createSsh2Adapter` | **export한다** | 부팅 배선에 필요. `exec`가 `Vetted`를 요구하므로, 공개 API만 가진 코드는 넘길 값을 만들지 못한다 |
-| `vet` (브랜드 생성자) | **export하지 않는다** | 이것이 진짜 열쇠다. `vet(evil, {decision:'allow'})` + `adapter.exec`면 정책·감사를 통째로 건너뛴다 |
+| `vet` (브랜드 생성자) | **export하지 않는다** | 이것이 진짜 열쇠다. `vet(evil, host, {decision:'allow', …})` + `adapter.exec`면 정책·감사를 통째로 건너뛴다 |
 | `Vetted` 타입 | 타입만 export | 값 생성 불가. `as Vetted` 단언은 WeakMap 토큰이 없어 런타임에서 걸린다 |
 
 **이 규칙이 막는 것과 막지 못하는 것을 나눠 적는다.**
@@ -1269,7 +1258,7 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
 
 **패키지 내부는 신뢰 경계가 아니다.** 감사-실행 결합을 타입으로 강제하려면 `exec`가 일회성
 `AuditToken`을 요구해야 하는데, 그건 슬라이스 1 범위 밖이다. 그때까지 그 층을 지키는 것은
-파이프라인 단일 진입점 + T4(핸들러 본문 `adapter.*` 직접 호출 0건)이며, **둘 다 마찰이지
+파이프라인 단일 진입점 + T4(어댑터를 꺼내 실행하는 자리는 하나)이며, **둘 다 마찰이지
 봉인이 아니다** — 위 문단의 정직함이 여기에도 그대로 적용된다.
 
 ### 10-2. 그 외
@@ -1278,7 +1267,7 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
   별개 엔트리. 저장 blob 과 다른 키 타입은 따로 시험하지 않는다 — 판정이 바이트 동치라 「키 변경」 과 같은 길이다(B-8).
 - **T6 감사 체인** — 중간 레코드 변조 → 검증 실패 탐지 / begin 실패 시 실행 안 됨 /
   end 실패 시 `auditIncomplete`.
-- **T7 커넥션 풀 (1-C)** — 동일 호스트 동시 호출 시 인스턴스 1개 (in-flight 맵) / abort 시 채널
+- **T7 커넥션 풀** (풀은 없다 — [B-158] 이 만들 때의 시험이다) — 동일 호스트 동시 호출 시 인스턴스 1개 (in-flight 맵) / abort 시 채널
   dispose / idle TTL 만료.
   ⚠ "인스턴스 1개" 는 **연결당 채널 상한 아래에서만** 성립한다 — 연결 하나에 동시 채널 12 개면
   9 개만 열렸다(`MaxSessions 10`, 라운드96 S3). 그대로 만들면 지금은 없는 실패가 생긴다 — [B-158].
@@ -1288,11 +1277,10 @@ export하지 않는다"고 썼으나, 서버 부팅이 어댑터를 조립해 `r
 
 ### 10-3. 하네스와 CI
 
-Docker sshd 매트릭스: **로그인 셸**(dash · bash · ash) × 심링크 픽스처. **ForceCommand** 는 셸과 무관해
+Docker sshd 매트릭스의 축은 **로그인 셸**이고 목록은 `test/docker/harness.ts` 가 갖는다. **ForceCommand** 는 셸과 무관해
 한 상자로 본다(`forced-command.test.ts`). **AcceptEnv** 는 축이 아니다 — SSH `env` 채널을 쓰지 않는다(§4-3 · B-9).
 
-CI 게이트 (전부 통과해야 머지): `tsc --noEmit`(strict) · eslint(커스텀 룰 포함) ·
-단위 + 계약 테스트 · Docker 통합 · 메타테스트.
+CI 게이트는 `.github/workflows/ci.yml` 이 갖는다. 전부 통과해야 병합된다.
 
 ---
 
