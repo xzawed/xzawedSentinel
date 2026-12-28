@@ -34,7 +34,11 @@ export function createNetTunnelServer(): TunnelServer {
       return a === null || typeof a === 'string' ? null : { port: a.port }
     },
     onConnection(cb) {
-      srv.on('connection', cb)
+      srv.on('connection', (socket) => {
+        // 원격의 답이 작은 조각 둘로 오면 뒤의 것이 앱의 확인을 기다린다 — 40 ms 쯤이다(B-216).
+        socket.setNoDelay(true)
+        cb(socket)
+      })
     },
     close() {
       srv.close()
