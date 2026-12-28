@@ -93,7 +93,7 @@ const FORBIDDEN_CONTROL_BYTES: ReadonlySet<number> = new Set([
  * 막으면서 **자기 소스**에서는 못 보고 있었다.
  *
  * C1 제어문자(U+009B 는 터미널에서 ESC 의 짝이다) · 그려지지 않는 글자(한글 채움 U+3164) · 개행 없는 CR 도 같이 본다 — 전부 화면과
- * 실물을 가른다(B-179). 이모지 뒤의 U+FE0F 만 뺀다: 옛 리뷰가 쓰고 아무것도 가리지 않는다.
+ * 실물을 가른다(B-179). U+FE0F 는 이모지 바로 뒤에서만 놓아준다: 옛 리뷰가 그렇게 쓴다.
  *
  * ⚠ **이스케이프 표기는 통과한다** — `'a\\u200bb'` 는 텍스트이고 읽는 사람이 볼 수
  * 있다. 막는 것은 **보이지 않는 실물**이다. 그래서 고치는 법은 "지운다" 가 아니라
@@ -103,7 +103,7 @@ const FORBIDDEN_CONTROL_BYTES: ReadonlySet<number> = new Set([
  * 옳다는 것을 **전제하지 않아야** 한다 — 술어가 좁아지면 이 게이트도 같이 눈이 먼다.
  * 대신 아래 자기 검사가 탐지기를 직접 흔든다(기존 `FORBIDDEN_CONTROL_BYTES` 와 같은 규율).
  */
-const INVISIBLE_FORMAT = /[\u0080-\u009f\p{Cf}\u2028\u2029\u2800]|(?!\ufe0f)\p{Default_Ignorable_Code_Point}|\r(?!\n)/u
+const INVISIBLE_FORMAT = /[\u0080-\u009f\p{Cf}\u2028\u2029\u2800]|(?!\ufe0f)\p{Default_Ignorable_Code_Point}|(?<!\p{Extended_Pictographic})\ufe0f|\r(?!\n)/u
 
 /** 보이지 않는 포맷 문자를 가진 파일만 남긴다. */
 function filesWithInvisibleFormat(files: readonly string[]): string[] {
@@ -192,6 +192,9 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
           probe,
         ])
       }
+      // 글자 뒤의 U+FE0F 는 이름의 일부가 될 수 있다 — 화면에서 같은 두 변수가 된다.
+      writeFileSync(probe, `const ok${String.fromCharCode(0xfe0f)} = 1\n`)
+      expect(filesWithInvisibleFormat([probe])).toEqual([probe])
       // 이스케이프 표기는 통과한다 — 읽는 사람이 볼 수 있다.
       writeFileSync(probe, "export const x = 'a\\u202eb'\n")
       expect(filesWithInvisibleFormat([probe])).toEqual([])
@@ -254,8 +257,8 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
 /**
  * **공급망 규칙을 기계가 집행한다 (라운드69 P1-1).**
  *
- * `CLAUDE.md`·`README`·`HANDOFF`·운영자 가이드가 전부 `npm install --ignore-scripts` 를
- * 적고 CI 도 그렇게 부르는데, **`.npmrc` 가 없어 맨손 `npm install` 은 스크립트를 돌렸다.**
+ * `CLAUDE.md`·`README`·`HANDOFF`·운영자 가이드가 전부 `--ignore-scripts` 를
+ * 적고 CI 도 그렇게 부르는데, **그때는 `.npmrc` 가 없어 맨손 `npm install` 은 스크립트를 돌렸다.**
  * 실측(npm 10.9.3, 임시 디렉터리에 postinstall 을 가진 의존 하나):
  *
  *     npm install (맨손)                      → 스크립트 실행됨
@@ -517,7 +520,13 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
   it('추적되는 시험 파일이 전부 어느 프로젝트에 든다', () => {
     const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[] } }[]
+    // `test` 옆의 열쇠도 본다 — `define` 이나 `plugins` 하나로 시험의 속을 통째로 바꿀 수 있다.
+    expect(Object.keys(vitestConfig)).toEqual(['test'])
     expect(Object.keys(vitestConfig.test ?? {})).toEqual(['projects'])
+    expect(projects.map((p) => Object.keys(p).sort())).toEqual([['resolve', 'test'], ['test']])
+    expect((projects[0] as { resolve?: unknown }).resolve).toEqual({
+      alias: [{ find: /^@sentinel-ssh\/core$/, replacement: path.join(REPO_ROOT, 'packages/core/src/index.ts') }],
+    })
     expect(projects.map((p) => [p.test.name, p.test.include])).toEqual([
       ['unit', ['packages/*/test/**/*.test.ts']],
       ['integration', ['test/integration/**/*.test.ts']],
@@ -530,11 +539,57 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     expect(trackedUnder().filter((f) => /(^|\/)(vite|vitest)\.(config|workspace|projects)\./.test(f))).toEqual(['vitest.config.ts'])
   })
 
+  /** vitest 는 준 이름 가운데 하나만 맞아도 초록이다 — 시험 파일의 이름을 바꾸면 그 플랫폼에서 조용히 안 돈다. */
+  it('CI 가 이름으로 부르는 시험 파일이 있다', () => {
+    const named = EXPECTED.jobs['audit-lock'].steps.flatMap((s) => ('run' in (s as Step) ? String((s as Step)['run']).match(/\S+\.test\.ts/g) ?? [] : []))
+    expect(named).toHaveLength(3)
+    expect(named.filter((f) => !trackedUnder().includes(f))).toEqual([])
+  })
+
+  /** `noCheck` 한 줄이면 타입 검사가 아무것도 보지 않고 초록이다. */
+  it('타입 검사의 설정이 그대로다', () => {
+    const read = (f: string): unknown => {
+      const all = JSON.parse(repoText(f)) as Record<string, unknown>
+      return Object.fromEntries(Object.entries(all).filter(([k]) => k !== '//'))
+    }
+    expect(read('tsconfig.base.json')).toStrictEqual({
+      compilerOptions: {
+        target: 'ES2023',
+        lib: ['ES2023'],
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        strict: true,
+        noUncheckedIndexedAccess: true,
+        exactOptionalPropertyTypes: true,
+        noImplicitOverride: true,
+        isolatedModules: true,
+        declaration: true,
+        composite: true,
+        sourceMap: true,
+        skipLibCheck: true,
+      },
+    })
+    expect(read('tsconfig.json')).toStrictEqual({ files: [], references: [{ path: 'packages/core' }, { path: 'packages/mcp-server' }] })
+    expect(read('tsconfig.test.json')).toStrictEqual({
+      extends: './tsconfig.base.json',
+      compilerOptions: { noEmit: true, composite: false, declaration: false, sourceMap: false, types: ['node'] },
+      include: ['packages/*/test/**/*.ts', 'test/**/*.ts', 'vitest.config.ts'],
+    })
+    const pkg = {
+      extends: '../../tsconfig.base.json',
+      compilerOptions: { rootDir: 'src', outDir: 'dist', tsBuildInfoFile: 'dist/.tsbuildinfo' },
+      include: ['src'],
+    }
+    expect(read('packages/core/tsconfig.json')).toStrictEqual(pkg)
+    expect(read('packages/mcp-server/tsconfig.json')).toStrictEqual({ ...pkg, references: [{ path: '../core' }] })
+  })
+
   /** docker 가 없으면 컨테이너 시험은 건너뛴다. CI 에서 그러면 초록인데 아무것도 시험하지 않은 것이다. */
   it('CI 에서 docker 가 없으면 건너뛰지 않고 던진다', () => {
     const missing = { status: 1, stdout: '' }
     expect(dockerAvailable({ status: 0, stdout: '29.7.2\n' }, 'true')).toBe(true)
-    expect(dockerAvailable(missing, undefined)).toBe(false)
+    // `undefined` 를 주면 기본값(진짜 `CI`)이 들어가 CI 에서만 빨갛다.
+    expect(dockerAvailable(missing, '')).toBe(false)
     expect(() => dockerAvailable(missing, 'true')).toThrow(/docker/)
     expect(() => dockerAvailable({ status: 0, stdout: '\n' }, 'true')).toThrow(/docker/)
   })
@@ -546,19 +601,28 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
  * 잠금 파일은 눈으로 안 읽힌다. 한 줄의 주소가 다른 레지스트리로 바뀌거나 무결성이 빠져도 `npm ci` 는 받아 온다.
  */
 describe('의존이 오는 곳 (B-179)', () => {
-  type Entry = { resolved?: string; integrity?: string; link?: boolean; hasInstallScript?: boolean }
+  type Entry = { name?: string; version?: string; resolved?: string; integrity?: string; link?: boolean; hasInstallScript?: boolean }
   const offenders = (lock: string): string[] =>
     Object.entries((JSON.parse(lock) as { packages: Record<string, Entry> }).packages).flatMap(([at, e]) => {
       if (at === '' || /^packages\/[^/]+$/.test(at)) return []
       if (e.link === true) return /^packages\/[^/]+$/.test(e.resolved ?? '') ? [] : [`${at}: 저장소 밖의 링크`]
+      // 주소가 **그 이름 · 그 판**의 것이어야 한다. 출처만 보면 zod 자리에 다른 꾸러미나 옛 판을 넣어도 초록이고, `npm audit` 도 못 본다.
+      const name = at.split('node_modules/').at(-1) ?? ''
+      const want = `https://registry.npmjs.org/${name}/-/${name.split('/').at(-1) ?? ''}-${e.version ?? ''}.tgz`
       return [
-        ...(e.resolved?.startsWith('https://registry.npmjs.org/') === true ? [] : [`${at}: 온 곳이 다르다`]),
+        ...(e.resolved === want && e.name === undefined ? [] : [`${at}: 온 것이 다르다`]),
         ...(e.integrity !== undefined && /^sha512-[\w+/]+=*$/.test(e.integrity) ? [] : [`${at}: 무결성이 없다`]),
       ]
     })
   const LOCK = 'package-lock.json'
 
-  it('전부 npm 레지스트리에서 오고 무결성이 있다', () => {
+  /** `npm-shrinkwrap.json` 이 있으면 npm 은 `package-lock.json` 을 보지 않는다 — 아래의 시험이 안 쓰는 파일을 세게 된다. */
+  it('잠금 파일이 하나다', () => {
+    const locks = trackedUnder().filter((f) => /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$/.test(f))
+    expect(locks).toEqual([LOCK])
+  })
+
+  it('전부 npm 레지스트리에서 적힌 이름 · 적힌 판으로 오고 무결성이 있다', () => {
     expect(offenders(repoText(LOCK))).toEqual([])
     expect(Object.keys((JSON.parse(repoText(LOCK)) as { packages: object }).packages).length).toBeGreaterThan(100)
   })
@@ -569,6 +633,10 @@ describe('의존이 오는 곳 (B-179)', () => {
     ['무결성을 뺀다', (s) => s.replace(/,\n\s+"integrity": "[^"]+"/, '')],
     ['약한 무결성', (s) => s.replace('"integrity": "sha512-', '"integrity": "sha1-')],
     ['주소를 뺀다', (s) => s.replace(/\n\s+"resolved": "https:[^\n]+/, '')],
+    // 적힌 판과 받는 것이 갈리면 `npm audit` 은 적힌 판을 보고 초록이다.
+    ['같은 꾸러미의 다른 판', (s) => s.replace(/(\/zod\/-\/zod-)[\d.]+\.tgz/, '$13.22.2.tgz')],
+    ['다른 꾸러미', (s) => s.replace(/\/zod\/-\/zod-/, '/is-odd/-/is-odd-')],
+    ['다른 이름을 빌린 꾸러미', (s) => s.replace('"node_modules/zod": {', '"node_modules/zod": {\n      "name": "is-odd",')],
   ])('탐지기가 문다 — %s', (_n, change) => {
     const before = repoText(LOCK)
     expect(change(before)).not.toBe(before)
@@ -614,8 +682,13 @@ describe('의존이 오는 곳 (B-179)', () => {
     const froms = files.flatMap((f) => repoText(f).split('\n').filter((l) => /^\s*FROM\b/i.test(l)))
     expect(froms).toHaveLength(1)
     expect(froms[0]).toMatch(/^FROM alpine:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/)
+    // 다른 이미지에서 베껴 오는 것과 빌드 문법을 바꾸는 것도 핀 밖에서 들어온다. 지금은 아무것도 복사하지 않는다.
+    expect(files.flatMap((f) => repoText(f).split('\n').filter((l) => /^\s*(COPY|ADD)\b|--from=|^#\s*syntax\s*=/i.test(l)))).toEqual([])
   })
 })
+
+/** ESLint 를 처음 적재하는 시험이 그 값을 혼자 문다 — 바쁜 PC 에서 기본 5초를 넘겨 제품과 무관하게 빨갰다(B-179). */
+const LINT = { timeout: 30_000 }
 
 /** 그 경로에 실제로 걸리는 규칙들. 없는 규칙은 빠진다 — 꺼진 것과 함께 `verify` 가 드러낸다. */
 const rulesAt = async (rel: string, ids: readonly string[]): Promise<Linter.RulesRecord> => {
@@ -644,7 +717,7 @@ const verify = (code: string, rules: Linter.RulesRecord): (string | null)[] =>
  * 규칙을 끄거나 일부 파일로 좁혀도 `npm run lint` 는 초록이다 — 위반이 없으니까. 그래서 모든 소스에 같은 규칙이 걸리는지 보고,
  * 그 옵션이 무는지는 가상 코드로 본다. 왜 `lintText` 가 아닌지는 아래 B-90 묶음이 적는다.
  */
-describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', () => {
+describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', LINT, () => {
   const RULES = ['no-console', 'no-restricted-properties', 'no-restricted-imports', 'no-restricted-syntax']
   const PATHS = ['packages/core/src/index.ts', 'packages/mcp-server/src/server.ts', 'test/integration/client.ts']
 
@@ -656,7 +729,7 @@ describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', ()
     const want = await rulesAt(PATHS[0]!, RULES)
     expect(Object.keys(want).sort()).toEqual([...RULES].sort())
     for (const f of files) expect(await rulesAt(f, RULES), f).toEqual(want)
-  }, 30_000)
+  })
 
   it.each([
     [`process.stdout.write('x')`, 'no-restricted-properties'],
@@ -713,7 +786,7 @@ describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', ()
  * `packages/mcp-server/test` 까지 물어 **정당한 사용자 4개 파일**이 빨개진다. 그쪽은
  * 공개 표면을 시험하는 것이 일이므로 패키지로 들어가는 것이 옳다.
  */
-describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', () => {
+describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', LINT, () => {
   const PKG = '@sentinel-ssh/core'
 
   /** 그 경로에서 import 가 금지된 모듈 이름들. 규칙이 없으면 빈 배열. */
@@ -889,7 +962,7 @@ describe('취약점 신고 경로 (B-76)', () => {
  * 쓴다**(`eslint/lib/config/config-loader.js` · 실측). 위 B-90 블록이 이미 설정을
  * 읽었으므로, 프로브를 만든 뒤의 판정은 **새 node 프로세스**에서 한다.
  */
-describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않는다 (B-57)', () => {
+describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않는다 (B-57)', LINT, () => {
   type GlobFn = (cwd: string) => string[]
 
   const loadHelper = async (): Promise<GlobFn> =>
@@ -985,7 +1058,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       if (await eslint.isPathIgnored(path.join(REPO_ROOT, f))) hidden.push(f)
     }
     expect(hidden, `린트에서 빠진 추적 파일: ${hidden.join(', ')}`).toEqual([])
-  }, 30_000)
+  })
 
   it('추적되는 최상위 아래의 무시 경로가 실제 설정에서 빠진다 — 새 프로세스', () => {
     // `scratchpad/` 는 깊이와 무관하게 무시된다(`.gitignore`). `packages/` 는 추적되므로
@@ -1012,5 +1085,5 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       rmSync(probe, { force: true })
       if (made) rmSync(dir, { recursive: true, force: true })
     }
-  }, 30_000)
+  })
 })

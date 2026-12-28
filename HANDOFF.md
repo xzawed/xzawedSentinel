@@ -52,6 +52,7 @@ npm error Cannot read properties of null (reading 'edgesOut')
 ```bash
 # 갱신은 npm 11 로. <두 주 전> 은 2026-01-31 같은 날짜다
 npx -y npm@11.19.0 install --ignore-scripts --package-lock-only --before=<두 주 전> <이름>@<버전>
+# 출하되는 것(ssh2 · zod · MCP SDK)은 -w packages/core 나 -w packages/mcp-server 를 붙인다. 빼면 루트에 새 의존이 생긴다
 npm ci --ignore-scripts                                           # 설치는 아무 npm 이나
 ```
 

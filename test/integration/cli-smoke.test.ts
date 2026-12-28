@@ -53,13 +53,13 @@ type Run = { code: number | null; stdout: Buffer; stderr: Buffer }
 
 /**
  * `cli.js` 를 띄우고 `lines` 를 한 줄씩 stdin 에 흘린 뒤 결과를 거둔다. **정해 둔 시간을 기다리지 않는다** — 바쁜 PC 에서 제품과
- * 무관하게 빨갰다(B-179). `replies` 가 있으면 그만큼의 줄이 오면 stdin 을 닫고, 없으면 스스로 끝나기를 기다린다. 상한은 매달린
+ * 무관하게 빨갰다(B-179). `replies` 가 있으면 그만큼의 줄이 오면 `quietMs` 뒤에 stdin 을 닫고, 없으면 스스로 끝나기를 기다린다. 상한은 매달린
  * 것을 끊는 자리이고, 거기 닿으면 던진다.
  *
  * `HOME`·`USERPROFILE` 을 스테이지로 돌린다 — 그래야 상태 디렉터리가 사용자 홈이 아니라
  * 임시 디렉터리에 생긴다.
  */
-const run = (args: string[], cfg: string, lines: unknown[], replies = 0): Promise<Run> =>
+const run = (args: string[], cfg: string, lines: unknown[], replies = 0, quietMs = 0): Promise<Run> =>
   new Promise<Run>((resolve, reject) => {
     const p = spawn(process.execPath, [CLI, ...args], {
       env: { ...process.env, SENTINEL_SSH_CONFIG: cfg, HOME: stage, USERPROFILE: stage },
@@ -75,7 +75,7 @@ const run = (args: string[], cfg: string, lines: unknown[], replies = 0): Promis
     }, 30_000)
     p.stdout.on('data', (d: Buffer) => {
       out.push(d)
-      if (replies > 0 && Buffer.concat(out).toString('utf8').split('\n').length > replies) p.stdin.end()
+      if (replies > 0 && Buffer.concat(out).toString('utf8').split('\n').length > replies) setTimeout(() => p.stdin.end(), quietMs)
     })
     p.stderr.on('data', (d: Buffer) => void err.push(d))
     // `exit` 가 아니라 `close` 다 — 그때는 두 스트림의 나머지가 다 왔다.
@@ -115,7 +115,8 @@ const LIST = { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
 
 describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
   it('정상 기동의 stdout 에 JSON-RPC 프레임 외의 바이트가 없다', async () => {
-    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 2)
+    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 2, 1500)
+    // 답이 온 뒤에 늦게 새는 것도 본다. 늘 이만큼 기다리는 것이라 바쁜 PC 에서도 헛되이 빨개지지 않는다.
     const { lines, bad } = frames(r.stdout)
 
     /**
