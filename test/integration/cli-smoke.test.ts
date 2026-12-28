@@ -52,31 +52,40 @@ afterAll(() => {
 type Run = { code: number | null; stdout: Buffer; stderr: Buffer }
 
 /**
- * `cli.js` 를 띄우고 `lines` 를 한 줄씩 stdin 에 흘린 뒤 결과를 거둔다.
+ * `cli.js` 를 띄우고 `lines` 를 한 줄씩 stdin 에 흘린 뒤 결과를 거둔다. **정해 둔 시간을 기다리지 않는다** — 바쁜 PC 에서 제품과
+ * 무관하게 빨갰다(B-179). `replies` 가 있으면 그만큼의 줄이 오면 stdin 을 닫고, 없으면 스스로 끝나기를 기다린다. 상한은 매달린
+ * 것을 끊는 자리이고, 거기 닿으면 던진다.
  *
  * `HOME`·`USERPROFILE` 을 스테이지로 돌린다 — 그래야 상태 디렉터리가 사용자 홈이 아니라
  * 임시 디렉터리에 생긴다.
  */
-const run = (args: string[], cfg: string, lines: unknown[], waitMs: number): Promise<Run> =>
-  new Promise<Run>((resolve) => {
+const run = (args: string[], cfg: string, lines: unknown[], replies = 0): Promise<Run> =>
+  new Promise<Run>((resolve, reject) => {
     const p = spawn(process.execPath, [CLI, ...args], {
       env: { ...process.env, SENTINEL_SSH_CONFIG: cfg, HOME: stage, USERPROFILE: stage },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     const out: Buffer[] = []
     const err: Buffer[] = []
-    p.stdout.on('data', (d: Buffer) => void out.push(d))
-    p.stderr.on('data', (d: Buffer) => void err.push(d))
-    let code: number | null = null
-    p.on('exit', (c) => {
-      code = c
+    const texts = (): Omit<Run, 'code'> => ({ stdout: Buffer.concat(out), stderr: Buffer.concat(err) })
+    const limit = setTimeout(() => {
+      p.kill('SIGKILL')
+      const { stdout, stderr } = texts()
+      reject(new Error(`30초 안에 끝나지 않았다. stdout=${stdout.toString('utf8')} stderr=${stderr.toString('utf8')}`))
+    }, 30_000)
+    p.stdout.on('data', (d: Buffer) => {
+      out.push(d)
+      if (replies > 0 && Buffer.concat(out).toString('utf8').split('\n').length > replies) p.stdin.end()
     })
+    p.stderr.on('data', (d: Buffer) => void err.push(d))
+    // `exit` 가 아니라 `close` 다 — 그때는 두 스트림의 나머지가 다 왔다.
+    p.on('close', (code) => {
+      clearTimeout(limit)
+      resolve({ code, ...texts() })
+    })
+    // 먼저 끝나는 명령은 stdin 을 읽지 않고 닫는다.
+    p.stdin.on('error', () => undefined)
     for (const l of lines) p.stdin.write(`${JSON.stringify(l)}\n`)
-    setTimeout(() => {
-      p.stdin.end()
-      p.kill()
-      setTimeout(() => resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err) }), 120)
-    }, waitMs)
   })
 
 /** stdout 을 줄로 갈라 **전부** JSON-RPC 프레임인지 본다. */
@@ -106,7 +115,7 @@ const LIST = { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
 
 describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
   it('정상 기동의 stdout 에 JSON-RPC 프레임 외의 바이트가 없다', async () => {
-    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 1500)
+    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 2)
     const { lines, bad } = frames(r.stdout)
 
     /**
@@ -120,7 +129,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
   })
 
   it('두 요청에 대한 응답이 실제로 돌아온다 (프레임이 우리 것인지 확인)', async () => {
-    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 1500)
+    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 2)
     const ids = frames(r.stdout).lines.map((l) => (JSON.parse(l) as { id?: unknown }).id)
     expect(ids).toContain(1)
     expect(ids).toContain(2)
@@ -148,7 +157,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
    * 이 설정에는 `transfer` 절이 없다 — 전송 둘은 그래도 등록되고, 부르면 `TRANSFER_DISABLED` 다.
    */
   it('등록된 툴이 여덟이다 — 부팅이 끝까지 갔다는 증거', async () => {
-    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 1500)
+    const r = await run([], path.join(stage, 'config.json'), [INIT, LIST], 2)
     let names: string[] = []
     for (const l of frames(r.stdout).lines) {
       const j = JSON.parse(l) as { result?: { tools?: { name: string }[] } }
@@ -222,7 +231,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
   })
 
   it('알 수 없는 서브커맨드는 exit(2) 이고 stdout 은 0바이트다', async () => {
-    const r = await run(['frobnicate'], path.join(stage, 'config.json'), [], 800)
+    const r = await run(['frobnicate'], path.join(stage, 'config.json'), [])
     expect(r.code).toBe(2)
     expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
     // 조용히 무시하면 운영자가 등록했다고 믿는다 — 반드시 stderr 로 말해야 한다.
@@ -230,7 +239,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
   })
 
   it('trust add 는 hostId 가 없으면 exit(2) 이고 사용법을 낸다 (B-89)', async () => {
-    const r = await run(['trust', 'add'], path.join(stage, 'config.json'), [], 800)
+    const r = await run(['trust', 'add'], path.join(stage, 'config.json'), [])
     expect(r.code).toBe(2)
     expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
     expect(r.stderr.toString('utf8')).toMatch(/trust add <hostId>/)
@@ -246,14 +255,14 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
    * 확인이 스크립트로 대체되면 그것은 자동 TOFU 와 관측상 같다 — 불변조건 2 가 금지한다.
    */
   it('파이프로 y 를 먹여도 trust add 가 거부한다 — 실물 TTY 게이트 (B-89)', async () => {
-    const r = await run(['trust', 'add', 'web1'], path.join(stage, 'config.json'), ['y'], 800)
+    const r = await run(['trust', 'add', 'web1'], path.join(stage, 'config.json'), ['y'])
     expect(r.code).toBe(2)
     expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
     expect(r.stderr.toString('utf8')).toMatch(/TTY/)
   })
 
   it('설정이 깨져 있으면 exit(1) 이고 stdout 은 0바이트다 (불변조건 9)', async () => {
-    const r = await run([], path.join(stage, 'broken.json'), [INIT], 800)
+    const r = await run([], path.join(stage, 'broken.json'), [INIT])
     expect(r.code).toBe(1)
     expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)
     expect(r.stderr.toString('utf8')).toMatch(/부팅 실패/)
@@ -276,7 +285,7 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
       writeFileSync(trust, '[]')
       if (process.platform !== 'win32') chmodSync(trust, 0o644)
 
-      const r = await run(['trust', 'list'], cfg, [], 1500)
+      const r = await run(['trust', 'list'], cfg, [])
       const err = r.stderr.toString('utf8')
       expect(r.code, err).toBe(0)
       expect(r.stdout.length, 'stdout 으로 샜다').toBe(0)

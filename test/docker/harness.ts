@@ -47,13 +47,17 @@ const dockerLogs = (id: string): string => {
   return `${r.stdout ?? ''}${r.stderr ?? ''}`
 }
 
-/** Docker 가 없으면 이 프로젝트만 스킵한다 — 유닛은 영향받지 않는다. */
-export function dockerAvailable(): boolean {
-  const r = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], {
-    encoding: 'utf8',
-    env: ENV,
-  })
-  return r.status === 0 && (r.stdout ?? '').trim() !== ''
+const askDocker = (): { status: number | null; stdout: string | null } =>
+  spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', env: ENV })
+
+/**
+ * Docker 가 없으면 이 프로젝트만 스킵한다 — 유닛은 영향받지 않는다. **CI 에서는 던진다**: 건너뛰면 초록인데 인용기 · 호스트키 ·
+ * 전송을 하나도 시험하지 않은 것이다(B-179).
+ */
+export function dockerAvailable(r = askDocker(), ci = process.env['CI']): boolean {
+  const have = r.status === 0 && (r.stdout ?? '').trim() !== ''
+  if (!have && ci === 'true') throw new Error('CI 인데 docker 가 없다 — 통합 시험을 건너뛰지 않는다')
+  return have
 }
 
 let imageBuilt = false

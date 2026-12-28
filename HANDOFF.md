@@ -13,7 +13,7 @@
 ```bash
 git clone https://github.com/xzawed/xzawedSentinel.git
 cd xzawedSentinel
-npm install --ignore-scripts     # --ignore-scripts 필수 (공급망)
+npm ci --ignore-scripts          # 락파일 그대로. --ignore-scripts 필수 (공급망)
 npm run check                    # 전부 초록이 정상
 ```
 
@@ -50,9 +50,14 @@ npm error Cannot read properties of null (reading 'edgesOut')
 적고 멈춰 있었다. **우회로는 이것이다**:
 
 ```bash
-npx -y npm@11.19.0 install --ignore-scripts --package-lock-only   # 갱신은 npm 11 로
+# 갱신은 npm 11 로. <두 주 전> 은 2026-01-31 같은 날짜다
+npx -y npm@11.19.0 install --ignore-scripts --package-lock-only --before=<두 주 전> <이름>@<버전>
 npm ci --ignore-scripts                                           # 설치는 아무 npm 이나
 ```
+
+**게시한 지 두 주가 안 된 버전은 쓰지 않는다**(소유자 결정 2026-10-27). 훔친 계정으로 올린 악성 버전은 대개 며칠 안에 내려간다.
+`--before` 가 함께 딸려 오는 것까지 그날 앞의 것으로 묶는다 — 직접 올리는 것만 보면 딸려 온 새 버전을 놓친다.
+dependabot 은 `cooldown` 으로 같은 만큼 기다린다. 보안 권고를 닫는 상향이 두 주를 못 기다리면 소유자에게 묻는다.
 
 ⚠ **`npx` 는 그 자체가 다운로드 후 실행이다.**
 `.npmrc` 의 `ignore-scripts=true` 가 **받아 온 패키지의 lifecycle 은 막지만**,

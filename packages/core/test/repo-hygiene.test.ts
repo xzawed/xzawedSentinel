@@ -5,14 +5,16 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { dockerAvailable } from '../../../test/docker/harness.js'
+import vitestConfig from '../../../vitest.config.js'
 
 /**
  * 저장소 위생 메타테스트 — **원시 NUL 바이트를 소스에 두지 않는다.**
@@ -32,7 +34,7 @@ import { describe, expect, it } from 'vitest'
  * 이유는, 편집 도구가 그것을 실제 NUL 로 접는 일이 실제로 일어나기 때문이다 — 이 테스트를
  * 쓰는 첫 시도가 바로 이 줄에서 스스로 걸렸다.
  *
- * 이 검사는 텍스트 확장자만 본다 — 픽스처 바이너리(`.png` 등)를 금지하지 않는다.
+ * 추적되는 파일 전부를 본다. 바이너리를 처음 들여오는 날 빨개지고, 그때 그 파일만 이름으로 뺀다.
  *
  * **열거는 파일시스템 walk 가 아니라 `git ls-files` 다.** 저장소 위생은 "저장소에 있는
  * 것"에 대한 주장이고, git 이 추적하지 않는 파일은 저장소에 있지 않다. 이 워크트리와
@@ -46,15 +48,12 @@ import { describe, expect, it } from 'vitest'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '../../..')
 
-const TEXT_EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.md', '.yml', '.yaml'])
-
-/** git 이 추적하는 텍스트 확장자 파일만, 절대 경로로 돌려준다. */
+/** git 이 추적하는 파일 **전부**를 절대 경로로 돌려준다. 확장자로 고르지 않는다 — `Dockerfile.sshd` · `.npmrc` 가 빠져 있었다(B-179). */
 function trackedTextFiles(root: string): string[] {
   const out = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
   return out
     .split('\0')
     .filter(Boolean)
-    .filter((rel) => TEXT_EXT.has(path.extname(rel)))
     .map((rel) => path.join(root, rel))
 }
 
@@ -93,6 +92,9 @@ const FORBIDDEN_CONTROL_BYTES: ReadonlySet<number> = new Set([
  * 순서가 갈린다. 이 저장소는 그 위협을 **설정**(B-129)과 **승인 화면**(B-39)에서는
  * 막으면서 **자기 소스**에서는 못 보고 있었다.
  *
+ * C1 제어문자(U+009B 는 터미널에서 ESC 의 짝이다) · 그려지지 않는 글자(한글 채움 U+3164) · 개행 없는 CR 도 같이 본다 — 전부 화면과
+ * 실물을 가른다(B-179). 이모지 뒤의 U+FE0F 만 뺀다: 옛 리뷰가 쓰고 아무것도 가리지 않는다.
+ *
  * ⚠ **이스케이프 표기는 통과한다** — `'a\\u200bb'` 는 텍스트이고 읽는 사람이 볼 수
  * 있다. 막는 것은 **보이지 않는 실물**이다. 그래서 고치는 법은 "지운다" 가 아니라
  * "이스케이프로 적는다" 이고, 픽스처의 의도는 그대로 산다.
@@ -101,7 +103,7 @@ const FORBIDDEN_CONTROL_BYTES: ReadonlySet<number> = new Set([
  * 옳다는 것을 **전제하지 않아야** 한다 — 술어가 좁아지면 이 게이트도 같이 눈이 먼다.
  * 대신 아래 자기 검사가 탐지기를 직접 흔든다(기존 `FORBIDDEN_CONTROL_BYTES` 와 같은 규율).
  */
-const INVISIBLE_FORMAT = /[\p{Cf}\u2028\u2029]/u
+const INVISIBLE_FORMAT = /[\u0080-\u009f\p{Cf}\u2028\u2029\u2800]|(?!\ufe0f)\p{Default_Ignorable_Code_Point}|\r(?!\n)/u
 
 /** 보이지 않는 포맷 문자를 가진 파일만 남긴다. */
 function filesWithInvisibleFormat(files: readonly string[]): string[] {
@@ -184,7 +186,7 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-cf-'))
     const probe = path.join(dir, 'probe.ts')
     try {
-      for (const cp of [0x202e, 0x200b, 0xfeff, 0x00ad, 0x2028]) {
+      for (const cp of [0x202e, 0x200b, 0xfeff, 0x00ad, 0x2028, 0x9b, 0x3164, 0x2800, 0xfe0e, 0x0d]) {
         writeFileSync(probe, `export const x = 'a${String.fromCharCode(cp)}b'\n`)
         expect(filesWithInvisibleFormat([probe]), `U+${cp.toString(16)} 를 놓친다`).toEqual([
           probe,
@@ -194,7 +196,7 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
       writeFileSync(probe, "export const x = 'a\\u202eb'\n")
       expect(filesWithInvisibleFormat([probe])).toEqual([])
       // 평범한 비ASCII 도 통과한다 — 이 게이트가 국제화를 막으면 안 된다.
-      writeFileSync(probe, "export const x = '한글-π-😀'\n")
+      writeFileSync(probe, "export const x = '한글-π-😀-❤\ufe0f'\r\n")
       expect(filesWithInvisibleFormat([probe])).toEqual([])
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -207,6 +209,24 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
 
   it('텍스트 소스에 C0 제어문자가 없다 — 저장소 전체', () => {
     expect(filesWithRawControlChars(files).map((f) => path.relative(REPO_ROOT, f))).toEqual([])
+  })
+
+  /** `-diff` 나 `binary` 가 붙은 파일은 디프에서 사라진다 — 검토자는 바뀐 줄을 못 본다(B-179). 지금 하나도 쓰지 않으므로 파일째 막는다. */
+  it('.gitattributes 가 없다 — 디프를 숨길 수 있다', () => {
+    const at = files.filter((f) => path.basename(f) === '.gitattributes').map((f) => path.relative(REPO_ROOT, f))
+    expect(at, '필요해졌으면 디프를 숨기는 속성(-diff · binary · -text · linguist-generated)이 없는지 세는 시험으로 바꾼다').toEqual([])
+  })
+
+  /** GitHub 의 비밀 스캔은 올라간 뒤에 말한다. 공개 저장소에서 그때는 늦다. 시험이 키가 필요하면 그 자리에서 만든다. */
+  const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----|PuTTY-User-Key-File-\d|b3BlbnNzaC1rZXktd[j]E/
+
+  it('추적되는 파일에 개인키가 없다 (B-179)', () => {
+    expect(files.filter((f) => PRIVATE_KEY.test(readFileSync(f, 'utf8'))).map((f) => path.relative(REPO_ROOT, f))).toEqual([])
+  })
+
+  it.each(['', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '])('탐지기가 개인키의 머리말을 문다 — "%s"', (kind) => {
+    expect(PRIVATE_KEY.test(`x\n-----BEGIN ${kind}PRIVATE${' '}KEY-----\n`)).toBe(true)
+    expect(PRIVATE_KEY.test(Buffer.from('openssh-key-v1\0').toString('base64'))).toBe(true)
   })
 
   /**
@@ -257,35 +277,29 @@ describe('저장소 위생 — 원시 NUL 바이트', () => {
 describe('공급망 — `--ignore-scripts` 를 기계가 집행한다 (라운드69)', () => {
   const NPMRC = path.join(REPO_ROOT, '.npmrc')
 
-  /** 주석·빈 줄을 걷어내고 **설정으로서** 켜져 있는지만 본다. */
-  const ignoreScriptsOn = (body: string): boolean =>
+  /** 주석과 빈 줄을 걷어낸 나머지. npm 은 같은 열쇠가 둘이면 **뒤의 것**을 쓴다. */
+  const settings = (body: string): string[] =>
     body
-      .split(String.fromCharCode(10))
+      .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l !== '' && !l.startsWith(';') && !l.startsWith('#'))
-      .some((l) => /^ignore-scripts[ \t]*=[ \t]*true$/.test(l))
+      .filter((l) => l !== '' && !/^[;#]/.test(l))
 
-  it('.npmrc 가 추적되고 있다 — 로컬에만 있으면 clone 한 사람은 무방비다', () => {
-    const tracked = execFileSync('git', ['ls-files', '.npmrc'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
-    expect(tracked, '.npmrc 가 git 에 없다').toBe('.npmrc')
+  it('.npmrc 가 하나 추적되고 있다 — 로컬에만 있으면 clone 한 사람은 무방비다', () => {
+    const tracked = execFileSync('git', ['ls-files', '.npmrc', '**/.npmrc'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
+    expect(tracked, '.npmrc 가 git 에 없거나 둘 이상이다').toBe('.npmrc')
   })
 
-  it('.npmrc 가 ignore-scripts=true 를 켠다', () => {
-    expect(ignoreScriptsOn(readFileSync(NPMRC, 'utf8')), '.npmrc 에 ignore-scripts=true 가 없다').toBe(true)
+  /** 다른 설정이 하나라도 들어오면 빨갛다 — `registry` 한 줄이면 의존이 다른 곳에서 온다(B-179). */
+  it('.npmrc 가 ignore-scripts=true 하나만 켠다', () => {
+    expect(settings(readFileSync(NPMRC, 'utf8'))).toEqual(['ignore-scripts=true'])
   })
 
-  /**
-   * **자기 검사** — 위 술어가 실제로 무는지. 없으면 정규식이 조용히 아무것도 안 잡아도
-   * 초록이다(그 형태로 이 저장소가 이미 무너진 적이 있다).
-   */
-  it('탐지기가 실제로 문다 — 주석 처리된 설정은 통과시키지 않는다', () => {
-    expect(ignoreScriptsOn('ignore-scripts=true'), '참인 경우를 못 잡는다').toBe(true)
-    expect(ignoreScriptsOn('ignore-scripts = true'), '공백이 있으면 못 잡는다').toBe(true)
-    expect(ignoreScriptsOn('# ignore-scripts=true'), '주석을 설정으로 읽는다').toBe(false)
-    expect(ignoreScriptsOn('; ignore-scripts=true'), '세미콜론 주석을 설정으로 읽는다').toBe(false)
-    expect(ignoreScriptsOn('ignore-scripts=false'), 'false 를 true 로 읽는다').toBe(false)
-    expect(ignoreScriptsOn(''), '빈 파일을 통과시킨다').toBe(false)
-  })
+  it.each(['# ignore-scripts=true', '; ignore-scripts=true', 'ignore-scripts=true\nignore-scripts=false', 'ignore-scripts=true\r\nregistry=https://x.example', ''])(
+    '탐지기가 실제로 문다 — %j',
+    (body) => {
+      expect(settings(body)).not.toEqual(['ignore-scripts=true'])
+    },
+  )
 
   /**
    * **우리 쪽 lifecycle 스크립트가 없어야 `.npmrc` 가 안전하다.** 누가 `prepare` 를
@@ -306,278 +320,300 @@ describe('공급망 — `--ignore-scripts` 를 기계가 집행한다 (라운드
   })
 })
 
+/** 주석과 줄 모양이 아니라 **읽힌 값**을 본다 — `includes` 와 정규식은 주석 처리한 줄도, 뒤에 `=false` 를 붙인 줄도 통과시켰다. */
+const { load: readYaml } = createRequire(import.meta.url)('js-yaml') as { load: (text: string) => unknown }
+const repoText = (rel: string): string => readFileSync(path.join(REPO_ROOT, rel), 'utf8').replaceAll('\r\n', '\n')
+const trackedUnder = (...paths: string[]): string[] =>
+  execFileSync('git', ['ls-files', '-z', ...paths], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\0').filter(Boolean)
+
+/** 한 자리만 바꾼다. 바꿀 글자가 없어지면 변이가 헛돌아 초록이 되므로 던진다. */
+const swap = (text: string, from: string, to: string): string => {
+  if (text.split(from).length !== 2) throw new Error(`바꿀 자리가 하나가 아니다: ${from}`)
+  return text.replace(from, () => to)
+}
+
 /**
- * **저장소 규칙이 이름으로 요구하는 검사가 실제로 나오는가 (B-179 · 소유자 결정 2026-12-27).**
+ * **CI 가 하는 일을 통째로 잠근다 (B-179 · B-135 · B-74).**
  *
- * `main` 의 규칙은 아래 일곱 이름이 초록이어야 병합하게 한다. 규칙은 GitHub 에 있어 여기서 읽지 못한다. 잡의 이름이나 매트릭스
- * 값이 바뀌면 옛 이름은 영원히 보고되지 않아 **모든 PR 이 막히고**, 새 이름은 아무도 요구하지 않는다.
+ * 관문을 비우는 길은 셀 수 없다 — 단계를 지운다 · `if: false` 를 단다 · `continue-on-error` 로 삼킨다 · `shell` 을 바꿔 종료코드를
+ * 버린다 · 경로 필터로 아예 안 돌린다 · 권한을 넓힌다. 하나씩 막으면 다음 것이 샌다. 그래서 막을 것을 세지 않고 **있어야 할 것
+ * 전부**를 적고, 읽힌 값이 그것과 정확히 같은지 본다. 모르는 열쇠가 하나라도 있으면 빨갛다.
+ *
+ * ⚠ **CI 를 고치면 이 표도 고쳐야 한다. 그것이 요점이다** — 관문이 바뀐 것이 디프에 두 번 나온다. 표에서 뺀 것은 바꿔도 관문이
+ * 약해지지 않는 것뿐이다: 액션의 SHA(dependabot 이 올린다 — 꼴은 따로 본다) · 단계의 이름 · 잡의 시한 · `concurrency`.
  */
-describe('CI — 필수 검사의 이름 (B-179)', () => {
-  const REQUIRED = [
-    'audit (deps)',
-    'audit lock (macos-latest)',
-    'audit lock (windows-latest)',
-    'check (node 20.19)',
-    'check (node 22.12)',
-    'check (node 24)',
-    'integration (real sshd)',
+describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
+  const CI = '.github/workflows/ci.yml'
+  const PINNED = /^([\w.-]+\/[\w./-]+)@[0-9a-f]{40}$/
+
+  const setup = (node: string): unknown[] => [
+    { uses: 'actions/checkout' },
+    { uses: 'actions/setup-node', with: { 'node-version': node, cache: 'npm' } },
+    { run: 'npm ci --ignore-scripts' },
   ]
-
-  /**
-   * 이 파일이 쓰는 모양만 읽는다. 모르는 모양은 던진다 — 조용히 건너뛰면 이름이 바뀐 것을 못 본다. 잡의 열쇠도 그렇다: `uses` 는
-   * 다른 이름을 내고, `if` 와 `needs` 는 건너뛴 잡을 초록으로 세게 한다.
-   */
-  const JOB_KEYS: readonly string[] = ['name', 'runs-on', 'timeout-minutes', 'strategy', 'steps']
-  const checkNamesOf = (yaml: string): string[] => {
-    const lines = yaml.split(/\r?\n/).filter((l) => !/^\s*(#|$)/.test(l))
-    const from = lines.indexOf('jobs:')
-    if (from < 0) throw new Error('jobs: 가 없다')
-    const names: string[] = []
-    const jobs: { id: string; body: string[] }[] = []
-    for (const line of lines.slice(from + 1)) {
-      if (!line.startsWith(' ')) break
-      const id = /^ {2}(\S.*):$/.exec(line)?.[1]
-      if (id !== undefined) jobs.push({ id, body: [] })
-      else if (/^ {4}/.test(line) && jobs.length > 0) jobs.at(-1)?.body.push(line)
-      else throw new Error(`읽을 수 없는 줄이다: ${line}`)
-    }
-    for (const { id, body } of jobs) {
-      for (const line of body) {
-        const key = /^ {4}([^ :][^:]*)/.exec(line)?.[1]
-        if (key !== undefined && !JOB_KEYS.includes(key)) throw new Error(`${id}: 모르는 열쇠다: ${line}`)
-      }
-      const name = body.map((l) => /^ {4}name: (.+)$/.exec(l)?.[1]).find((n) => n !== undefined)
-      const at = body.findIndex((l) => /^ {6}matrix:/.test(l))
-      const axes: [string, string[]][] = []
-      for (const line of at < 0 ? [] : body.slice(at + 1)) {
-        if (!line.startsWith('        ')) break
-        const [, key, list] = /^ {8}([\w-]+): \[([^\]]+)\]$/.exec(line) ?? []
-        if (key === undefined || list === undefined) throw new Error(`${id}: 읽을 수 없는 매트릭스다: ${line}`)
-        axes.push([key, list.split(',').map((v) => v.trim().replace(/^(['"])(.*)\1$/, '$2'))])
-      }
-      if (at >= 0 && (axes.length === 0 || name === undefined)) throw new Error(`${id}: 매트릭스의 이름을 정할 수 없다`)
-      let made = [name ?? id]
-      for (const [key, values] of axes) {
-        const slot = `\${{ matrix.${key} }}`
-        if (!made.every((n) => n.includes(slot))) throw new Error(`${id}: 이름이 ${key} 를 쓰지 않는다`)
-        made = made.flatMap((n) => values.map((v) => n.replaceAll(slot, v)))
-      }
-      if (made.some((n) => n.includes('${{') || /^['"]/.test(n) || / #/.test(n))) throw new Error(`${id}: 이름을 읽을 수 없다: ${made.join()}`)
-      names.push(...made)
-    }
-    return names.sort()
+  const EXPECTED = {
+    name: 'CI',
+    on: { push: { branches: ['main'] }, pull_request: null },
+    permissions: { contents: 'read' },
+    jobs: {
+      check: {
+        name: 'check (node ${{ matrix.node }})',
+        'runs-on': 'ubuntu-latest',
+        strategy: { 'fail-fast': false, matrix: { node: ['20.19', '22.12', '24'] } },
+        steps: [...setup('${{ matrix.node }}'), { run: 'npm run check' }],
+      },
+      'audit-lock': {
+        name: 'audit lock (${{ matrix.os }})',
+        'runs-on': '${{ matrix.os }}',
+        strategy: { 'fail-fast': false, matrix: { os: ['macos-latest', 'windows-latest'] } },
+        steps: [
+          ...setup('22.12'),
+          { run: 'npm run typecheck' },
+          {
+            run: 'npx vitest run --project unit packages/core/test/audit-lock.test.ts packages/core/test/audit.test.ts packages/core/test/trust-store-edges.test.ts',
+          },
+        ],
+      },
+      integration: {
+        name: 'integration (real sshd)',
+        'runs-on': 'ubuntu-latest',
+        steps: [
+          ...setup('22.12'),
+          { run: "docker version --format '{{.Server.Version}}'" },
+          { run: 'npm run typecheck' },
+          { run: 'npm run test:integration' },
+        ],
+      },
+      audit: {
+        name: 'audit (deps)',
+        'runs-on': 'ubuntu-latest',
+        steps: [
+          ...setup('22.12'),
+          // 출하되는 것과 빌드 머신에서 도는 것을 다른 등급으로 문다. 한 줄로 합치면 뒤쪽을 끌 때 앞쪽도 같이 꺼진다.
+          { run: 'npm audit --omit=dev --audit-level=high' },
+          { run: 'npm audit --audit-level=moderate' },
+        ],
+      },
+    },
   }
-  const ci = (): string => readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
 
-  it('ci.yml 이 내는 검사가 정확히 그 일곱이다', () => {
-    expect(
-      checkNamesOf(ci()),
-      'CI 검사의 이름이 저장소 규칙(ruleset)이 요구하는 이름과 갈렸다 — 규칙이 옛 이름을 기다려 모든 PR 의 병합이 막힌다. 소유자가 규칙을 같이 바꾸고 이 목록도 고친다',
-    ).toEqual(REQUIRED)
+  type Step = Record<string, unknown>
+  type Job = Record<string, unknown> & { steps?: Step[] }
+  const without = (o: Record<string, unknown>, ...keys: string[]): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)))
+
+  /** 표에서 뺀다고 적은 것만 걷어낸다. SHA 가 아닌 `uses` 는 그대로 남아 표와 갈린다. */
+  const shapeOf = (yaml: string): Record<string, unknown> => {
+    const doc = readYaml(yaml) as Record<string, unknown> & { jobs: Record<string, Job> }
+    const jobs = Object.entries(doc.jobs).map(([id, job]) => [
+      id,
+      {
+        ...without(job, 'timeout-minutes'),
+        steps: (job.steps ?? []).map((s) => ({
+          ...without(s, 'name'),
+          ...(typeof s['uses'] === 'string' ? { uses: s['uses'].replace(PINNED, '$1') } : {}),
+        })),
+      },
+    ])
+    return { ...without(doc, 'concurrency'), jobs: Object.fromEntries(jobs) as unknown }
+  }
+
+  it('ci.yml 이 표와 정확히 같다', () => {
+    expect(shapeOf(repoText(CI)), 'CI 가 하는 일이 바뀌었다 — 관문을 약하게 한 것이 아닌지 보고 표를 같이 고친다').toStrictEqual(EXPECTED)
+  })
+
+  /** 표 밖에서 도는 것이 없어야 표가 전부다. 자동 병합 워크플로도 여기서 걸린다(B-134). */
+  it('.github 에 다른 워크플로나 액션이 없다', () => {
+    expect(trackedUnder('.github').sort()).toEqual(['.github/dependabot.yml', CI])
   })
 
   it.each<[string, string, string]>([
-    ['잡의 이름', 'name: integration (real sshd)', 'name: integration'],
-    ['매트릭스 값', "'22.12', '24']", "'22.13', '24']"],
-    ['매트릭스 값을 뺀다', "['20.19', ", '['],
-    ['매트릭스 이름의 틀', 'name: audit lock (', 'name: lock ('],
-    ['새 잡', 'jobs:\n', 'jobs:\n  extra:\n    runs-on: ubuntu-latest\n'],
-  ])('탐지기가 문다 — %s', (_n, from, to) => {
-    const yaml = ci().replaceAll('\r\n', '\n')
-    expect(yaml.split(from), '바꿀 자리가 하나가 아니다').toHaveLength(2)
-    expect(checkNamesOf(yaml.replace(from, to))).not.toEqual(REQUIRED)
+    ['PR 에서 안 돈다', '  pull_request:\n', ''],
+    ['PR 의 경로를 거른다', '  pull_request:\n', "  pull_request:\n    paths-ignore: ['packages/**']\n"],
+    ['PR 의 대상 가지를 거른다', '  pull_request:\n', '  pull_request:\n    branches: [release]\n'],
+    ['비밀을 쥐고 도는 트리거', '  pull_request:\n', '  pull_request_target:\n'],
+    ['권한을 넓힌다', 'permissions:\n  contents: read\n', 'permissions: write-all\n'],
+    ['잡의 권한을 넓힌다', '    name: audit (deps)\n', '    name: audit (deps)\n    permissions: write-all\n'],
+    ['워크플로의 환경이 설치 스크립트를 켠다', '\njobs:\n', '\nenv:\n  npm_config_ignore_scripts: "false"\njobs:\n'],
+    ['기본 셸이 종료코드를 버린다', '\njobs:\n', '\ndefaults:\n  run:\n    shell: bash {0} || true\njobs:\n'],
+    ['단계의 셸이 종료코드를 버린다', '      - run: npm run check\n', '      - run: npm run check\n        shell: bash {0} || true\n'],
+    ['검사 단계를 지운다', '      - run: npm run check\n', ''],
+    ['검사 단계를 주석 처리한다', '      - run: npm run check\n', '      # - run: npm run check\n'],
+    ['검사 단계를 비운다', '      - run: npm run check\n', '      - run: "true"\n'],
+    ['검사의 실패를 삼킨다', '      - run: npm run check\n', '      - run: npm run check || true\n'],
+    ['검사 단계에 조건을 단다', '      - run: npm run check\n', '      - run: npm run check\n        if: false\n'],
+    ['검사 단계의 폴더를 옮긴다', '      - run: npm run check\n', '      - run: npm run check\n        working-directory: docs\n'],
+    ['단계의 실패를 넘긴다', '      - run: npm run test:integration\n', '      - run: npm run test:integration\n        continue-on-error: true\n'],
+    ['잡의 실패를 넘긴다', '    name: audit (deps)\n', '    name: audit (deps)\n    continue-on-error: true\n'],
+    ['잡에 조건을 단다', '    name: audit (deps)\n', '    name: audit (deps)\n    if: false\n'],
+    ['잡을 다른 잡에 맨다', '    name: audit (deps)\n', '    name: audit (deps)\n    needs: check\n'],
+    ['잡을 컨테이너로 옮긴다', '    name: audit (deps)\n', '    name: audit (deps)\n    container: evil/image\n'],
+    ['docker 가 있는지 안 본다', "        run: docker version --format '{{.Server.Version}}'\n", '        run: "true"\n'],
+    ['런타임 권고의 등급을 낮춘다', '--omit=dev --audit-level=high', '--omit=dev --audit-level=critical'],
+    ['개발 의존의 권고를 안 본다', '      - run: npm audit --audit-level=moderate\n', '      # - run: npm audit --audit-level=moderate\n'],
+    ['매트릭스에서 하나를 뺀다', '        node: [', "        exclude: [{ node: '24' }]\n        node: ["],
+    ['매트릭스 값을 바꾼다', "'22.12', '24']", "'22.13', '24']"],
+    ['잡의 이름을 바꾼다', 'name: integration (real sshd)', 'name: integration'],
+    ['잡을 더한다', '\njobs:\n', '\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    steps: []\n'],
+  ])('표가 문다 — %s', (_n, from, to) => {
+    expect(shapeOf(swap(repoText(CI), from, to))).not.toStrictEqual(EXPECTED)
   })
 
-  it.each<[string, string]>([
-    ['include', "jobs:\n  a:\n    name: a (${{ matrix.x }})\n    strategy:\n      matrix:\n        x: [1]\n        include:\n          - x: 2\n"],
-    ['쓰지 않는 축', "jobs:\n  a:\n    name: a\n    strategy:\n      matrix:\n        x: [1, 2]\n"],
-    ['이름 없는 매트릭스', "jobs:\n  a:\n    strategy:\n      matrix:\n        x: [1, 2]\n"],
-    ['다른 식', "jobs:\n  a:\n    name: a ${{ github.ref }}\n"],
-    ['jobs 가 없다', 'name: CI\n'],
-    // 이름은 그대로 읽히는데 GitHub 이 다른 이름을 내거나, 돌지 않고도 초록으로 센다.
-    ['다른 워크플로를 부르는 잡', 'jobs:\n  a:\n    name: a\n    uses: ./.github/workflows/b.yml\n'],
-    ['조건이 붙은 잡', 'jobs:\n  a:\n    name: a\n    if: false\n    runs-on: x\n'],
-    ['다른 잡에 매인 잡', 'jobs:\n  a:\n    name: a\n    needs: b\n    runs-on: x\n'],
-    ['따옴표 친 열쇠', 'jobs:\n  a:\n    name: a\n    "uses": ./b.yml\n'],
-  ])('모르는 모양은 던진다 — %s', (_n, yaml) => {
-    expect(() => checkNamesOf(yaml)).toThrow()
-  })
-})
-
-/**
- * **CI 게이트의 범위를 기계가 센다 (라운드69 Q5 — 생존한 변이).**
- *
- * 공급망 작업을 끝내고 mutation 을 돌렸더니 **CI 의 dev 축 audit 줄을 지워도 전부
- * 초록**이었다. `ci.yml` 을 읽는 테스트가 하나도 없었기 때문이다.
- *
- * 그 줄은 지금 **백로그와 커밋 메시지가 "넓혔다" 고 주장하는 대상**이다. 주장하는
- * 성질에 집행자가 없으면 조용히 거짓이 된다 — 이 저장소가 세 번 당한 형태이고
- * `CLAUDE.md` 의 다섯째 규칙이 그것이다.
- *
- * ⚠ **좁게 잡는다.** YAML 모양 전반을 고정하면 워크플로를 못 고치게 된다. 여기서
- * 세는 것은 **audit 잡이 두 범위를 다 도는가** 하나다.
- */
-describe('CI — audit 게이트가 좁아지지 않는다 (라운드69)', () => {
-  const ci = (): string => readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
-
-  /** `npm audit` 을 부르는 줄만 모은다. */
-  const auditSteps = (): string[] =>
-    ci()
-      .split(String.fromCharCode(10))
-      .map((l) => l.trim())
-      .filter((l) => l.includes('npm audit'))
-
-  it('열거가 공허하지 않다 — audit 줄을 못 찾으면 아래가 전부 무의미하다', () => {
-    expect(auditSteps().length, 'ci.yml 에서 npm audit 줄을 못 찾았다').toBeGreaterThan(0)
+  it.each<[string, (s: string) => string]>([
+    ['설치 스크립트를 켠다', (s) => s.replace('npm ci --ignore-scripts\n', 'npm ci --ignore-scripts=false\n')],
+    ['이름 붙인 단계로 하나 더 설치한다', (s) => s.replace('      - run: npm run check\n', '      - name: 도구\n        run: npm i -g x\n      - run: npm run check\n')],
+    ['떠 있는 태그', (s) => s.replace(/uses: actions\/checkout@\S+/, 'uses: actions/checkout@v7')],
+    ['따옴표 친 열쇠의 떠 있는 태그', (s) => s.replace(/uses: actions\/checkout@\S+/, '"uses": actions/checkout@v7')],
+    ['짧은 SHA', (s) => s.replace(/(uses: actions\/checkout@\w{7})\w+/, '$1')],
+    ['다른 주인의 액션', (s) => s.replace('actions/checkout@', 'acti0ns/checkout@')],
+    ['다른 커밋을 받는다', (s) => s.replace(/(uses: actions\/checkout@.*\n)/, '$1        with:\n          ref: main\n')],
+  ])('표가 문다 — %s', (_n, change) => {
+    const before = repoText(CI)
+    expect(change(before)).not.toBe(before)
+    expect(shapeOf(change(before))).not.toStrictEqual(EXPECTED)
   })
 
-  /** 출하되는 것 — 가장 엄격한 자리. 이것이 빠지면 런타임 취약점이 통과한다. */
-  it('런타임 의존을 high 에서 문다', () => {
-    const hit = auditSteps().filter((l) => l.includes('--omit=dev') && l.includes('--audit-level=high'))
-    expect(hit, '런타임 audit 줄이 없다').toHaveLength(1)
-  })
-
-  /**
-   * **dev 축 (B-74 잔여의 답).** `--omit=dev` 가 **없는** audit 줄이 있어야 빌드
-   * 머신에서 도는 코드까지 센다. 이 줄을 지우는 변이가 실제로 살아남았었다.
-   */
-  it('dev 를 포함한 전체를 moderate 에서 문다 — 좁히면 빨개진다', () => {
-    const hit = auditSteps().filter((l) => !l.includes('--omit=dev') && l.includes('--audit-level=moderate'))
-    expect(hit, 'dev 축 audit 줄이 사라졌다 — B-74 가 되돌려졌다').toHaveLength(1)
-  })
-
-  /** 자기 검사 — 유도기가 실제로 무는지. 없으면 필터가 조용히 0건이어도 초록이다. */
-  it('탐지기가 실제로 문다 — 좁힌 형태를 구분한다', () => {
-    const narrowed = ['- run: npm audit --omit=dev --audit-level=high']
-    const dev = narrowed.filter((l) => !l.includes('--omit=dev') && l.includes('--audit-level=moderate'))
-    expect(dev, '좁힌 워크플로를 넓은 것으로 읽는다').toHaveLength(0)
-  })
-
-  /** 설치 경로가 전부 같은 규칙을 타는가 — 한 잡만 빠져도 그 잡은 무방비다. */
-  it('모든 설치 단계가 --ignore-scripts 를 붙인다', () => {
-    const installs = ci()
-      .split(String.fromCharCode(10))
-      .map((l) => l.trim())
-      .filter((l) => /^-\s*run:\s*npm (ci|install)\b/.test(l))
-    expect(installs.length, '설치 단계를 못 찾았다').toBeGreaterThan(0)
-    const bare = installs.filter((l) => !l.includes('--ignore-scripts'))
-    expect(bare, `--ignore-scripts 없는 설치 단계: ${bare.join(' | ')}`).toEqual([])
-  })
-})
-
-/**
- * **CI 러너 쪽에도 같은 공급망 규율을 건다 (B-135, 소유자 결정 2026-09-13).**
- *
- * 의존 설치는 `--ignore-scripts` 로 못박아 두고 **워크플로가 부르는 액션은 떠 있는
- * 태그**였다(`actions/checkout@v5`). 태그는 옮길 수 있으므로 같은 워크플로가 어느 날
- * 다른 코드를 돈다 — 그리고 그 코드는 **저장소 전체와 `GITHUB_TOKEN` 을 본다.**
- *
- * 그래서 `uses:` 는 **40자 커밋 SHA** 여야 한다. 버전은 그 옆 주석이 말하고, dependabot
- * 이 그 주석을 읽어 SHA 를 갱신한다([B-134] 가 그것을 켰다) — 핀의 유지 부담이
- * 거기서 사라진다.
- *
- * ⚠ **좁게 잡는다.** 액션의 신뢰성 자체(누가 만들었나)는 여기서 못 센다. 세는 것은
- * **불변성**뿐이다 — 어제 돈 것과 오늘 돌 것이 같은 바이트인가.
- */
-describe('CI — 액션이 SHA 로 핀돼 있다 (B-135)', () => {
-  const WORKFLOW_DIR = path.join(REPO_ROOT, '.github/workflows')
-
-  const usesLines = (): { file: string; line: number; ref: string }[] => {
-    const out: { file: string; line: number; ref: string }[] = []
-    for (const f of readdirSync(WORKFLOW_DIR)) {
-      if (!f.endsWith('.yml') && !f.endsWith('.yaml')) continue
-      readFileSync(path.join(WORKFLOW_DIR, f), 'utf8')
-        .split(String.fromCharCode(10))
-        .forEach((l, i) => {
-          const m = /^[-\s]*uses:\s*(\S+)/.exec(l)
-          if (m?.[1] !== undefined) out.push({ file: f, line: i + 1, ref: m[1] })
-        })
-    }
-    return out
-  }
-
-  it('열거가 공허하지 않다 — uses 를 못 찾으면 아래가 무의미하다', () => {
-    expect(usesLines().length, '워크플로에서 uses: 를 못 찾았다').toBeGreaterThan(0)
-  })
-
-  it('모든 uses 가 40자 커밋 SHA 다 — 떠 있는 태그 금지', () => {
-    const floating = usesLines()
-      .filter(({ ref }) => !/@[0-9a-f]{40}$/.test(ref))
-      .map(({ file, line, ref }) => `${file}:${String(line)} ${ref}`)
-    expect(floating, `SHA 로 핀되지 않은 액션: ${floating.join(' | ')}`).toEqual([])
-  })
-
-  /** 자기 검사 — 탐지기가 실제로 무는지. 없으면 정규식이 조용히 0건이어도 초록이다. */
-  it('탐지기가 실제로 문다 — 태그와 SHA 를 구분한다', () => {
-    const bad = /@[0-9a-f]{40}$/.test('actions/checkout@v5')
-    const short = /@[0-9a-f]{40}$/.test('actions/checkout@fbc6f39')
-    const good = /@[0-9a-f]{40}$/.test('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09')
-    expect(bad, '태그를 SHA 로 읽는다').toBe(false)
-    expect(short, '짧은 SHA 를 통과시킨다').toBe(false)
-    expect(good, '진짜 SHA 를 못 잡는다').toBe(true)
-  })
-
-  /**
-   * **버전 주석이 있어야 dependabot 이 갱신한다.** SHA 만 있으면 사람도 봇도 그것이
-   * 무슨 버전인지 모르고, 핀은 영원히 낡는다 — 그것이 [B-135] 가 저울질한 비용이다.
-   */
+  /** SHA 만 있으면 사람도 봇도 무슨 버전인지 모른다. dependabot 이 이 주석을 읽어 핀을 올린다. */
   it('핀마다 버전 주석이 붙어 있다 — 없으면 핀이 영원히 낡는다', () => {
-    const missing: string[] = []
-    for (const f of readdirSync(WORKFLOW_DIR)) {
-      if (!f.endsWith('.yml') && !f.endsWith('.yaml')) continue
-      readFileSync(path.join(WORKFLOW_DIR, f), 'utf8')
-        .split(String.fromCharCode(10))
-        .forEach((l, i) => {
-          if (!/^[-\s]*uses:/.test(l)) return
-          if (!/#\s*v?\d+\.\d+\.\d+/.test(l)) missing.push(`${f}:${String(i + 1)}`)
-        })
-    }
-    expect(missing, `버전 주석 없는 핀: ${missing.join(' | ')}`).toEqual([])
+    const doc = readYaml(repoText(CI)) as { jobs: Record<string, { steps: Step[] }> }
+    const uses = Object.values(doc.jobs).flatMap((j) => j.steps.flatMap((s) => (typeof s['uses'] === 'string' ? [s['uses']] : [])))
+    const noted = [...repoText(CI).matchAll(/^ +- uses: (\S+) # v\d+\.\d+\.\d+$/gm)].map((m) => m[1])
+    expect(uses.length).toBeGreaterThan(0)
+    expect(noted).toEqual(uses)
+  })
+
+  /**
+   * **저장소 규칙(ruleset)이 요구하는 이름이다 (소유자 결정 2026-12-27).** 규칙은 GitHub 에 있어 여기서 읽지 못한다. 이름이 바뀌면
+   * 규칙이 옛 이름을 영영 기다려 **모든 PR 의 병합이 막히고**, 새 이름은 아무도 요구하지 않는다. 위의 표와 이 목록을 고칠 때는
+   * 소유자가 규칙도 같이 바꾼다.
+   */
+  it('검사의 이름이 저장소 규칙이 요구하는 일곱이다', () => {
+    const names = Object.values(EXPECTED.jobs).flatMap((j) => {
+      const [axis, values] = Object.entries('strategy' in j ? j.strategy.matrix : {})[0] ?? []
+      return values === undefined ? [j.name] : values.map((v: string) => j.name.replace(`\${{ matrix.${String(axis)} }}`, v))
+    })
+    expect(names.sort()).toEqual([
+      'audit (deps)',
+      'audit lock (macos-latest)',
+      'audit lock (windows-latest)',
+      'check (node 20.19)',
+      'check (node 22.12)',
+      'check (node 24)',
+      'integration (real sshd)',
+    ])
+  })
+
+  /** CI 가 부르는 이름의 속이다. 여기가 비면 위의 표는 그대로인데 아무것도 검사하지 않는다. */
+  it('CI 가 부르는 스크립트의 속이 그대로다', () => {
+    expect((JSON.parse(repoText('package.json')) as { scripts: unknown }).scripts).toStrictEqual({
+      typecheck: 'tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false',
+      lint: 'eslint . --max-warnings 0',
+      test: 'vitest run --project unit',
+      'test:integration': 'vitest run --project integration',
+      check: 'npm run typecheck && npm run lint && npm run test',
+    })
+  })
+
+  /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
+  it('추적되는 시험 파일이 전부 어느 프로젝트에 든다', () => {
+    const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[] } }[]
+    expect(Object.keys(vitestConfig.test ?? {})).toEqual(['projects'])
+    expect(projects.map((p) => [p.test.name, p.test.include])).toEqual([
+      ['unit', ['packages/*/test/**/*.test.ts']],
+      ['integration', ['test/integration/**/*.test.ts']],
+    ])
+    const allowed = ['name', 'include', 'testTimeout', 'hookTimeout', 'fileParallelism']
+    expect(projects.flatMap((p) => Object.keys(p.test)).filter((k) => !allowed.includes(k))).toEqual([])
+    const tests = trackedUnder().filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f))
+    expect(tests.length).toBeGreaterThan(50)
+    expect(tests.filter((f) => !/^(packages\/[^/]+\/test|test\/integration)\/(.+\/)?[^/]+\.test\.ts$/.test(f))).toEqual([])
+    expect(trackedUnder().filter((f) => /(^|\/)(vite|vitest)\.(config|workspace|projects)\./.test(f))).toEqual(['vitest.config.ts'])
+  })
+
+  /** docker 가 없으면 컨테이너 시험은 건너뛴다. CI 에서 그러면 초록인데 아무것도 시험하지 않은 것이다. */
+  it('CI 에서 docker 가 없으면 건너뛰지 않고 던진다', () => {
+    const missing = { status: 1, stdout: '' }
+    expect(dockerAvailable({ status: 0, stdout: '29.7.2\n' }, 'true')).toBe(true)
+    expect(dockerAvailable(missing, undefined)).toBe(false)
+    expect(() => dockerAvailable(missing, 'true')).toThrow(/docker/)
+    expect(() => dockerAvailable({ status: 0, stdout: '\n' }, 'true')).toThrow(/docker/)
   })
 })
 
 /**
- * **의존 자동 상향 PR 을 켰다 (B-134, 소유자 결정 2026-09-13).**
+ * **받아 오는 것이 어디서 온 무엇인지 (B-179 · B-134).**
  *
- * 켜기 전에는 **경보만** 있었고, 이번 상향은 푸시할 때 GitHub 이 알려 준 것을 사람이
- * 눈치채서 시작됐다. 그 지연 자체가 위험이다 — 보안 도구에서 패치가 늦는 것은
- * 그 자체로 결함이다.
- *
- * **자동 병합은 켜지 않았다.** 리뷰 없이 병합되는 의존 변경은 공급망 그 자체이고,
- * 이 저장소가 `--ignore-scripts` 로 막으려는 것과 같은 종류다. dependabot 은 PR 을
- * **열어 주기만** 하고 CI 다섯 잡이 거기 그대로 걸린다.
- *
- * 여기서 세는 것은 **설정이 존재하고 두 생태계를 덮는가** 하나다 — 켜 놓고 npm 만
- * 보면 [B-135] 의 SHA 핀이 갱신되지 않아 조용히 낡는다.
+ * 잠금 파일은 눈으로 안 읽힌다. 한 줄의 주소가 다른 레지스트리로 바뀌거나 무결성이 빠져도 `npm ci` 는 받아 온다.
  */
-describe('의존 자동 상향 PR 설정 (B-134)', () => {
-  const cfg = (): string => readFileSync(path.join(REPO_ROOT, '.github/dependabot.yml'), 'utf8')
+describe('의존이 오는 곳 (B-179)', () => {
+  type Entry = { resolved?: string; integrity?: string; link?: boolean; hasInstallScript?: boolean }
+  const offenders = (lock: string): string[] =>
+    Object.entries((JSON.parse(lock) as { packages: Record<string, Entry> }).packages).flatMap(([at, e]) => {
+      if (at === '' || /^packages\/[^/]+$/.test(at)) return []
+      if (e.link === true) return /^packages\/[^/]+$/.test(e.resolved ?? '') ? [] : [`${at}: 저장소 밖의 링크`]
+      return [
+        ...(e.resolved?.startsWith('https://registry.npmjs.org/') === true ? [] : [`${at}: 온 곳이 다르다`]),
+        ...(e.integrity !== undefined && /^sha512-[\w+/]+=*$/.test(e.integrity) ? [] : [`${at}: 무결성이 없다`]),
+      ]
+    })
+  const LOCK = 'package-lock.json'
 
-  it('dependabot.yml 이 추적되고 있다', () => {
-    const tracked = execFileSync('git', ['ls-files', '.github/dependabot.yml'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-    }).trim()
-    expect(tracked, 'dependabot.yml 이 git 에 없다').toBe('.github/dependabot.yml')
+  it('전부 npm 레지스트리에서 오고 무결성이 있다', () => {
+    expect(offenders(repoText(LOCK))).toEqual([])
+    expect(Object.keys((JSON.parse(repoText(LOCK)) as { packages: object }).packages).length).toBeGreaterThan(100)
   })
 
-  it('npm 과 github-actions 를 모두 덮는다 — 한쪽만 보면 핀이 조용히 낡는다', () => {
-    const body = cfg()
-    expect(body, 'npm 생태계가 없다').toMatch(/package-ecosystem:\s*["\']?npm/)
-    expect(body, 'github-actions 생태계가 없다').toMatch(/package-ecosystem:\s*["\']?github-actions/)
+  it.each<[string, (s: string) => string]>([
+    ['다른 레지스트리', (s) => s.replace('https://registry.npmjs.org/ssh2/', 'https://registry.npmjs.org.evil.example/ssh2/')],
+    ['git 주소', (s) => s.replace(/"https:\/\/registry\.npmjs\.org\/zod\/[^"]+"/, '"git+ssh://git@example.com/zod.git"')],
+    ['무결성을 뺀다', (s) => s.replace(/,\n\s+"integrity": "[^"]+"/, '')],
+    ['약한 무결성', (s) => s.replace('"integrity": "sha512-', '"integrity": "sha1-')],
+    ['주소를 뺀다', (s) => s.replace(/\n\s+"resolved": "https:[^\n]+/, '')],
+  ])('탐지기가 문다 — %s', (_n, change) => {
+    const before = repoText(LOCK)
+    expect(change(before)).not.toBe(before)
+    expect(offenders(change(before))).toHaveLength(1)
+  })
+
+  /** 셋 다 선택적인 네이티브 가속이라 스크립트를 건너뛰어도 돈다(`.npmrc`). 넷째가 생기면 그렇지 않을 수 있다. */
+  it('설치 스크립트를 가진 의존이 아는 셋뿐이다', () => {
+    const all = Object.entries((JSON.parse(repoText(LOCK)) as { packages: Record<string, Entry> }).packages)
+    expect(all.filter(([, e]) => e.hasInstallScript === true).map(([at]) => at).sort()).toEqual([
+      'node_modules/cpu-features',
+      'node_modules/fsevents',
+      'node_modules/ssh2',
+    ])
   })
 
   /**
-   * **자동 병합을 켜지 않았다는 것을 여기서 못 센다** — 그것은 저장소 설정이거나 별도
-   * 워크플로다. 셀 수 있는 것만 센다: **병합을 자동화하는 워크플로가 없다.**
+   * **상향 PR 을 여는 설정 (B-134 · 소유자 결정 2026-09-13).** 셋 중 하나가 빠지면 그 핀이 조용히 낡는다. `cooldown` 은 게시한 지 두 주가
+   * 안 된 버전의 PR 을 열지 않는다(소유자 결정 2026-10-27) — PR 이 열리면 CI 가 그 코드를 바로 돌린다. 보안 권고의 PR 은 GitHub 이
+   * 기다리지 않고 연다.
    */
-  it('자동 병합 워크플로가 없다 — 리뷰 없는 의존 병합을 만들지 않는다', () => {
-    const offenders: string[] = []
-    for (const f of readdirSync(path.join(REPO_ROOT, '.github/workflows'))) {
-      const body = readFileSync(path.join(REPO_ROOT, '.github/workflows', f), 'utf8')
-      if (/gh pr merge|pull-request-merge|automerge|auto-merge/i.test(body)) offenders.push(f)
-    }
-    expect(offenders, `자동 병합을 하는 워크플로: ${offenders.join(', ')}`).toEqual([])
+  it('dependabot 이 세 생태계를 매주 보고, 갓 나온 버전은 기다린다', () => {
+    const weekly = { schedule: { interval: 'weekly' }, cooldown: { 'default-days': 14 }, 'open-pull-requests-limit': 5 }
+    expect(readYaml(repoText('.github/dependabot.yml'))).toStrictEqual({
+      version: 2,
+      updates: [
+        {
+          'package-ecosystem': 'npm',
+          directory: '/',
+          ...weekly,
+          groups: { 'dev-toolchain': { 'dependency-type': 'development', 'update-types': ['minor', 'patch'] } },
+        },
+        { 'package-ecosystem': 'github-actions', directory: '/', ...weekly },
+        { 'package-ecosystem': 'docker', directory: '/test/docker', ...weekly },
+      ],
+    })
+  })
+
+  /** 태그만 적으면 같은 시험이 어느 날 다른 바닥 위에서 돈다 — `alpine:3` 이 넘어가며 이미지 빌드가 멈춘 적이 있다. */
+  it('통합 시험의 바닥 이미지가 버전과 digest 로 핀돼 있다', () => {
+    const files = trackedUnder().filter((f) => /(docker|container)file/i.test(path.basename(f)) && !f.endsWith('.dockerignore'))
+    expect(files).toEqual(['test/docker/Dockerfile.sshd'])
+    const froms = files.flatMap((f) => repoText(f).split('\n').filter((l) => /^\s*FROM\b/i.test(l)))
+    expect(froms).toHaveLength(1)
+    expect(froms[0]).toMatch(/^FROM alpine:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/)
   })
 })
 
