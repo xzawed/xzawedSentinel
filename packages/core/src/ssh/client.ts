@@ -1,3 +1,4 @@
+import { createPublicKey } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -53,7 +54,11 @@ type InnerChannel = Stream & {
   readonly outgoing: { readonly packetSize: number }
 }
 type ChannelTable = { update(id: number, channel: InnerChannel): void }
-type LoginKey = { readonly type: string; verify(data: Buffer, signature: Buffer, hash: string): boolean | Error }
+type LoginKey = {
+  readonly type: string
+  getPublicPEM(): string
+  verify(data: Buffer, signature: Buffer, hash: string): boolean | Error
+}
 type Signer = (data: Buffer, done: (signature: Buffer) => void) => void
 type LoginSender = {
   authPK(username: string, key: LoginKey, algorithm?: string, sign?: Signer): void
@@ -112,6 +117,12 @@ function agentClosedWith(client: Client, socketPath: string): BaseAgent {
   return agent
 }
 
+/** 앞의 0 을 떼고 주는 에이전트가 있다. 서명의 길이는 키의 길이와 같아야 한다(RFC 8017 §8.2) — 모자란 만큼 채운다. */
+function padded(key: LoginKey, signature: Buffer): Buffer {
+  const size = Math.ceil((createPublicKey(key.getPublicPEM()).asymmetricKeyDetails?.modulusLength ?? 0) / 8)
+  return Buffer.concat([Buffer.alloc(Math.max(0, size - signature.length)), signature])
+}
+
 /**
  * **SHA-1 로 서명할 로그인 요청을 내보내지 않는다 (B-214).** 파일의 키도 에이전트의 키도 ssh2 의 `authPK` 하나로 나간다.
  *
@@ -150,8 +161,9 @@ function refuseSha1Login(client: Client): void {
     }
     send(username, key, algorithm, (data, done) =>
       sign(data, (signature) => {
-        if (key.verify(data, signature, hash) === true) {
-          done(signature)
+        const full = padded(key, signature)
+        if (key.verify(data, full, hash) === true) {
+          done(full)
           return
         }
         offered -= 1

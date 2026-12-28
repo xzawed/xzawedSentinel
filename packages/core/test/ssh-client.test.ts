@@ -340,6 +340,39 @@ describe('로그인 서명 (B-214)', () => {
     expect(alone).toMatchObject({ end: { level: 'client-authentication' }, asked: ['물음 ssh-rsa sha512'], said: expect.stringMatching(/로그인할 키가 없다/) as string })
   })
 
+  /** 서명은 256번에 한 번쯤 0 으로 시작한다. 그 0 을 떼고 주는 에이전트가 있고 OpenSSH 는 채워서 읽는다 — 우리가 버리면 가끔만 실패한다. */
+  it('앞의 0 을 떼고 온 서명은 제 길이로 채워 보낸다', () => {
+    const client = createClient()
+    client.on('error', () => undefined)
+    type Done = (signature: Buffer) => void
+    type Send = (u: string, k: Key, algorithm: string, sign: (data: Buffer, done: Done) => void) => void
+    const key = parsed(rsa)
+    let data: Buffer = Buffer.alloc(4)
+    const signature = (): Buffer => key.sign(data, 'sha256')
+    for (let i = 0; signature()[0] !== 0; i += 1) data.writeUInt32BE(i)
+    const sent: Buffer[] = []
+    let proto: { authPK: Send } | undefined
+    Object.defineProperty(client, '_protocol', {
+      get: () => proto,
+      set: (p: { authPK: Send }) => {
+        proto = p
+        p.authPK = (_u, _k, _a, sign) => void sign(data, (s) => void sent.push(s))
+      },
+    })
+    client.connect({ sock: new PassThrough(), username: 'u', algorithms: ALGORITHMS })
+    cleanups.push(() => void client.destroy())
+    proto?.authPK('u', key, 'rsa-sha2-256', (d, done) => {
+      data = d
+      done(signature().subarray(1))
+    })
+    expect(sent).toEqual([signature()])
+  })
+
+  it('확인하지 못한 서명도 보내지 않는다 — ssh2 는 던지지 않고 오류를 돌려준다', async () => {
+    const odd = Object.assign(parsed(rsa), { verify: () => new Error('확인 못 함') }) as unknown as Key
+    expect(await login({ agent: new Agent([odd, parsed(ed)]) }, 'as-is')).toMatchObject({ end: 'ready', asked: ['물음 ssh-rsa sha256', '물음 ssh-ed25519', '서명 ssh-ed25519'] })
+  })
+
   it('까닭을 말한다 — 쓸 키가 없었던 것과 서버가 거부한 것은 할 일이 다르다', async () => {
     const none = await login({ privateKey: rsa })
     expect(none.said).toMatch(/로그인할 키가 없다.*SHA-1.*ed25519/)
