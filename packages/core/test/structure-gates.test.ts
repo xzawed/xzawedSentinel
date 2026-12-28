@@ -6,13 +6,15 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { TRANSFER_ABORTED_CLEANUP_MS } from '../src/transfer/limits.js'
 import { collect, PACKAGES, tsFilesUnder } from './helpers/source-walk.js'
+import { lineOf, parse, reads, refersTo, type Src, stringTexts, takes, walk } from './helpers/ts-ast.js'
 
 /**
  * **구조 메타테스트 — 스펙 §10-1 T4 의 빈칸 넷 ([B-157]).**
  *
  * T4 여섯 줄 중 폐쇄 유니온(`register.test.ts`)과 stdout(린트 + `cli-smoke`)만 있었다.
  * 여기가 나머지 넷이다: 불변조건 7(core 의 MCP 의존) · `resolve()` 호출 사이트 ·
- * 어댑터 실행 사이트 · `Vetted` 위조 캐스트. 1-C 가 **전송의 문**을 더했다(전송 설계 §11).
+ * 어댑터 실행 사이트 · `Vetted` 위조 캐스트. 1-C 가 **전송의 문**을 더했고(전송 설계 §11), 그 뒤에 터널의 문 · 인용기 ·
+ * 비밀번호 인증이 붙었다(B-180).
  *
  * **정규식이 아니라 TypeScript AST 를 걷는다.** 주석과 문자열이 저절로 빠지고,
  * `Promise<Vetted>` 같은 정상 제네릭과 `<Vetted>op` 단언을 가를 수 있다. `typescript` 는
@@ -29,116 +31,20 @@ import { collect, PACKAGES, tsFilesUnder } from './helpers/source-walk.js'
  * 이 가드를 지난다: 조립한 지정자(`'@model' + 'contextprotocol/server'`) · 제네릭 세탁
  * (`function f<T>(x: unknown): T { return x as T }`) · **`as never` 세탁**(`const v: Vetted = op as never` —
  * `server.ts` 가 SDK 스키마 타입에 `as never` 를 정당하게 쓰므로 막지 않는다) · `typeof v` 타입 질의 ·
- * 계산된 구조 분해 키(`{ ['adapter']: a }`). 진짜 경계는 런타임이다 — `Vetted` 는 모듈 private WeakMap,
+ * 계산된 구조 분해 키(`{ ['adapter']: a }`) · 조립한 속성 이름(`{ ['pass' + 'word']: x }`). 진짜 경계는 런타임이다 — `Vetted` 는 모듈 private WeakMap,
  * 실행은 파이프라인 단일 진입점. 이 파일은 **그 경계를 우회하는 가장 싼 길**을 빨갛게 만든다.
  */
 
 const SELF = fileURLToPath(import.meta.url)
 
-type Src = { readonly rel: string; readonly sf: ts.SourceFile }
-
-const parse = (rel: string, text: string): Src => ({
-  rel,
-  sf: ts.createSourceFile(
-    rel,
-    text,
-    ts.ScriptTarget.Latest,
-    true,
-    rel.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  ),
-})
-
 const load = (sub: 'src' | 'test'): Src[] =>
   collect(sub, [SELF]).map((f) => parse(f.rel, readFileSync(f.full, 'utf8')))
-
-const lineOf = (s: Src, n: ts.Node): number => s.sf.getLineAndCharacterOfPosition(n.getStart(s.sf)).line + 1
-
-/** 노드를 전부 걷는다. */
-function walk(n: ts.Node, visit: (n: ts.Node) => void): void {
-  visit(n)
-  ts.forEachChild(n, (c) => walk(c, visit))
-}
-
-/** 이름을 보기 전에 벗긴다 — 괄호 · `!` · `satisfies` · 단언 · 쉼표식의 오른쪽. */
-function unwrap(e: ts.Expression): ts.Expression {
-  let cur = e
-  for (;;) {
-    if (
-      ts.isParenthesizedExpression(cur) ||
-      ts.isNonNullExpression(cur) ||
-      ts.isSatisfiesExpression(cur) ||
-      ts.isAsExpression(cur) ||
-      ts.isTypeAssertionExpression(cur)
-    ) {
-      cur = cur.expression
-    } else if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.CommaToken) {
-      cur = cur.right
-    } else {
-      return cur
-    }
-  }
-}
-
-/** `a.b` · `a?.b` · `a['b']` 를 같은 멤버 접근으로 본다. */
-function member(n: ts.Node): { recv: ts.Expression; name: string } | undefined {
-  if (ts.isPropertyAccessExpression(n)) return { recv: n.expression, name: n.name.text }
-  if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)) {
-    return { recv: n.expression, name: n.argumentExpression.text }
-  }
-  return undefined
-}
-
-/** 식이 `name` 을 가리키는가 — 맨 식별자 `name` 이거나 `….name` · `…['name']`. */
-function refersTo(e: ts.Expression, name: string): boolean {
-  const u = unwrap(e)
-  if (ts.isIdentifier(u)) return u.text === name
-  return member(u)?.name === name
-}
-
-/** 구조 분해 원소의 키(`{ key }` · `{ key: local }`). 계산된 키는 읽지 않는다 — 머리말의 한계다. */
-const bindingKey = (el: ts.BindingElement): string | undefined => {
-  const k = el.propertyName ?? el.name
-  return ts.isIdentifier(k) || ts.isStringLiteralLike(k) ? k.text : undefined
-}
-
-/** `prop` 을 **어디서든** 꺼내는 자리 — 받는 쪽과 무관하게. 객체 구조 분해(변수·매개변수)도 꺼냄이다. */
-function reads(s: Src, prop: string): ts.Node[] {
-  const out: ts.Node[] = []
-  walk(s.sf, (n) => {
-    if (member(n)?.name === prop) out.push(n)
-    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && bindingKey(n) === prop) out.push(n)
-  })
-  return out
-}
 
 /** 이름이 나오는 자리 전부. 꺼내든 객체에 싣든 문자열 열쇠로 적든 센다. 주석과 글 속의 낱말은 세지 않는다. */
 function names(s: Src, name: string): ts.Node[] {
   const out: ts.Node[] = []
   walk(s.sf, (n) => {
     if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && n.text === name) out.push(n)
-  })
-  return out
-}
-
-/**
- * `recv` 의 `prop` 을 꺼내는 자리 — 호출이든 아니든. `.call`·`.bind`·`(0, a.f)()` 는 전부 이 멤버
- * 접근 하나를 지난다. `const { prop } = recv` 도 꺼냄이다.
- */
-function takes(s: Src, recv: string, prop: string): ts.Node[] {
-  const out: ts.Node[] = []
-  walk(s.sf, (n) => {
-    const m = member(n)
-    if (m !== undefined && m.name === prop && refersTo(m.recv, recv)) out.push(n)
-    if (
-      ts.isBindingElement(n) &&
-      ts.isObjectBindingPattern(n.parent) &&
-      bindingKey(n) === prop &&
-      ts.isVariableDeclaration(n.parent.parent) &&
-      n.parent.parent.initializer !== undefined &&
-      refersTo(n.parent.parent.initializer, recv)
-    ) {
-      out.push(n)
-    }
   })
   return out
 }
@@ -207,17 +113,6 @@ function moduleSpecifiers(s: Src): { spec: string; line: number }[] {
       lit = n.argument.literal
     }
     if (lit !== undefined && ts.isStringLiteralLike(lit)) out.push({ spec: lit.text, line: lineOf(s, lit) })
-  })
-  return out
-}
-
-/** 코드 안의 문자열 조각 전부 — 리터럴과 템플릿의 머리·가운데·꼬리. 주석은 AST 에 없다. */
-function stringTexts(s: Src): { text: string; line: number }[] {
-  const out: { text: string; line: number }[] = []
-  walk(s.sf, (n) => {
-    if (ts.isStringLiteralLike(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) {
-      out.push({ text: n.text, line: lineOf(s, n) })
-    }
   })
   return out
 }
@@ -598,6 +493,92 @@ describe('전송은 정해진 문으로만 원격에 닿는다', () => {
 })
 
 /**
+ * **터널의 문 (F108 · F317).** 터널에는 `begin` 도 `execute` 도 없어서 위의 셈이 하나도 걸리지 않는다. 감사 없는 `forwardOut` 과
+ * `allowOpen` 을 거치지 않은 목적지는 여기서만 빨갛다. `openTunnel` 은 받은 튜플을 그대로 믿으므로(타입은 구조일 뿐이다) 부르는
+ * 자리를 하나로 묶고, 그 자리가 튜플을 얻는 함수도 센다.
+ *
+ * `allowOpen` 은 **읽는 코드**를 센다. 이름을 글로 찾던 셈은 거부 문장과 툴 설명에 그 낱말이 있어, 읽는 줄을 지워도 초록이었다.
+ */
+describe('터널은 정해진 문으로만 열린다', () => {
+  const OPEN = 'core/src/tunnel/open.ts'
+  const RESOLVE = 'core/src/tunnel/resolve.ts'
+
+  it('forwardOut 을 꺼내는 자리는 open.ts 에 하나다', () => {
+    expect(SRC.flatMap((f) => reads(f, 'forwardOut').map(() => f.rel))).toEqual([OPEN])
+  })
+
+  it.each([
+    ['openTunnel', OPEN],
+    ['resolveAllowedResource', RESOLVE],
+  ])('%s 는 정의 · 재수출 · 배선의 import 와 한 번의 쓰임에만 나온다', (name, def) => {
+    expect(SRC.flatMap((f) => identifierUses(f, name)).sort()).toEqual([
+      'core/src/index.ts export',
+      `${def} def`,
+      'mcp-server/src/server.ts import',
+      'mcp-server/src/server.ts use',
+    ])
+  })
+
+  it('allowOpen 을 읽는 자리는 스키마 말고는 resolve.ts 에 하나다', () => {
+    const readers = SRC.filter((f) => f.rel !== 'core/src/config/schema.ts').flatMap((f) => reads(f, 'allowOpen').map(() => f.rel))
+    expect(readers).toEqual([RESOLVE])
+  })
+})
+
+/** `new Client()` · `new ssh2.Client()`. 이름을 바꿔 들여온 것은 못 본다 — ssh2 를 가리키는 파일의 집합이 그 바깥을 막는다. */
+function newClients(s: Src): string[] {
+  const out: string[] = []
+  walk(s.sf, (n) => {
+    if (ts.isNewExpression(n) && refersTo(n.expression, 'Client')) out.push(s.rel)
+  })
+  return out
+}
+
+it('ssh2 의 Client 는 제품 배선과 호스트키 수집에서 하나씩만 만든다 (F108)', () => {
+  expect(SRC.flatMap(newClients).sort()).toEqual(['core/src/ssh/client.ts', 'mcp-server/src/cli.ts'])
+})
+
+/**
+ * 셸 작은따옴표 인용으로 보이는 줄 — 값을 `'` 로 감싼 템플릿 · 홀로 선 `'` · 닫고 다시 여는 이스케이프.
+ * 사람이 읽는 글에서 이름을 `'` 로 감싸도 문다. 그 자리는 `forMessage` 가 할 일이다.
+ */
+function singleQuoters(s: Src): number[] {
+  const out = new Set<number>()
+  for (const { text, line } of stringTexts(s)) if (text === "'" || /'(?:\\'|"'")'/u.test(text)) out.add(line)
+  walk(s.sf, (n) => {
+    if (!ts.isTemplateExpression(n)) return
+    let before = n.head.text
+    for (const { literal } of n.templateSpans) {
+      if (before.endsWith("'") && literal.text.startsWith("'")) out.add(lineOf(s, n))
+      before = literal.text
+    }
+  })
+  return [...out].sort((a, b) => a - b)
+}
+
+/** **불변조건 8.** 와이어를 만드는 인용이 둘이면 한쪽만 고쳐진다. */
+it('작은따옴표로 인용하는 코드는 quote.ts 에만 있다 (F108)', () => {
+  expect(SRC.filter((f) => singleQuoters(f).length > 0).map((f) => f.rel)).toEqual(['core/src/wire/quote.ts'])
+})
+
+/**
+ * **불변조건 6 — 비밀번호 인증의 코드 경로가 없다 (F109).** 스키마는 설정에 적힌 비밀번호를 거부할 뿐이라, 연결 코드가 다른 곳에서
+ * 얻은 값을 ssh2 에 넘기는 것은 보지 못한다. ssh2 가 비밀번호를 받는 이름을 센다.
+ */
+describe('불변조건 6 — 비밀번호를 받는 이름이 제품 코드에 없다', () => {
+  /** 감사 기록에서 가릴 이름의 목록이다. 인증이 아니다. */
+  const REDACT = 'core/src/audit/redact.ts'
+
+  it.each(['password', 'passphrase', 'tryKeyboard', 'keyboard-interactive', 'authHandler'])('%s', (name) => {
+    expect(SRC.filter((f) => f.rel !== REDACT).flatMap((f) => names(f, name).map((n) => `${f.rel}:${String(lineOf(f, n))}`))).toEqual([])
+  })
+
+  it('그 셈이 실제로 읽는다 — 뺀 파일에는 있다', () => {
+    expect(SRC.filter((f) => names(f, 'password').length > 0).map((f) => f.rel)).toEqual([REDACT])
+  })
+})
+
+/**
  * **승인의 답이 드나드는 문 (B-164).** 다시 온 요청의 답을 툴 핸들러가 직접 읽으면 묻지 않은 명령이 돈다 — SDK 는 다시 온 인자가 물었던 것인지
  * 견주지 않는다.
  */
@@ -885,6 +866,41 @@ describe('탐지기가 실제로 문다 (자기 검사)', () => {
       ].join(';\n'),
     )
     expect(lines(names(s, 'requestState'), s)).toEqual([1, 2, 3, 4])
+  })
+
+  it('인용기 탐지가 감싸기 · 이어 붙이기 · 이스케이프를 물고, 다른 따옴표는 안 문다 (F108)', () => {
+    const s = fake(
+      [
+        "const a = `'${x}'`",
+        'const b = "\'" + x + "\'"',
+        "const c = x.replaceAll(q, `'\\\\''`)",
+        'const d = x.replaceAll(q, `\'"\'"\'`)',
+        'const e = `"${x}"`',
+        'const f = `${a}\' ${b}`',
+        "// `'${x}'`",
+        "const g = 'plain'",
+      ].join(';\n'),
+    )
+    expect(singleQuoters(s)).toEqual([1, 2, 3, 4])
+  })
+
+  it('Client 를 만드는 두 형태를 물고, 다른 이름은 안 문다', () => {
+    const s = fake(['new Client()', 'new ssh2.Client()', 'new Map()', 'Client()'].join(';\n'))
+    expect(newClients(s)).toHaveLength(2)
+  })
+
+  it('비밀번호의 이름을 속성 · 축약 · 문자열 열쇠 · 이벤트로 물고, 글은 안 문다 (F109)', () => {
+    const s = fake(
+      [
+        "connect({ password: 'x' })",
+        'connect({ password })',
+        "cfg['password'] = x",
+        "client.on('keyboard-interactive', cb)",
+        "warn('password 를 받지 않는다')",
+        '/* password */ 0',
+      ].join(';\n'),
+    )
+    expect([lines(names(s, 'password'), s), lines(names(s, 'keyboard-interactive'), s)]).toEqual([[1, 2, 3], [4]])
   })
 
   it('사이트 이름이 허용 함수 안의 내부 헬퍼를 허용 함수로 본다 (FP1)', () => {

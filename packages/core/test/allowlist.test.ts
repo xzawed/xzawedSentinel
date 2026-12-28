@@ -461,6 +461,12 @@ describe('규칙 종류 판별 — 정의역 밖 입력 (라운드20)', () => {
     expect(matchAllowRule({ argv0: 'cat', args: [{ anyOne: true }] }, sparse)).toBe(false)
   })
 
+  it('argv0 뒤의 인자가 undefined 여도 던지지 않고 거부한다', () => {
+    // 위의 희소 argv 는 argv0 부터 비어 있어 `arg === undefined` 까지 가지 않는다.
+    const argv = ['cat', undefined as unknown as string]
+    expect(matchAllowRule({ argv0: 'cat', args: [{ anyOne: true }] }, argv)).toBe(false)
+  })
+
   it('규칙 배열에 구멍이 있어도 던지지 않고 거부한다', () => {
     const holes: { anyOne: true }[] = []
     holes.length = 1

@@ -1,10 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createFileAuditSink, createMemoryAuditSink } from '../src/audit/chain.js'
 import { parseConfig } from '../src/config/load.js'
 import { epochOf } from '../src/config/load.js'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { createPolicyEngine } from '../src/policy/engine.js'
 import { RISKY_ARGV0, isRiskyArgv0 } from '../src/policy/rules.js'
 import { localPrincipal } from '../src/principal.js'
+import { createSsh2Adapter } from '../src/ssh/exec.js'
+import { createFileTrustStore, createMemoryTrustStore } from '../src/ssh/trust-store.js'
+import { createTaintSession } from '../src/taint/session.js'
 import type { Intent } from '../src/types.js'
 
 /**
@@ -170,6 +177,34 @@ describe('모듈 상수 · principal — 판정 입력이 흔들리지 않는다
     expect(Object.isFrozen(p)).toBe(true)
     expect(() => {
       ;(p as { tenantId: string }).tenantId = 'other'
+    }).toThrow(TypeError)
+  })
+})
+
+/** 파이프라인은 부팅 때 받은 객체를 요청마다 다시 부른다. 함수를 갈아끼울 수 있으면 기록 · 검증 · 실행이 통째로 바뀐다(B-180). */
+describe('주입되는 부품 — 만든 뒤에 함수를 갈아끼울 수 없다', () => {
+  let dir: string
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-freeze-'))
+  })
+  afterAll(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it.each<[string, () => object, string]>([
+    ['메모리 감사 싱크', () => createMemoryAuditSink(() => new Date(0)), 'append'],
+    ['파일 감사 싱크', () => createFileAuditSink(dir, () => new Date(0)), 'append'],
+    ['SSH 어댑터', () => createSsh2Adapter({ store: createMemoryTrustStore(), tenantId: 'local' }), 'exec'],
+    ['메모리 신뢰 저장소', () => createMemoryTrustStore(), 'get'],
+    ['파일 신뢰 저장소', () => createFileTrustStore(dir), 'get'],
+    ['taint 세션', () => createTaintSession(), 'next'],
+  ])('%s', (_label, make, key) => {
+    const part = make()
+    // 이름이 바뀌면 없는 속성에 쓰는 시험이 된다.
+    expect(part).toHaveProperty(key)
+    expect(Object.isFrozen(part)).toBe(true)
+    expect(() => {
+      ;(part as Record<string, unknown>)[key] = () => undefined
     }).toThrow(TypeError)
   })
 })

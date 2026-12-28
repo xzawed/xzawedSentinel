@@ -370,6 +370,15 @@ describe('확인 화면 = 저장 레코드 (라운드90)', () => {
     expect(screen).not.toContain('SHA256:FAKE')
   })
 
+  /** 목록의 나머지 칸은 저장된 그대로다 — 상태 디렉터리에 쓸 수 있는 쪽은 위협 모델 밖이다(B-131). 여기는 타입만 본다(F324). */
+  it('T3 — trust list 의 타입도 저장된 이름이 아니라 blob 에서 나온다', async () => {
+    const t = setup()
+    const LF = String.fromCharCode(10)
+    putKnown(t, `ssh-ed25519${LF}db1  10.0.0.12:2222  ssh-ed25519  SHA256:FAKE`, RSA.keyBlobBase64)
+    expect(await t.run(['trust', 'list'])).toBe(0)
+    expect(t.err()).toBe(`web1  10.0.0.11:22  ssh-rsa  ${RSA.fingerprint}  ${new Date(0).toISOString()}${LF}`)
+  })
+
   /**
    * **T2 — IPv6 는 대괄호로 감싼다.** `2001:db8::1:22` 는 포트가 주소의 마지막 마디로
    * 읽힌다 — 스펙 §6-4 가 요구하는 `hostname:port` 가 화면에서 성립하지 않는다(실측).

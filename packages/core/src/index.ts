@@ -126,9 +126,10 @@ export type { Intent, Operation, ShellFamily, WireCommand } from './types.js'
 export type { Vetted } from './policy/vet.js'
 
 // ── 터널 (1-T) ──────────────────────────────────────────────────────
-// `openTunnel` 은 **export 한다** — 배선이 조립해야 하기 때문이다. 그 대신 dst 를 고르는
-// 힘은 `resolveAllowedResource` 가 쥐고 있고, 그것은 설정만 본다. 공개 API 만 가진
-// 코드는 등재되지 않은 자원의 `FrozenResource` 를 만들 수 없다.
+// `openTunnel` 은 **export 한다** — 배선이 조립해야 하기 때문이다. 등재된 자원을 고르는 것은
+// `resolveAllowedResource` 이고 그것은 설정만 본다. ⚠ **`FrozenResource` 는 구조 타입이라 누구나
+// 지어낼 수 있다** — `openTunnel` 은 받은 것을 믿는다. 부르는 자리가 하나인 것은
+// `structure-gates.test.ts` 가 센다.
 export { openTunnel, tunnelChannelHint } from './tunnel/open.js'
 export type {
   ForwardingClient,

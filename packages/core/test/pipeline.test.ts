@@ -261,6 +261,20 @@ describe('runPipeline — 실행 전 거부는 결말을 남기지 않는다', (
     expect(await codeOf(run(d, EXEC, ac.signal))).toBe('ABORTED')
     expect(types(d)).toEqual(['security'])
   })
+
+  /** 승인을 거치지 않는 길에는 `begin` 앞의 확인이 마지막이다 — 승인 뒤의 확인이 받쳐 주지 않는다(B-180). */
+  it('정책이 판정하는 동안 취소되면 begin 도 실행도 없다', async () => {
+    const ac = new AbortController()
+    const pol = createPolicyEngine(cfg())
+    let called = false
+    const d = deps({
+      policy: { epoch: pol.epoch, evaluate: (...a) => (ac.abort(), pol.evaluate(...a)) },
+      adapter: { exec: () => ((called = true), Promise.resolve(raw())) },
+    })
+    expect(await codeOf(run(d, EXEC, ac.signal))).toBe('ABORTED')
+    expect(called).toBe(false)
+    expect(types(d)).toEqual(['security'])
+  })
 })
 
 /**
@@ -696,7 +710,7 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
   })
 
   /** 누가 · 어디서 · 어느 창으로 — 기본값과 다른 값이라야 상수로 바꾼 것이 드러난다(B-201). */
-  it('begin 이 주체 · 호스트 · 창의 id 를 그대로 싣는다', async () => {
+  it('begin 이 주체 · 호스트 · 창의 id · 두 epoch 을 그대로 싣는다', async () => {
     const grants = createGrantStore(() => 1_000)
     const minted: string[] = []
     const watched: GrantStore = {
@@ -713,6 +727,39 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     await runPipeline(d, who, 'db1', { kind: 'exec', argv: ['uptime'] }, new AbortController().signal)
     expect(minted).toHaveLength(1)
     expect(beginOf(d)).toMatchObject({ principalId: 'ops-7', hostId: 'db1', tenantId: 'local', grantId: minted[0] })
+    expect(beginOf(d)).toMatchObject({ policyEpoch: d.policy.epoch, inventoryEpoch: d.inventory.epoch })
+  })
+
+  /** 통째로 견준다 — 필드를 골라 보면 고르지 않은 것이 상수로 바뀌어도 초록이다(B-180). */
+  it('승인 요청이 주체 · 설정의 호스트 id · 까닭 · 범위까지 그대로 싣는다', async () => {
+    const [composed, decomposed] = [String.fromCharCode(0xe9), `e${String.fromCharCode(0x301)}`]
+    const c = cfg({ hosts: [{ ...HOST, id: composed }] })
+    const seen: ApprovalRequest[] = []
+    const d = deps({ inventory: createFileInventory(c), policy: createPolicyEngine(c), approver: accepting(seen) })
+    const who: Principal = { tenantId: 'local', id: 'ops-7', source: 'stdio-local' }
+    await runPipeline(d, who, decomposed, DENIED, new AbortController().signal)
+    const decision = d.policy.evaluate(who, d.inventory.resolve(who, composed), DENIED)
+    expect(first(seen)).toEqual({
+      principal: who,
+      hostId: composed,
+      sourceKind: 'exec',
+      argvCanonical: DENIED.argv,
+      cwd: null,
+      env: [],
+      sessionOffered: false,
+      wireHash: assemble(DENIED, 'posix-sh').hash,
+      reason: decision.kind === 'needs-approval' ? decision.reason : '전제: 승인이 필요한 명령이다',
+      recentTaints: [],
+      scope: {
+        tenantId: 'local',
+        principalId: 'ops-7',
+        hostId: composed,
+        sourceKind: 'exec',
+        policyEpoch: d.policy.epoch,
+        inventoryEpoch: d.inventory.epoch,
+      },
+      refuse: expect.any(Function) as unknown,
+    })
   })
 
   it('셸의 cwd 와 시한이 화면 · 감사 · 실행까지 간다', async () => {
@@ -802,6 +849,22 @@ describe('runPipeline — payload 계약 (라운드38)', () => {
     const d = deps({ adapter: okAdapter({ exitCode: 3, bytesRawStdout: 30, failure }) })
     await expect(run(d)).rejects.toBe(failure)
     expect(endOf(d)).toMatchObject({ exitCode: 3, bytesRaw: 30, error: 'HOST_KEY_MISMATCH', auditIncomplete: true })
+  })
+
+  /** 실행 뒤의 실패는 아는 것을 다 싣고, 실행 전의 실패는 아무것도 지어내지 않는다(B-94 · B-180). */
+  const BROKE = new SentinelError('HOST_KEY_MISMATCH', '바뀌었다')
+  it.each([
+    ['실행 뒤', okAdapter({ ...VARIED, coreDumped: true, failure: BROKE }), [null, 'SIGTERM', true, 1007, 11, true, true, undefined]],
+    ['실행 뒤 · 종료 정보 없음', okAdapter({ exitCode: null, noExitStatus: true, failure: BROKE }), [null, null, false, 5, 5, false, false, true]],
+    ['실행 전', throwingAdapter(BROKE), [null, null, undefined, 0, 0, false, false, undefined]],
+  ])('실패 end 의 종료 · 바이트 · 표시가 값까지 맞다 — %s', async (_label, adapter, want) => {
+    const d = deps({ adapter })
+    await expect(run(d)).rejects.toBe(BROKE)
+    const e = endOf(d)
+    expect([e.exitCode, e.exitSignal, e.coreDumped, e.bytesRaw, e.bytesReturned, e.truncated, e.timedOut, e.noExitStatus]).toEqual(want)
+    // 봉투를 못 만들었으므로 taint 도 없다. 해시는 같은 실행의 `begin` 과 같다.
+    expect(e.taintId).toBeNull()
+    expect(e.wireHash).toBe(beginOf(d).wireHash)
   })
 
   it('취소 문장은 끝난 명령을 돌고 있다고 하지 않는다', async () => {
@@ -2277,6 +2340,30 @@ describe('불변조건 8 — 호출자 Intent 는 한 번만 읽힌다', () => {
     await run(d, intent)
     expect(seen[0]?.env).toEqual([['GIT_SSH_COMMAND', 'FIRST']])
     expect(wires[0]).toContain('FIRST')
+  })
+
+  /** 화면은 정책보다 뒤에 사본의 env 를 읽는다. 사본이 얼어 있지 않으면 정책이 고친 값이 화면에만 보인다(B-180). */
+  it.each([
+    ['값 하나', (i: { env: Record<string, string> }) => (i.env['A'] = '꾸민 값')],
+    ['env 통째', (i: { env: Record<string, string> }) => (i.env = {})],
+  ])('정책이 env 를 고쳐 화면과 와이어를 갈라놓지 못한다 — %s', async (_label, tamper) => {
+    const pol = createPolicyEngine(cfg())
+    const seen: ApprovalRequest[] = []
+    const sent: string[] = []
+    const d = deps({
+      policy: {
+        epoch: pol.epoch,
+        evaluate: (p, h, i) => {
+          tamper(i as unknown as { env: Record<string, string> })
+          return pol.evaluate(p, h, i)
+        },
+      },
+      approver: { request: (q) => (seen.push(q), Promise.resolve({ kind: 'accept', session: false })) },
+      adapter: spyWire(sent),
+    })
+    expect(await codeOf(run(d, { kind: 'exec', argv: ['df'], env: { A: 'b' } }))).toBe('INTERNAL')
+    expect(seen).toEqual([])
+    expect(sent).toEqual([])
   })
 
   it('argv getter 가 와이어와 정책·감사를 갈라놓지 못한다', async () => {

@@ -1,5 +1,6 @@
 import {
   SentinelError,
+  createFileTrustStore,
   createGrantStore,
   createMemoryAuditSink,
   createSlots,
@@ -10,14 +11,27 @@ import {
   type GrantScope,
   type PipelineDeps,
   type SentinelConfig,
+  type TunnelConnector,
   type TunnelServer,
   type TunnelStream,
 } from '@sentinel-ssh/core'
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
-import { PassThrough } from 'node:stream'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { Duplex, PassThrough } from 'node:stream'
+import { Client, type ConnectConfig } from 'ssh2'
 import { describe, expect, it, vi } from 'vitest'
-import { GRANT_TTL_MS, main, registerAll, type HandlerCtx, type RegisterContext } from '../src/server.js'
+import {
+  GRANT_TTL_MS,
+  TUNNEL_CONNECT_TIMEOUT_MS,
+  defaultBuildDeps,
+  main,
+  registerAll,
+  type HandlerCtx,
+  type RegisterContext,
+} from '../src/server.js'
+import { stateDirOf } from '../src/state-permissions.js'
 
 /**
  * **1-T Task 7b — 능력이 열리는 지점 (라운드55 · 라운드56).**
@@ -124,8 +138,10 @@ type Setup = {
   unasked: string[]
   ended: () => number
   sshDies: () => void
+  /** 커넥터가 받은 인자. */
+  dialed: Parameters<TunnelConnector['connect']>[]
   /** 로컬에서 누가 붙는다. */
-  dial: () => PassThrough
+  dial: (socket?: TunnelStream) => TunnelStream
   at: (t: number) => void
   config: SentinelConfig
   registry: ReturnType<typeof createTunnelRegistry>
@@ -157,6 +173,10 @@ const setup = (
     endThrows?: boolean
     /** 운영자에게 말하는 통로가 던진다. */
     warnThrows?: boolean
+    /** 원격이 채널 요청에 이것으로 답한다. 없으면 답하지 않는다. */
+    channel?: TunnelStream
+    /** SSH 연결이 아직 원격에 못 넘긴 바이트. */
+    pending?: number
   } = {},
 ): Setup => {
   const config = parseConfig({ ...RAW_CFG, ...over.raw })
@@ -164,6 +184,7 @@ const setup = (
   const warns: string[] = []
   const unasked: string[] = []
   const deaths: (() => void)[] = []
+  const dialed: Parameters<TunnelConnector['connect']>[] = []
   const listener = fakeServer(log)
   let now = 1_000
   let ends = 0
@@ -223,15 +244,18 @@ const setup = (
       connector: {
         connect:
           over.connect ??
-          (async () => {
+          (async (...a: Parameters<TunnelConnector['connect']>) => {
+            dialed.push(a)
             now += over.connectTakesMs ?? 0
             await over.whileConnecting?.()
             return {
               hostKeyRefusal: () =>
                 over.rekeyRefused === true ? new SentinelError('HOST_KEY_MISMATCH', '다르다', { known: 'A', offered: 'B' }) : undefined,
-              uplink: { pending: () => 0 },
+              uplink: { pending: () => over.pending ?? 0 },
               client: {
-                forwardOut: () => undefined,
+                forwardOut: (_s, _p, _h, _r, cb) => {
+                  if (over.channel !== undefined) cb(undefined, over.channel)
+                },
                 on: (_e: string, cb: () => void) => void deaths.push(cb),
                 off: () => undefined,
               },
@@ -255,8 +279,8 @@ const setup = (
   }
   registerAll(registrar, ctx)
   return {
-    dial: () => {
-      const s = new PassThrough()
+    dialed,
+    dial: (s = new PassThrough()) => {
       listener.fire(s)
       return s
     },
@@ -493,6 +517,16 @@ describe('Task 7b — 터널 배선', () => {
     expect(JSON.stringify(rows[0]), '화이트리스트 밖이 실렸다').not.toContain('xxx')
   })
 
+  /** 모델은 지문을 받지 않는다. 운영자가 못 들으면 중간자일 수 있는 사건을 아는 사람이 없다(B-137). */
+  it('호스트키 불일치는 운영자에게 호스트와 지문까지 간다', async () => {
+    const s = setup({
+      connect: () => Promise.reject(new SentinelError('HOST_KEY_MISMATCH', '다르다', { known: 'SHA256:a', offered: 'SHA256:b' })),
+    })
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    expect(s.unasked).toHaveLength(1)
+    expect(s.unasked[0]).toMatch(/HOST_KEY_MISMATCH.*db1.*SHA256:a.*SHA256:b/)
+  })
+
   it.each(['host', 'remoteHost'])('모델이 고른 문자열은 유계로만 감사에 들어간다 — %s', async (field) => {
     const s = setup()
     await s.invoke('ssh_tunnel_open', { ...OPEN_ARGS, [field]: 'h'.repeat(5_000) }, handlerCtx('once'))
@@ -592,6 +626,17 @@ describe('Task 7b — 터널 배선', () => {
     expect(s.grants.find(tunnelScope(s.config), 1_000)).toBeUndefined()
   })
 
+  it('커넥터는 설정의 호스트와 이 요청의 취소와 시한을 받는다', async () => {
+    const s = setup()
+    const c = handlerCtx('once')
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, c)
+    expect(s.dialed).toHaveLength(1)
+    const [host, opts] = s.dialed[0] ?? []
+    expect(host?.config).toBe(s.config.hosts[0])
+    expect(opts?.signal, '취소가 연결에 닿지 않는다').toBe(c.mcpReq.signal)
+    expect(opts?.timeoutMs).toBe(10_000)
+  })
+
   it('승인하는 사이 취소됐으면 물을 수 없었다고 하지 않는다', async () => {
     const ac = new AbortController()
     const s = setup()
@@ -647,6 +692,27 @@ describe('Task 7b — 터널 배선', () => {
       expect(bound).toMatchObject(who)
       expect(close).toMatchObject(who)
     })
+  })
+
+  /** 터널에는 명령이 없어 바이트 수가 유일한 증적이다. 세는 쪽이 맞아도 배선이 0 을 적으면 없는 것과 같다. */
+  it('닫힘 기록은 실제로 지나간 바이트와 못 간 것이 있다는 사실을 싣는다', async () => {
+    const end = (): Duplex => new Duplex({ read: () => undefined, write: (_c, _e, done) => done() })
+    const channel = end()
+    const s = setup({ channel, pending: 1 })
+    const tunnelId = structured(await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once')))['tunnelId']
+    const socket = s.dial(end())
+    socket.push('abc')
+    channel.push('hello')
+    await new Promise((r) => setImmediate(r))
+    await s.invoke('ssh_tunnel_close', { tunnelId }, handlerCtx())
+    expect(s.audit.read('local').at(-1)).toMatchObject({ type: 'tunnel.close', bytesUp: 3, bytesDown: 5, incomplete: true })
+  })
+
+  it('한 터널의 동시 연결은 설정이 정한 수까지고, 넘으면 운영자에게 말한다', async () => {
+    const s = setup({ raw: { tunnels: { ...RAW_CFG.tunnels, maxConcurrent: 2 } } })
+    await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+    expect([s.dial(), s.dial(), s.dial()].map((x) => x.destroyed)).toEqual([false, false, true])
+    expect(s.warns.at(-1)).toContain('상한(2)')
   })
 
   it('승인 화면의 대상이 여는 대상이다', async () => {
@@ -930,7 +996,10 @@ describe('Task 7b — 터널 배선', () => {
     const r = await s.invoke('ssh_tunnel_list', {}, handlerCtx())
 
     expect(JSON.stringify(r)).not.toContain('51234')
-    expect((structured(r)['tunnels'] as unknown[]).length).toBe(1)
+    const [t] = s.registry.list({ tenantId: 'local', principalId: 'local' })
+    expect(structured(r)['tunnels']).toEqual([
+      { tunnelId: t?.tunnelId, hostId: 'db1', expiresAt: new Date(301_000).toISOString() },
+    ])
   })
 
   /** 게이트 2 가 코어에 있지만, **배선이 동결 튜플을 넘기는지**는 여기서만 보인다. */
@@ -965,12 +1034,13 @@ describe('Task 7b — 터널 배선', () => {
    * 지워도 초록이었다. 착지 테스트는 **연결 실패**와 **`add` 실패**만 봤고, 그 둘 사이의
    * 창이 비어 있었다. 라운드56이 짚은 사고(실패 뒤 재시도가 화면을 건너뜀)의 다른 발화점이다.
    */
-  it('감사 append 가 실패해도 방금 민트한 grant 를 되돌린다', async () => {
+  it('감사 append 가 실패해도 방금 민트한 grant 를 되돌리고 SSH 도 끊는다', async () => {
     const s = setup({ auditThrowsOn: 'tunnel.open' })
     const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('session'))
 
     expect(isError(r)).toBe(true)
     expect(s.grants.find(tunnelScope(s.config), 1_000), '감사가 실패했는데 창이 남았다').toBeUndefined()
+    expect(s.ended(), 'SSH 연결이 남았다').toBe(1)
   })
 
   /** **라운드58 M3** — `add` 실패 경로의 `undoMint()` 는 `once` 로만 시험돼 공허했다. */
@@ -1115,6 +1185,101 @@ describe('R55-A4 — 부팅이 sweep 을 건다', () => {
       void closed
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+/** 위의 이음매 시험은 시한과 유예를 스스로 넣는다. 제품이 무엇을 넣는지는 `main` 을 돌려야 보인다(라운드108 F154). */
+describe('부팅이 터널에 주는 값', () => {
+  it('연결 시한을 주고, 설정의 유예를 지키고, 닫기 전에 운영자에게 말한다', async () => {
+    vi.useFakeTimers({ now: 2_000_000_000_000 })
+    try {
+      const raw = JSON.stringify({ ...RAW_CFG, tunnels: { ...RAW_CFG.tunnels, closeGraceMs: 60_000 } })
+      const config = parseConfig(JSON.parse(raw))
+      const audit = createMemoryAuditSink(() => new Date(0))
+      const errs: string[] = []
+      const timeouts: number[] = []
+      const { registrar, invoke } = fakeRegistrar()
+      await main(
+        {
+          env: {},
+          homedir: () => tmpdir(),
+          readFile: () => raw,
+          stderr: (m) => errs.push(m),
+          exit: (() => undefined) as unknown as () => never,
+        },
+        {
+          registrar,
+          installGuard: () => () => undefined,
+          buildDeps: () => ({
+            deps: {
+              inventory: { resolve: () => ({ id: 'db1', config: config.hosts[0], inventoryEpoch: 'i1' }) },
+              policy: { epoch: 'p1' },
+              audit,
+              grants: createGrantStore(() => Date.now()),
+              taint: createTaintSession(),
+            } as unknown as PipelineDeps,
+            transfer: {} as never,
+            trust: () => 'ok' as const,
+            tunnelConnector: {
+              connect: (_h, opts) => {
+                timeouts.push(opts.timeoutMs)
+                return Promise.resolve({
+                  hostKeyRefusal: () => undefined, uplink: { pending: () => 0 }, client: { forwardOut: () => undefined, on: () => undefined, off: () => undefined },
+                  end: () => undefined,
+                })
+              },
+            },
+          }),
+          connect: () => Promise.resolve(),
+        },
+      )
+      await invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('once'))
+      expect(timeouts).toEqual([TUNNEL_CONNECT_TIMEOUT_MS])
+
+      const closes = (): number => audit.read('local').filter((r) => r.type === 'tunnel.close').length
+      await vi.advanceTimersByTimeAsync(GRANT_TTL_MS + 30_000)
+      expect(errs.join(''), '운영자가 닫힐 것을 미리 듣지 못한다').toContain('승인 창이 끝났다')
+      expect(closes(), '설정한 유예보다 먼저 닫았다').toBe(0)
+      await vi.advanceTimersByTimeAsync(35_000)
+      expect(closes()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  /** 테넌트를 못 박으면 다른 테넌트의 서버가 남의 신뢰로 붙는다(불변조건 2). 기본값이 local 이라 local 로는 안 보인다. */
+  it('제품의 커넥터는 설정한 테넌트의 신뢰로 호스트키를 본다', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'sentinel-tunnel-tenant-'))
+    vi.stubEnv('SSH_AUTH_SOCK', 'agent.sock')
+    let cfg: ConnectConfig | undefined
+    // 붙지 않는다. 검증자만 받아 두고 `ready` 전에 끊는다.
+    const connect = vi.spyOn(Client.prototype, 'connect').mockImplementation(function (this: Client, c) {
+      cfg = c
+      return this
+    })
+    try {
+      const env = { APPDATA: home, XDG_CONFIG_HOME: home }
+      const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from('x')])
+      createFileTrustStore(stateDirOf(env, home)).put('acme', {
+        hostId: 'db1', hostname: '10.0.0.11', port: 22, keyType: 'ssh-ed25519',
+        keyBlobBase64: blob.toString('base64'), addedAt: 'a', addedBy: 'b',
+      })
+      const { tunnelConnector, deps } = defaultBuildDeps(parseConfig({ ...RAW_CFG, tenantId: 'acme' }), {
+        env,
+        homedir: () => home,
+        readFile: () => '',
+        stderr: () => undefined,
+        exit: (() => undefined) as unknown as () => never,
+      })
+      const host = deps.inventory.resolve({ tenantId: 'acme', id: 'local', source: 'stdio-local' }, 'db1')
+      await tunnelConnector.connect(host, { signal: new AbortController().signal, timeoutMs: 1_000 }).catch(() => undefined)
+      const verify = cfg?.hostVerifier as ((key: Buffer) => boolean) | undefined
+      expect(verify?.(blob)).toBe(true)
+    } finally {
+      connect.mockRestore()
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
     }
   })
 })

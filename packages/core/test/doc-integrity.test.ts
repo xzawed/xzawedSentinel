@@ -860,7 +860,8 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
  * 하는데 **그것을 검사하는 것이 아무것도 없었다.**
  *
  * 전문을 대조할 수는 없다 — `CLAUDE.md` 는 의도적으로 축약본이다. 대신 **개수**와
- * **진실원이 굵게 쓴 핵심 어구**가 축약본에도 들어 있는지를 본다. 문구를 바꾸면서
+ * **진실원이 굵게 쓴 핵심 어구**가 축약본의 **머리 문장**에도 있는지를 본다. 항목 전체에서 찾으면 같은 낱말이 뒤에서
+ * 다른 말을 하는 데 쓰인다 — 4번의 「에스컬레이션이 아니라 거부」 가 머리를 뒤집은 것을 가렸다(F252). 문구를 바꾸면서
  * 핵심 어구까지 바꾸면 그것은 술어를 바꾼 것이므로 걸리는 게 맞다.
  */
 describe('불변조건 — GOVERNANCE 와 CLAUDE.md 가 갈리지 않는다', () => {
@@ -904,6 +905,15 @@ describe('불변조건 — GOVERNANCE 와 CLAUDE.md 가 갈리지 않는다', ()
   /** 진실원이 굵게 쓴 어구들. 이것이 술어의 이름이다. */
   const boldsOf = (t: string): string[] => [...t.matchAll(/\*\*([^*]+)\*\*/g)].map((m) => m[1] ?? '')
 
+  /** 머리 문장 — 첫 마침표 앞이다. 파일 이름 속의 점(`audit.begin`)은 문장을 끊지 않는다. */
+  const headOf = (t: string): string => /^.*?\.(?=\s|$)/u.exec(t)?.[0] ?? t
+
+  /** 축약본의 항목이 그 어구를 머리에서 **주장하는가**. 괄호 속의 말과 곧바로 부정하는 것(`X 가 아니라`)은 주장이 아니다. */
+  const claims = (item: string, key: string): boolean => {
+    const [, ...after] = headOf(item).replace(/\([^)]*\)/gu, '').replaceAll('**', '').split(key)
+    return after.length > 0 && !/^\s*[이가]?\s*아니/u.test(after[0] ?? '')
+  }
+
   it('유도가 공허하지 않다 — 양쪽에서 10개를 읽는다', () => {
     expect([...govItems().keys()].sort((a, b) => a - b)).toEqual(
       Array.from({ length: 10 }, (_, i) => i + 1),
@@ -913,14 +923,14 @@ describe('불변조건 — GOVERNANCE 와 CLAUDE.md 가 갈리지 않는다', ()
     )
   })
 
-  it('진실원의 핵심 어구가 CLAUDE.md 축약본에도 있다', () => {
+  it('진실원의 핵심 어구를 CLAUDE.md 축약본이 머리에서 주장한다', () => {
     const gov = govItems()
     const cl = claudeItems()
     const missing: string[] = []
     for (const [n, text] of gov) {
       const key = boldsOf(text)[0]
       if (key === undefined) continue // 굵은 어구가 없는 항목은 대조 대상이 아니다
-      if (!(cl.get(n) ?? '').includes(key)) missing.push(`불변조건 ${String(n)}: "${key}"`)
+      if (!claims(cl.get(n) ?? '', key)) missing.push(`불변조건 ${String(n)}: "${key}"`)
     }
     expect(missing, `CLAUDE.md 가 진실원과 갈렸다: ${missing.join(' · ')}`).toEqual([])
   })
@@ -930,11 +940,14 @@ describe('불변조건 — GOVERNANCE 와 CLAUDE.md 가 갈리지 않는다', ()
     const gov = govItems()
     const keys = [...gov.values()].map((t) => boldsOf(t)[0]).filter((k) => k !== undefined)
     expect(keys.length, '진실원에서 핵심 어구를 하나도 못 뽑았다').toBeGreaterThanOrEqual(8)
-    // 진짜로 갈린 축약본을 만들면 잡혀야 한다.
-    const cl = new Map(claudeItems())
-    cl.set(4, 'allowlist 매칭 실패는 그냥 허용한다')
+    // 실제 항목의 머리만 뒤집는다 — 나머지에 같은 낱말이 남아 있어도 잡혀야 한다.
     const key4 = boldsOf(gov.get(4) ?? '')[0] ?? ''
-    expect(key4).not.toBe('')
-    expect((cl.get(4) ?? '').includes(key4), '갈린 항목을 놓친다').toBe(false)
+    const real = claudeItems().get(4) ?? ''
+    expect(claims(real, key4), '전제: 지금의 4번은 맞다').toBe(true)
+    const rest = real.slice(headOf(real).length)
+    expect(rest, '전제: 뒤 문장에도 그 낱말이 있다').toContain(key4)
+    for (const head of [`매칭 실패 = **거부**(${key4}이 아니다).`, `매칭 실패 = **${key4}**이 아니라 거부.`, '매칭 실패는 그냥 허용한다.']) {
+      expect(claims(head + rest, key4), `뒤집힌 머리를 놓친다: ${head}`).toBe(false)
+    }
   })
 })

@@ -1,16 +1,16 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 /**
  * **불변조건 10을 프로세스 수준에서 잰다** ([B-88] · [B-19] 잔여).
  *
  * 유닛은 `main` 에 페이크 io 를 주입해 잰다 — 그것으로는 전송 배선과
- * **실제 파일 서술자 1번**을 못 본다. `installStdoutGuard` 는 `console.log`·`info`·
- * `debug` 만 stderr 로 돌리므로 `process.stdout.write`·`fs.writeSync(1,…)` 는 그대로
+ * **실제 파일 서술자 1번**을 못 본다. `installStdoutGuard` 는 `console` 의
+ * 메서드만 stderr 로 돌리므로 `process.stdout.write`·`fs.writeSync(1,…)` 는 그대로
  * 샌다. 한 줄이면 stdio MCP 가 죽는다. **그것은 프로세스를 띄워야만 잴 수 있다.**
  *
  * ⚠ 이 파일은 `dist` 를 **import 하지 않는다** — 자식 프로세스로 띄울 뿐이다.
@@ -124,6 +124,20 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
     const ids = frames(r.stdout).lines.map((l) => (JSON.parse(l) as { id?: unknown }).id)
     expect(ids).toContain(1)
     expect(ids).toContain(2)
+  })
+
+  /** 의존성이 `import { log } from 'node:console'` 로 들여온 것은 `console` 을 고쳐도 옛 함수를 쥔다. vitest 안에서는 `console` 이 가짜라 못 잰다(B-180). */
+  it('이름으로 들여온 console 의 함수도 가드 뒤에는 stderr 로 가고, 풀면 돌아온다', () => {
+    const script = `import { log } from 'node:console'
+      import { installStdoutGuard } from ${JSON.stringify(pathToFileURL(path.join(path.dirname(CLI), 'server.js')).href)}
+      log('앞')
+      const restore = installStdoutGuard()
+      log('이름')
+      console.log('전역')
+      restore()
+      log('뒤')`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, '앞\n뒤\n', '이름\n전역\n'])
   })
 
   /**

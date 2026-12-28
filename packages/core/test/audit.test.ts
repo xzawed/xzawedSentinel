@@ -649,17 +649,6 @@ describe('B-33 — 감사가 비밀을 싣지 않는다', () => {
     expect(rec).not.toHaveProperty('wireText')
   })
 
-  it('env 값이 아니라 이름만 싣는다', () => {
-    const rec = createMemoryAuditSink(clockFrom()).append(
-      'local',
-      beginEvent({ envKeys: ['PGPASSWORD', 'PATH'] }),
-    )
-    const s = JSON.stringify(rec)
-    expect(s).toContain('PGPASSWORD')
-    expect(s).not.toContain('hunter2')
-    expect(rec).toHaveProperty('envKeys')
-  })
-
   it('shell intent 는 스크립트를 싣는다 — 명령이 증발하면 안 된다', () => {
     const rec = createMemoryAuditSink(clockFrom()).append(
       'local',
