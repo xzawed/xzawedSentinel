@@ -5,7 +5,7 @@ type Form = Parameters<HandlerCtx['mcpReq']['elicitInput']>[0]['requestedSchema'
 
 /**
  * 승인 화면의 양식. **같은 모양이면 같은 객체다 ([B-210]).** 2025 판의 SDK 는 받은 객체마다 검사기를 하나 만들어 서버가 끝날 때까지 쥔다 —
- * 물을 때마다 새로 만들면 승인마다 몇 KB 가 는다. 문구는 창의 길이(설정)만 담으므로 몇 가지뿐이다. **요청의 값을 문구에 넣지 않는다.**
+ * 물을 때마다 새로 만들면 승인마다 몇 KB 가 는다. 문구는 창의 길이(상수 `GRANT_TTL_MS`)만 담으므로 몇 가지뿐이다. **요청의 값을 문구에 넣지 않는다.**
  */
 const grants = new Map<string | undefined, Form>()
 
