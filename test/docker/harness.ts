@@ -182,8 +182,10 @@ export function startSshd(opts: { shell: Shell }): Sshd {
 }
 
 /**
- * 컨테이너의 sshd 로그. **`LogLevel DEBUG` 라 받은 exec 명령이 여기 남는다.**
- * 클라이언트가 무엇을 보냈다고 *주장하는지* 가 아니라 **서버가 무엇을 받았는지**를 본다.
+ * 컨테이너의 sshd 로그. 서버가 언제 듣기 시작했는지를 본다.
+ *
+ * ⚠ **받은 exec 명령은 여기 없다** — OpenSSH 10.3 은 `LogLevel DEBUG3` 로도 명령 글을 적지 않는다(`HANDOFF.md` 의 Docker 함정).
+ * 서버가 무엇을 받았는지는 `remoteFileExists` 처럼 부작용으로 본다.
  */
 export function sshdLogs(id: string): string {
   return dockerLogs(id)

@@ -155,10 +155,10 @@ npm ci --ignore-scripts                                           # 설치는 �
 
 ## 2. 어디까지 왔고, 다음에 무엇을 하나
 
-**여기 적지 않는다.** 진행 상태의 진실원은 계획이 선언한 산출물과 파일시스템의 대조이고,
-사람이 읽는 자리는 [CLAUDE.md](CLAUDE.md) 「지금」 하나다.
-[`wbs-status.test.ts`](packages/core/test/wbs-status.test.ts) 가 둘을 대조하므로,
-갈리면 `npm run check` 가 빨강이 된다.
+**여기 적지 않는다.** 사람이 읽는 자리는 [CLAUDE.md](CLAUDE.md) 「지금」 하나다.
+A단계의 진행 상태는 그 계획이 선언한 산출물과 파일시스템의 대조가 진실원이고,
+[`wbs-status.test.ts`](packages/core/test/wbs-status.test.ts) 가 둘을 대조하므로
+갈리면 `npm run check` 가 빨강이 된다. 다른 계획의 상태는 기계가 세지 않는다.
 
 일이 흘러가는 방식과 각 단계의 통과조건은
 [WORKFLOW](docs/superpowers/WORKFLOW.md) 가 갖는다. 문서별 권한 배분표도 거기 §4 다.

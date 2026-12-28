@@ -581,6 +581,80 @@ describe('의존 자동 상향 PR 설정 (B-134)', () => {
   })
 })
 
+/** 그 경로에 실제로 걸리는 규칙들. 없는 규칙은 빠진다 — 꺼진 것과 함께 `verify` 가 드러낸다. */
+const rulesAt = async (rel: string, ids: readonly string[]): Promise<Linter.RulesRecord> => {
+  const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(path.join(REPO_ROOT, rel))) as {
+    rules?: Linter.RulesRecord
+  }
+  return Object.fromEntries(ids.flatMap((id) => (cfg.rules?.[id] === undefined ? [] : [[id, cfg.rules[id]]])))
+}
+
+/** 뽑아 온 옵션 그대로 가상 코드를 린트한다. 걸린 규칙의 이름을 준다(문법 오류는 `null`). */
+const verify = (code: string, rules: Linter.RulesRecord): (string | null)[] =>
+  new Linter()
+    .verify(code, {
+      languageOptions: {
+        ecmaVersion: 2022,
+        sourceType: 'module',
+        globals: { console: 'readonly', process: 'readonly', globalThis: 'readonly', global: 'readonly' },
+      },
+      rules,
+    })
+    .map((m) => m.ruleId)
+
+/**
+ * **stdout 을 막는 린트가 켜져 있고 실제로 문다 (F253 · 불변조건 10).**
+ *
+ * 규칙을 끄거나 일부 파일로 좁혀도 `npm run lint` 는 초록이다 — 위반이 없으니까. 그래서 모든 소스에 같은 규칙이 걸리는지 보고,
+ * 그 옵션이 무는지는 가상 코드로 본다. 왜 `lintText` 가 아닌지는 아래 B-90 묶음이 적는다.
+ */
+describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', () => {
+  const RULES = ['no-console', 'no-restricted-properties', 'no-restricted-imports', 'no-restricted-syntax']
+  const PATHS = ['packages/core/src/index.ts', 'packages/mcp-server/src/server.ts', 'test/integration/client.ts']
+
+  it('제품 코드 전부에 같은 규칙이 걸린다', async () => {
+    const files = execFileSync('git', ['ls-files', 'packages'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split(String.fromCharCode(10))
+      .filter((f) => /^packages\/[^/]+\/src\/.*\.ts$/u.test(f))
+    expect(files.length, '열거가 공허하다').toBeGreaterThan(20)
+    const want = await rulesAt(PATHS[0]!, RULES)
+    expect(Object.keys(want).sort()).toEqual([...RULES].sort())
+    for (const f of files) expect(await rulesAt(f, RULES), f).toEqual(want)
+  }, 30_000)
+
+  it.each([
+    [`process.stdout.write('x')`, 'no-restricted-properties'],
+    [`const { stdout } = process`, 'no-restricted-properties'],
+    [`globalThis.process.stdout.write('x')`, 'no-restricted-properties'],
+    [`global.process.stdout.write('x')`, 'no-restricted-properties'],
+    [`globalThis.console.log('x')`, 'no-restricted-properties'],
+    [`global['console'].log('x')`, 'no-restricted-properties'],
+    [`console.log('x')`, 'no-console'],
+    [`console.info('x')`, 'no-console'],
+    [`import { stdout } from 'node:process'`, 'no-restricted-imports'],
+    [`import p from 'process'`, 'no-restricted-imports'],
+    [`export { stdout } from 'node:process'`, 'no-restricted-imports'],
+    [`fs.writeSync(1, 'x')`, 'no-restricted-syntax'],
+    [`writeSync(1, 'x')`, 'no-restricted-syntax'],
+    [`fs.write(1, 'x', cb)`, 'no-restricted-syntax'],
+    [`fs.writeFileSync(1, 'x')`, 'no-restricted-syntax'],
+    [`fs.createWriteStream('', { fd: 1 })`, 'no-restricted-syntax'],
+  ])('%s 를 문다', async (code, rule) => {
+    for (const p of PATHS) expect(verify(code, await rulesAt(p, RULES)), p).toEqual([rule])
+  })
+
+  it.each([
+    `console.error('x')`,
+    `process.stderr.write('x')`,
+    `fs.writeSync(fd, 'x')`,
+    `fs.writeSync(2, 'x')`,
+    `globalThis.setTimeout(f, 1)`,
+    `import fs from 'node:fs'`,
+  ])('오탐 가드 — %s 는 통과한다', async (code) => {
+    for (const p of PATHS) expect(verify(code, await rulesAt(p, RULES)), p).toEqual([])
+  })
+})
+
 /**
  * **통합 테스트는 `dist` 와 `src` 를 섞으면 안 된다** ([B-90] · 라운드41 실측).
  *
@@ -669,17 +743,8 @@ describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', () => {
    * 여전히 여기서 죽고, 환경에 따라 답이 갈리지 않는다.
    */
   const verifyWith = async (code: string): Promise<(string | null)[]> => {
-    const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(
-      path.join(REPO_ROOT, 'test/integration/client.ts'),
-    )) as { rules?: Record<string, unknown> }
-    const entry = cfg.rules?.['no-restricted-imports']
-    expect(entry, '설정에서 규칙을 못 읽었다 — 아래 판정이 공허해진다').toBeDefined()
-    return new Linter()
-      .verify(code, {
-        languageOptions: { ecmaVersion: 2022, sourceType: 'module' },
-        rules: { 'no-restricted-imports': entry as Linter.RuleEntry },
-      })
-      .map((m) => m.ruleId)
+    const rules = await rulesAt('test/integration/client.ts', ['no-restricted-imports', 'no-restricted-syntax'])
+    return verify(code, rules)
   }
 
   it('탐지기가 실제로 문다 — 설정된 옵션이 그 import 를 거부한다', async () => {
@@ -694,6 +759,16 @@ describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', () => {
       await verifyWith(`import { vet } from '${PKG}/dist/index.js'\nexport const x = vet\n`),
       '패키지 하위 경로가 우회로로 남아 있다',
     ).toContain('no-restricted-imports')
+  })
+
+  it.each([
+    ['dist 로 가는 상대 경로', `import { vet } from '../../packages/core/dist/index.js'`, 'no-restricted-imports'],
+    ['dist 의 재수출', `export { vet } from '../../packages/core/dist/index.js'`, 'no-restricted-imports'],
+    ['패키지의 동적 import', `await import('${PKG}')`, 'no-restricted-syntax'],
+    ['dist 의 동적 import', `await import('../../packages/core/dist/index.js')`, 'no-restricted-syntax'],
+    ['변수로 준 동적 import', `const at = '${PKG}'\nawait import(at)`, 'no-restricted-syntax'],
+  ])('%s 도 문다 (F254)', async (_, code, rule) => {
+    expect(await verifyWith(code)).toEqual([rule])
   })
 
   it('오탐 가드 — 상대 src 경로는 통과한다', async () => {
