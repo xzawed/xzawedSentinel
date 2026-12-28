@@ -423,7 +423,7 @@ describe('작은 패킷을 모으느라 기다리지 않는다 (B-216)', () => {
       const sock = (client as unknown as { _sock: Socket })._sock
       const calls = asked.mock.calls.filter((_, at) => asked.mock.contexts[at] === sock)
       expect(calls.at(-1)).toEqual([true])
-      const gone = new Promise((r) => client.once('close', r))
+      const gone = new Promise<void>((r) => client.once('close', () => r()))
       client.destroy()
       await gone
     }
