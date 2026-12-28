@@ -269,6 +269,13 @@ ssh_exec        →  id 처럼 allowlist 에 없는 명령을 시키면 승인 �
 멈추거나 죽일 수 있어서다. 그것**만** 허용하는 서버에는 `SSH_CONNECT_FAILED` 로 붙지 못한다 — 그 서버의
 `KexAlgorithms` 에 `curve25519-sha256` 같은 고정 방식을, 압축에는 무압축을 허용한다.
 
+**SHA-1 서명(`ssh-rsa`)과 SHA-1 MAC(`hmac-sha1` · `hmac-sha1-etm@openssh.com`)도 쓰지 않는다.** 등록해 둔 RSA 호스트키는 그대로 쓴다 —
+서명 방식만 `rsa-sha2-*` 여야 한다. 그것을 모르는 서버(OpenSSH 7.2 이전)가 RSA 호스트키만 가졌으면 `SSH_CONNECT_FAILED` 로 붙지 못한다.
+서버를 올리거나, 그 서버에 `ecdsa` 나 `ed25519` 호스트키를 만들고 다시 등록한다(§3). `MACs` 를 좁혀 두었으면 `hmac-sha2-256` 을 허용한다.
+
+⚠ **로그인 키가 RSA 면 옛 서버에서는 로그인 서명에 SHA-1 이 쓰일 수 있다** — 서버가 `rsa-sha2-*` 를 안다고 알리지 않을 때다. 로그인 키는
+`ed25519` 를 쓴다.
+
 ---
 
 ## 5. 상태 파일이 어디에 쌓이는가
