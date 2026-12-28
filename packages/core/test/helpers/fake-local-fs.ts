@@ -11,6 +11,7 @@ import type { LocalFs, LocalStat } from '../../src/transfer/local.js'
  *     inode     bigint dev · ino · 종류(파일 · 디렉터리 · 심볼릭 링크 · FIFO) · nlink 는 그 inode 를 가리키는 이름 수
  *     이름      정규 철자(spelling) → inode. win32 는 대소문자를 접어 찾고 **저장한 철자**를 돌려준다(Windows 처럼)
  *     realpath  조각마다 심볼릭 링크를 따른다 · lstat 은 마지막 조각을 따르지 않는다
+ *     `..`      POSIX 는 링크를 따른 **뒤의** 부모다(커널) · win32 는 여는 쪽이 먼저 글자로 접는다
  *     open      'r' 은 디렉터리도 연다(실측: Windows 도 열린다) · 'wx' 는 마지막 조각이 링크여도 EEXIST
  *     지우기    unlink 은 디렉터리를 지우지 않는다(EPERM) · rmdir 은 빈 디렉터리만 지운다 — 링크는 ENOTDIR(POSIX 처럼)
  *
@@ -139,7 +140,8 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
     return inode
   }
   const partsOf = (n: string, root: string): string[] =>
-    n.slice(root.length).split(mod.sep).filter((s) => s !== '')
+    n.slice(root.length).split(mod.sep).filter((s) => s !== '' && s !== '.')
+  const spelledBy = (p: string): string => (platform === 'win32' ? mod.normalize(p) : p)
   const isRoot = (n: string): boolean => keyOf(n) === keyOf(rootOf(n))
 
   const inodeAtReal = (real: string): Inode => {
@@ -151,11 +153,15 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
 
   const resolveReal = (p: string, depth: number): string => {
     if (depth > 32) throw errno('ELOOP', p)
-    const n = mod.normalize(p)
+    const n = spelledBy(p)
     const root = rootOf(n)
     const parts = partsOf(n, root)
     let cur = root
     for (const [i, part] of parts.entries()) {
+      if (part === '..') {
+        cur = mod.dirname(cur)
+        continue
+      }
       const e = names.get(keyOf(mod.join(cur, part)))
       if (e === undefined) throw errno('ENOENT', p)
       cur = e.inode.kind === 'symlink' ? resolveReal(e.inode.target, depth + 1) : e.spelling
@@ -166,7 +172,7 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
 
   /** 마지막 조각을 따르지 않는 자리 — 부모만 푼다. 이름이 없으면 `spelling` 만 있고 `entry` 는 없다. */
   const slotOf = (p: string): { spelling: string; entry: Entry | undefined; parentReal: string } => {
-    const n = mod.normalize(p)
+    const n = spelledBy(p)
     const parentReal = resolveReal(mod.dirname(n), 0)
     if (inodeAtReal(parentReal).kind !== 'dir') throw errno('ENOTDIR', p)
     const spelling = mod.join(parentReal, mod.basename(n))
@@ -245,7 +251,7 @@ export function createFakeLocalFs(platform: PathPlatform): FakeLocalFs {
     },
     lstat(p) {
       fail('lstat', p)
-      const n = mod.normalize(p)
+      const n = spelledBy(p)
       if (isRoot(n)) return statOf(rootInode(rootOf(n)))
       const { entry } = slotOf(n)
       if (entry === undefined) throw errno('ENOENT', p)
