@@ -126,7 +126,7 @@ owner. The full design rationale lives in
 ## Development
 
 ```bash
-npm install --ignore-scripts   # --ignore-scripts is mandatory (supply chain)
+npm ci --ignore-scripts        # --ignore-scripts is mandatory (supply chain)
 npm run check                  # typecheck + lint + test
 ```
 

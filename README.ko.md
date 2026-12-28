@@ -112,7 +112,7 @@ Intent
 ## 개발
 
 ```bash
-npm install --ignore-scripts   # --ignore-scripts 는 필수다 (공급망)
+npm ci --ignore-scripts        # --ignore-scripts 는 필수다 (공급망)
 npm run check                  # typecheck + lint + test
 ```
 

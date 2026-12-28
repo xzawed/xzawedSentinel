@@ -31,7 +31,7 @@ Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ taint ─�
 ## 명령
 
 ```bash
-npm install --ignore-scripts   # --ignore-scripts 필수 (공급망)
+npm ci --ignore-scripts        # --ignore-scripts 필수 (공급망)
 npm run check                  # typecheck + lint + test — 커밋 전 필수
 npm test                       # vitest run --project unit
 npx vitest run --project unit packages/core/test/vet.test.ts   # 단일 파일
@@ -135,8 +135,8 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 - **B-87** 미지원 셸 계열은 파이프라인과 `assemble` 이 **둘 다** 거부한다 — 겹친다고 하나를 지우지 않는다
 - **B-212** 감사 파일은 명령을 **값 그대로** 적는다 — 눈으로 읽는 명령은 운영자 가이드 §7-3 이 준다
 
-**공급망은 기계가 집행한다** — 설치 스크립트 차단(`.npmrc`) · 액션 SHA 핀 · 상향 PR 열기(`dependabot.yml`)를 `repo-hygiene.test.ts` 가
-센다. 자동 병합은 켜지 않는다.
+**공급망은 기계가 집행한다** — `repo-hygiene.test.ts` 가 `ci.yml` · `dependabot.yml` · `.npmrc` 의 **값 전부**와 잠금 파일의 출처를
+센다. CI 를 고치면 그 시험의 표도 고친다. 의존은 게시한 지 두 주가 지난 버전만 쓴다(`HANDOFF.md`). 자동 병합은 켜지 않는다.
 
 ## 지도
 

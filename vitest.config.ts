@@ -1,9 +1,19 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: 'unit', include: ['packages/*/test/**/*.test.ts'] } },
+      {
+        // `mcp-server` 가 부르는 `core` 를 **소스로** 잇는다. 패키지 이름대로 두면 `dist` 를 시험해, 빌드하지 않고 부른 `npm test` 와
+        // 단일 파일 실행이 낡은 코드를 물고 초록이나 빨강을 낸다(B-179 · 실측). 자식 프로세스를 띄우는 시험은 여전히 `dist` 를 문다.
+        resolve: {
+          alias: [
+            { find: /^@sentinel-ssh\/core$/, replacement: fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)) },
+          ],
+        },
+        test: { name: 'unit', include: ['packages/*/test/**/*.test.ts'] },
+      },
       {
         test: {
           name: 'integration',
