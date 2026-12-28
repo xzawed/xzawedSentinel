@@ -397,6 +397,7 @@ async function runInSlot(
   } catch (e) {
     return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
   }
+  // `assemble` 도 같은 것을 거부한다. 둘 다 남긴다([B-87]) — 여기만 지우면 시험은 초록이다.
   if (host.config.shellFamily !== 'posix-sh') {
     return fail(
       new SentinelError(

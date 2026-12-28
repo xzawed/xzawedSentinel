@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ProtocolErrorCode } from '@modelcontextprotocol/server'
@@ -230,4 +232,37 @@ it('운영자 가이드 — 새 판의 화면과 늦은 답의 흔적이 서버�
 it('운영자 가이드 — 결말을 모르는 업로드의 말이 어댑터의 문장에 있다', () => {
   const said = /\*\*답에 "([^"]+)" 가 있으면/.exec(body())?.[1] ?? '없음'
   expect(readFileSync(path.join(ROOT, 'packages/core/src/ssh/sftp.ts'), 'utf8')).toContain(`const MAYBE_PLACED = '${said}`)
+})
+
+/**
+ * **감사 기록을 눈으로 읽는 명령이 적힌 그대로 돈다 (B-212).**
+ *
+ * 감사 파일은 명령을 값 그대로 적으므로 방향을 뒤집는 글자가 화면에서 명령을 다르게 보이게 한다. 가이드가 준 명령이 그런 글자를
+ * 하나라도 그대로 내보내면 운영자는 안전하다고 믿고 속은 화면을 본다 — 그래서 문서에서 꺼내 돌린다.
+ */
+describe('감사 기록을 읽는 명령 (B-212)', () => {
+  const command = (): RegExpExecArray | null =>
+    /^node -e "([^"\n]+)" ~\/\.sentinel-ssh\/state\/audit\/local\.jsonl\r?$/m.exec(body())
+
+  it('눈에 안 보이거나 순서를 바꾸는 글자를 하나도 그대로 내보내지 않고, 값은 그대로다', () => {
+    const code = command()?.[1] ?? ''
+    // 셸이 큰따옴표 안에서 풀어 버리는 글자가 있으면 셸마다 다른 것이 돈다.
+    expect(code).toMatch(/^[^$`!%]+$/)
+    const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-guide-'))
+    try {
+      const args = [0x202e, 0x2066, 0x200b, 0x2028, 0x9b, 0x7f, 0x3164, 0xac00, 0x1f600, 0x1b].map(
+        (c) => `a${String.fromCodePoint(c)}b`,
+      )
+      const rows = [{ argvCanonical: args }, { argvCanonical: ['\\u202e', '{}', 'c\r\nd'] }]
+      const file = path.join(dir, 'a b.jsonl')
+      writeFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(''))
+      const r = spawnSync(process.execPath, ['-e', code, file], { encoding: 'utf8' })
+      expect(r.stderr).toBe('')
+      expect(r.stdout).toMatch(/^[\n -~]+$/)
+      expect(r.stdout).toContain('a\\u202eb')
+      expect(r.stdout.trimEnd().split('\n').map((l) => JSON.parse(l) as unknown)).toEqual(rows)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
