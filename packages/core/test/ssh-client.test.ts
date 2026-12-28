@@ -4,7 +4,7 @@ import { createServer, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import ssh2 from 'ssh2'
+import ssh2, { type Algorithms, type ConnectConfig, type NegotiatedAlgorithms } from 'ssh2'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ALGORITHMS, createClient } from '../src/ssh/client.js'
 
@@ -104,34 +104,105 @@ describe('createClient — 채널이 생기는 순간부터 지킨다 (B-165)', 
   })
 })
 
-describe('ALGORITHMS — 실제로 나가는 제안 (B-165)', () => {
-  it('그룹 교환과 압축은 없고 나머지는 남는다', async () => {
-    const seen = await new Promise<string>((resolve) => {
+describe('ALGORITHMS — 실제로 나가는 제안 (B-165 · B-213)', () => {
+  /** 우리가 보낸 KEXINIT 의 목록 열 개를 그대로 읽는다(RFC 4253 §7.1). 첫 협상은 평문이다. */
+  const offered = (): Promise<string[][]> =>
+    new Promise((resolve) => {
       const s = createServer((c) => {
-        let buf = ''
+        let buf = Buffer.alloc(0)
         c.on('error', () => undefined)
-        c.on('data', (d) => {
-          buf += d.toString('latin1')
-          // KEXINIT 은 평문이고 압축 목록이 끝에 있다.
-          if (buf.includes('hmac-sha2-256') && /none/.test(buf)) resolve(buf)
+        c.on('data', (d: Buffer) => {
+          buf = Buffer.concat([buf, d])
+          const at = buf.indexOf('\r\n') + 2
+          if (at < 2 || buf.length < at + 4 || buf.length < at + 4 + buf.readUInt32BE(at)) return
+          let p = at + 4 + 1 + 1 + 16 // 길이 · 덧댐의 길이 · 메시지 번호 · 쿠키
+          resolve(
+            Array.from({ length: 10 }, () => {
+              const end = p + 4 + buf.readUInt32BE(p)
+              const names = buf.toString('latin1', p + 4, end)
+              p = end
+              return names === '' ? [] : names.split(',')
+            }),
+          )
         })
         c.write('SSH-2.0-probe\r\n')
       })
       cleanups.push(() => void s.close())
-      s.listen(0, '127.0.0.1', () => {
-        const client = createClient()
-        client.on('error', () => undefined)
-        cleanups.push(() => void client.destroy())
-        client.connect({
-          host: '127.0.0.1', port: (s.address() as AddressInfo).port, username: 'u', algorithms: ALGORITHMS,
-        })
-      })
+      s.listen(0, '127.0.0.1', () => void dial((s.address() as AddressInfo).port))
     })
-    expect(seen).not.toContain('group-exchange')
-    expect(seen).not.toContain('zlib')
-    for (const kept of ['curve25519-sha256', 'ecdh-sha2-nistp256', 'diffie-hellman-group14-sha256', 'group18-sha512']) {
-      expect(seen).toContain(kept)
-    }
+
+  const dial = (port: number, over: Partial<ConnectConfig> = {}) => {
+    const client = createClient()
+    client.on('error', () => undefined)
+    cleanups.push(() => void client.destroy())
+    client.connect({ host: '127.0.0.1', port, username: 'u', algorithms: ALGORITHMS, ...over })
+    return client
+  }
+
+  /**
+   * **빠진 것만 보지 않고 전부를 적는다.** ssh2 를 올리면 기본 목록이 조용히 바뀐다 — 약한 것이 더해져도, 있던 것이 빠져 옛 서버에
+   * 못 붙게 되어도 여기가 빨강이 된다. 암호의 순서는 CPU 와 네이티브 가속에 따라 달라 모음으로만 본다.
+   */
+  it('나가는 목록이 이것 전부다 — 그룹 교환 · 압축 · SHA-1 이 없다', async () => {
+    const [kex, hostKey, cipherOut, cipherIn, macOut, macIn, zipOut, zipIn, ...languages] = await offered()
+    const ciphers = [
+      'aes128-ctr', 'aes128-gcm@openssh.com', 'aes192-ctr', 'aes256-ctr', 'aes256-gcm@openssh.com', 'chacha20-poly1305@openssh.com',
+    ]
+    const macs = ['hmac-sha2-256-etm@openssh.com', 'hmac-sha2-512-etm@openssh.com', 'hmac-sha2-256', 'hmac-sha2-512']
+    expect({ kex, hostKey, cipherOut: cipherOut?.sort(), cipherIn: cipherIn?.sort(), macOut, macIn, zipOut, zipIn, languages }).toEqual({
+      kex: [
+        'curve25519-sha256@libssh.org', 'curve25519-sha256', 'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
+        'diffie-hellman-group14-sha256', 'diffie-hellman-group15-sha512', 'diffie-hellman-group16-sha512',
+        'diffie-hellman-group17-sha512', 'diffie-hellman-group18-sha512',
+        'ext-info-c', 'kex-strict-c-v00@openssh.com', // 방식이 아니라 확장의 표시다
+      ],
+      hostKey: ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521', 'rsa-sha2-512', 'rsa-sha2-256'],
+      cipherOut: ciphers,
+      cipherIn: ciphers,
+      macOut: macs,
+      macIn: macs,
+      zipOut: ['none'],
+      zipIn: ['none'],
+      languages: [[], []],
+    })
+  })
+
+  const server = async (algorithms: Algorithms, hostKey = readableKey()): Promise<number> => {
+    const s = new ssh2.Server({ hostKeys: [hostKey], algorithms }, (c) => {
+      c.on('error', () => undefined)
+      c.on('authentication', (a) => a.accept())
+    })
+    cleanups.push(() => void s.close())
+    await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
+    return (s.address() as AddressInfo).port
+  }
+  const agreed = async (port: number, over: Partial<ConnectConfig> = {}): Promise<NegotiatedAlgorithms> =>
+    new Promise((resolve, reject) => void dial(port, over).on('handshake', resolve).on('error', reject))
+
+  /** ssh2 의 목록에서 `hmac-sha1-etm` 은 `hmac-sha2-256` 의 **앞**이다 — 두면 SHA-2 를 아는 서버와도 SHA-1 로 맺는다. */
+  it('SHA-2 를 아는 서버와는 SHA-2 로 맺는다', async () => {
+    const port = await server({ cipher: ['aes128-ctr'], hmac: ['hmac-sha2-256', 'hmac-sha1-etm@openssh.com', 'hmac-sha1'] })
+    const got = await agreed(port)
+    expect([got.cs.mac, got.sc.mac]).toEqual(['hmac-sha2-256', 'hmac-sha2-256'])
+  })
+
+  const rsa = ssh2.utils.generateKeyPairSync('rsa', { bits: 2048 }).private
+
+  it('RSA 호스트키는 그대로 쓴다 — 서명만 SHA-2 이고, 등록해 둔 키의 바이트는 같다', async () => {
+    let shown: Buffer | undefined
+    const got = await agreed(await server({}, rsa), { hostVerifier: (k: Buffer) => ((shown = k), true) })
+    expect(got.serverHostKey).toBe('rsa-sha2-512')
+    const parsed = ssh2.utils.parseKey(rsa)
+    if (parsed instanceof Error) throw parsed
+    expect(shown?.equals(parsed.getPublicSSH())).toBe(true)
+  })
+
+  it.each<[string, Algorithms, string | undefined]>([
+    ['ssh-rsa 서명', { serverHostKey: ['ssh-rsa'] }, rsa],
+    ['hmac-sha1', { cipher: ['aes128-ctr'], hmac: ['hmac-sha1'] }, undefined],
+    ['hmac-sha1-etm', { cipher: ['aes128-ctr'], hmac: ['hmac-sha1-etm@openssh.com'] }, undefined],
+  ])('%s 만 아는 서버에는 붙지 않는다', async (_n, algorithms, key) => {
+    await expect(agreed(await server(algorithms, key))).rejects.toMatchObject({ level: 'handshake' })
   })
 })
 

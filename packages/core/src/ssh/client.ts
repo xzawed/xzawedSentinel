@@ -7,14 +7,16 @@ import { SentinelError } from '../errors.js'
 /**
  * **제시하는 알고리즘. 세 연결(exec · 터널 · 수확)이 같은 것을 쓴다 (B-165).**
  *
- * ssh2 기본값에서 둘을 뺀다. 둘 다 **켤지를 원격이 고르고**, 고르면 이 프로세스가 통째로 멈추거나 죽는다:
+ * ssh2 기본값에서 셋을 뺀다. 앞의 둘은 **켤지를 원격이 고르고**, 고르면 이 프로세스가 통째로 멈추거나 죽는다:
  *
  *   압축          켜진 채 연결이 끊기면 ssh2 가 이미 해제한 zlib 핸들에 쓰다가 던진다. 우리 리스너가 닿지
  *                 않는 자리라 프로세스가 죽는다
  *   그룹 교환     원격이 보낸 소수를 Node 가 **메인 스레드에서** 검사한다. 고른 수에 따라 수십 초에서 수 분
  *                 동안 타이머까지 멈춘다. 호스트키를 보기 **전**이라 중간자도 할 수 있다
+ *   SHA-1         호스트키의 `ssh-rsa` 서명과 MAC 둘 (B-213). RSA 호스트키는 `rsa-sha2-*` 서명으로 그대로 쓴다.
+ *                 ⚠ **로그인 키의 서명은 이 목록이 못 막는다** — RSA 키인데 서버가 `rsa-sha2-*` 를 안 알리면 ssh2 가 SHA-1 로 서명한다([B-214])
  *
- * 대가: 압축만, 또는 그룹 교환만 허용하는 서버에는 붙지 못한다(`SSH_CONNECT_FAILED`).
+ * 대가: 뺀 것만 허용하는 서버에는 붙지 못한다(`SSH_CONNECT_FAILED`). 나가는 목록 전부는 `ssh-client.test.ts` 가 잠근다.
  */
 export const ALGORITHMS: Algorithms = {
   kex: {
@@ -22,6 +24,8 @@ export const ALGORITHMS: Algorithms = {
     append: [],
     prepend: [],
   },
+  serverHostKey: { remove: ['ssh-rsa'], append: [], prepend: [] },
+  hmac: { remove: ['hmac-sha1-etm@openssh.com', 'hmac-sha1'], append: [], prepend: [] },
   compress: ['none'],
 }
 
