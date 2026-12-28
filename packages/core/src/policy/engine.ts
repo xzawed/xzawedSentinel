@@ -59,7 +59,7 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
   const engine: PolicyEngine = {
     epoch,
     evaluate(principal, _host, intent): Decision {
-      // B-5. 이 분기는 A단계에서 **절대 발생하지 않는다** — principal 은 항상
+      // B-5. 이 분기는 지금 배선에서 **발생하지 않는다** — principal 은 항상
       // localPrincipal(cfg.tenantId) 이다. 그래도 두는 이유는, 인자를 받고 버리는 것과
       // "발생하면 거부한다는 사실이 코드에 있는 것" 이 다르기 때문이다. 멀티테넌트가
       // 오는 날 "타입은 맞는데 격리는 없는" 코드가 조용히 통과하는 것을 막는다.
@@ -70,17 +70,16 @@ export function createPolicyEngine(cfg: SentinelConfig): PolicyEngine {
         return { kind: 'denied', reason: '테넌트가 일치하지 않는다' }
       }
 
-      // `host` 인자는 B/C 단계 예고다 — 호스트별 정책이 생기면 여기서 쓴다.
+      // `host` 인자는 호스트별 정책이 생기면 쓸 자리다.
       // 지금 쓰지 않는 것을 `_host` 로 명시해 "받고 버린다" 와 구별한다.
-      // A단계에서 호스트 결합을 지키는 것은 `vetRecordOf(op, host)` 다.
+      // 호스트 결합을 지키는 것은 `vetRecordOf(op, host)` 다.
       //
       // **`isAutoAllowed` 를 직접 부른다.** 여기에 인라인 매처를 쓰면 `cwd`·`env` 처리가
       // 두 곳으로 갈리고, 한쪽만 고쳐진다 — 이 저장소가 반복해서 잡고 있는 형태다.
       if (isAutoAllowed(policy.autoAllow, intent)) return { kind: 'allow' }
 
-      // 매칭 실패는 거부가 아니라 에스컬레이션이다. A단계에는 Approver 가 없어
-      // 파이프라인이 이것을 DENY 로 귀결시키지만, **그 판단은 정책 엔진이 하지 않는다** —
-      // B단계에서 Approver 를 주입하면 정책 코드를 고치지 않고 승인이 켜진다.
+      // 매칭 실패는 거부가 아니라 에스컬레이션이다. 승인자에게 묻는 것도, 승인자가 없을 때
+      // DENY 로 귀결시키는 것도 파이프라인이다 — **그 판단은 정책 엔진이 하지 않는다.**
       return {
         kind: 'needs-approval',
         reason:

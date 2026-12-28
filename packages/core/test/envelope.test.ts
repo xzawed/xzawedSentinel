@@ -177,7 +177,7 @@ describe('makeEnvelope — 적대적 본문 (R35-01)', () => {
 /**
  * **저자 발견 — 속성값을 이스케이프해야 한다.**
  *
- * `HostSchema` 의 `id` 는 `z.string().min(1)` 뿐이라 **문자 제한이 없다**(실측).
+ * `HostSchema` 의 `id` 는 **따옴표를 막지 않는다** — 거부하는 것은 보이지 않는 문자뿐이다.
  * 따옴표가 든 `id` 를 넣으면 속성이 위조된다:
  *
  *     hostId: 'a" taint="forged-t99'

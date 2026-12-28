@@ -98,7 +98,7 @@ describe('Vetted — 이중 경계', () => {
    *
    * `vetted.set` 은 덮어쓴다. 같은 객체를 `'allow'` 로 vet 한 뒤 다른 hostId 로 다시
    * vet 하면 마지막 것이 이긴다(실측). 파이프라인은 승인 후에 한 번만 vet 하므로
-   * A단계에서 발현하지 않지만, **공유된 `op` · 재시도 · 테스트 헬퍼**에서 열린다.
+   * 거기서는 발현하지 않지만, **공유된 `op` · 재시도 · 테스트 헬퍼**에서 열린다.
    */
   it('같은 Operation 을 두 번 vet 하면 거부한다', () => {
     const o = op()
@@ -138,8 +138,8 @@ describe('Vetted — 이중 경계', () => {
    * **T6-03 (Grok 사전 검증) — 조회는 실행 대상과의 결합을 검사한다.**
    *
    * 초판 `vetRecordOf(op)` 는 **존재 확인만** 했다. 라운드19 P2-01 이 실측했듯
-   * Task 8 어댑터는 그 반환값을 버리고 `hostId`·`tenantId` 를 실행 대상과 대조하지
-   * 않는다 — `VetRecord` 의 범위 필드 3개가 설계상 죽은 필드였다.
+   * 어댑터 초안은 그 반환값을 버리고 `hostId`·`tenantId` 를 실행 대상과 대조하지
+   * 않았다 — `VetRecord` 의 범위 필드 3개가 설계상 죽은 필드였다.
    *
    * 1인자 오버로드를 두지 않는다. **호출자가 검사를 건너뛸 방법 자체를 없앤다.**
    */
@@ -371,7 +371,7 @@ describe('Vetted — 라운드21 공격면', () => {
  * 스펙 §10-1 은 "`vet` 을 index 에서 export 하지 않는다" 를 통제로 적었는데, 그것만으로는
  * `@sentinel-ssh/core/dist/policy/vet.js` 를 막지 못한다 — 막는 것은 `package.json` 의
  * `exports` 가 `"."` 하나뿐이라는 사실이다. 그 필드에 `"./dist/*"` 를 추가하는 순간
- * 조용히 열린다. **index.ts 가 아직 없는 지금도 이 테스트는 유효하다.**
+ * 조용히 열린다.
  */
 describe('export 표면 — 깊은 경로 봉인', () => {
   it.each([
@@ -473,7 +473,7 @@ describe('PolicyEngine.evaluate', () => {
  * **라운드62 S1-1 — 동결은 프로퍼티 재할당만 막는다.**
  *
  * `Object.freeze` 는 **값이 가변 객체면 그 안을 못 막는다.** `wire.text` 가 `Buffer` 면
- * 3단 동결을 전부 통과하고도 `buf.write(...)` 로 **검증 뒤에 바이트가 바뀐다** —
+ * 2단 동결을 전부 통과하고도 `buf.write(...)` 로 **검증 뒤에 바이트가 바뀐다** —
  * 그것이 정확히 B-52 의 동결이 막으려던 것이다. 동결만으로는 부족했다.
  *
  * ⚠ **제품 경로는 영향이 없다** — `assemble` 은 언제나 문자열을 만든다. 이것은
@@ -482,7 +482,7 @@ describe('PolicyEngine.evaluate', () => {
  * 그래도 막는 이유: 이 저장소의 나머지 방어가 전부 "동결했으니 안전하다" 를 전제한다.
  */
 describe('라운드62 S1-1 — 동결 통과 + 가변 바이트', () => {
-  /** 3단 동결을 통과하지만 `text` 가 `Buffer` 인 Operation. */
+  /** 2단 동결을 통과하지만 `text` 가 `Buffer` 인 Operation. */
   const bufOp = (): ReturnType<typeof op> => {
     const real = op()
     return Object.freeze({

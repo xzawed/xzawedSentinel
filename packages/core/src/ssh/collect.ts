@@ -122,7 +122,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
     const timers: NodeJS.Timeout[] = []
     const later = (fn: () => void, ms: number, hold = false): void => {
       const t = setTimeout(fn, ms)
-      // 장수명 프로세스에서 타이머가 이벤트 루프를 잡지 않게 한다.
+      // 장수명 프로세스에서 타이머가 이벤트 루프를 잡지 않게 한다. 전제: 명령이 도는 동안은 SSH 소켓이 루프를 잡는다.
       if (!hold && typeof (t as { unref?: () => void }).unref === 'function') {
         ;(t as { unref: () => void }).unref()
       }
@@ -194,7 +194,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
     /**
      * **래치가 본 것을 `sawExit` 에는 싣지 않는다** (라운드43 T1-01, Grok 지적 → 채택).
      *
-     * `sawExit` 는 `onEnd` 에서 "지금 끝낼까, 한 매크로태스크 더 기다릴까" 만 정한다.
+     * `sawExit` 는 `onEnd` 에서 "지금 끝낼까, 한 매크로태스크 더 기다릴까" 를 정한다.
      * 여기에 래치를 실으면 부착 이전 exit 경로가 **즉시 결말**로 바뀌고, 그 틱에 아직
      * 오고 있던 stdout 이 `KeptOutput` 에 못 들어간다(실측: 래치 경로 `bytes=0` vs 유예 경로
      * `bytes=5`). `bytesRawStdout` 은 감사 레코드에 실리므로 **조용한 바이트 손실은
@@ -266,7 +266,7 @@ export function collectChannel(ch: ChannelLike, opts: CollectOptions, latch?: Ex
      * exit 이 없으면 영영 안 온다(premature close). 그래서 **종단**이고 기다리지 않는다.
      *
      * `end` 는 `CHANNEL_EOF` 에서도 난다(`client.js:697-698` 의 `push(null)`). 그 패킷은
-     * **exit-status 앞**이므로 `end` 뒤에 exit 이 올 수 있다 — 거기만 유예가 필요하다.
+     * **exit-status 앞**이므로 `end` 뒤에 exit 이 올 수 있다 — 거기만 기다린다(시한은 `timeoutMs` 다).
      *
      * 둘을 같은 핸들러로 묶어 두면 둘 중 하나가 반드시 틀린다: `close` 에서 기다리면
      * premature close 가 시한까지 붙들리고, `end` 에서 안 기다리면 B-117 이 되살아난다.

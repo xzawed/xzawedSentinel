@@ -34,7 +34,7 @@ export interface HostKeyStore {
  * ⚠ **접합하지 않는다 (라운드63 F1).** 초판은 NUL 로 이어 붙이며 *"`hostId` 와
  * `hostname` 둘 다 NUL 을 가질 수 없으므로 접합 모호성이 없다"* 고 적었는데,
  * **그 전제를 집행하는 곳이 없었다** — `HostSchema` 의 `id`·`hostname` 은
- * `z.string().min(1)` 뿐이다. 실측으로 겹쳤다:
+ * `z.string().min(1)` 뿐이었다. 실측으로 겹쳤다:
  *
  *     put(hostId:'a',      hostname:'b\0c', 22)   ← 등록
  *     get(hostId:'a\0b',   hostname:'c',    22)   ← **남의 신뢰를 탄다**

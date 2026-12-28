@@ -54,7 +54,7 @@ const showBoth = (
 
 /**
  * CLI 가 만지는 바깥 세계. **전부 주입**이라 테스트가 TTY·입력·출력을 다 흔들 수 있다
- * (`cli.ts` 의 `BootIo` 와 같은 규율).
+ * (`server.ts` 의 `BootIo` 와 같은 규율).
  */
 export type TrustIo = {
   /** stdin 이 진짜 터미널인가. 파이프면 false 다. */
@@ -98,8 +98,8 @@ const USAGE =
 /**
  * **호스트키 등록 — 불변조건 2 의 유일한 복구 경로 (B-89).**
  *
- * `exec.ts` 는 미등록 호스트에 대해 `sentinel-ssh trust add <host> 로 등록하라` 고
- * 말해 왔는데 **그 명령이 없었다**(`cli.ts` 가 인자를 받으면 `exit(2)`). 하드 실패는
+ * `HOST_KEY_UNKNOWN` 의 문장은 `trust add <host>` 로 등록하라고 말하는데 한때 **그 명령이
+ * 없었다**(`cli.ts` 가 인자를 받으면 `exit(2)`). 하드 실패는
  * 설계대로지만, 제품이 스스로 가리키는 탈출구가 없으면 운영자는 막힌다.
  *
  * **MCP 툴이 아니라 CLI 인 이유**: 모델이 자기 자신에게 확인시키는 것은 확인이 아니다.
