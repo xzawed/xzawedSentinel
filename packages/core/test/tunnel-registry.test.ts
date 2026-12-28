@@ -65,6 +65,15 @@ describe('터널 레지스트리 — 유예 후 끊는다 (B-115)', () => {
     expect(s.reg.list(CALLER)).toHaveLength(1)
   })
 
+  /** 새 연결을 받는 판정(`expired`)도 끝나는 그 순간까지는 산 것으로 본다. 여기만 먼저 끝내면 둘이 갈린다. */
+  it('창이 끝나는 바로 그 순간에는 아직 산 것이다', () => {
+    const s = setup()
+    s.reg.add(mkTunnel(s.log))
+    s.at(10_000)
+    s.reg.sweep()
+    expect(s.warns).toEqual([])
+  })
+
   /** 경고가 **먼저**다. 유예의 목적은 사람이 알아채고 마무리할 틈을 주는 것이다. */
   it('만료되면 먼저 경고하고 아직 닫지 않는다', () => {
     const s = setup()
@@ -144,6 +153,20 @@ describe('터널 레지스트리 — 유예 후 끊는다 (B-115)', () => {
     expect(s.log, 'revoke 가 즉시 끊었다').toEqual([])
   })
 
+  /** 설정이 바뀔 때마다 기한이 밀리면, 닫기로 한 터널이 끝나지 않는다. */
+  it('유예 중에 또 revoke 해도 기한과 사유는 처음 것이고 다시 알리지 않는다', () => {
+    const s = setup(1_000)
+    s.reg.add(mkTunnel(s.log))
+    s.reg.revoke('t1', 'policy')
+    s.at(1_900)
+    s.reg.revoke('t1', 'expired')
+    s.at(2_000)
+    s.reg.sweep()
+    expect(s.log, '기한이 밀렸다').toEqual(['close t1'])
+    expect(s.audit.read('local')).toMatchObject([{ type: 'tunnel.close', reason: 'policy' }])
+    expect(s.warns).toHaveLength(1)
+  })
+
   it('사람이 닫으면 유예 없이 즉시 닫고 reason 이 requested 다', () => {
     const s = setup(1_000)
     s.reg.add(mkTunnel(s.log))
@@ -172,6 +195,19 @@ describe('터널 레지스트리 — 유예 후 끊는다 (B-115)', () => {
     const rec = s.audit.read('local').find((r) => r.type === 'tunnel.close')
     if (rec?.type !== 'tunnel.close') throw new Error('close 가 없다')
     expect(rec.incomplete).toBe(true)
+  })
+
+  it('닫는 호출이 던져도 목록에서 빠지고 incomplete 로 남는다', () => {
+    const s = setup()
+    s.reg.add({
+      ...mkTunnel(s.log),
+      close: () => {
+        throw new Error('이미 죽은 소켓')
+      },
+    })
+    expect(s.reg.closeNow(CALLER, 't1')).toEqual({ audited: true })
+    expect(s.reg.list(CALLER)).toEqual([])
+    expect(s.audit.read('local')).toMatchObject([{ type: 'tunnel.close', bytesUp: 11, incomplete: true }])
   })
 
   it('같은 터널을 두 번 닫아도 close 레코드는 하나다', () => {
@@ -292,13 +328,16 @@ describe('B-119 — 자기 것만 보고 자기 것만 닫는다', () => {
     ])
   })
 
-  it('남의 터널은 못 닫는다 — 살아 있고 close 레코드도 없다', () => {
+  it.each([
+    ['다른 주체', 'other', 'local'],
+    ['이름이 같은 다른 테넌트의 주체', 'op', 'acme'],
+  ])('남의 터널은 못 닫는다 — 살아 있고 close 레코드도 없다 (%s)', (_n, principalId, tenantId) => {
     const s = setup()
-    s.reg.add(mkOwned(s.log, 't2', 'other'))
+    s.reg.add(mkOwned(s.log, 't2', principalId, tenantId))
 
     expect(s.reg.closeNow(ME, 't2'), '남의 터널을 닫았다').toBeUndefined()
     expect(s.log, '남의 소켓을 끊었다').toEqual([])
-    expect(s.audit.read('local'), '안 닫았는데 close 레코드가 남았다').toHaveLength(0)
+    expect(s.audit.read(tenantId), '안 닫았는데 close 레코드가 남았다').toHaveLength(0)
   })
 
   it('남의 터널과 없는 id 는 구별되지 않는다 — 열거 오라클 금지', () => {
