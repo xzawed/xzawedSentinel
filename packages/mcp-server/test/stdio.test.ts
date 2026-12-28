@@ -222,6 +222,9 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
   it.each([
     [{ result: { action: 'accept', content: {} } }, { kind: 'unavailable', why: 'form' }],
     [{ error: { code: -32602, message: 'unsupported schema' } }, { kind: 'unavailable' }],
+    // 거부와 달리 딸린 값을 떼지 않는다 — 떼면 틀린 승인이 「한 번」 의 승인이 된다(B-209).
+    [{ result: { action: 'accept', content: { grant: {} } } }, { kind: 'unavailable' }],
+    [{ result: { action: 'accept', content: 'session' } }, { kind: 'unavailable' }],
   ])('양식이 틀린 답과 질문을 거절한 클라이언트를 가른다 — %j', async (answer, want) => {
     const w = await dial()
     w.send(init('2025-11-25'))
@@ -712,7 +715,7 @@ describe('두 판을 한 stdio 에서 — 판은 연결의 것이다 (B-164)', (
  * 사람이 거부하고 바로 멈추면 답과 취소가 한 덩이로 온다. SDK 는 답을 먼저 넘기지만 취소 신호가 이어서 선다 (B-196).
  * 거부에 스키마를 깨는 값이 딸려 오면 SDK 는 답을 통째로 버린다 — 거부한 명령이 열린 창을 탔다 (B-209).
  */
-describe('옛 판의 거부는 무엇이 딸려 와도 거부다 (B-196 · B-209)', () => {
+describe('옛 판의 거부는 스키마를 깨는 값이 딸려 와도 거부다 (B-196 · B-209)', () => {
   it.each([
     [{ action: 'decline' }, true],
     [{ action: 'cancel' }, true],
