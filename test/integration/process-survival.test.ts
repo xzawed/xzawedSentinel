@@ -478,7 +478,6 @@ describe.skipIf(process.platform === 'win32')('멈추라는 신호가 감사를 
   })
 })
 
-/** SDK 의 진입점은 이 실패를 삼킨다. 진입점이 기다리지 않으면 아무도 못 듣는 서버가 뜬 것으로 남는다(불변조건 9 · B-164). */
 /**
  * **결정이다 (B-165 · 소유자 2026-12-28).** 모르는 자리에서 난 예외로 죽을 때 결말을 대신 적지 않는다 — 명령이 어떻게 끝났는지
  * 모르므로 적으면 지어낸 기록이다. 시작만 남은 것이 "모른다" 는 뜻이다.
@@ -487,26 +486,27 @@ describe('모르는 오류로 죽으면 결말을 지어내지 않는다 (B-165)
   it.each([
     ['던진 예외', "throw new Error('lab-crash')"],
     ['받지 않은 거부', "void Promise.reject(new Error('lab-crash'))"],
-  ])('%s — 1 로 끝나고 begin 과 tunnel.open 만 남으며, 다음 서버가 뜬다', async (_, crash) => {
-    const r = await remote({ exec: () => undefined })
+  ])('%s — 1 로 끝나고 시작 기록만 남으며, 다음 서버가 뜬다', async (_, crash) => {
+    let running = false
+    const r = await remote({ exec: () => (running = true) })
     const s = await boot(r.port, { preload: whenFile('crash', crash) })
     await openLocal(s)
     s.start(1, 'ssh_exec', DF)
-    await until('begin', () => s.audit().some((a) => a.type === 'begin'))
+    await until('원격에서 도는 명령', () => running)
     writeFileSync(path.join(s.dir, 'crash'), '')
     expect(await until('종료', () => s.exit())).toBe(1)
-    expect(s.err()).toContain('lab-crash')
-    const types = s.audit().map((a) => a.type)
-    expect(types).toEqual(expect.arrayContaining(['begin', 'tunnel.open']))
-    expect(types.filter((t) => t === 'end' || t === 'tunnel.close')).toEqual([])
+    expect(s.err()).toMatch(/lab-crash\r?\n\s+at /)
+    const left = ['tunnel.open', 'tunnel.bound', 'begin']
+    expect(s.audit().map((a) => a.type)).toEqual(left)
 
     rmSync(path.join(s.dir, 'crash'))
     const next = await boot(r.port, { dir: s.dir })
     expect(next.exit()).toBeUndefined()
-    expect(next.audit().map((a) => a.type).filter((t) => t === 'end' || t === 'tunnel.close')).toEqual([])
+    expect(next.audit().map((a) => a.type)).toEqual(left)
   })
 })
 
+/** SDK 의 진입점은 이 실패를 삼킨다. 진입점이 기다리지 않으면 아무도 못 듣는 서버가 뜬 것으로 남는다(불변조건 9 · B-164). */
 describe('전송이 시작하지 못하면 부팅 실패다', () => {
   it('까닭을 말하고 1 로 끝난다', async () => {
     const preload = `
