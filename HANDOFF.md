@@ -38,7 +38,8 @@ CI 의 22.12 는 리눅스이고, Windows 에서는 잠금 시험 세 파일만 
 
 ### ⚠ 락파일을 갱신하려면 **npm 11 이 필요하다**
 
-`npm 10.9.3` 의 arborist 는 **vitest 4.x 의 peer 그래프에서 죽는다.** 실측(2026-09-13):
+`npm 10.9.3` 은 락파일에서 플랫폼별 꾸러미의 `libc` 줄을 지운다(실측 2026-12-28 — TypeScript 하나를 올렸는데 열 곳이 빠졌다).
+vitest 4.x 일 때는 그 arborist 가 peer 그래프에서 죽기까지 했다(vitest 5.1.2 는 죽지 않는다). 실측(2026-09-13):
 
 ```
 npm install --ignore-scripts --package-lock-only vitest@4.1.11

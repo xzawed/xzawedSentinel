@@ -113,7 +113,7 @@ jobs:
   #
   # ⚠ **`npm ci` 는 락파일을 그대로 설치하고 peer 를 다시 풀지 않는다** — 그래서
   # npm 10.9.3 에서도 이 락파일이 돈다. 락파일을 **갱신**할 때는 npm 11 이 필요하다
-  # (npm 10.9.3 의 arborist 가 vitest 4.x 의 peer 그래프에서 죽는다 — HANDOFF 참조).
+  # (까닭은 HANDOFF 의 「락파일을 갱신하려면」).
   audit:
     name: audit (deps)
     runs-on: ubuntu-latest
