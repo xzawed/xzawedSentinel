@@ -145,7 +145,7 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
       게이트 4  승인 대기 중 바뀐 파일           transfer-loopback.test.ts · transfer-run.test.ts
 
   ⚠ **"고칠 것" 이 아니라 결정이다**([메모](docs/superpowers/specs/2026-10-29-slice1c-owner-decisions.md)) — 원격 경로의 재해석 창과 천장 밖의 로컬
-  경주와 로컬 천장의 한계 다섯은 **닫지 않고 선언했다**(GOVERNANCE §2-2). 설정 디렉터리 전체와 모든 `identityFile` 은 **승인으로도 못 여는 천장**이다.
+  경주와 로컬 천장의 좁은 한계들은 **닫지 않고 선언했다**(GOVERNANCE §2-2). 설정 디렉터리 전체와 모든 `identityFile` 은 **승인으로도 못 여는 천장**이다.
 
 ⚠ **미해결 목록을 여기 손으로 적지 않는다** — 낡는다(실측: 이 줄이 한 번 그렇게 됐다).
 `backlog.md` 에서 `### B-` **헤더에** `DONE`·`DONE-PARTIAL`·`DEFERRED` 표기가 없는 것이
