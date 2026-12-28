@@ -215,7 +215,7 @@ export function assemble(intent: Intent, shellFamily: ShellFamily): Operation {
        *
        * 4096바이트(`MAX_AUTO_ALLOW_ARG_BYTES`)는 **auto-allow 임계값**이지 실행 상한이
        * 아니다. 넘는 인자는 `isAutoAllowed` 가 false 를 내어 **승인 에스컬레이션**이 되고,
-       * 승인되면 실행된다(스펙 §6-2 가드 2 · §8 오류표 vet 행).
+       * 승인되면 실행된다(스펙 §6-2 가드 2 · §8 오류표 policy 행).
        *
        * 여기서 던지면 그 등급이 **거부**로 바뀐다 — 승인으로도 못 가는 명령이 된다.
        * "승인만 받으면 실행" 과 "승인으로도 못 감" 의 갈림을 여기서 조용히 결정하지 않는다.

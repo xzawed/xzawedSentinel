@@ -4,7 +4,7 @@ import type { Operation } from '../types.js'
 /**
  * **와이어 해시의 단일 서술 (B-127 · 라운드70 W1).**
  *
- * 설계 §2-1 이 값을 고정한다: `hash = sha256(sourceKind + "\0" + wire.text)`.
+ * 설계 §4-2 가 값을 고정한다: `hash = sha256(sourceKind + "\0" + wire.text)`.
  * **소유자 결정이 박힌 값이라 여기서 바꾸지 않는다** — `argvCanonical` 을 정의역에
  * 넣는 것은 스펙 변경이다([B-136] 이 그 판단을 갖는다).
  *
@@ -13,7 +13,7 @@ import type { Operation } from '../types.js'
  * 잡는 결함 클래스(두 번째 해석기)다. 술어는 여기 하나이고 양쪽이 **호출**한다.
  *
  * `sourceKind` 가 정의역에 있는 이유: 같은 `text` 라도 `exec` 과 `shell` 은 다른 해시를
- * 가져야 한다. 설계 §2-1 이 *"shell 승인분을 exec 경로에 못 쓴다"* 로 적은 성질이다.
+ * 가져야 한다. 승인 티어가 다른 두 요청이 해시로 갈려야 한다(설계 §4-2).
  * 구분자 NUL 은 `wire.text` 에 올 수 없으므로(§4-1, `assertWireEncodable` 이 집행한다)
  * 접합 모호성이 없다.
  *

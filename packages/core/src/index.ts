@@ -84,7 +84,8 @@ export { REDACT_KEYS, redact } from './audit/redact.js'
 
 // ── SSH ─────────────────────────────────────────────────────────────
 // `createSsh2Adapter` 는 **export 한다** — 부팅 배선이 어댑터를 조립해 주입해야 한다.
-// `exec` 가 `Vetted` 를 요구하므로, 공개 API 만 가진 코드는 넘길 값을 만들지 못한다.
+// `exec` 가 `Vetted` 를 요구하므로, 공개 API 만 가진 코드는 넘길 값을 만들지 못한다
+// (주입한 어댑터는 자기가 받은 것을 다시 쓸 수 있다 — [B-182]).
 export { createSsh2Adapter } from './ssh/exec.js'
 export type { SshAdapter } from './ssh/exec.js'
 export { createFileTrustStore, createMemoryTrustStore, trustFileOf } from './ssh/trust-store.js'

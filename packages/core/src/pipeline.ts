@@ -884,8 +884,8 @@ async function runInSlot(
      * 실행 여부를 사후에 알 수 있도록 결말을 남긴다.
      *
      * **아는 것은 싣고 모르는 것만 비운다 (B-94).** `executed` 가 있으면 원격은 이미
-     * 돌았으므로 그 결과가 증적의 진실이다. `taintId` 는 여전히 `null` 이다 — taint 는
-     * 봉투와 함께 만들어지므로 여기 왔다는 것은 그것을 못 받았다는 뜻이다.
+     * 돌았으므로 그 결과가 증적의 진실이다. `taintId` 는 여전히 `null` 이다 — 봉투를
+     * 만들다 던졌으면 이미 발급한 id 도 여기서는 비운다([B-167]).
      */
     endRecord({
       exitCode: executed?.exitCode ?? null,
