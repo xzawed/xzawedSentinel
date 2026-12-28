@@ -248,19 +248,26 @@ describe('감사 기록을 읽는 명령 (B-212)', () => {
     const code = command()?.[1] ?? ''
     // 셸이 큰따옴표 안에서 풀어 버리는 글자가 있으면 셸마다 다른 것이 돈다.
     expect(code).toMatch(/^[^$`!%]+$/)
+    expect(code).not.toContain('\\\\')
     const dir = mkdtempSync(path.join(tmpdir(), 'sentinel-guide-'))
     try {
-      const args = [0x202e, 0x2066, 0x200b, 0x2028, 0x9b, 0x7f, 0x3164, 0xac00, 0x1f600, 0x1b].map(
-        (c) => `a${String.fromCodePoint(c)}b`,
-      )
-      const rows = [{ argvCanonical: args }, { argvCanonical: ['\\u202e', '{}', 'c\r\nd'] }]
       const file = path.join(dir, 'a b.jsonl')
-      writeFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(''))
-      const r = spawnSync(process.execPath, ['-e', code, file], { encoding: 'utf8' })
-      expect(r.stderr).toBe('')
-      expect(r.stdout).toMatch(/^[\n -~]+$/)
-      expect(r.stdout).toContain('a\\u202eb')
-      expect(r.stdout.trimEnd().split('\n').map((l) => JSON.parse(l) as unknown)).toEqual(rows)
+      const show = (bytes: string | Buffer): string => {
+        writeFileSync(file, bytes)
+        const r = spawnSync(process.execPath, ['-e', code, file], { encoding: 'utf8', maxBuffer: 1 << 26 })
+        expect(r.stderr).toBe('')
+        expect(/[^\n -~]/.exec(r.stdout)).toBeNull()
+        return r.stdout
+      }
+      // 고르지 않고 UTF-16 단위 전부를 싣는다 — 고른 열 글자로는 나머지를 흘리는 명령이 초록이었다.
+      const every = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).join('')
+      const rows = [{ argvCanonical: [every, 'a\u202eb'] }, { argvCanonical: ['\\u202e', '{}', 'c\r\nd'] }]
+      const shown = show(rows.map((r) => `${JSON.stringify(r)}\n`).join(''))
+      expect(shown).toContain('a\\u202eb')
+      expect(shown.trimEnd().split('\n').map((l) => JSON.parse(l) as unknown)).toEqual(rows)
+      // 우리가 쓴 파일에는 없는 바이트다. 누가 손댄 파일을 열어도 화면을 움직이지 못한다.
+      const raw = Buffer.concat([Buffer.from(Array.from({ length: 0x100 }, (_, i) => i)), Buffer.from('\u009b끝')])
+      expect(show(raw)).toContain('\\u001b')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

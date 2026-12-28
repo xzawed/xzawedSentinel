@@ -706,6 +706,9 @@ node packages/mcp-server/dist/cli.js audit verify
 node -e "process.stdout.write(require('fs').readFileSync(process.argv[1],'utf8').replace(/[^\n -~]/g,c=>String.fromCharCode(92)+'u'+c.charCodeAt(0).toString(16).padStart(4,'0')))" ~/.sentinel-ssh/state/audit/local.jsonl
 ```
 
+**최근 기록은 번호가 가장 큰 조각에 있다** — `local+2.jsonl` 이 있으면 `local.jsonl` 은 가장 오래된 것이다(§7-2). 설정 파일을 옮겼으면
+상태 디렉터리도 그 옆이다(§5).
+
 영문 · 숫자 · 기호가 아닌 글자를 전부 `\u202e` 꼴로 바꿔 보인다. **한글도 바뀐다** — 닮은 글자까지 드러내려고 남기지 않는다.
 나온 것도 같은 값의 JSON 이라 `jq` 같은 도구에 그대로 넘길 수 있지만, 그 도구가 글자를 도로 풀어 보일 수 있다. 파일은 고치지 않는다.
 Windows 에서는 경로를 다 적는다 — `cmd` 와 PowerShell 5.1 은 `~` 를 풀지 않는다.
