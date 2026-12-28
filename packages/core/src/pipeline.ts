@@ -4,7 +4,7 @@ import { END_DETAIL_KEYS, endDetailBound, whitelistDetail } from './audit/detail
 import type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
 import { lifetimeNow } from './approve/lifetime-clock.js'
 import type { Repeat, RepeatLog } from './approve/repeats.js'
-import { deniedByHuman } from './approve/denial.js'
+import { denial, type Refuse } from './approve/denial.js'
 import { unavailableError, type ApprovalAnswer } from './approve/types.js'
 import { canonicalJson } from './config/load.js'
 import { isValidTimeoutMs } from './config/schema.js'
@@ -50,6 +50,8 @@ export type ApprovalRequest = {
   readonly recentTaints: readonly TaintRef[]
   /** 같은 호스트에 같은 바이트가 이미 기다리거나 방금 돌았다(B-195). */
   readonly repeat?: Repeat
+  /** 사람의 거부. **필수다** — 선택이면 잊은 승인자가 요청이 끝난 뒤에 온 거부를 말없이 버린다(B-164). */
+  readonly refuse: Refuse
 }
 
 /**
@@ -250,7 +252,7 @@ const codeOf = (e: unknown): SentinelErrorCode =>
  *   - `issues`                  ← `config/load.ts:49-51` (`CONFIG_INVALID`),
  *                                  `ssh/trust-store.ts` 의 `read()` (`TRUST_STORE_UNREADABLE`)
  *   - `vettedFor` · `executingOn` ← `policy/vet.ts:142-145` (`NOT_VETTED`)
- *   - `approval`                ← `approve/types.ts` (`APPROVAL_UNAVAILABLE`). 왜 답이 없었는지, 정해진 낱말 셋 가운데 하나
+ *   - `approval`                ← `approve/types.ts` (`APPROVAL_UNAVAILABLE`). 왜 답이 없었는지, 정해진 낱말(`UnansweredWhy`) 가운데 하나
  *   - `windowsClosed`           ← `approve/denial.ts` (`APPROVAL_DENIED`). 닫은 세션 창의 수, 못 닫았으면 `'failed'`
  *
  * 새 호출부가 새 키를 실으려면 **여기부터** 늘린다 — 먼저 넣고 나중에 화이트리스트를
@@ -587,6 +589,7 @@ async function runInSlot(
       const recentTaints = deps.taint.recent(3)
       let answer: ApprovalAnswer
       const asking = deps.repeats?.ask(repeatKey)
+      const refuse = denial('승인이 거부되었다', deps.grants, scope, repeatKey)
       try {
         answer = await deps.approver.request({
           principal,
@@ -602,6 +605,7 @@ async function runInSlot(
           recentTaints,
           ...(asking?.repeat === undefined ? {} : { repeat: asking.repeat }),
           scope,
+          refuse,
         })
       } catch (e) {
         return fail(e instanceof SentinelError ? e : new SentinelError('INTERNAL', String(e)))
@@ -614,7 +618,7 @@ async function runInSlot(
       if (answer.kind === 'unavailable') {
         return fail(unavailableError(answer))
       }
-      if (answer.kind !== 'accept') return fail(deniedByHuman('승인이 거부되었다', deps.grants, scope, repeatKey))
+      if (answer.kind !== 'accept') return fail(refuse())
       accepted = () => deps.grants?.accepted(scope, repeatKey)
       if (answer.session && rideable && deps.grants !== undefined) {
         // 여기서 열지 않는다 — 여는 것은 `begin` 바로 앞이다(B-168).

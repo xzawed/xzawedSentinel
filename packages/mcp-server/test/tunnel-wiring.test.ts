@@ -392,6 +392,30 @@ describe('Task 7b — 터널 배선', () => {
       expect(live(s, exec({ hostId: nfc }))).toBe(false)
     })
 
+    /** 답이 이 호출이 끝난 뒤에 오는 판에서는 묶어 둔 것만 남는다(B-164). */
+    it('묻기 전에 묶은 거부를 나중에 불러도 설정의 id 로 그 호스트의 것만 닫는다', async () => {
+      const [nfc, nfd] = [`d${String.fromCharCode(0xe9)}b`, `de${String.fromCharCode(0x301)}b`]
+      const s = setup({
+        raw: { hosts: [{ ...RAW_CFG.hosts[0], id: nfc }], tunnels: { allowOpen: [{ ...RAW_CFG.tunnels.allowOpen[0], hostId: nfd }] } },
+      })
+      const windows = [exec({ hostId: nfc }), exec({ hostId: 'web9' })]
+      for (const g of windows) s.grants.mint(g, 300_000)
+      const bound: (() => SentinelError)[] = []
+      const c: HandlerCtx = {
+        mcpReq: {
+          signal: new AbortController().signal,
+          elicitInput: (_p, o) => {
+            bound.push(o.refuse)
+            return Promise.reject(new Error('만료'))
+          },
+        },
+      }
+      expect(codeOf(await s.invoke('ssh_tunnel_open', { ...OPEN_ARGS, host: nfc }, c))).toBe('APPROVAL_UNAVAILABLE')
+      expect(windows.map((g) => live(s, g)), '답이 없는 것은 거부가 아니다').toEqual([true, true])
+      expect(bound[0]?.()).toMatchObject({ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } })
+      expect(windows.map((g) => live(s, g))).toEqual([false, true])
+    })
+
     it('닫은 창이 없으면 닫았다고 하지 않는다', async () => {
       const s = setup()
       const r = await s.invoke('ssh_tunnel_open', OPEN_ARGS, handlerCtx('decline'))

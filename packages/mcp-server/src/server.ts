@@ -1,4 +1,5 @@
 import {
+  APPROVAL_TIMEOUT_MS,
   HOST_PLATFORM,
   MAX_COMMANDS_IN_FLIGHT,
   MAX_CONCURRENT_TRANSFERS,
@@ -34,7 +35,7 @@ import {
   readConfigSource,
   riskyArgv0Warnings,
   splitWordWarnings,
-  deniedByHuman,
+  denial,
   unavailableError,
   runPipeline,
   runTransfer,
@@ -42,6 +43,7 @@ import {
   type GrantScope,
   type GrantStore,
   type PipelineDeps,
+  type Refuse,
   type PipelineResult,
   type Principal,
   type HostConfig,
@@ -58,6 +60,7 @@ import {
 import { createElicitApprover } from './approver/elicit.js'
 import { createTransferApprover } from './approver/transfer-elicit.js'
 import { createTunnelApprover } from './approver/tunnel-elicit.js'
+import { createParking } from './parking.js'
 import {
   ALL_TOOLS,
   PipelineOutputSchema,
@@ -129,6 +132,8 @@ export type ToolRegistrar = {
  * `elicitInput` 은 SDK 의 `ServerContext['mcpReq']` 에 실제로 있는 필드다(컴파일러로
  * 확인) — Task 4 의 elicitation `Approver`(`approver/elicit.ts`)가 이것으로 사람에게
  * 승인을 묻는다.
+ *
+ * `refuse` 는 물을 때 묶은 거부다. SDK 는 읽지 않는다 — 답이 이 호출이 끝난 뒤에 오는 판에서 `parking.ts` 가 쓴다(B-164).
  */
 export type HandlerCtx = {
   readonly mcpReq: {
@@ -140,7 +145,7 @@ export type HandlerCtx = {
         properties: Record<string, unknown>
         required?: string[]
       }
-    }, options: { readonly signal: AbortSignal; readonly timeout: number }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+    }, options: { readonly signal: AbortSignal; readonly timeout: number; readonly refuse: Refuse }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
   }
 }
 
@@ -459,12 +464,18 @@ async function openTunnelOp(
     // **타고 온 창의 끝**이다. 새로 재지 않는다.
     windowEndsMs = existing.expMs
   } else {
+    const refuse = denial('사람이 터널 승인을 거부했다', grants, {
+      tenantId: ctx.principal.tenantId,
+      principalId: ctx.principal.id,
+      hostId: host.config.id,
+    })
     const answer = await createTunnelApprover(c, rt.ttlMs, warnUnasked).request({
       hostId: frozen.hostId,
       remoteHost: frozen.remoteHost,
       remotePort: frozen.remotePort,
       reason: `${a.host} 의 등재된 자원으로 터널을 엽니다`,
       recentTaints: ctx.deps.taint.recent(3),
+      refuse,
     })
     /**
      * **거부와 물어볼 수 없었던 것을 가른다 (Task 8).** 둘 다 DENY 이지만 운영자가
@@ -474,13 +485,7 @@ async function openTunnelOp(
     // 거부는 바로 뒤따른 취소에 지워지지 않는다 — exec 과 같다(`pipeline.ts`).
     if (answer.kind !== 'decline' && c.mcpReq.signal.aborted) throw new SentinelError('ABORTED', '승인을 기다리다 취소됐다')
     if (answer.kind === 'unavailable') throw unavailableError(answer)
-    if (answer.kind !== 'accept') {
-      throw deniedByHuman('사람이 터널 승인을 거부했다', grants, {
-        tenantId: ctx.principal.tenantId,
-        principalId: ctx.principal.id,
-        hostId: host.config.id,
-      })
-    }
+    if (answer.kind !== 'accept') throw refuse()
     const answeredMs = rt.now()
     if (answer.session) session = { answeredMs, ttlMs: answer.ttlMs }
     // **B-121** — `once` 는 창을 남기지 않는다(`grant` 의 초깃값). 그래도 터널의 수명은
@@ -713,7 +718,8 @@ export type BuiltDeps = {
 }
 
 export type BootHooks = {
-  readonly connect: (registrar: ToolRegistrar) => Promise<void>
+  /** 등록이 끝난 서버 둘을 받는다. 어느 쪽을 쓸지는 클라이언트가 고른 판이 정한다(B-164). */
+  readonly connect: (legacy: ToolRegistrar, modern: ToolRegistrar) => Promise<void>
   /**
    * stdout 가드. 기본값이 진짜 가드다. 진입점에 두면 **아무 테스트도 그것이 실제로
    * 걸리는지 못 본다**(라운드40 R40-07) — 부팅의 일부여야 잰다.
@@ -725,9 +731,15 @@ export type BootHooks = {
    * 실제로 걸리는지 못 본다**(라운드40 R40-07 과 같은 논거).
    */
   readonly scheduleSweep?: (registry: TunnelRegistry) => () => void
-  /** 터널을 전부 닫고 기록하는 함수를 받는다. 전송이 닫히거나 종료 신호가 왔을 때 부를 사람은 진입점이다(B-174). */
-  readonly onShutdown?: (closeTunnels: () => void) => void
+  /**
+   * 새 판에서 도는 것과 기다리는 것을 끊고 터널을 전부 닫아 기록하는 함수를 받는다. 전송이 닫히거나 종료 신호가 왔을 때 부를 사람은
+   * 진입점이다(B-174).
+   */
+  readonly onShutdown?: (shutdown: () => void) => void
+  /** 옛 판의 서버. */
   readonly registrar?: ToolRegistrar
+  /** `2026-07-28` 판의 서버. */
+  readonly modern?: ToolRegistrar
   /**
    * 상태 파일 점검이 보는 파일시스템(B-152). 기본값이 진짜 `fs`·`process.platform` 이다 —
    * 시험이 플랫폼과 모드를 흔들 수 있게 주입으로 연다.
@@ -772,7 +784,7 @@ export function defaultBuildDeps(cfg: SentinelConfig, io: BootIo): BuiltDeps {
     // 프로세스 수명이다 — 요청마다 만들면 아무것도 묶지 못한다(B-182).
     slots: createSlots(
       MAX_COMMANDS_IN_FLIGHT,
-      `명령 ${String(MAX_COMMANDS_IN_FLIGHT)}개가 이미 돌거나 승인을 기다리고 있어 이 명령은 실행하지 않았다. 하나가 끝난 뒤 다시 보낸다`,
+      `명령 ${String(MAX_COMMANDS_IN_FLIGHT)}개가 이미 돌거나 승인을 기다리고 있어 이 명령은 실행하지 않았다. 하나가 끝난 뒤 다시 보낸다. 승인 화면이 쥔 자리는 사람이 답하거나 화면이 만료되면(길어야 ${String(APPROVAL_TIMEOUT_MS / 60_000)}분) 빈다`,
     ),
     /**
      * **결말 기록 실패를 운영자에게 (B-140).** 억제는 **여기**가 갖는다 — `core` 는
@@ -1048,10 +1060,17 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
           '상태 디렉터리 권한을 먼저 고쳐라. 무감사 실행은 없다(불변조건 1)',
       )
     }
-    const registrar = hooks.registrar ?? new (await import('@modelcontextprotocol/server')).McpServer({
-      name: 'sentinel-ssh',
-      version: '0.1.0',
-    })
+    const { McpServer } = await import('@modelcontextprotocol/server')
+    /**
+     * **판마다 서버 하나씩, 둘 다 부팅에서 만든다 (B-164).** 요청이 온 뒤에 만들면 등록 실패가 부팅 실패가 아니라 첫 호출의 오류가 된다
+     * (불변조건 9). 하나를 두 판에 주면 탐침 뒤의 `initialize` 가 깨진다.
+     *
+     * `legacyShim` 은 옛 판을 대신해 SDK 가 묻는 길이다. 실패가 핸들러로 돌아오지 않아 감사와 자리를 잃는다.
+     */
+    const newServer = (): ToolRegistrar =>
+      new McpServer({ name: 'sentinel-ssh', version: '0.1.0' }, { inputRequired: { legacyShim: false } })
+    const legacy = hooks.registrar ?? newServer()
+    const modern = hooks.modern ?? newServer()
 
     /**
      * **`sweep()` 을 부를 주체를 부팅이 만든다 (R55-A4 · CRITICAL).**
@@ -1073,7 +1092,7 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
     })
     ;(hooks.scheduleSweep ?? defaultScheduleSweep)(registry)
 
-    registerAll(registrar, {
+    const wiring: RegisterContext = {
       config: cfg,
       // **툴 인자에서 principal 을 받지 않는다.** 전송이 만든다.
       principal: localPrincipal(cfg.tenantId),
@@ -1099,12 +1118,24 @@ export async function main(io: BootIo, hooks: BootHooks): Promise<void> {
         ttlMs: GRANT_TTL_MS,
         connectTimeoutMs: TUNNEL_CONNECT_TIMEOUT_MS,
       },
+    }
+    // 같은 `wiring` 을 준다. 창 · 자리 · 터널이 서버마다 있으면 한쪽의 거부가 다른 쪽의 창을 못 닫는다.
+    const parking = createParking({
+      audit: built.deps.audit,
+      grants: built.deps.grants,
+      principal: wiring.principal,
+      warn: onceByReason(wiring.warn),
+      now: lifetimeNow,
     })
+    registerAll(legacy, wiring)
+    registerAll(parking.over(modern), wiring)
 
     hooks.onShutdown?.(() => {
+      // 끊기가 먼저다. 터널의 기록은 감사 잠금을 기다릴 수 있고, 그동안 도는 명령이 유예를 잃는다.
+      parking.hangUp()
       registry.closeAll()
     })
-    await hooks.connect(registrar)
+    await hooks.connect(legacy, modern)
   } catch (e) {
     reportBootFailure(io, e)
   }

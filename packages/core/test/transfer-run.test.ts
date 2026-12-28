@@ -311,7 +311,7 @@ describe('승인', () => {
     const refs = ['t1', 't2', 't3', 't4'].map(() => r.deps.taint.next({ hostId: 'web1', sourceKind: 'exec', argvCanonical: ['x'] }))
     await r.run('upload')
     await r.run('download')
-    const common = { principal: P, hostId: 'web1', remotePath: '/srv/app/a.txt', remoteRoot: '/srv/app', maxBytes: 67_108_864, recentTaints: refs.slice(1).reverse() }
+    const common = { principal: P, hostId: 'web1', remotePath: '/srv/app/a.txt', remoteRoot: '/srv/app', maxBytes: 67_108_864, recentTaints: refs.slice(1).reverse(), refuse: expect.any(Function) as unknown }
     expect(r.asked).toEqual([
       { ...common, direction: 'upload', localResolved: path.join(r.at.root, 'a.txt'), bytes: 5, sha256: sha256('hello') },
       { ...common, direction: 'download', localResolved: path.join(r.at.root, 'sub', 'new.txt') },
@@ -391,6 +391,18 @@ describe('승인', () => {
       const sent = rig({ at, deps: { config } })
       const { hostId } = await sent.run('upload', { ...UP, host: decomposed })
       expect([sent.asked[0]?.hostId, only(sent, 'transfer.begin').hostId, sent.remote[0]?.grant.hostId, hostId]).toEqual(Array(4).fill(composed))
+    })
+
+    /** 새 판에서는 화면이 만료된 뒤에도 남아, 거부가 이 전송이 끝난 다음에 온다(B-164). */
+    it('묻기 전에 묶은 거부를 나중에 불러도 그 호스트의 것만 닫는다', async () => {
+      const { r, open } = opened({ answer: () => ({ kind: 'unavailable', why: 'timeout' }) })
+      await refusal(r.run('upload'))
+      expect(open(), '답이 없는 것은 거부가 아니다').toEqual([true, true, true])
+      expect(r.asked[0]?.refuse()).toMatchObject({
+        code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 },
+        message: '사람이 파일 전송을 거부했다 — 이 호스트에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다',
+      })
+      expect(open()).toEqual([false, true, true])
     })
 
     it('거부 바로 뒤의 취소가 그것을 지우지 못한다', async () => {

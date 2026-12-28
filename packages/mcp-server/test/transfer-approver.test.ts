@@ -1,5 +1,5 @@
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
-import { APPROVAL_TIMEOUT_MS, MAX_TRANSFER_BYTES, MAX_TRANSFER_PATH_CHARS, localPrincipal, type TransferApprovalRequest } from '@sentinel-ssh/core'
+import { APPROVAL_TIMEOUT_MS, MAX_TRANSFER_BYTES, MAX_TRANSFER_PATH_CHARS, denial, localPrincipal, type TransferApprovalRequest } from '@sentinel-ssh/core'
 import { describe, expect, it } from 'vitest'
 import { createTransferApprover } from '../src/approver/transfer-elicit.js'
 import type { HandlerCtx } from '../src/server.js'
@@ -18,12 +18,13 @@ const COMMON = {
   remoteRoot: '/srv/app',
   maxBytes: MAX_TRANSFER_BYTES,
   recentTaints: [],
+  refuse: denial('거부', undefined, { tenantId: 'local', principalId: 'local', hostId: 'web1' }),
 } as const
 const UP: TransferApprovalRequest = { ...COMMON, direction: 'upload', bytes: 1234, sha256: SHA }
 const DOWN: TransferApprovalRequest = { ...COMMON, direction: 'download' }
 const BOTH = [['upload', UP], ['download', DOWN]] as const
 
-type Seen = { message: string; schema: unknown; options: { signal: AbortSignal; timeout: number } }
+type Seen = { message: string; schema: unknown; options: { signal: AbortSignal; timeout: number; refuse?: unknown } }
 const ask = async (req: TransferApprovalRequest, reply: { action: string; content?: object } | Error = { action: 'accept' }, signal = new AbortController().signal) => {
   const seen: Seen[] = []
   const warns: string[] = []
@@ -176,5 +177,6 @@ describe('답', () => {
     const { seen } = await ask(UP, { action: 'accept' }, signal)
     expect(seen[0]?.options.signal).toBe(signal)
     expect(seen[0]?.options.timeout).toBe(APPROVAL_TIMEOUT_MS)
+    expect(seen[0]?.options.refuse, '늦게 온 거부가 부를 것이다(B-164)').toBe(UP.refuse)
   })
 })

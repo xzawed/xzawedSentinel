@@ -1,3 +1,4 @@
+import { denial } from '@sentinel-ssh/core'
 import { describe, expect, it } from 'vitest'
 import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import type { HandlerCtx } from '../src/server.js'
@@ -22,6 +23,7 @@ const REQ = {
   remotePort: 5432,
   reason: 'psql 세션',
   recentTaints: [],
+  refuse: denial('거부', undefined, { tenantId: 'local', principalId: 'local', hostId: 'db1' }),
 }
 
 /** `elicitInput` 을 흔드는 페이크 `HandlerCtx`. 메시지를 그대로 붙잡는다. */

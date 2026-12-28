@@ -53,7 +53,7 @@ export function createTransferApprover(ctx: HandlerCtx, warn: (message: string) 
         const r = await ctx.mcpReq.elicitInput(
           { message, requestedSchema: { type: 'object', properties: {} } },
           // 시그널이 없으면 취소된 요청의 화면이 남고, 시한이 없으면 SDK 가 60초에 끊는다.
-          { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS },
+          { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse },
         )
         // 모르는 답은 거부다.
         return r.action === 'accept' ? { kind: 'accept' } : { kind: 'decline' }
