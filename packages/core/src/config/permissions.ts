@@ -8,7 +8,7 @@ import path from 'node:path'
  * 운영자가 의도했을 수 있고, 여기서 죽으면 복구 수단까지 막힌다.
  */
 export type PermissionWarning = {
-  readonly code: 'WORLD_READABLE' | 'OUTSIDE_HOME'
+  readonly code: 'WORLD_READABLE' | 'OUTSIDE_HOME' | 'WRITABLE_BY_OTHERS'
   readonly message: string
 }
 
@@ -55,6 +55,26 @@ export function checkStatePermissions(
     message:
       `상태 파일 권한이 느슨하다: ${filePath} (mode ${(opts.mode & 0o777).toString(8)})\n` +
       '0600 이어야 한다: chmod 600 을 실행하라.',
+  }
+}
+
+/**
+ * 상태 디렉터리에 남이 쓸 수 있는지 본다. 감사와 신뢰 저장소의 보증은 «서비스 계정만 쓸 수 있다» 위에 선다
+ * (GOVERNANCE §2-1) — 파일이 0600 이어도 디렉터리에 쓸 수 있으면 지우고 갈아 끼운다(B-198).
+ *
+ * 읽히기만 하는 것은 지적하지 않는다: 파일이 0600 이다. 디렉터리가 **다른 계정의 것**이거나 그 위의 디렉터리가 열려
+ * 있는 것은 여기서 보지 못한다. Windows 는 대응하는 비트가 없어 위의 경로 점검이 대신한다.
+ */
+export function checkStateDirectory(
+  dirPath: string,
+  opts: { readonly platform: string; readonly mode: number | undefined },
+): PermissionWarning | undefined {
+  if (opts.platform === 'win32' || opts.mode === undefined || (opts.mode & 0o022) === 0) return undefined
+  return {
+    code: 'WRITABLE_BY_OTHERS',
+    message:
+      `상태 디렉터리에 다른 계정이 쓸 수 있다: ${dirPath} (mode ${(opts.mode & 0o7777).toString(8)})\n` +
+      '감사 기록과 호스트 키 등록을 남이 갈아 끼울 수 있다: chmod go-w 를 실행하라.',
   }
 }
 

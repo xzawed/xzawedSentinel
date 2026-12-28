@@ -1,8 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
+import { trustLock, type AuditLock } from '../audit/lock.js'
 import { canonicalHostId, isValidTenantId } from '../config/schema.js'
 import { SentinelError } from '../errors.js'
+import { replaceFile } from '../replace-file.js'
+import { sameKeyBlob } from './key-blob.js'
 
 export type TrustEntry = {
   readonly hostId: string
@@ -16,7 +19,11 @@ export type TrustEntry = {
 
 export interface HostKeyStore {
   get(tenantId: string, hostId: string, hostname: string, port: number): TrustEntry | undefined
-  put(tenantId: string, entry: TrustEntry): void
+  /**
+   * 등록하거나 바꾼다. `from` 을 주면 **사람이 본 것과 저장된 것이 같을 때만** 쓴다 — 화면을 보는 동안 다른 키가
+   * 등록됐으면 쓰지 않고 `false` 다. 그 사람은 지금 지우는 키를 본 적이 없다(불변조건 2 · B-198).
+   */
+  put(tenantId: string, entry: TrustEntry, from?: { readonly seen: TrustEntry | undefined }): boolean
   list(tenantId: string): readonly TrustEntry[]
 }
 
@@ -69,6 +76,15 @@ function assertTenantId(t: string): void {
   }
 }
 
+/** 지금 저장된 것들을 지워도 되는가. 새 키와 같은 것이거나 사람이 본 것이어야 한다. */
+const mayReplace = (
+  stored: readonly TrustEntry[],
+  next: TrustEntry,
+  from: { readonly seen: TrustEntry | undefined } | undefined,
+): boolean =>
+  from === undefined ||
+  stored.every((e) => [next, from.seen].some((k) => k !== undefined && sameKeyBlob(e.keyBlobBase64, k.keyBlobBase64)))
+
 /** 신뢰 엔트리는 사본으로만 오간다 — 호출자가 들고 있는 객체가 저장소 내용이 되면 안 된다. */
 function frozenCopy(e: TrustEntry): TrustEntry {
   return Object.freeze({
@@ -105,7 +121,13 @@ export function createMemoryTrustStore(): HostKeyStore {
   // 끊겨 인자가 암묵 any 가 된다(engine.ts 와 같은 자리, 실측 TS7006).
   const store: HostKeyStore = {
     get: (t, hostId, hostname, port) => tenant(t).get(keyOf({ hostId, hostname, port })),
-    put: (t, e) => void tenant(t).set(keyOf(e), frozenCopy(e)),
+    put: (t, e, from) => {
+      const m = tenant(t)
+      const old = m.get(keyOf(e))
+      if (!mayReplace(old === undefined ? [] : [old], e, from)) return false
+      m.set(keyOf(e), frozenCopy(e))
+      return true
+    },
     list: (t) => [...tenant(t).values()],
   }
   return Object.freeze(store)
@@ -139,7 +161,7 @@ const TrustFileSchema = z.array(TrustEntrySchema)
 export const trustFileOf = (dir: string, tenantId: string): string => path.join(dir, `${tenantId}.json`)
 
 /** `<dir>/<tenantId>.json` 에 배열로 저장한다. 파일 모드 0600 (POSIX 한정). */
-export function createFileTrustStore(dir: string): HostKeyStore {
+export function createFileTrustStore(dir: string, lock: AuditLock = trustLock()): HostKeyStore {
   const file = (t: string): string => {
     assertTenantId(t)
     const full = path.resolve(trustFileOf(dir, t))
@@ -198,7 +220,6 @@ export function createFileTrustStore(dir: string): HostKeyStore {
    */
   const write = (t: string, entries: readonly TrustEntry[]): void => {
     const target = file(t)
-    fs.mkdirSync(dir, { recursive: true })
     const tmp = `${target}.${process.pid}.tmp`
     try {
       const body = `${JSON.stringify(entries, null, 2)}\n`
@@ -212,7 +233,7 @@ export function createFileTrustStore(dir: string): HostKeyStore {
       } finally {
         fs.closeSync(fd)
       }
-      fs.renameSync(tmp, target)
+      replaceFile(tmp, target)
     } catch (e) {
       try {
         fs.unlinkSync(tmp)
@@ -238,19 +259,30 @@ export function createFileTrustStore(dir: string): HostKeyStore {
        */
       const want = keyOf({ hostId, hostname, port })
       const hits = read(t).filter((e) => keyOf(e) === want)
-      if (new Set(hits.map((e) => e.keyBlobBase64)).size > 1) {
+      const [first] = hits
+      if (first !== undefined && hits.some((e) => !sameKeyBlob(e.keyBlobBase64, first.keyBlobBase64))) {
         throw new SentinelError(
           'TRUST_STORE_UNREADABLE',
           '같은 호스트에 서로 다른 키가 등록돼 있다 — 어느 것이 진짜인지 알 수 없다',
           { why: `정준 동치인 hostId 표기가 ${String(hits.length)}건이고 키가 갈린다` },
         )
       }
-      return hits[0]
+      return first
     },
-    put: (t, e) => {
-      const entries = read(t).filter((x) => keyOf(x) !== keyOf(e))
-      entries.push(frozenCopy(e))
-      write(t, entries)
+    /** 읽고 고쳐 쓰는 동안 잠근다 — 겹친 등록 둘이 같은 옛 목록에서 시작하면 하나가 사라진다(B-198). */
+    put: (t, e, from) => {
+      const lockFile = `${file(t)}.lock`
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const release = lock(lockFile)
+      try {
+        const entries = read(t)
+        const key = keyOf(e)
+        if (!mayReplace(entries.filter((x) => keyOf(x) === key), e, from)) return false
+        write(t, [...entries.filter((x) => keyOf(x) !== key), frozenCopy(e)])
+        return true
+      } finally {
+        release()
+      }
     },
     list: (t) => read(t),
   }

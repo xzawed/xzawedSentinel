@@ -103,6 +103,18 @@ describe('프로세스 둘이 한 체인을 쓴다', () => {
     expect(fs.statSync(files().lock).mode & 0o777).toBe(0o600)
   })
 
+  it.skipIf(process.platform === 'win32')('만드는 감사 디렉터리는 umask 와 무관하게 남이 못 쓴다 (B-198)', () => {
+    const old = process.umask(0)
+    try {
+      const at = path.join(dir, 'state', 'audit')
+      createFileAuditSink(at, clock).append('local', EV)
+      expect(fs.statSync(at).mode & 0o777).toBe(0o700)
+      expect(fs.statSync(path.dirname(at)).mode & 0o777).toBe(0o700)
+    } finally {
+      process.umask(old)
+    }
+  })
+
   it('flock 명령이 없으면 무엇을 설치할지 말하고 거부한다', () => {
     expect(() => flockLock(200, 'sentinel-no-such-flock')(files().lock)).toThrow(/flock.*util-linux/s)
   })

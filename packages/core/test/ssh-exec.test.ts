@@ -481,7 +481,7 @@ describe('identityFile 오류 메시지 — 경로를 흘리지 않는다 (S44-0
 
   const failRead = async (): Promise<SentinelError> => {
     const adapter = createSsh2Adapter({
-      store: { get: () => undefined, put: () => undefined, list: () => [] },
+      store: { get: () => undefined, put: () => true, list: () => [] },
       tenantId: 'local',
     })
     const host = {

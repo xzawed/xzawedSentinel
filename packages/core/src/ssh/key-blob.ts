@@ -31,6 +31,12 @@ export function parseKeyType(blob: Buffer): string {
   return KEY_TYPE.test(name) ? name : ''
 }
 
+/**
+ * 저장된 base64 둘이 같은 키인가. **글자가 아니라 푼 바이트로 견준다** — 손으로 넣은 등록은 채움이나 줄바꿈이 다를 수
+ * 있고, 접속 판정(`makeHostVerifier`)도 풀어서 견준다. 여기만 글자로 보면 같은 키를 두고 중간자를 의심하게 한다(B-198).
+ */
+export const sameKeyBlob = (a: string, b: string): boolean => Buffer.from(a, 'base64').equals(Buffer.from(b, 'base64'))
+
 /** OpenSSH `ssh-keygen -lf` 와 같은 표기: `SHA256:` + 패딩 없는 base64. */
 export function sha256Fingerprint(blob: Buffer): string {
   return `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`

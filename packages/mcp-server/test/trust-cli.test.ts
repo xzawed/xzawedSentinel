@@ -5,7 +5,7 @@ import {
   sha256Fingerprint,
   type HarvestedKey,
 } from '@sentinel-ssh/core'
-import { trustCommand, type TrustIo } from '../src/trust-cli.js'
+import { operatorName, trustCommand, type TrustIo } from '../src/trust-cli.js'
 
 const RAW_CFG = {
   tenantId: 'local',
@@ -45,7 +45,7 @@ const OTHER = harvested('ssh-ed25519', 'KEY-TWO')
 const RSA = harvested('ssh-rsa', 'KEY-RSA')
 
 const setup = (
-  over: { tty?: boolean; answer?: string; key?: HarvestedKey; cfg?: typeof RAW_CFG } = {},
+  over: { tty?: boolean; answer?: string; key?: HarvestedKey; cfg?: typeof RAW_CFG; meanwhile?: () => void } = {},
 ) => {
   const errs: string[] = []
   const outs: string[] = []
@@ -60,6 +60,7 @@ const setup = (
     isTty: () => over.tty ?? true,
     readLine: () => {
       screens.push(errs.join(''))
+      over.meanwhile?.()
       return Promise.resolve(over.answer ?? 'y')
     },
     stderr: (s) => errs.push(s),
@@ -104,6 +105,33 @@ describe('sentinel-ssh trust add (B-89)', () => {
     expect(screen).toContain('10.0.0.11:22')
     expect(screen).toContain(KEY.keyType)
     expect(screen).toContain(KEY.fingerprint)
+  })
+
+  /** 두 사람이 겹치면 나중 사람은 지금 지우는 키를 본 적이 없다 (B-198). */
+  it.each([[[]], [['--replace']]])('답하는 동안 다른 키가 등록되면 덮어쓰지 않는다 %j', async (flags) => {
+    const stored = { hostId: 'web1', hostname: '10.0.0.11', port: 22, keyType: 'x', addedAt: 'a', addedBy: 'b' }
+    const t = setup({
+      key: OTHER,
+      meanwhile: () => t.store.put('local', { ...stored, keyBlobBase64: RSA.keyBlobBase64 }),
+    })
+    if (flags.length > 0) t.store.put('local', { ...stored, keyBlobBase64: KEY.keyBlobBase64 })
+    expect(await t.run(['trust', 'add', 'web1', ...flags])).toBe(1)
+    expect(t.store.get('local', 'web1', '10.0.0.11', 22)?.keyBlobBase64).toBe(RSA.keyBlobBase64)
+    expect(t.err()).toContain('등록하지 않았다')
+    expect(t.err()).not.toContain('등록했다')
+  })
+
+  /** 손으로 넣은 blob 은 채움이 빠지기 쉽다. 같은 키를 두고 중간자를 의심하게 하면 안 된다 (B-198). */
+  it('저장된 base64 의 표기만 다르면 같은 키다', async () => {
+    const t = setup()
+    const bare = KEY.keyBlobBase64.replace(/=+$/u, '')
+    expect(bare, '전제: 이 blob 에는 채움이 있다').not.toBe(KEY.keyBlobBase64)
+    t.store.put('local', {
+      hostId: 'web1', hostname: '10.0.0.11', port: 22, keyType: 'x', keyBlobBase64: bare, addedAt: 'a', addedBy: 'b',
+    })
+    expect(await t.run(['trust', 'add', 'web1'])).toBe(0)
+    expect(t.err()).toContain('이미 같은 키로')
+    expect(t.err()).not.toContain('중간자')
   })
 
   /** 오타 난 `--replce` 가 조용히 빠지면 운영자는 교체를 시켰다고 믿는다(B-171 F78). */
@@ -458,5 +486,21 @@ describe('B-130 F3 — trust add 의 호스트 조회 (라운드81)', () => {
     const t = setupNfd()
     expect(await t.run(['trust', 'add', 'cafe'])).toBe(2)
     expect(t.store.list('local')).toEqual([])
+  })
+})
+
+/** 컨테이너를 이름 없는 uid 로 돌리면 `userInfo` 가 던진다. 그래도 등록은 돼야 한다 (B-198). */
+describe('operatorName', () => {
+  const gone = (): never => {
+    throw Object.assign(new Error('uv_os_get_passwd returned ENOENT'), { code: 'ERR_SYSTEM_ERROR' })
+  }
+  it('이름이 있으면 이름이다', () => {
+    expect(operatorName(() => ({ username: 'deploy' }), () => 7)).toBe('cli:deploy')
+  })
+  it('이름을 못 얻으면 uid 로 적는다 — 이름이 숫자인 계정과 갈린다', () => {
+    expect(operatorName(gone, () => 12345)).toBe('cli:uid=12345')
+  })
+  it('uid 도 없는 플랫폼이면 모른다고 적는다', () => {
+    expect(operatorName(gone, undefined)).toBe('cli:unknown')
   })
 })

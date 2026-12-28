@@ -33,15 +33,37 @@ const fakeFs = (over: Partial<StateFs> & { modes?: Record<string, number> } = {}
 })
 
 describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)', () => {
-  it('대상은 스펙 §6-3 의 상태 파일 셋이다 — 설정 파일이 아니다', () => {
+  it('대상은 상태 디렉터리 둘과 스펙 §6-3 의 상태 파일 셋이다 — 설정 파일이 아니다', () => {
     const seen: string[] = []
     stateFileWarnings(ENV, '/home/me', 'local', fakeFs({ statMode: (p) => (seen.push(p), undefined) }))
     const dir = stateDirOf(ENV, '/home/me')
     expect(seen).toEqual([
+      dir,
+      path.join(dir, 'audit'),
       path.join(dir, 'local.json'),
       path.join(dir, 'audit', 'local.anchor.json'),
       path.join(dir, 'audit', 'local.jsonl'),
     ])
+  })
+
+  /** 감사와 신뢰 저장소의 보증은 «서비스 계정만 쓸 수 있다» 위에 선다(GOVERNANCE §2-1). 파일이 0600 이어도 디렉터리에 쓸 수 있으면 갈아 끼운다. */
+  it.each([
+    ['state', 0o40775],
+    ['state', 0o40757],
+    [path.join('state', 'audit'), 0o40720],
+    ['state', 0o41777],
+  ])('POSIX — 남이 쓸 수 있는 %s 디렉터리(%o)를 경고한다 (B-198)', (which, mode) => {
+    const at = path.join(path.dirname(ENV.SENTINEL_SSH_CONFIG), which)
+    const w = stateFileWarnings(ENV, '/home/me', 'local', fakeFs({ modes: { [at]: mode } }))
+    expect(w).toHaveLength(1)
+    expect(w[0]).toContain(`${at} (mode ${(mode & 0o7777).toString(8)})`)
+    expect(w[0]).toContain('chmod go-w')
+  })
+
+  it('읽히기만 하는 디렉터리와 Windows 의 디렉터리는 조용하다 (오탐 가드)', () => {
+    const dir = stateDirOf(ENV, '/home/me')
+    expect(stateFileWarnings(ENV, '/home/me', 'local', fakeFs({ modes: { [dir]: 0o40755 } }))).toEqual([])
+    expect(stateFileWarnings(ENV, '/work', 'local', fakeFs({ platform: 'win32', modes: { [dir]: 0o40777 } }))).toEqual([])
   })
 
   it('회전한 감사 조각도 전부 본다 — 다른 테넌트의 것은 아니다 (B-175)', () => {
@@ -50,7 +72,7 @@ describe('stateFileWarnings — 판정 함수에 무엇을 넘기는가 (B-152)'
     const seen: string[] = []
     const w = stateFileWarnings(ENV, '/home/me', 'local', fakeFs({
       readdir: (p) => (p === audit ? ['local.jsonl', 'local+2.jsonl', 'local+3.jsonl', 'other+2.jsonl', 'local.anchor.json'] : []),
-      statMode: (p) => (seen.push(p), p === loose ? 0o100640 : 0o100600),
+      statMode: (p) => (seen.push(p), p === loose ? 0o100640 : p.endsWith('.jsonl') ? 0o100600 : undefined),
     }))
     expect(seen.filter((p) => p.includes('+'))).toEqual([path.join(audit, 'local+2.jsonl'), loose])
     expect(w).toHaveLength(1)
