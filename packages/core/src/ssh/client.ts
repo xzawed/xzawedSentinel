@@ -195,7 +195,7 @@ export function createClient(): Client {
       throw new SentinelError('INTERNAL', 'ssh2 의 채널 표를 찾지 못했다 — 이 ssh2 판은 쓸 수 없다')
     }
     refuseSha1Login(client)
-    // ssh2 는 SSH 패킷 하나를 세 번에 나눠 쓴다(네이티브 모듈이 없을 때). 그냥 두면 TCP 가 앞 조각의 확인을 기다려 명령마다 왕복이 5번 넘게 더 든다(B-216).
+    // ssh2 는 SSH 패킷 하나를 세 번에 나눠 쓴다(네이티브 모듈이 없을 때). 그냥 두면 TCP 가 앞 조각의 확인을 기다려 명령마다 왕복이 5~7번 더 든다(B-216).
     client.setNoDelay(true)
     const update = table.update.bind(table)
     table.update = (id, channel) => {
