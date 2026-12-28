@@ -720,6 +720,7 @@ describe('옛 판의 거부는 무엇이 딸려 와도 거부다 (B-196 · B-209
     [{ action: 'decline', content: { grant: null } }, true],
     [{ action: 'decline', content: 'session' }, false],
     [{ action: 'decline', content: [{}], resultType: 'input_required' }, false],
+    [{ action: 'decline', _meta: { progressToken: {} } }, false],
     [{ action: 'cancel', content: { grant: {} } }, false],
   ])('%j · 취소가 뒤따름=%s — 거부로 적히고 창이 닫혀 다시 묻는다', async (result, cancelled) => {
     const config = parseConfig({
@@ -781,7 +782,10 @@ describe('옛 판의 거부는 무엇이 딸려 와도 거부다 (B-196 · B-209
     call('after')
     await screens(3)
     w.send({ id: 'evil again', method: 'tools/call', params: { name: 'evil', arguments: {} } })
-    await screens(4)
+    // 첫 질문만이 아니라 그 답이 온 질문에 닿는다.
+    w.send({ id: await screens(4), result })
+    await w.reply('evil again')
+    expect(refusals()).toMatchObject([{ code: 'APPROVAL_DENIED' }, { code: 'APPROVAL_DENIED' }])
   })
 })
 
