@@ -2,7 +2,7 @@
 
 ![status](https://img.shields.io/badge/status-pre--alpha-red)
 ![node](https://img.shields.io/badge/node-%3E%3D22.12-5FA04E)
-![typescript](https://img.shields.io/badge/typescript-5.9-3178C6)
+![typescript](https://img.shields.io/badge/language-typescript-3178C6)
 ![tests](https://img.shields.io/badge/tests-vitest-6E9F18)
 ![docs](https://img.shields.io/badge/docs-Korean-blue)
 ![license](https://img.shields.io/badge/license-Apache--2.0-D22128)

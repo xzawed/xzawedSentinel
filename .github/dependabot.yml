@@ -28,6 +28,10 @@ updates:
         dependency-type: development
         update-types: [minor, patch]
     # 메이저는 묶지 않는다 — 개별 PR 로 와야 계약 변경을 읽는다.
+    # TypeScript 의 메이저는 당분간 묻지 않는다 — 7 은 린트와 게이트 시험이 못 쓴다(B-217). 보안 권고의 PR 은 그대로 열린다.
+    ignore:
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
 
   # ── GitHub Action ───────────────────────────────────────────────────
   # **이것이 없으면 [B-135] 의 SHA 핀이 조용히 낡는다.** dependabot 이 `uses:` 옆의
