@@ -64,13 +64,15 @@ export { RISKY_ARGV0, isRiskyArgv0 } from './policy/rules.js'
 export { riskyArgv0Warnings, splitWordWarnings } from './policy/allowlist.js'
 
 // ── 승인 · 세션 grant ───────────────────────────────────────────────
-export { deniedByHuman } from './approve/denial.js'
+export { recordAnswerRefusal } from './approve/answer-refusal.js'
+export { denial, deniedUnasked } from './approve/denial.js'
+export type { Refuse } from './approve/denial.js'
 export { createGrantStore } from './approve/grant.js'
 export { lifetimeNow } from './approve/lifetime-clock.js'
 export { REPEAT_WINDOW_MS, createRepeatLog } from './approve/repeats.js'
 export { APPROVAL_TIMEOUT_MS, SCREEN_TOTAL_MAX, SCREEN_VALUE_MAX, unavailableError } from './approve/types.js'
 export type { GrantRecord, GrantScope, GrantStore } from './approve/grant.js'
-export type { ApprovalAnswer } from './approve/types.js'
+export type { ApprovalAnswer, UnansweredWhy } from './approve/types.js'
 
 // ── 감사 ────────────────────────────────────────────────────────────
 export { auditDirOf, auditFilesOf, auditSegmentOf, auditSegmentsIn } from './audit/files.js'

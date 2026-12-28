@@ -1613,12 +1613,12 @@ describe('1-B — 세션 grant', () => {
     const x = (...argv: string[]) => ({ kind: 'exec', argv })
     /** 화면을 띄운 채 세워 두고 시험이 정한 순서로 답한다. */
     const screens = (over: Partial<PipelineDeps> = {}) => {
-      const open: { argv: string; reply: (a: ApprovalAnswer) => void }[] = []
+      const open: { argv: string; refuse: ApprovalRequest['refuse']; reply: (a: ApprovalAnswer) => void }[] = []
       const d = deps({
         grants: createGrantStore(() => 1_000),
         now: () => 1_000,
         approver: {
-          request: (q) => new Promise((reply) => open.push({ argv: q.argvCanonical.join(' '), reply })),
+          request: (q) => new Promise((reply) => open.push({ argv: q.argvCanonical.join(' '), refuse: q.refuse, reply })),
         },
         ...over,
       })
@@ -1634,7 +1634,14 @@ describe('1-B — 세션 grant', () => {
         return asked
       }
       const denials = () => d.audit.read('local').filter((r) => r.type === 'security')
-      return { d, open, send, ask, denials }
+      /** 답이 없어 끝난 화면. 그때 묶여 있던 거부를 돌려준다. */
+      const expired = async (intent: unknown, host = 'web1'): Promise<ApprovalRequest['refuse']> => {
+        expect(await ask(intent, { kind: 'unavailable', why: 'timeout' }, host)).toBe(true)
+        const refuse = open.at(-1)?.refuse
+        if (refuse === undefined) throw new Error('승인 요청에 거부가 묶여 있지 않다')
+        return refuse
+      }
+      return { d, open, send, ask, denials, expired }
     }
 
     it.each([
@@ -1741,6 +1748,33 @@ describe('1-B — 세션 grant', () => {
       expect(await s.ask(x('a2'), ONCE, 'db1')).toBe(false)
     })
 
+    /** 새 판에서는 화면이 만료된 뒤에도 남아, 거부가 이 파이프라인이 끝난 다음에 온다(B-164). */
+    describe('묻기 전에 묶은 거부를 나중에 부르면', () => {
+      it('그 호스트의 창이 닫히고, 그 명령은 뒤에 열린 창도 못 탄다', async () => {
+        const s = screens()
+        const refuse = await s.expired(x('rm'))
+        await s.ask(x('a1'), SESSION)
+        await s.ask(x('a1'), SESSION, 'db1')
+        expect(refuse()).toMatchObject({
+          code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 },
+          message: '승인이 거부되었다 — 이 호스트에 열려 있던 세션 창도 닫았다. 다음 명령부터 다시 묻는다',
+        })
+        expect(await s.ask(x('a2'), SESSION), '창이 열린 채 남았다').toBe(true)
+        expect(await s.ask(x('a3'), ONCE), '전제: 새 창이 열렸다').toBe(false)
+        expect(await s.ask(x('a3'), ONCE, 'db1'), '다른 호스트의 창까지 닫았다').toBe(false)
+        expect(await s.ask(x('rm'), ONCE), '거부한 명령이 묻지 않고 돌았다').toBe(true)
+      })
+
+      it('호스트 id 를 다른 유니코드 정규형으로 불러도 설정의 id 로 닫는다', async () => {
+        const [composed, decomposed] = [String.fromCharCode(0xe9), `e${String.fromCharCode(0x301)}`]
+        const c = cfg({ hosts: [{ id: composed, hostname: 'h', user: 'u', auth: { kind: 'agent' } }] })
+        const s = screens({ inventory: createFileInventory(c), policy: createPolicyEngine(c) })
+        const refuse = await s.expired(x('rm'), decomposed)
+        await s.ask(x('a1'), SESSION, composed)
+        expect(refuse()).toMatchObject({ detail: { windowsClosed: 1 } })
+      })
+    })
+
     it('이미 승인돼 돌고 있는 명령은 끝까지 돈다', async () => {
       let finish: (r: RawResult) => void = () => undefined
       const s = screens({ adapter: { exec: () => new Promise((r) => { finish = r }) } })
@@ -1837,6 +1871,7 @@ describe('1-B — 세션 grant', () => {
       use: (id) => grants.use(id),
       revoke: (id) => grants.revoke(id),
       decline: (who, request) => grants.decline(who, request),
+      declineAll: (who) => grants.declineAll(who),
       declined: (who, request) => grants.declined(who, request),
       accepted: (who, request) => grants.accepted(who, request),
     }

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { APPROVAL_TIMEOUT_MS, SCREEN_TOTAL_MAX, SCREEN_VALUE_MAX } from '@sentinel-ssh/core'
+import { APPROVAL_TIMEOUT_MS, SCREEN_TOTAL_MAX, SCREEN_VALUE_MAX, denial, unavailableError } from '@sentinel-ssh/core'
 import { ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
 import { createTunnelApprover } from '../src/approver/tunnel-elicit.js'
 import { createElicitApprover } from '../src/approver/elicit.js'
+import { Unanswered } from '../src/approver/unavailable.js'
 
 type Captured = { message: string; grants: readonly string[] }
 const ctxWith = (action: string, content?: Record<string, unknown>) => {
@@ -30,7 +31,9 @@ const ctxRejecting = (reason: Error) => {
   return ctx as never
 }
 
+const REFUSE = denial('거부', undefined, { tenantId: 'local', principalId: 'local', hostId: 'web1' })
 const req = {
+  refuse: REFUSE,
   principal: { tenantId: 'local', id: 'local', source: 'stdio-local' },
   hostId: 'web1',
   sourceKind: 'exec' as const,
@@ -80,7 +83,7 @@ describe('취소된 요청의 승인 창', () => {
   it('터널도 시그널을 넘긴다', async () => {
     const { ac, ctx, seen } = asking()
     const p = createTunnelApprover(ctx, 300_000, () => undefined).request({
-      hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
+      hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [], refuse: REFUSE,
     })
     ac.abort()
     expect(await p).toEqual({ kind: 'unavailable' })
@@ -180,15 +183,15 @@ describe('elicitation Approver', () => {
     const want = { kind: 'unavailable', why: 'form' }
     expect(await createElicitApprover(ctx, 300_000, () => undefined).request(req as never)).toEqual(want)
     expect(await createTunnelApprover(ctx, 300_000, () => undefined).request({
-      hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [],
+      hostId: 'db1', remoteHost: 'h', remotePort: 1, reason: 'r', recentTaints: [], refuse: REFUSE,
     })).toEqual(want)
   })
 
   it.each([
-    ['waiting', /이미 떠 있습니다.*승인한 수만큼 실행/],
+    ['waiting', /같은 요청이 이미 승인을 기다리고 있습니다.*승인한 수만큼 실행/],
     // 연결에 실패해 돌지 않은 것도 여기 든다 — 「실행됐다」 고 단정하지 않는다(라운드125).
     ['ran', /이미 승인돼 나갔습니다.*돌았을 수 있고.*다시 실행/],
-    ['both', /이미 떠 있습니다[^]*이미 승인돼 나갔습니다/],
+    ['both', /이미 승인을 기다리고 있습니다[^]*이미 승인돼 나갔습니다/],
   ])('되풀이된 요청이면 명령보다 먼저 말한다 — %s (B-195)', async (repeat, want) => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     await createElicitApprover(ctx, 300_000, () => undefined).request({ ...req, repeat } as never)
@@ -280,7 +283,7 @@ describe('승인 화면의 줄', () => {
   const tunnelScreenOf = async (over: object): Promise<string> => {
     const { ctx, seen } = ctxWith('accept', { grant: 'once' })
     await createTunnelApprover(ctx, 300_000, () => undefined).request({
-      hostId: 'db1', remoteHost: 'pg', remotePort: 1, reason: 'r', recentTaints: [], ...over,
+      hostId: 'db1', remoteHost: 'pg', remotePort: 1, reason: 'r', recentTaints: [], refuse: REFUSE, ...over,
     })
     return seen[0]?.message ?? ''
   }
@@ -369,7 +372,7 @@ it('승인 화면에 wireHash 가 있다', async () => {
 })
 
 describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
-  type Seen = { message: string; schema: { properties: { grant: { default: string } } }; options: { timeout?: number } }
+  type Seen = { message: string; schema: { properties: { grant: { default: string } } }; options: { timeout?: number; refuse?: unknown } }
   type Over = { reason?: string; signal?: AbortSignal; fail?: Error }
   const ctxOf = (seen: Seen[], o: Over) =>
     ({
@@ -385,7 +388,7 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
     exec: (c: never, reason: string, warn: (m: string) => void) =>
       createElicitApprover(c, 300_000, warn).request({ ...req, argvCanonical: ['ls', reason], reason } as never),
     tunnel: (c: never, reason: string, warn: (m: string) => void) =>
-      createTunnelApprover(c, 300_000, warn).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [] }),
+      createTunnelApprover(c, 300_000, warn).request({ hostId: 'db1', remoteHost: reason, remotePort: 1, reason, recentTaints: [], refuse: REFUSE }),
   }
   const ask = async (kind: keyof typeof ASK, o: Over = {}) => {
     const seen: Seen[] = []
@@ -414,6 +417,17 @@ describe('두 승인 화면이 같이 지키는 것 (B-170)', () => {
     it('시한이 지난 것은 사람의 거부도, 그냥 못 물은 것도 아니다', async () => {
       const { answer } = await ask(kind, { fail: new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out') })
       expect(answer).toEqual({ kind: 'unavailable', why: 'timeout' })
+    })
+
+    /** 답이 이 호출이 끝난 뒤에 오는 판에서는 화면을 띄운 쪽이 거부를 부른다(B-164). */
+    it('요청에 묶인 거부를 화면을 띄우는 쪽에 그대로 넘긴다', async () => {
+      expect((await ask(kind)).options.refuse).toBe(REFUSE)
+    })
+
+    it('까닭을 아는 실패는 그 까닭으로 답하고, 운영자에게 문장을 자르지 않는다', async () => {
+      const { answer, warns } = await ask(kind, { fail: new Unanswered('changed') })
+      expect(answer).toEqual({ kind: 'unavailable', why: 'changed' })
+      expect(warns).toEqual([expect.stringContaining(unavailableError({ why: 'changed' }).message)])
     })
 
     /** SDK 는 취소도 `REQUEST_TIMEOUT` 으로 던진다. */
@@ -452,7 +466,7 @@ describe('저장된 순서 (B-205)', () => {
   }
   const askTunnel = async (over: object): Promise<string> => {
     const { ctx, seen } = ctxWith('decline')
-    await createTunnelApprover(ctx, 300_000, () => undefined).request({ hostId: 'db1', remoteHost: 'pg', remotePort: 5432, reason: 'r', recentTaints: [], ...over })
+    await createTunnelApprover(ctx, 300_000, () => undefined).request({ hostId: 'db1', remoteHost: 'pg', remotePort: 5432, reason: 'r', recentTaints: [], refuse: REFUSE, ...over })
     return seen[0]?.message ?? ''
   }
   const shell = (script: string) => ({ sourceKind: 'shell', script, argvCanonical: [] })

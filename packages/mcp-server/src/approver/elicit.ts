@@ -62,7 +62,7 @@ export function createElicitApprover(
         `명령 · 터널 · 파일 전송 중 이 호스트의 요청을 하나라도 거부하면 바로 닫힙니다.`
       const repeatLine =
         (req.repeat === 'waiting' || req.repeat === 'both'
-          ? '⚠ 같은 요청의 승인 화면이 이미 떠 있습니다 — 승인한 수만큼 실행됩니다\n'
+          ? '⚠ 같은 요청이 이미 승인을 기다리고 있습니다 — 승인한 수만큼 실행됩니다\n'
           : '') +
         (req.repeat === 'ran' || req.repeat === 'both'
           ? `⚠ 같은 요청이 ${String(REPEAT_WINDOW_MS / 60_000)}분 안에 이미 승인돼 나갔습니다 — 돌았을 수 있고, 승인하면 다시 실행합니다\n`
@@ -95,7 +95,7 @@ export function createElicitApprover(
             },
             required: ['grant'],
           },
-        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS })
+        }, { signal: ctx.mcpReq.signal, timeout: APPROVAL_TIMEOUT_MS, refuse: req.refuse })
       } catch (e) {
         /**
          * **elicitation 자체의 실패도 승인 불가다 (불변조건 3).**

@@ -1,5 +1,12 @@
-import { forMessage, unavailableError, type ApprovalAnswer } from '@sentinel-ssh/core'
+import { forMessage, unavailableError, type ApprovalAnswer, type UnansweredWhy } from '@sentinel-ssh/core'
 import { ProtocolError, SdkError, SdkErrorCode } from '@modelcontextprotocol/server'
+
+/** 화면을 띄운 쪽이 답 대신 던지는 까닭. SDK 의 오류와 달리 무엇이 없었는지를 스스로 안다 — `parking.ts` 가 던진다(B-164). */
+export class Unanswered extends Error {
+  constructor(readonly why: UnansweredWhy) {
+    super(unavailableError({ why }).message)
+  }
+}
 
 type Unavailable = ApprovalAnswer & { readonly kind: 'unavailable' }
 
@@ -11,6 +18,7 @@ type Unavailable = ApprovalAnswer & { readonly kind: 'unavailable' }
  *   - 시한 만료와 취소가 같은 코드(`REQUEST_TIMEOUT`)다 — 시그널이 가른다.
  */
 const unavailable = (e: unknown, signal: AbortSignal): Unavailable => {
+  if (e instanceof Unanswered) return { kind: 'unavailable', why: e.why }
   if (e instanceof ProtocolError && e.message.includes('Elicitation response content')) return { kind: 'unavailable', why: 'form' }
   if (e instanceof SdkError && e.code === SdkErrorCode.RequestTimeout && !signal.aborted) return { kind: 'unavailable', why: 'timeout' }
   return { kind: 'unavailable' }
@@ -28,7 +36,7 @@ export const toldUnavailable = (
 ): Unavailable => {
   const answer = unavailable(e, signal)
   if (!signal.aborted) {
-    const why = answer.why === 'timeout' ? unavailableError(answer).message : forMessage(e instanceof Error ? e.message : String(e))
+    const why = answer.why === 'timeout' || e instanceof Unanswered ? unavailableError(answer).message : forMessage(e instanceof Error ? e.message : String(e))
     warn(`승인을 받을 수 없어 ${what} 않았다: ${why}`)
   }
   return answer

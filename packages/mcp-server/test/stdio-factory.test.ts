@@ -25,10 +25,15 @@ const dial = () => {
     calls.push('run')
     return { content: [] }
   })
+  const modern = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
+  modern.registerTool('run', { description: 'x' }, () => {
+    calls.push('새 판의 run')
+    return { content: [] }
+  })
   const stdout = new PassThrough()
   stdout.on('data', (d: Buffer) => out.push(d.toString('utf8')))
   const line = connectStdio(
-    server,
+    { legacy: server, modern },
     { warn: (m) => notes.push(m), broken: () => undefined, closed: () => undefined },
     new sdk.StdioServerTransport(new PassThrough(), stdout),
   )

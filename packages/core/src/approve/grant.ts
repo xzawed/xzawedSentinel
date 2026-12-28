@@ -74,6 +74,8 @@ export interface GrantStore {
    * 타지 않는 요청(터널)은 기억할 것이 없어 주지 않는다. 거부하는 자리는 `denial.ts` 를 거친다.
    */
   decline(who: GrantHolder, request?: string): number
+  /** 어느 호스트의 것인지 모르는 거부다 — 그 사람의 exec 창을 모든 호스트에서 닫고 수를 돌려준다. 기억할 요청은 없다. */
+  declineAll(who: GrantPerson): number
   /** 거부된 뒤 아직 승인받지 않은 요청인가. 그런 요청은 창이 열려 있어도 다시 묻는다. */
   declined(who: GrantHolder, request: string): boolean
   /** 사람이 바로 그 요청을 승인했다 — 거부를 잊는다. */
@@ -82,6 +84,9 @@ export interface GrantStore {
 
 /** 거부의 범위. 설정 세대는 들지 않는다 — 설정이 바뀌어도 거부한 사람과 호스트는 그대로다. */
 export type GrantHolder = Pick<GrantScopeBase, 'tenantId' | 'principalId' | 'hostId'>
+
+/** 창을 연 사람. */
+export type GrantPerson = Pick<GrantHolder, 'tenantId' | 'principalId'>
 
 /** 기억하는 거부의 수. 하나마다 사람의 답이 하나 들었으므로 평소에는 닿지 않는다. 넘으면 오래된 것부터 잊는다. */
 export const DECLINED_MAX = 1000
@@ -105,6 +110,20 @@ export function createGrantStore(now: () => number): GrantStore {
 
   const keyOf = (s: GrantScope): string =>
     createHmac('sha256', key).update(canonicalJson(s)).digest('hex')
+
+  /** `hostId` 가 없으면 모든 호스트다. */
+  const closeExec = (who: GrantPerson, hostId?: string): number => {
+    let closed = 0
+    for (const [k, { id, scope: s, expMs }] of byKey) {
+      if (s.sourceKind !== 'exec') continue
+      if (s.tenantId !== who.tenantId || s.principalId !== who.principalId) continue
+      if (hostId !== undefined && s.hostId !== hostId) continue
+      byKey.delete(k)
+      byId.delete(id)
+      if (now() <= expMs) closed += 1
+    }
+    return closed
+  }
 
   return {
     mint(scope, ttlMs) {
@@ -163,16 +182,9 @@ export function createGrantStore(now: () => number): GrantStore {
           refused.delete(oldest)
         }
       }
-      let closed = 0
-      for (const [k, { id, scope: s, expMs }] of byKey) {
-        if (s.sourceKind !== 'exec') continue
-        if (s.tenantId !== who.tenantId || s.principalId !== who.principalId || s.hostId !== who.hostId) continue
-        byKey.delete(k)
-        byId.delete(id)
-        if (now() <= expMs) closed += 1
-      }
-      return closed
+      return closeExec(who, who.hostId)
     },
+    declineAll: (who) => closeExec(who),
     declined: (who, request) => refused.has(refusalOf(who, request)),
     accepted(who, request) {
       refused.delete(refusalOf(who, request))

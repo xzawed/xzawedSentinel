@@ -10,6 +10,7 @@ import {
   createPolicyEngine,
   createSlots,
   createTaintSession,
+  denial,
   localPrincipal,
   parseConfig,
   runPipeline,
@@ -73,6 +74,7 @@ type Wire = {
 }
 
 const open: McpServer[] = []
+const REFUSE = denial('거부', undefined, { tenantId: 'local', principalId: 'local', hostId: 'h' })
 /** 시계를 멈춘 시험에서도 응답은 진짜로 기다린다. */
 const realSetTimeout = setTimeout
 afterEach(async () => {
@@ -81,6 +83,9 @@ afterEach(async () => {
 })
 
 type More = (s: McpServer, marks: { readonly calls: string[]; readonly aborted: string[] }) => void
+
+/** 문은 새 판을 열지 않는다. 그쪽 서버는 자리만 채운다. */
+const pair = (legacy: McpServer) => ({ legacy, modern: new McpServer({ name: 'modern', version: '0' }) })
 
 /** 중단을 받고도 안 끝나는 툴 — 끊기를 기다리는 것과 끝나기를 기다리는 것을 가른다. */
 const hang: More = (s, { calls, aborted }) => {
@@ -111,7 +116,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: More)
   })
   server.registerTool('grant', { description: 'x' }, async (ctx) => {
     const a = await createTunnelApprover(ctx as never, 60_000, () => undefined).request({
-      hostId: 'h', remoteHost: 'r', remotePort: 1, reason: 'x', recentTaints: [],
+      hostId: 'h', remoteHost: 'r', remotePort: 1, reason: 'x', recentTaints: [], refuse: REFUSE,
     })
     return { content: [{ type: 'text', text: JSON.stringify(a) }] }
   })
@@ -134,7 +139,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: More)
   const broken: string[] = []
   const closed: string[] = []
   const line = connectStdio(
-    server,
+    pair(server),
     { warn: (m) => notes.push(m), broken: () => broken.push('x'), closed: () => closed.push(aborted.join() || 'x') },
     new StdioServerTransport(stdin, stdout, { maxBufferSize: 4096 }),
   )
@@ -230,7 +235,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
       s.registerTool('send', { description: 'x' }, async (ctx) => {
         const a = await createTransferApprover(ctx as never, () => undefined).request({
           principal: localPrincipal('local'), direction: 'download', hostId: 'h', localResolved: '/w/a', remotePath: '/srv/a',
-          remoteRoot: '/srv', maxBytes: 1, recentTaints: [],
+          remoteRoot: '/srv', maxBytes: 1, recentTaints: [], refuse: REFUSE,
         })
         return { content: [{ type: 'text', text: a.kind }] }
       })
@@ -726,7 +731,7 @@ describe('시작과 끊기 — SDK 의 진입점이 대신해 주지 않는다 (
     }
     const sinks = { warn: () => undefined, broken: () => undefined, closed: () => undefined }
     const server = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
-    await expect(connectStdio(server, sinks, dead).started).rejects.toThrow('stdin 을 못 잡았다')
+    await expect(connectStdio(pair(server), sinks, dead).started).rejects.toThrow('stdin 을 못 잡았다')
   })
 
   /** 처리되지 않은 거절 하나면 Node 가 프로세스를 끝내고, 돌던 명령의 결말이 사라진다. */
@@ -742,7 +747,7 @@ describe('시작과 끊기 — SDK 의 진입점이 대신해 주지 않는다 (
     process.on('unhandledRejection', onLost)
     try {
       const sinks = { warn: () => undefined, broken: () => undefined, closed: () => undefined }
-      await connectStdio(new McpServer({ name: 'sentinel-ssh', version: '0.1.0' }), sinks, broken).started
+      await connectStdio(pair(new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })), sinks, broken).started
       broken.onmessage?.({ jsonrpc: '2.0', id: 'p', method: 'ping' })
       await new Promise((r) => setImmediate(r))
     } finally {
@@ -801,7 +806,7 @@ describe('배선 — SDK 의 진입점은 문 뒤에서만 연다 (B-163 · B-16
     expect(code('cli.ts')).toMatch(/process\.stderr\.on\('error', /)
     expect(files.filter((f) => /\bconsole\.(error|warn)\b/.test(code(f)))).toEqual([])
     expect(code('cli.ts')).toMatch(
-      /connect: \(registrar\) => \{\s*const line = connectStdio\(registrar as McpServer, \{[\s\S]*?\n {8}\}\)\s*hangUp = line\.hangUp\s*return line\.started\s*\}/,
+      /connect: \(legacy, modern\) => \{\s*const line = connectStdio\(\{ legacy: legacy as McpServer, modern: modern as McpServer \}, \{[\s\S]*?\n {8}\}\)\s*hangUp = line\.hangUp\s*return line\.started\s*\}/,
     )
   })
 })

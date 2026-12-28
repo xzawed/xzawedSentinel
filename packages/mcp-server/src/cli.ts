@@ -16,7 +16,7 @@ import { trustCommand } from './trust-cli.js'
  * 테스트가 종료·읽기·출력을 다 흔들 수 있다.
  *
  * **전송 연결은 `stdio.ts` 가 한다**(B-163). SDK 의 두 판 진입점을 여기서 직접 부르지 않는다 —
- * 승인을 물을 수 없는 판이 함께 열린다.
+ * 그 앞의 문을 지나지 않으면 클라이언트가 무엇을 그릴 수 있는지 모르는 채 붙는다.
  *
  * **`trust add`·`trust list` 는 착지했다**(B-89). `remove` 는 **만들지 않는다**(소유자 결정
  * 2026-09-15 · B-112) — 지우는 문은 재-TOFU 버튼이다. 키 교체의 정직한 경로는 따로 있다:
@@ -95,7 +95,8 @@ process.stderr.on('error', () => undefined)
  * 종료코드는 셸 관례(128 + 신호 번호)다.
  */
 const SHUTDOWN_MS = 1_500
-let closeTunnels = (): void => undefined
+/** 새 판에서 도는 것을 끊고 터널을 닫는다. 새 판의 파이프라인은 요청보다 오래 살아 전송을 닫는 것으로는 안 끊긴다(B-164). */
+let shutdown = (): void => undefined
 let hangUp: (() => void) | undefined
 let stopping = false
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]] as const) {
@@ -105,7 +106,7 @@ for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]
     process.exitCode = code
     // 끊기가 먼저다 — 명령의 유예가 그때 돌기 시작한다. 시한은 터널을 다 적은 뒤에 잰다. 그 기록은 감사 잠금을 기다릴 수 있다.
     hangUp()
-    closeTunnels()
+    shutdown()
     setTimeout(() => process.exit(code), SHUTDOWN_MS).unref()
   })
 }
@@ -140,10 +141,10 @@ await runCli(process.argv.slice(2), io, {
   serve: () =>
     main(io, {
       onShutdown: (f) => {
-        closeTunnels = f
+        shutdown = f
       },
-      connect: (registrar) => {
-        const line = connectStdio(registrar as McpServer, {
+      connect: (legacy, modern) => {
+        const line = connectStdio({ legacy: legacy as McpServer, modern: modern as McpServer }, {
           warn: (m) => io.stderr(`[전송] ${m}\n`),
           // **`exit` 이 아니라 종료코드만 정한다.** 바로 끝내면 진행 중이던 명령의 결말이 안 남는다.
           broken: () => {
@@ -151,7 +152,7 @@ await runCli(process.argv.slice(2), io, {
           },
           // stdin 이 닫혀도 열린 리스너가 프로세스를 붙잡는다 — 닫을 사람이 없는 터널이 남는다(B-174).
           closed: () => {
-            closeTunnels()
+            shutdown()
           },
         })
         hangUp = line.hangUp
