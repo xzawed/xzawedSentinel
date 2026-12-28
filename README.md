@@ -2,7 +2,7 @@
 
 ![status](https://img.shields.io/badge/status-pre--alpha-red)
 ![node](https://img.shields.io/badge/node-%3E%3D22.12-5FA04E)
-![typescript](https://img.shields.io/badge/typescript-5.9-3178C6)
+![typescript](https://img.shields.io/badge/language-typescript-3178C6)
 ![tests](https://img.shields.io/badge/tests-vitest-6E9F18)
 ![docs](https://img.shields.io/badge/docs-Korean-blue)
 ![license](https://img.shields.io/badge/license-Apache--2.0-D22128)
@@ -136,8 +136,8 @@ plus a process-level smoke of the CLI. **It needs Docker**, and `npm run check` 
 because bringing containers up takes minutes. Run it whenever you touch a security
 boundary — the quoter is only actually proven by a real shell.
 
-`engines.node` is `>=22.12.0`: vite 8 (pulled in by vitest) requires it on Node 22,
-and Node 20 is past its end of life, so CI no longer runs it. The verified toolchain and the procedure for picking this
+`engines.node` is `>=22.12.0`: vitest 5 requires it on Node 22,
+and Node 20 is past its end of life. The verified toolchain and the procedure for picking this
 up on another machine are in [HANDOFF.md](HANDOFF.md).
 
 ## Documentation

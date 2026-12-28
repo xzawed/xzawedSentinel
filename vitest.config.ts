@@ -12,11 +12,13 @@ export default defineConfig({
             { find: /^@sentinel-ssh\/core$/, replacement: fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)) },
           ],
         },
-        test: { name: 'unit', include: ['packages/*/test/**/*.test.ts'] },
+        // 제목에 넣은 값을 자르지 않는다 — 기본은 40자라 `cwd` 와 `env` 의 시험이 같은 이름이 되어 무엇이 빨간지 모른다.
+        test: { name: 'unit', include: ['packages/*/test/**/*.test.ts'], taskTitleValueFormatTruncate: 0 },
       },
       {
         test: {
           name: 'integration',
+          taskTitleValueFormatTruncate: 0,
           include: ['test/integration/**/*.test.ts'],
           testTimeout: 120_000,
           hookTimeout: 180_000,

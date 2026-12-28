@@ -528,7 +528,7 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
 
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
   it('추적되는 시험 파일이 전부 어느 프로젝트에 든다', () => {
-    const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[] } }[]
+    const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[]; taskTitleValueFormatTruncate?: number } }[]
     // `test` 옆의 열쇠도 본다 — `define` 이나 `plugins` 하나로 시험의 속을 통째로 바꿀 수 있다.
     expect(Object.keys(vitestConfig)).toEqual(['test'])
     expect(Object.keys(vitestConfig.test ?? {})).toEqual(['projects'])
@@ -540,7 +540,9 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
       ['unit', ['packages/*/test/**/*.test.ts']],
       ['integration', ['test/integration/**/*.test.ts']],
     ])
-    const allowed = ['name', 'include', 'testTimeout', 'hookTimeout', 'fileParallelism']
+    const allowed = ['name', 'include', 'testTimeout', 'hookTimeout', 'fileParallelism', 'taskTitleValueFormatTruncate']
+    // 0 은 자르지 않는 것이다. 자르면 다른 시험이 같은 이름이 된다.
+    expect(projects.map((p) => p.test.taskTitleValueFormatTruncate)).toEqual([0, 0])
     expect(projects.flatMap((p) => Object.keys(p.test)).filter((k) => !allowed.includes(k))).toEqual([])
     const tests = trackedUnder().filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f))
     expect(tests.length).toBeGreaterThan(50)
@@ -665,7 +667,7 @@ describe('의존이 오는 곳 (B-179)', () => {
   /**
    * **상향 PR 을 여는 설정 (B-134 · 소유자 결정 2026-09-13).** 셋 중 하나가 빠지면 그 핀이 조용히 낡는다. `cooldown` 은 게시한 지 두 주가
    * 안 된 버전의 PR 을 열지 않는다(소유자 결정 2026-10-27) — PR 이 열리면 CI 가 그 코드를 바로 돌린다. 보안 권고의 PR 은 GitHub 이
-   * 기다리지 않고 연다.
+   * 기다리지 않고 연다. TypeScript 의 메이저만 묻지 않는다([B-217]) — 그것도 보안 권고의 PR 은 열린다.
    */
   it('dependabot 이 세 생태계를 매주 보고, 갓 나온 버전은 기다린다', () => {
     const weekly = { schedule: { interval: 'weekly' }, cooldown: { 'default-days': 14 }, 'open-pull-requests-limit': 5 }
@@ -677,6 +679,7 @@ describe('의존이 오는 곳 (B-179)', () => {
           directory: '/',
           ...weekly,
           groups: { 'dev-toolchain': { 'dependency-type': 'development', 'update-types': ['minor', 'patch'] } },
+          ignore: [{ 'dependency-name': 'typescript', 'update-types': ['version-update:semver-major'] }],
         },
         { 'package-ecosystem': 'github-actions', directory: '/', ...weekly },
         { 'package-ecosystem': 'docker', directory: '/test/docker', ...weekly },
