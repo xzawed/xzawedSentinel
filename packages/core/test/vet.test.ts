@@ -84,10 +84,12 @@ describe('Vetted — 이중 경계', () => {
 
   it('거부 사유가 동결을 가리킨다', () => {
     const mutable = { ...op(), wire: { ...op().wire } }
+    // 메시지의 앞머리는 사유가 무엇이든 "동결된 Operation 만" 이다 — `/동결/` 로는 사유를 재지 못한다.
     try {
       vet(mutable, host, input())
+      expect.unreachable('거부되지 않았다')
     } catch (e) {
-      expect((e as SentinelError).message).toMatch(/동결/)
+      expect((e as SentinelError).message).toContain('(Operation 이 동결되지 않았다)')
     }
   })
 
@@ -150,15 +152,18 @@ describe('Vetted — 이중 경계', () => {
   it('테넌트가 다르면 거부한다', () => {
     // 호출자가 tenantId 를 직접 넣을 수 없으므로 다른 테넌트의 인벤토리로 구성한다 —
     // **그것이 이 API 의 요점이다**(R21-03).
-    const otherTenant = parseConfig({
-      tenantId: 'other',
-      hosts: [{ id: 'web1', hostname: 'h', user: 'u', auth: { kind: 'agent' } }],
-      policy: { autoAllow: [] },
-    })
+    // `hosts` 는 똑같이 둔다. 다르면 epoch 이 갈려 **테넌트 검사를 지워도** 거부된다.
+    const otherTenant = parseConfig({ ...cfg, tenantId: 'other' })
     const foreign = createFileInventory(otherTenant).resolve(localPrincipal('other'), 'web1')
+    expect(foreign.inventoryEpoch, '전제: 다른 것은 테넌트뿐이다').toBe(host.inventoryEpoch)
     const o = op()
     vet(o, foreign, input())
-    expect(() => vetRecordOf(o, host)).toThrow(SentinelError)
+    try {
+      vetRecordOf(o, host)
+      throw new Error('거부되지 않았다')
+    } catch (e) {
+      expect((e as SentinelError).code).toBe('NOT_VETTED')
+    }
   })
 
   it('인벤토리가 바뀌면 EPOCH_MISMATCH 로 거부한다', () => {
@@ -253,14 +258,16 @@ describe('Vetted — 라운드21 공격면', () => {
   })
 
   it('wire.text 가 접근자인 객체를 거부한다', () => {
+    // 첫 읽기는 **정직하다** — 처음부터 거짓이면 해시 대조가 대신 잡아 접근자 검사를 지워도 초록이다.
     const good = op()
+    let n = 0
     const trick = Object.freeze({
       kind: 'exec',
       sourceKind: 'exec',
       hash: good.hash,
       wire: Object.freeze({
         get text() {
-          return "'rm' '-rf' '/'"
+          return n++ === 0 ? good.wire.text : "'rm' '-rf' '/'"
         },
         quoteStyle: 'posix-sh',
       }),
@@ -319,14 +326,25 @@ describe('Vetted — 라운드21 공격면', () => {
     expect(() => vet(half as never, host, input())).toThrow(SentinelError)
   })
 
+  it('wire 만 동결되고 op 는 아닌 객체를 거부한다 — 검증 뒤에 wire 를 통째로 갈아끼울 수 있다', () => {
+    const good = op()
+    const half = { ...good }
+    expect(Object.isFrozen(half.wire), '전제: wire 는 동결돼 있다').toBe(true)
+    expect(() => vet(half, host, input())).toThrow(SentinelError)
+  })
+
   /**
    * **R21-05 — 저장된 principal 도 동결이다.**
    */
   it('반환된 기록의 principal 도 동결돼 있다', () => {
+    // `localPrincipal` 은 이미 동결해서 준다. 그것을 넘기면 참조를 그대로 저장해도 초록이다.
+    const loose = { ...p }
     const o = op()
-    vet(o, host, input())
+    vet(o, host, input({ principal: loose }))
+    loose.tenantId = 'other'
     const got = vetRecordOf(o, host)
     expect(Object.isFrozen(got.principal)).toBe(true)
+    expect(got.principal.tenantId).toBe('local')
   })
 
   /**
@@ -722,6 +740,6 @@ describe('vet — 해시가 와이어를 서술하는가 (B-127)', () => {
   it('sourceKind 와 text 의 경계가 모호하지 않다', () => {
     expect(wireHashOf('exec', 'a')).not.toBe(wireHashOf('shell', 'a'))
     // 'exec' + 'Xa' 와 'execX' + 'a' 가 같은 해시를 주면 안 된다(구분자 NUL 이 그것을 막는다).
-    expect(wireHashOf('exec', 'Xa')).not.toBe(wireHashOf('exec', 'X' + String.fromCharCode(0) + 'a'))
+    expect(wireHashOf('exec', 'Xa')).not.toBe(wireHashOf('execX' as never, 'a'))
   })
 })

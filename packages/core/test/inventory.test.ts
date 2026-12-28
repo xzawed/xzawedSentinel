@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createFileInventory } from '../src/inventory/file-inventory.js'
 import { localPrincipal } from '../src/principal.js'
 import { parseConfig } from '../src/config/load.js'
+import type { SentinelConfig } from '../src/config/schema.js'
 import { SentinelError } from '../src/errors.js'
 
 const cfg = parseConfig({
@@ -388,6 +389,28 @@ describe('list', () => {
     first.pop()
     first.push({ id: 'injected' })
     expect(inv.list(p).map((h) => h.id)).toEqual(['web1', 'db1'])
+  })
+})
+
+describe('createFileInventory — 입력과 epoch', () => {
+  it('입력 cfg 를 얼리지도 바꾸지도 않는다', () => {
+    // `parseConfig` 의 산출물은 이미 깊이 동결돼 있어 제자리 동결이 보이지 않는다 — 풀린 사본을 넘긴다.
+    const raw = structuredClone(cfg)
+    createFileInventory(raw)
+    expect(raw).toEqual(cfg)
+    for (const o of [raw, raw.hosts, raw.hosts[0], raw.hosts[0]?.auth]) {
+      expect(Object.isFrozen(o)).toBe(false)
+    }
+  })
+
+  /** 정의역은 `config.hosts` 다(스펙 §6-5 의 epoch 표). 정책의 변화는 `policyEpoch` 이 맡는다. */
+  it.each<[string, boolean, Partial<SentinelConfig>]>([
+    ['정책', false, { policy: { autoAllow: [{ argv0: 'df', args: [] }] } }],
+    ['테넌트', false, { tenantId: 'other' }],
+    ['호스트의 접속 대상', true, { hosts: cfg.hosts.map((h) => ({ ...h, hostname: '10.0.0.99' })) }],
+    ['호스트의 수', true, { hosts: cfg.hosts.slice(0, 1) }],
+  ])('%s 만 다르면 epoch 이 다른가 — %s', (_label, changes, over) => {
+    expect(createFileInventory({ ...cfg, ...over }).epoch !== inv.epoch).toBe(changes)
   })
 })
 

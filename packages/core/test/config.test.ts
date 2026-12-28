@@ -293,6 +293,10 @@ describe('parseConfig', () => {
     ).toMatch(/anyOne/)
   })
 
+  it('argPattern 200자는 받는다 — 경계에서 뒤집히지 않는다', () => {
+    expect(withArgPattern('a'.repeat(200)).policy.autoAllow).toHaveLength(1)
+  })
+
   it('argPattern 길이 상한을 넘으면 거부한다', () => {
     const bad = {
       ...minimal,
@@ -309,6 +313,19 @@ describe('parseConfig', () => {
       policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: '(unclosed' }] }] },
     }
     expect(() => parseConfig(bad)).toThrow(SentinelError)
+  })
+
+  /**
+   * **감싸기 전의 원본을 컴파일한다 (B-32).** 아래 셋은 홀로는 컴파일되지 않지만 `^(?:p)$` 로 감싸면
+   * 컴파일된다 — 첫째는 그렇게 감싼 뒤 아무 인자나 문다. 감싼 것을 검사하면 부팅이 이것들을 받는다.
+   */
+  it.each(['x)|(.*)|(?:y', ')(', 'a)|(b'])('그룹을 벗어나는 argPattern %s 를 부팅에서 거부한다', (p) => {
+    expect(() => new RegExp(`^(?:${p})$`, 'u'), '전제: 감싸면 컴파일된다').not.toThrow()
+    const msg = issuesOf({
+      ...minimal,
+      policy: { autoAllow: [{ argv0: 'x', args: [{ argPattern: p }] }] },
+    }).join('\n')
+    expect(msg).toMatch(/컴파일할 수 없다/)
   })
 
   /**
@@ -353,11 +370,17 @@ describe('parseConfig', () => {
     ['(a{1,3})+', '{n,m} 도 수량자다'],
     ['(?:a+)+', '비캡처 그룹도 같다'],
     ['(a+)*$', '안쪽 + 바깥쪽 * 조합'],
+    ['((a+))+', '한 겹 더 감싸도 안쪽 사실이 올라온다'],
+    ['[)](a+)+', '문자 클래스 안의 ) 는 그룹을 닫지 않는다'],
   ])('중첩 수량자 %s 를 부팅에서 거부한다 (%s)', (bad) => {
     expect(() => withArgPattern(bad)).toThrow(SentinelError)
   })
 
-  it.each(['a+', '[a-z]+\\.log', '(a+)', '(abc|def)+', 'nginx|nginx-full', '[0-9]{1,5}', 'a\\+\\+'])(
+  // 뒤의 넷은 수량자가 **아닌** 것을 센 구현을 잡는다: 클래스 안의 `+` · `(?:` 의 `?` · 이스케이프된 `+` · 클래스 안의 `\]`.
+  it.each([
+    'a+', '[a-z]+\\.log', '(a+)', '(abc|def)+', 'nginx|nginx-full', '[0-9]{1,5}', 'a\\+\\+',
+    '([a-z+])+', '(?:abc|def)+', '(\\+)+', '([\\]+])+',
+  ])(
     '%s 는 받는다 — 중첩이 아니다',
     (ok) => {
       expect(withArgPattern(ok).policy.autoAllow[0]?.args).toHaveLength(1)
@@ -576,6 +599,53 @@ describe('defaultTimeoutMs 상한 — 클라이언트 idle 미만 (스펙 §6-5)
 
   it('29분 + 1ms 도 거부한다 (경계)', () => {
     expect(() => withTimeout(1_740_001)).toThrow(SentinelError)
+  })
+})
+
+/**
+ * 숫자 칸의 경계를 양쪽에서 잠근다 — 경계값은 받고 한 칸 밖과 정수가 아닌 값은 거부한다. 한 칸 밖만 보면 범위를
+ * 좁힌 변이가, 먼 값만 보면 한 칸 넓힌 변이가 살아남는다.
+ */
+describe('설정의 숫자 칸 — 경계와 한 칸 밖', () => {
+  const inHost = (k: string) => (v: number) => ({ ...minimal, hosts: [{ ...minimal.hosts[0], [k]: v }] })
+  const open = { hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }
+  const inTunnels = (k: string) => (v: number) => ({ ...minimal, tunnels: { allowOpen: [open], [k]: v } })
+  const inOpen = (k: string) => (v: number) => ({ ...minimal, tunnels: { allowOpen: [{ ...open, [k]: v }] } })
+
+  it.each([
+    ['port', inHost, 1, 65_535],
+    ['defaultTimeoutMs', inHost, 1_000, 1_740_000],
+    ['maxOutputBytes', inHost, 1_024, 10_485_760],
+    ['remotePort', inOpen, 1, 65_535],
+    ['closeGraceMs', inTunnels, 1, 3_600_000],
+    ['maxConcurrent', inTunnels, 1, 1_024],
+  ])('%s', (key, place, min, max) => {
+    const raw = place(key)
+    for (const ok of [min, max]) expect(issuesOf(raw(ok)), `${String(ok)} 가 거부됐다`).toEqual([])
+    for (const bad of [min - 1, max + 1, min + 0.5]) {
+      expect(issuesOf(raw(bad)).join('\n'), `${String(bad)} 가 통과했다`).toContain(`.${key}: `)
+    }
+  })
+})
+
+describe('설정의 빈 값 — 부팅에서 거부한다', () => {
+  const host = (over: object) => ({ ...minimal, hosts: [{ ...minimal.hosts[0], ...over }] })
+  const rule = (r: object) => ({ ...minimal, policy: { autoAllow: [r] } })
+
+  it.each<[string, unknown]>([
+    ['hosts.0.id', host({ id: '' })],
+    ['hosts.0.hostname', host({ hostname: '' })],
+    ['hosts.0.user', host({ user: '' })],
+    ['hosts.0.auth.identityFile', host({ auth: { kind: 'key', identityFile: '' } })],
+    ['policy.autoAllow.0.argv0', rule({ argv0: '', args: [] })],
+    ['policy.autoAllow.0.args.0.argPattern', rule({ argv0: 'x', args: [{ argPattern: '' }] })],
+    [
+      'tunnels.allowOpen.0.remoteHost',
+      { ...minimal, tunnels: { allowOpen: [{ hostId: 'web1', remoteHost: '', remotePort: 1 }] } },
+    ],
+    ['transfer.remoteRoots', { ...minimal, transfer: { localRoot: '/srv', remoteRoots: [] } }],
+  ])('%s', (at, raw) => {
+    expect(issuesOf(raw, 'posix').join('\n')).toContain(`${at}: `)
   })
 })
 
