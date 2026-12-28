@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SentinelError } from '../src/errors.js'
 import { parseKeyType, sha256Fingerprint } from '../src/ssh/key-blob.js'
-import { makeHostVerifier } from '../src/ssh/host-verifier.js'
+import { hostKeyErrorOf, makeHostVerifier } from '../src/ssh/host-verifier.js'
 import {
   createFileTrustStore,
   createMemoryTrustStore,
@@ -69,6 +69,20 @@ const entry = (over: Partial<TrustEntry> = {}): TrustEntry => ({
   addedBy: 'op',
   ...over,
 })
+
+/** `ssh-keygen` 이 만든 공개키와 `ssh-keygen -E sha256 -lf` 가 낸 지문(OpenSSH 9.7p1). 우리 구현으로 만든 값이 아니다. */
+const REAL_KEYS = [
+  [
+    'ssh-ed25519',
+    'AAAAC3NzaC1lZDI1NTE5AAAAIC75QtUeoDIoiMbU3XWqcu7KFbpeCwTkRDza1PUhMIGw',
+    'SHA256:3a/sDLhAhv5yIY6R5WMH1ygk+QLkpzcgo/N+k174Q94',
+  ],
+  [
+    'ssh-rsa',
+    'AAAAB3NzaC1yc2EAAAADAQABAAABAQCu5KUL7wHi+c21p7w0Tgxsgr/wc9XAvqgc4ne8emm55XmErqT0QXYa2iZrl2OcvW9fccVOr/c/8yfYiq0gXYxaZVN9iu+QK5yIyqMPhLaV2kpr7+XsfX+FduG5P78hy2Jfwn2MwIBjT/tbXc4qp5bAaE4vsD8A5XHsocZbpiPlTIx/7a0mZC4AofVwx9UcAAaR8SsLksVshTlxfOI7iWQrwtaKw/FP0RGiZj/gOChqYPKQ76yIHXfEiMvi+g+am0UVNG113IjOwrDi22ZvbdV2xNBfMPeEZeQOiki3QTHX6KWW0674JGKN1Z1xN824VniYp4pCnD5gWrNwyiC4ozlD',
+    'SHA256:WR68sZNQiKmhuXKmnm5J9+XMlP0xRG09SI5hlvj0IbA',
+  ],
+] as const
 
 describe('parseKeyType — 절대 던지지 않는다', () => {
   it('정상 blob 에서 알고리즘 이름을 읽는다', () => {
@@ -148,9 +162,15 @@ describe('sha256Fingerprint — OpenSSH 표기', () => {
     expect(sha256Fingerprint(blobOf('ssh-rsa'))).not.toBe(sha256Fingerprint(blobOf('ssh-ed25519')))
   })
 
-  it('ssh-keygen 과 같은 값을 낸다 (외부 대조)', () => {
-    // 오라클 공모 방지: 우리 구현끼리 비교하면 둘 다 틀려도 초록이다.
-    // 알려진 벡터 — 빈 입력의 SHA-256 은 e3b0c442… 이고 그 base64 는 아래와 같다.
+  // 오라클 공모 방지: 우리 구현끼리 비교하면 둘 다 틀려도 초록이다.
+  it.each(REAL_KEYS)('실제 %s 키에 ssh-keygen 과 같은 지문을 낸다 (외부 대조)', (type, base64, fingerprint) => {
+    const blob = Buffer.from(base64, 'base64')
+    expect(parseKeyType(blob)).toBe(type)
+    expect(sha256Fingerprint(blob)).toBe(fingerprint)
+  })
+
+  it('빈 입력의 알려진 해시와 같다', () => {
+    // 빈 입력의 SHA-256 은 e3b0c442… 이고 그 base64 는 아래와 같다.
     expect(sha256Fingerprint(Buffer.alloc(0))).toBe('SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU')
   })
 })
@@ -190,6 +210,22 @@ describe('makeHostVerifier — 판정', () => {
       expect(o.knownFingerprint).toBe(sha256Fingerprint(blobOf('ssh-ed25519')))
       expect(o.fingerprint).not.toBe(o.knownFingerprint)
     }
+  })
+
+  /** 알고리즘이 바뀌었으면 서버 교체일 수 있다. 조사하는 사람이 지문과 함께 보는 값이다(B-138). */
+  it('불일치의 오류는 두 지문과 제시된 키의 종류를 싣는다', () => {
+    const store = createMemoryTrustStore()
+    store.put('local', entry())
+    const v = makeHostVerifier(store, 'local', host())
+    v.verify(blobOf('ssh-rsa'))
+    expect(hostKeyErrorOf(v.outcome(), '')).toMatchObject({
+      code: 'HOST_KEY_MISMATCH',
+      detail: {
+        known: sha256Fingerprint(blobOf('ssh-ed25519')),
+        offered: sha256Fingerprint(blobOf('ssh-rsa')),
+        keyType: 'ssh-rsa',
+      },
+    })
   })
 
   it('같은 바이트인데 저장된 keyType 이 거짓이어도 통과한다 (판정은 바이트다)', () => {
@@ -714,16 +750,20 @@ describe('신뢰 저장소 두 구현이 같은 계약을 지킨다', () => {
   })
 })
 
+/** 위의 고정 벡터가 정말 그 도구의 값인지 도구에게 다시 묻는다. 없는 환경에서는 통과가 아니라 skip 이다. */
 describe('ssh-keygen 대조 (있으면)', () => {
-  it('sha256Fingerprint 가 ssh-keygen -lf 와 같은 지문을 낸다', () => {
-    // 외부 오라클. 없으면 건너뛴다 — 있는 환경에서는 우리 구현끼리의 공모를 깬다.
-    let out: string
+  const missing = spawnSync('ssh-keygen', ['-?'], { stdio: 'ignore' }).error !== undefined
+
+  it.skipIf(missing).each(REAL_KEYS)('%s — ssh-keygen -lf 가 같은 지문을 낸다', (type, base64, fingerprint) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-keygen-'))
     try {
-      out = execFileSync('ssh-keygen', ['-V'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch {
-      return // ssh-keygen 없음
+      const file = path.join(dir, 'k.pub')
+      fs.writeFileSync(file, `${type} ${base64}\n`)
+      const out = execFileSync('ssh-keygen', ['-E', 'sha256', '-lf', file], { encoding: 'utf8' })
+      expect(out.split(' ')[1]).toBe(fingerprint)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
-    expect(typeof out).toBe('string')
   })
 })
 

@@ -68,22 +68,22 @@ const fakeClient = (): TunnelClientLike & {
   }
 }
 
-const setup = (): {
+const setup = (tenantId = 'local'): {
   client: ReturnType<typeof fakeClient>
-  connect: () => Promise<{ end: () => void }>
+  connect: (signal?: AbortSignal) => Promise<{ end: () => void }>
   store: ReturnType<typeof createMemoryTrustStore>
 } => {
   const client = fakeClient()
   const store = createMemoryTrustStore()
   const connector = createSsh2TunnelConnector({
     store,
-    tenantId: 'local',
+    tenantId,
     makeClient: () => client,
   })
   return {
     client,
     store,
-    connect: () => connector.connect(HOST, { signal: new AbortController().signal, timeoutMs: 5_000 }),
+    connect: (signal = new AbortController().signal) => connector.connect(HOST, { signal, timeoutMs: 5_000 }),
   }
 }
 
@@ -129,9 +129,9 @@ describe('R55-A1 — 터널 연결에 호스트키 검증이 붙는다', () => {
     expect(s.client.destroyed(), '실패했는데 Client 를 정리하지 않았다').toBe(true)
   })
 
-  it('등록된 키는 수락한다 — 오탐 가드', async () => {
-    const s = setup()
-    s.store.put('local', {
+  it.each(['local', 'acme'])('제 테넌트에 등록된 키는 수락한다 — 오탐 가드 (%s)', async (tenantId) => {
+    const s = setup(tenantId)
+    s.store.put(tenantId, {
       hostId: 'db1',
       hostname: '10.0.0.11',
       port: 22,
@@ -150,11 +150,31 @@ describe('R55-A1 — 터널 연결에 호스트키 검증이 붙는다', () => {
     await expect(p).resolves.toBeDefined()
   })
 
-  it('ready 전에 닫히면 매달리지 않는다 — close 도 end 도 듣는다', async () => {
+  it.each(['close', 'end'])('ready 전에 %s 만 와도 매달리지 않는다', { timeout: 1_000 }, async (event) => {
     const s = setup()
     const p = s.connect()
-    s.client.fire('close')
+    s.client.fire(event)
     await expect(p).rejects.toThrow(SentinelError)
+  })
+
+  /** 정리와 취소의 자세한 순서는 `connect.test.ts` 가 본다. 여기는 커넥터가 받은 것을 그대로 넘기는지다. */
+  it('부른 쪽의 시한과 취소가 연결에 닿는다', { timeout: 1_000 }, async () => {
+    const s = setup()
+    const ac = new AbortController()
+    const p = s.connect(ac.signal)
+    expect(s.client.cfgs[0]?.readyTimeout).toBe(5_000)
+    ac.abort()
+    await expect(p).rejects.toMatchObject({ code: 'ABORTED' })
+  })
+
+  it('end 가 SSH 연결을 닫는다', async () => {
+    const s = setup()
+    const p = s.connect()
+    s.client.fire('ready')
+    const conn = await p
+    expect(s.client.destroyed()).toBe(false)
+    conn.end()
+    expect(s.client.destroyed(), '터널을 닫아도 인증된 연결이 남는다').toBe(true)
   })
 
   /**
