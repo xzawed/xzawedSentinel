@@ -16,8 +16,8 @@ frozen there, so what policy, audit, and approval inspected is exactly what reac
 the wire.
 
 > **Pre-alpha. Do not point it at hosts you cannot afford to lose.** One person builds
-> it with AI review and nobody independent has audited it. Known gaps, each with its
-> open item in the [backlog](docs/superpowers/backlog.md) (Korean):
+> it with AI review and nobody independent has audited it. Open work is in the
+> [backlog](docs/superpowers/backlog.md) (Korean). Gaps to know before you use it:
 >
 > - A session window covers every other `exec` on that host. Known wrappers such as `sh`
 >   and `sudo` still ask, but they are recognised by name — a script that calls a shell
@@ -130,9 +130,9 @@ npm install --ignore-scripts   # --ignore-scripts is mandatory (supply chain)
 npm run check                  # typecheck + lint + test
 ```
 
-`npm run test:integration` runs the real round trips: three login shells (`dash`,
-`bash`, busybox `ash`) against a container-hosted `sshd`, plus a process-level
-smoke of the CLI. **It needs Docker**, and `npm run check` does not include it
+`npm run test:integration` runs the real round trips against a container-hosted
+`sshd` — quoting through real login shells, host keys, tunnels, and file transfer —
+plus a process-level smoke of the CLI. **It needs Docker**, and `npm run check` does not include it
 because bringing containers up takes minutes. Run it whenever you touch a security
 boundary — the quoter is only actually proven by a real shell.
 
