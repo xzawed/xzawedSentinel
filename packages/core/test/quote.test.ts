@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { posixQuote, quoteArgv } from '../src/wire/quote.js'
+import { assertWireEncodable, posixQuote, quoteArgv } from '../src/wire/quote.js'
 import { SentinelError } from '../src/errors.js'
 import { CORPUS, shellSplit } from './helpers/shell-split.js'
 
@@ -138,6 +138,14 @@ describe('UTF-8 정의역 (스펙 §4-1 두 번째 조건)', () => {
       const quoted = posixQuote(s)
       expect(Buffer.from(quoted, 'utf8').toString('utf8')).toBe(quoted)
     }
+  })
+})
+
+describe('거부의 문장이 까닭을 맞게 말한다', () => {
+  it.each(['인자', '스크립트'])('%s — NUL 과 고립 서로게이트를 가른다', (what) => {
+    expect(() => assertWireEncodable('a\0b', what)).toThrow(/NUL/)
+    expect(() => assertWireEncodable('a\ud800b', what)).toThrow(/고립 서로게이트/)
+    expect(() => assertWireEncodable('a\0\ud800b', what)).toThrow(/NUL/)
   })
 })
 

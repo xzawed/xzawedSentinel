@@ -928,7 +928,7 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
            ├─ 세션 → `audit.begin` 바로 앞에서 Grant 를 연다 (`GRANT_TTL_MS`)
            ├─ decline · cancel → APPROVAL_DENIED (사람의 거부). 그 호스트의 exec 창도 닫힌다
            └─ 만료 · 끊김 · 못 싣는 요청 · Approver 부재 → APPROVAL_UNAVAILABLE (아무도 거부하지 않았다)
-              감사의 `security` 에 까닭(`detail.approval`)이 남는다
+              까닭을 알면 감사의 `security` 에 `detail.approval` 로 남는다
 6~10 은 흐름 A 의 5~9 와 같다. `decision:"approved"` 이고, 세션이면 `begin` 에 grantId · grantUse · viaGrant 가 붙는다
 ```
 

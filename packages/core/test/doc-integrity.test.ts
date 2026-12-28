@@ -226,25 +226,48 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     return out
   }
 
-  /** 백로그 헤더의 상태. **`DONE-PARTIAL` 을 먼저 본다** — 아니면 `DONE` 이 삼킨다. */
-  const headerState = (): Map<number, string> => {
+  /**
+   * 백로그 헤더의 상태. **표기는 자기 칸을 혼자 차지할 때만 센다** — 제목이 그 낱말을 인용하면 닫힌 것으로 읽혀
+   * 항목이 통째로 사라진다([B-93] 의 제목이 그랬다).
+   */
+  const statesIn = (text: string): Map<number, string> => {
     const out = new Map<number, string>()
-    for (const raw of read(BACKLOG).split('\n')) {
+    for (const raw of text.split('\n')) {
       const line = raw.replace(/\r+$/, '')
       const m = /^### B-(\d+)(.*)/.exec(line)
       if (m === null) continue
       const rest = m[2] ?? ''
-      const fam = /`DONE-PARTIAL`/.test(rest)
-        ? 'PARTIAL'
-        : /`DONE`/.test(rest)
-          ? 'DONE'
-          : /`DEFERRED`/.test(rest)
-            ? 'DEFERRED'
-            : 'OPEN'
-      out.set(Number(m[1]), fam)
+      const mark = / [·—] (?:✅ )?`(DONE-PARTIAL|DONE|DEFERRED)`(?=$| · | \()/.exec(rest)?.[1] ?? 'OPEN'
+      out.set(Number(m[1]), mark === 'DONE-PARTIAL' ? 'PARTIAL' : mark)
     }
     return out
   }
+  const headerState = (): Map<number, string> => statesIn(read(BACKLOG))
+
+  /** 백로그 항목처럼 보이지만 `### B-n · ` 꼴이 아닌 제목 — 어떤 게이트도 그것을 항목으로 세지 않는다. */
+  const oddHeadings = (text: string): string[] =>
+    text.split('\n').filter((l) => /^\s*#+\s*B-\d/.test(l) && !/^### B-\d+ · /.test(l))
+
+  it('제목이 상태 표기를 인용해도 닫힌 것으로 읽지 않는다 (자기 검사)', () => {
+    const heads = [
+      '### B-1 · 1-C · 헤더의 `DONE` 표기를 고친다',
+      '### B-2 · 1-C · 제목 (`DONE` 이 아니다)',
+      '### B-3 · `DONE` · 제목',
+      '### B-4 · 1-T · ✅ `DONE` · 제목',
+      '### B-5 · 1-T · **제목** — ✅ `DONE` (라운드49)',
+      '### B-6 · `DONE-PARTIAL` · 제목',
+      '### B-7 · `DEFERRED` · 제목',
+      '### B-8 · 1-C · `DONE` 과 `DEFERRED` 를 가른다',
+    ]
+    expect([...statesIn(heads.join('\r\n')).values()]).toEqual(
+      ['OPEN', 'OPEN', 'DONE', 'DONE', 'DONE', 'PARTIAL', 'DEFERRED', 'OPEN'],
+    )
+  })
+
+  it('백로그 항목의 제목이 전부 같은 꼴이다', () => {
+    expect(oddHeadings(['#### B-1 · 가', ' ### B-2 · 나', '### B-3 다', '### B-4 · 라'].join('\n'))).toHaveLength(3)
+    expect(oddHeadings(read(BACKLOG))).toEqual([])
+  })
 
   /**
    * **공허 방지는 파서가 살아 있는지를 본다 — 백로그 상태가 아니다.**
@@ -292,17 +315,17 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(split, `계획과 백로그가 다른 말을 한다: ${split.join(' | ')}`).toEqual([])
   })
 
-  // ── 5-b. 닫히지 않은 항목 ↔ 후속 계획의 표 (F229) ──────────────────
+  // ── 5-b-2. 닫히지 않은 항목 ↔ 후속 계획의 표 (F229) ──────────────────
   //
   // 무엇을 기다리는지 적히지 않은 항목은 아무도 열지 않는다. 포인터 검사(`ownerTasks`)는 헤더에 태스크 번호가
   // 있는 항목만 보므로, 소유가 없는 항목은 조용히 통과했다. 그래서 표와 헤더를 **양쪽으로** 맞춘다.
 
   const FOLLOWUP = 'docs/superpowers/plans/2026-12-26-audit-followup.md'
 
-  /** 표의 행 — `| B-n | 기다리는 것 |`. 둘째 칸이 비면 행으로 세지 않는다. */
+  /** 표의 행 — `| B-n | 기다리는 것 |`. 둘째 칸에 글이 없거나 HTML 주석 안이면 행으로 세지 않는다. */
   const waitingRows = (text: string): number[] => {
-    const body = text.split(/^## 열린 항목이 기다리는 것\r?$/m)[1]?.split(/^## /m)[0] ?? ''
-    return [...body.matchAll(/^\| B-(\d+) \| *[^|\s][^|]*\|/gm)].map((m) => Number(m[1]))
+    const body = text.replace(/<!--[\s\S]*?-->/g, '').split(/^## 열린 항목이 기다리는 것\r?$/m)[1]?.split(/^## /m)[0] ?? ''
+    return [...body.matchAll(/^\| B-(\d+) \|[^|\n]*\p{L}[^|\n]*\|/gmu)].map((m) => Number(m[1]))
   }
 
   it('닫히지 않은 항목이 전부 무엇을 기다리는지 후속 계획에 있다', () => {
@@ -311,7 +334,18 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   })
 
   it('표의 행을 실제로 읽는다 — 빈 칸 · 다른 절은 세지 않는다 (자기 검사)', () => {
-    const doc = ['| B-1 | 앞 절 |', '## 열린 항목이 기다리는 것', '| B-2 | 소유자 |', '| B-3 | |', '## 뒤', '| B-4 | 뒤 절 |']
+    const doc = [
+      '| B-1 | 앞 절 |',
+      '## 열린 항목이 기다리는 것',
+      '| B-2 | 소유자 |',
+      '| B-3 | |',
+      '| B-5 | - |',
+      '<!--',
+      '| B-6 | 안 보인다 |',
+      '-->',
+      '## 뒤',
+      '| B-4 | 뒤 절 |',
+    ]
     expect(waitingRows(doc.join('\n'))).toEqual([2])
     expect(waitingRows(doc.join('\r\n'))).toEqual([2])
   })

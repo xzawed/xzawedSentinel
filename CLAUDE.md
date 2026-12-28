@@ -46,7 +46,8 @@ npx vitest run --project unit -t '중첩 수량자'                  # 단일 �
 ## 보안 불변조건 (10개 전부)
 
 **바꾸려면 반드시 사용자 결정을 받는다.** 진실원은 `GOVERNANCE.md` §2 이고 여기는 축약본이다. 3·4·5 의 판정은
-`core/src/pipeline.ts` 와 `core/src/approve/` 가, 사람에게 묻는 것은 `mcp-server/src/approver/` 가 한다. **6 은 슬라이스 1
+명령은 `core/src/pipeline.ts`, 터널은 `core/src/tunnel/resolve.ts`(천장)와 `mcp-server/src/server.ts`(승인), 전송은
+`core/src/transfer/run.ts` 가 한다 — 같이 쓰는 부품은 `core/src/approve/`, 묻는 화면은 `mcp-server/src/approver/` 다. **6 은 슬라이스 1
 전체에서 영구 금지**이고 기계가 집행한다 — 설정은 `agent`|`key` 만 받고, 제품 코드의 비밀번호 이름은 `structure-gates.test.ts` 가 센다.
 
 1. **무감사 실행 금지** — `audit.begin` 없이 `execute` 를 부르는 코드는 커밋하지 않는다.
@@ -102,21 +103,22 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 같이 묻는다. 내 우선순위와 백로그 서술이 실측으로 뒤집힌 적이 있다.
 
 **미해결 목록은 여기 적지 않는다.** `backlog.md` 의 `### B-` **헤더에** `DONE`·`DONE-PARTIAL`·`DEFERRED` 가 없는 것이 진실원이다.
-⚠ **본문까지 `grep -v DONE` 하면 항목이 사라진다 — 헤더만 센다.** 비었다고 적기 전에도 헤더를 센다.
+⚠ **`grep -v DONE` 으로 세지 않는다** — 그 낱말을 인용한 항목이 사라진다. 헤더에서 자기 칸을 차지한 표기만 센다. 비었다고 적기 전에도 헤더를 센다.
 
 ### 착지분의 함정 — 상세는 파일을 열면 붙는 `.claude/rules/` 가 갖는다
 
 - ⚠ **거기 없는 기능은 없는 기능이다** — `examples/` 는 운영자가 베끼는 것이라 테스트가 잠근다([B-109] · [B-125]).
-- ⚠ **승인·터널·전송은 게이트가 넷씩이고 각각 다른 경로를 막는다**(`rules/approval-tunnel-transfer.md`). 하나가 빠지면 나머지가
+- ⚠ **터널·전송은 게이트가 넷씩이고 각각 다른 경로를 막는다**(`rules/approval-tunnel-transfer.md`). 하나가 빠지면 나머지가
   초록인 채로 뚫린다. 부품 시험은 **이음매**(호스트키 검증 · 창 회수 · 수명)를 못 본다.
 - ⚠ **화면 ≠ 실제가 승인의 최대 위험이다**([B-110]). 터널에는 명령이 없어 **바이트 수가 유일한 증적**이고 불변조건 8 이 적용되지 않는다.
 - ⚠ **MCP 전송은 `stdio.ts` 의 `connectStdio` 로만 연다** — SDK 의 `serveStdio` 를 문 없이 쓰면 클라이언트의 능력을 모르는 채
   굳어 승인이 전부 막힌다(`stdio-order.test.ts`).
 - ⚠ **`2026-07-28` 판에서 다시 온 요청의 인자는 견주기만 한다** — 핸들러에 넘기면 묻지 않은 명령이 돈다
   (`parking.test.ts` · [설계](docs/superpowers/specs/2026-12-27-b164-input-required-design.md) §2).
-- ⚠ **술어는 복사하지 않고 호출한다** — 유니코드 정규화 · 제어문자 집합 · 인용기 · 호스트 id 비교 · 경로 정규형. 사본은
-  `resolver-singleton.test.ts` 와 `structure-gates.test.ts` 가 센다.
-- ⚠ **stdout 에 닿는 길은 린트가 막는다** — `console` · `process` 를 들여오거나 fd 1 에 쓰면 빨갛다(`eslint.config.js`).
+- ⚠ **술어는 복사하지 않고 호출한다** — 유니코드 정규화 · 제어문자 집합 · 인용기 · 호스트 id 비교 · 경로 정규형. 앞의 넷은
+  `resolver-singleton.test.ts` 와 `structure-gates.test.ts` 가 사본을 세지만 **경로 정규형의 새 사본은 아무도 세지 않는다**.
+- ⚠ **stdout 린트는 흔한 꼴만 막는다** — 변수에 담은 fd · 별칭 · `/dev/stdout` 은 지나간다([B-19] · `eslint.config.js` 의 주석).
+  새는 것은 `test/integration/cli-smoke.test.ts` 가 뒤늦게 잡고, 그것은 `npm run check` 밖이다.
 
 ### 결정이다 — "고칠 것" 으로 보여도 되살리지 마라
 
@@ -132,7 +134,7 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 
 [B-141](감사 재시도 큐)은 정직한 최소 버전이 없다 — 체인이 append-only 라 재시도가 구멍을 메우지 못한다. 설계가 먼저다.
 
-**공급망은 기계가 집행한다** — 설치 스크립트 차단(`.npmrc`) · 액션 SHA 핀 · 상향 지연(`dependabot.yml`)을 `repo-hygiene.test.ts` 가
+**공급망은 기계가 집행한다** — 설치 스크립트 차단(`.npmrc`) · 액션 SHA 핀 · 상향 PR 열기(`dependabot.yml`)를 `repo-hygiene.test.ts` 가
 센다. 자동 병합은 켜지 않는다.
 
 ## 지도
