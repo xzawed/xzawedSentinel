@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync } from 'node:fs'
-import { createServer, type AddressInfo } from 'node:net'
+import { createServer, Socket, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -401,6 +401,32 @@ describe('로그인 서명 (B-214)', () => {
     })
     expect(() => client.connect({ sock: new PassThrough(), username: 'u' })).toThrow(/로그인 요청/)
     expect(destroy).toHaveBeenCalled()
+  })
+})
+
+describe('작은 패킷을 모으느라 기다리지 않는다 (B-216)', () => {
+  it('붙을 때마다 그 소켓에 noDelay 를 켠다', async () => {
+    // 시간을 재지 않는다 — 이 PC 의 형편에 흔들린다. 커널에 닿는 자리(net.Socket)에서 본다.
+    const asked = vi.spyOn(Socket.prototype, 'setNoDelay')
+    cleanups.push(() => asked.mockRestore())
+    const server = createServer((s) => s.on('error', () => undefined))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    cleanups.push(() => server.close())
+    const { port } = server.address() as AddressInfo
+    const client = createClient()
+    client.on('error', () => undefined)
+    cleanups.push(() => client.destroy())
+    for (let i = 0; i < 2; i += 1) {
+      const arrived = new Promise((r) => server.once('connection', r))
+      client.connect({ host: '127.0.0.1', port, username: 'u', algorithms: ALGORITHMS })
+      await arrived
+      const sock = (client as unknown as { _sock: Socket })._sock
+      const calls = asked.mock.calls.filter((_, at) => asked.mock.contexts[at] === sock)
+      expect(calls.at(-1)).toEqual([true])
+      const gone = new Promise<void>((r) => client.once('close', () => r()))
+      client.destroy()
+      await gone
+    }
   })
 })
 

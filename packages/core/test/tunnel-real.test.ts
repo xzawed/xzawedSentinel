@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { connect as dial, type AddressInfo, type Socket } from 'node:net'
+import { connect as dial, Socket, type AddressInfo } from 'node:net'
 import ssh2, { type Connection, type ServerChannel } from 'ssh2'
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuditSink } from '../src/audit/chain.js'
 import type { ResolvedHost } from '../src/inventory/types.js'
 import { createSsh2TunnelConnector, type TunnelConnection } from '../src/ssh/tunnel-connect.js'
@@ -134,6 +134,19 @@ const local = (t: OpenedTunnel): { s: Socket; got: () => number; ended: () => bo
   cleanups.push(() => s.destroy())
   return { s, got: () => n, ended: () => ended }
 }
+
+it('로컬에 붙은 앱에도 작은 답을 모으지 않고 바로 준다 (B-216)', async () => {
+  const asked: { port: number | undefined; on: unknown }[] = []
+  const spy = vi.spyOn(Socket.prototype, 'setNoDelay').mockImplementation(function (this: Socket, on) {
+    asked.push({ port: this.localPort, on }) // 닫힌 뒤에는 포트를 못 읽는다
+    return this
+  })
+  cleanups.push(() => spy.mockRestore())
+  const { tunnel } = await rig((ok) => void ok().end('hi'))
+  const app = local(tunnel)
+  await until('답', () => app.got() === 2)
+  expect(asked.filter((a) => a.port === tunnel.localPort)).toEqual([{ port: tunnel.localPort, on: true }])
+})
 
 describe('터널은 바이트를 잃지 않는다 (B-169)', () => {
   it('로컬이 다 보냈다고 닫은 뒤에 오는 응답도 전한다', async () => {
