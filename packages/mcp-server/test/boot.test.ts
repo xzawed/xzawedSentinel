@@ -1,6 +1,8 @@
+import { Console } from 'node:console'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { McpServer } from '@modelcontextprotocol/server'
@@ -9,15 +11,19 @@ import {
   MAX_CONCURRENT_TRANSFERS,
   MAX_TUNNELS,
   SentinelError,
+  auditDirOf,
   checkStatePermissions,
+  createFileAuditSink,
   denial,
   parseConfig,
   realLocalFs,
   riskyArgv0Warnings,
+  sha256Fingerprint,
   type PipelineDeps,
   lifetimeNow,
   type PipelineResult,
 } from '@sentinel-ssh/core'
+import { keyPair, startLoopbackSshd } from '../../core/test/helpers/loopback-sshd.js'
 import { ALL_TOOLS, ERROR_CODE_META, OPERATOR_VISIBLE_CODES, PipelineOutputSchema } from '../src/register.js'
 import { configDirOf, stateDirOf } from '../src/state-permissions.js'
 import { execTool } from '../src/tools/exec.js'
@@ -83,8 +89,9 @@ const FAKE_TUNNEL_RUNTIME: TunnelRuntime = {
  * 그래서 여기서는 `main()` 이 **하나의 그물**이고 그 그물을 테스트가 흔든다.
  */
 
+/** `tenantId` 는 기본 이름과 다르게 둔다 — 같으면 배선이 설정을 안 읽고 `'local'` 을 박아도 초록이다(F159). */
 const RAW_CFG = {
-  tenantId: 'local',
+  tenantId: 'acme',
   hosts: [
     { id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } },
     { id: 'db1', hostname: '10.0.0.12', user: 'deploy', auth: { kind: 'key', identityFile: path.resolve('/home/deploy/.ssh/id_ed25519') } },
@@ -343,7 +350,7 @@ describe('등록 루프 — 게이트를 우회할 자리가 없다', () => {
 describe('부팅 — 불변조건 9 (fail-closed)', () => {
   it('정상 설정은 파싱된다', () => {
     const i = io()
-    expect(bootConfig(i).tenantId).toBe('local')
+    expect(bootConfig(i).tenantId).toBe('acme')
   })
 
   it.each([
@@ -582,6 +589,16 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
     )
   })
 
+  it.each([
+    [10, undefined],
+    [12, '… 그리고 2건 더'],
+  ])('사유가 %d 건이면 열까지 펴고, 뺀 것이 있으면 몇 건인지 말한다', (n, more) => {
+    const issues = Array.from({ length: n }, (_, k) => `사유${String(k)}`)
+    const shown = bootFailureDetail(new SentinelError('CONFIG_INVALID', 'x', { issues }))
+    expect(shown.filter((l) => l.includes('사유'))).toHaveLength(10)
+    expect(shown[10]).toBe(more)
+  })
+
   it('argPattern 규칙이 있으면 그 수를 경고한다 (스펙 §9-14)', async () => {
     const i = io({
       readFile: () =>
@@ -633,7 +650,7 @@ describe('부팅 — 불변조건 9 (fail-closed)', () => {
   it('상태 파일 경고 — 느슨한 모드를 stderr 로 내고 종료하지 않는다 (B-152)', async () => {
     const i = io()
     const home = i.homedir()
-    const trust = path.join(stateDirOf(i.env, home), 'local.json')
+    const trust = path.join(stateDirOf(i.env, home), 'acme.json')
     let connected = false
     await main(i, {
       connect: () => {
@@ -678,6 +695,50 @@ describe('불변조건 10 — stdout 청정', () => {
     expect(outs).toEqual([])
     expect(errs.join('')).toContain('오염')
     expect(errs.join('')).toContain('오염2')
+  })
+
+  /**
+   * **제품의 가드 그대로 본다 (F112).** 위 시험은 싱크를 넘기고 아래 배선 시험은 가드를 갈아 끼운다 — 부팅이 거는 진짜 가드를
+   * 비워도 둘 다 초록이었다. vitest 는 `console` 을 제 것으로 바꿔 두므로, stdout 에 쓰는 진짜 `Console` 을 먼저 끼운다.
+   */
+  it('주입 없이 부팅하면 stdout 에 쓰는 console 메서드가 전부 stderr 로 간다', async () => {
+    const outs: string[] = []
+    const errs: string[] = []
+    const into = (to: string[]) => new Writable({ write: (c, _e, done) => (to.push(String(c)), done()) })
+    const before = { ...console }
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((c) => errs.push(String(c)) > 0)
+    try {
+      Object.assign(console, new Console({ stdout: into(outs), stderr: into([]) }))
+      const speak: readonly [string, () => void][] = [
+        ['log', () => console.log('log')],
+        ['info', () => console.info('info')],
+        ['debug', () => console.debug('debug')],
+        ['dir', () => console.dir('dir')],
+        ['dirxml', () => console.dirxml('dirxml')],
+        ['table', () => console.table(['table'])],
+        ['group', () => console.group('group')],
+        ['groupCollapsed', () => console.groupCollapsed('groupCollapsed')],
+        ['count', () => console.count('count')],
+        ['timeLog', () => (console.time('timeLog'), console.timeLog('timeLog'), console.timeEnd('timeLog'))],
+        ['timeEnd', () => (console.time('timeEnd'), console.timeEnd('timeEnd'))],
+      ]
+      const heard = (from: string[]): string[] =>
+        speak.flatMap(([name, say]) => {
+          from.length = 0
+          say()
+          return from.join('').includes(name) ? [name] : []
+        })
+      expect(heard(outs), '전제: 가드가 없으면 전부 stdout 에 쓴다').toEqual(speak.map(([name]) => name))
+      const i = io()
+      await main(i, { registrar: fakeRegistrar().registrar, connect: () => Promise.resolve() })
+      expect(i.exits).toEqual([])
+      outs.length = 0
+      expect(heard(errs)).toEqual(speak.map(([name]) => name))
+      expect(outs).toEqual([])
+    } finally {
+      Object.assign(console, before)
+      spy.mockRestore()
+    }
   })
 
   it('가드를 풀면 원래 console.log 가 돌아온다', () => {
@@ -820,7 +881,8 @@ describe('배선 — 조각이 아니라 이음매를 본다 (라운드40)', () 
  * 정작 시험하려던 이음매에 도달하지 못한다.
  */
 /** 부팅은 이제 **읽기(`verify`)와 쓰기(`probeWritable`) 둘 다** 묻는다(라운드67 S3-1). */
-const okAudit = { audit: { verify: () => ({ ok: true }), probeWritable: () => ({ ok: true }) } }
+const okOnlyMine = (tenantId: string) => ({ ok: tenantId === RAW_CFG.tenantId })
+const okAudit = { audit: { verify: okOnlyMine, probeWritable: okOnlyMine } }
 
 describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드40)', () => {
   /** `main` 이 등록한 **진짜 핸들러**를 잡아 부른다. 스텁을 시험하지 않기 위해서. */
@@ -852,9 +914,21 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
     expect(connectCalls[0]?.sort()).toEqual(ALL_TOOLS.map((t) => t.name).sort())
   })
 
-  it('등록을 건너뛰면 연결도 하지 않는다 — 툴 없는 서버가 부팅하지 않는다', async () => {
-    const { tools } = await bootIntoFake()
-    expect(tools.size).toBe(ALL_TOOLS.length)
+  it('등록을 다 못 하면 연결도 하지 않는다 — 툴이 빠진 서버가 부팅하지 않는다', async () => {
+    let registered = 0
+    let connected = false
+    const i = io()
+    await main(i, {
+      registrar: {
+        registerTool: () => {
+          registered += 1
+          if (registered === ALL_TOOLS.length) throw new Error('마지막 툴을 등록하지 못했다')
+        },
+      },
+      installGuard: () => () => undefined,
+      connect: () => Promise.resolve(void (connected = true)),
+    })
+    expect([registered, connected, i.exits]).toEqual([ALL_TOOLS.length, false, [1]])
   })
 
   it('list-hosts 가 설정의 호스트를 투영해서 돌려준다 — 원시 호스트가 아니다', async () => {
@@ -886,18 +960,15 @@ describe('main() 의 배선 — 조립한 것을 실제로 쓰는가 (라운드4
   })
 
   it('principal 이 설정의 tenantId 에서 온다', async () => {
-    const { invoke, deps } = await bootIntoFake()
-    // 핸들러가 실제 runPipeline 을 부르므로 호스트 해석 단계에서 걸린다.
-    // 그 오류가 아니라 **어떤 principal 로 불렸는지**를 보기 위해 deps 를 가짜로 두고
-    // 오류 응답의 코드만 확인한다 — 배선이 살아 있다는 증거다.
-    const r = (await invoke('ssh_exec', { host: 'web1', argv: ['df', '-h'] }, ctx())) as {
-      _meta: Record<string, string>
-      isError: boolean
-    }
-    expect(deps).toBeDefined()
-    expect(r.isError).toBe(true)
-    // 가짜 deps 라 inventory 가 없다 — 그래도 예외가 SDK 로 새지 않고 코드가 붙는다.
-    expect(typeof r._meta[ERROR_CODE_META]).toBe('string')
+    const { registrar, invoke } = fakeRegistrar()
+    const i = io()
+    await main(i, { registrar, installGuard: () => () => undefined, connect: () => Promise.resolve() })
+    // 없는 호스트라 밖에 닿지 않고 거부의 기록만 남는다. 테넌트가 갈리면 그 줄이 다른 체인으로 간다.
+    const r = (await invoke('ssh_exec', { host: 'nope', argv: ['df', '-h'] }, ctx())) as { _meta: Record<string, string> }
+    expect(r._meta[ERROR_CODE_META]).toBe('HOST_NOT_FOUND')
+    const audit = createFileAuditSink(auditDirOf(stateDirOf(i.env, i.homedir())), () => new Date())
+    expect(audit.read('acme')).toMatchObject([{ type: 'security', tenantId: 'acme', principalId: 'local', code: 'HOST_NOT_FOUND' }])
+    expect(audit.read('local')).toEqual([])
   })
 
   it('부팅이 stdout 가드를 건다', async () => {
@@ -956,7 +1027,7 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
     mkdirSync(stateDir, { recursive: true })
     // web1 만 등록한다. db1 은 등록되지 않은 채로 둔다.
     writeFileSync(
-      path.join(stateDir, 'local.json'),
+      path.join(stateDir, 'acme.json'),
       JSON.stringify([
         {
           hostId: 'web1',
@@ -1001,7 +1072,7 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
   /** 이름만 견주면 주소를 바꾼 호스트가 ok 로 보이고 실행은 거부된다 — 둘은 같은 저장소를 같은 열쇠로 본다(B-171 F304). */
   it('등록한 뒤 주소가 바뀐 호스트는 ok 가 아니고, 뜬 뒤에 등록한 호스트는 ok 다', async () => {
     const { root, cfgPath } = stage()
-    const file = path.join(root, 'state', 'local.json')
+    const file = path.join(root, 'state', 'acme.json')
     const entries = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>[]
     const rowOf = async (invoke: ReturnType<typeof fakeRegistrar>['invoke']) => {
       const r = (await invoke('ssh_list_hosts', {}, ctx())) as { structuredContent: { hosts: { id: string; trust: string }[] } }
@@ -1022,9 +1093,52 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
     expect(await rowOf(invoke)).toBe('unreadable')
   })
 
+  /**
+   * **세 연결이 설정의 테넌트로 저장소를 읽는다 (F160).** 다른 테넌트를 읽으면 등록한 호스트가 미등록으로 보인다. 그래서 **다른 키**를
+   * 등록해 둔다 — 읽었으면 불일치, 못 읽었으면 미등록이다. 운영자의 줄에는 대조할 지문 둘이 있어야 한다.
+   */
+  it.each([
+    ['ssh_exec', { argv: ['df', '-h'] }],
+    ['ssh_tunnel_open', { remoteHost: '127.0.0.1', remotePort: 5432 }],
+    ['ssh_download', { localPath: 'new.txt', remotePath: '/srv/a.txt' }],
+  ])('%s 가 진짜 서버의 키를 이 테넌트에 등록된 키와 대조한다', async (tool, args) => {
+    const [offered, known] = [keyPair(), keyPair()]
+    const box = await startLoopbackSshd(offered.private, {})
+    try {
+      const home = realpathSync.native(tempHome())
+      const host = { hostname: '127.0.0.1', port: box.port }
+      const identityFile = path.join(tempHome(), 'id')
+      writeFileSync(identityFile, keyPair().private, { mode: 0o600 })
+      const cfg = {
+        tenantId: 'acme',
+        hosts: [{ id: 'web1', ...host, user: 'deploy', auth: { kind: 'key', identityFile } }],
+        policy: RAW_CFG.policy,
+        tunnels: { allowOpen: [{ hostId: 'web1', remoteHost: '127.0.0.1', remotePort: 5432 }] },
+        transfer: { localRoot: home, remoteRoots: ['/srv'] },
+      }
+      const i = io({ homedir: () => home, readFile: () => JSON.stringify(cfg) })
+      const stateDir = stateDirOf(i.env, home)
+      mkdirSync(stateDir, { recursive: true })
+      const entry = { hostId: 'web1', ...host, keyType: 'ssh-ed25519', keyBlobBase64: known.blob.toString('base64') }
+      writeFileSync(path.join(stateDir, 'acme.json'), JSON.stringify([{ ...entry, addedAt: '2026-12-28T00:00:00.000Z', addedBy: 'op' }]))
+      const { registrar, invoke } = fakeRegistrar()
+      await main(i, { registrar, installGuard: () => () => undefined, connect: () => Promise.resolve() })
+      const yes: HandlerCtx = {
+        mcpReq: { signal: new AbortController().signal, elicitInput: () => Promise.resolve({ action: 'accept', content: { grant: 'once' } }) },
+      }
+      const r = (await invoke(tool, { host: 'web1', ...args }, yes)) as { _meta?: Record<string, string> }
+      expect(r._meta?.[ERROR_CODE_META], JSON.stringify(r)).toBe('HOST_KEY_MISMATCH')
+      const said = i.errs.find((l) => l.includes('HOST_KEY_MISMATCH')) ?? ''
+      expect(said).toContain(`known="${sha256Fingerprint(known.blob)}" offered="${sha256Fingerprint(offered.blob)}"`)
+    } finally {
+      box.conn?.end()
+      box.close()
+    }
+  })
+
   it('신뢰 저장소 파일이 없으면 전부 missing 이다 — ok 로 실패하지 않는다', async () => {
     const { root, cfgPath } = stage()
-    rmSync(path.join(root, 'state', 'local.json'))
+    rmSync(path.join(root, 'state', 'acme.json'))
     const { registrar, invoke } = fakeRegistrar()
     const i = io({
       env: { SENTINEL_SSH_CONFIG: cfgPath },
@@ -1044,7 +1158,7 @@ describe('defaultBuildDeps — 제품이 쓰는 조립기 (라운드40)', () => 
 
   it('신뢰 저장소가 깨져 있으면 부팅이 실패한다 — 폴백 없음 (불변조건 9)', async () => {
     const { root, cfgPath } = stage()
-    writeFileSync(path.join(root, 'state', 'local.json'), '{}')
+    writeFileSync(path.join(root, 'state', 'acme.json'), '{}')
     const i = io({
       env: { SENTINEL_SSH_CONFIG: cfgPath },
       homedir: () => root,
