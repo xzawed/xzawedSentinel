@@ -239,6 +239,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     [{ action: 'accept' }, 'accept'],
     [{ action: 'decline' }, 'decline'],
     [{ action: 'cancel' }, 'decline'],
+    [{ action: 'decline', content: 'x' }, 'decline'],
   ])('전송의 빈 양식도 SDK 를 지나 답이 온다 — %j', async (result, kind) => {
     const w = await dial([], (s) => {
       s.registerTool('send', { description: 'x' }, async (ctx) => {
@@ -707,9 +708,20 @@ describe('두 판을 한 stdio 에서 — 판은 연결의 것이다 (B-164)', (
   })
 })
 
-/** 사람이 거부하고 바로 멈추면 답과 취소가 한 덩이로 온다. SDK 는 답을 먼저 넘기지만 취소 신호가 이어서 선다. */
-describe('거부의 답 바로 뒤에 온 취소 (B-196)', () => {
-  it.each(['decline', 'cancel'])('%s — 거부로 적히고 창이 닫혀 다음 명령을 다시 묻는다', async (action) => {
+/**
+ * 사람이 거부하고 바로 멈추면 답과 취소가 한 덩이로 온다. SDK 는 답을 먼저 넘기지만 취소 신호가 이어서 선다 (B-196).
+ * 거부에 스키마를 깨는 값이 딸려 오면 SDK 는 답을 통째로 버린다 — 거부한 명령이 열린 창을 탔다 (B-209).
+ */
+describe('옛 판의 거부는 무엇이 딸려 와도 거부다 (B-196 · B-209)', () => {
+  it.each([
+    [{ action: 'decline' }, true],
+    [{ action: 'cancel' }, true],
+    [{ action: 'decline', content: { grant: null } }, false],
+    [{ action: 'decline', content: { grant: null } }, true],
+    [{ action: 'decline', content: 'session' }, false],
+    [{ action: 'decline', content: [{}], resultType: 'input_required' }, false],
+    [{ action: 'cancel', content: { grant: {} } }, false],
+  ])('%j · 취소가 뒤따름=%s — 거부로 적히고 창이 닫혀 다시 묻는다', async (result, cancelled) => {
     const config = parseConfig({
       tenantId: 'local',
       hosts: [{ id: 'web1', hostname: '10.0.0.11', user: 'deploy', auth: { kind: 'agent' } }],
@@ -759,8 +771,8 @@ describe('거부의 답 바로 뒤에 온 취소 (B-196)', () => {
     await w.reply('first')
 
     const lines = [
-      { jsonrpc: '2.0', id: evil, result: { action } },
-      { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'evil' } },
+      { jsonrpc: '2.0', id: evil, result },
+      ...(cancelled ? [{ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'evil' } }] : []),
     ]
     w.raw(lines.map((m) => `${JSON.stringify(m)}\n`).join(''))
     const refusals = () => audit.read('local').filter((r) => r.type === 'security')
@@ -768,6 +780,8 @@ describe('거부의 답 바로 뒤에 온 취소 (B-196)', () => {
     expect(refusals()).toMatchObject([{ code: 'APPROVAL_DENIED', detail: { windowsClosed: 1 } }])
     call('after')
     await screens(3)
+    w.send({ id: 'evil again', method: 'tools/call', params: { name: 'evil', arguments: {} } })
+    await screens(4)
   })
 })
 

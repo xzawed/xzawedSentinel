@@ -65,7 +65,7 @@ type Waiting = {
 type Settled = { readonly why: NonNullable<Parameters<Refuse>[0]>; readonly refuse?: Refuse }
 
 /**
- * **끝난 질문(`over`)에 온 거부도 거부로 센다 — 설계 §15 의 2, 소유자 질문이다.** 답이 다르면 이 줄과 아래 문장이 바뀐다. `cancel` 은
+ * **끝난 질문(`over`)에 온 거부도 거부로 센다 — 소유자 결정이다(설계 §15 의 2).** `cancel` 은
  * 고르지 않고 닫은 것이라 끝난 화면을 치웠을 뿐일 수 있다 — 기다리는 동안에만 거부다.
  */
 const refuses = (answer: Answer | undefined, over: boolean): boolean => answer?.action === 'decline' || (!over && answer?.action === 'cancel')

@@ -59,6 +59,17 @@ function withoutClaim(m: Message): Message {
 }
 
 /**
+ * 거부와 닫음은 그 낱말만 넘긴다 ([B-209]). SDK 는 딸린 값이 스키마를 깨면 답을 통째로 버린다 — 사람의 거부가 「답이 없다」 가 되어
+ * 창이 남고, 거부한 명령이 그 창을 탄다. 승인은 손대지 않는다: 틀린 승인은 SDK 가 버리는 것이 옳다. 서버가 보내는 요청은 승인을 묻는 것뿐이라
+ * 다른 답과 섞이지 않는다.
+ */
+function bareRefusal(m: Message): Message {
+  if (!('result' in m)) return m
+  const { action } = m.result
+  return action === 'decline' || action === 'cancel' ? { ...m, result: { action } } : m
+}
+
+/**
  * 전송 앞에 문을 세운다. **감싼 전송이 `start` 하기 전에 문이 서 있다** — 연결이 끝난 뒤에 끼우면
  * 이미 도착해 있던 요청이 지나가는지가 SDK 의 내부 실행 순서에 달린다.
  */
@@ -87,7 +98,7 @@ function gate(wire: Transport, sinks: StdioSinks) {
   const judge = (m: Message): { pass: Message } | { id: Id; reply: Reply } | undefined => {
     // 봉투를 실은 알림도 버린다 — 진입점은 그것으로도 판을 정한다. 거절된 뒤에는 넘긴다: 그 `initialize` 에 붙어 온 요청이 돌고 있을 수
     // 있고, 취소가 거기 닿아야 한다.
-    if (!isJSONRPCRequest(m)) return era === 'undecided' || cancelsOpening(m) ? undefined : { pass: m }
+    if (!isJSONRPCRequest(m)) return era === 'undecided' || cancelsOpening(m) ? undefined : { pass: bareRefusal(m) }
     const { id } = m
     if (inFlight.has(id)) {
       return { id, reply: { error: { code: ProtocolErrorCode.InvalidRequest, message: '진행 중인 요청의 id 를 다시 썼다' } } }
