@@ -322,9 +322,10 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
 
   const FOLLOWUP = 'docs/superpowers/plans/2026-12-26-audit-followup.md'
 
-  /** 표의 행 — `| B-n | 기다리는 것 |`. 둘째 칸에 글이 없거나 HTML 주석 안이면 행으로 세지 않는다. */
+  /** 표의 행 — `| B-n | 기다리는 것 |`. 둘째 칸에 글이 없으면 행으로 세지 않고, 절에 HTML 주석이 있으면 하나도 세지 않는다. */
   const waitingRows = (text: string): number[] => {
-    const body = text.replace(/<!--[\s\S]*?-->/g, '').split(/^## 열린 항목이 기다리는 것\r?$/m)[1]?.split(/^## /m)[0] ?? ''
+    const body = text.split(/^## 열린 항목이 기다리는 것\r?$/m)[1]?.split(/^## /m)[0] ?? ''
+    if (body.includes('<!--')) return []
     return [...body.matchAll(/^\| B-(\d+) \|[^|\n]*\p{L}[^|\n]*\|/gmu)].map((m) => Number(m[1]))
   }
 
@@ -340,14 +341,13 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
       '| B-2 | 소유자 |',
       '| B-3 | |',
       '| B-5 | - |',
-      '<!--',
-      '| B-6 | 안 보인다 |',
-      '-->',
       '## 뒤',
       '| B-4 | 뒤 절 |',
     ]
     expect(waitingRows(doc.join('\n'))).toEqual([2])
     expect(waitingRows(doc.join('\r\n'))).toEqual([2])
+    // 주석 속의 행은 화면에 없다 — 닫히지 않은 주석은 뒤의 행을 전부 가린다. 그래서 주석이 있으면 하나도 세지 않는다.
+    expect(waitingRows(['## 열린 항목이 기다리는 것', '| B-2 | 소유자 |', '<!--', '| B-6 | 안 보인다 |'].join('\n'))).toEqual([])
   })
 
   // ── 5-c. 살아 있는 상태 문서 ↔ 백로그 헤더 (라운드80) ────────────────
