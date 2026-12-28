@@ -2555,13 +2555,15 @@ PR A 의 로컬 천장(`transfer/local.ts`)이 닫지 않았거나 판정하지 
 테스트: 실물 CLI 에 `server/discover` 를 먼저 보내는 클라이언트로 allowlist 밖 명령을 부르면 사람에게 질문이 가는가 · 고정을 되돌린 mutant 가 죽는가.
 착지: `packages/mcp-server/src/stdio.ts`(문) · `stdio.test.ts` · `cli-smoke.test.ts` · 운영자 가이드 §4 · §6-1. 등록부의 여섯 줄 처분은 라운드109 가 갖는다. 새 판만 말하는 클라이언트는 [B-164] 까지 붙지 못한다.
 
-### B-164 · 감사 후속 · 새 프로토콜 판의 승인 흐름(`inputRequired`)이 없다
+### B-164 · 감사 후속 · `DONE` · 새 프로토콜 판의 승인 흐름(`inputRequired`)이 없다
 고정은 임시다. 새 판에서는 승인 답이 **다시 온 요청**에 실려 온다 → 답만 읽는 구현은 묻지 않은 명령을 실행한다(실측).
 처리: 첫 요청의 동결된 `Operation` 을 서버가 들고 기다리고, 일회용 표로 답을 묶는다. 설계와 사전 라운드가 먼저다.
 테스트: 묻기 전에 실은 답 · 바꾼 인자 · 같은 답의 재사용이 전부 거부되는가.
-설계와 계획(2026-12-28): [설계](specs/2026-12-27-b164-input-required-design.md)가 까닭과 받아들인 한계를, [실행계획](plans/2026-12-27-b164-input-required.md)이 PR 셋을 갖는다. 사전 검토는 [라운드144](reviews/2026-12-28-grok-round144-input-required-pre.md) 다. 세 PR 이 다 병합되기 전까지 새 판의 요청은 지금처럼 거절된다.
+설계와 계획(2026-12-28): [설계](specs/2026-12-27-b164-input-required-design.md)가 까닭과 받아들인 한계를, [실행계획](plans/2026-12-27-b164-input-required.md)이 PR 셋을 갖는다. 사전 검토는 [라운드144](reviews/2026-12-28-grok-round144-input-required-pre.md) 다.
 PR A(전송) 구현: `serveStdio` 로 옮겼고 문은 여전히 옛 판만 연다. 만들면서 설계 §8 의 표 두 줄이 틀린 것을 찾아 고쳤다 — 새 판의 봉투를 실은 `initialize` 는 판 주장을 떼고 넘긴다(지금 옛 판으로 붙는 것이라 그대로 넘기면 `-32603` 이 된다) · `initialize` 가 거절된 뒤의 알림은 넘긴다(거기 붙어 와 도는 요청의 취소가 닿아야 한다). 받아들인 차이가 하나 있다 — 한 덩이로 온 요청과 취소 사이에 다른 메시지가 여럿 끼면 취소가 `begin` 이나 승인 화면보다 늦게 닿는다. 원격에는 닿지 않는다(실측 · 설계 §13).
-PR B(세우기) 구현: 첫 요청의 파이프라인을 `packages/mcp-server/src/parking.ts` 가 승인 앞에 세우고, 다시 온 요청은 일회용 표로 답만 건넨다. 다시 온 인자는 견주기만 한다. 사람의 거부는 묻기 전에 묶어(`approve/denial.ts` 의 `denial`) 화면이 만료된 뒤에 온 거부도 그 호스트의 창을 닫고, 물었던 호스트를 감사에 `askedHost` 로 남긴다 — 답을 실어 온 요청의 `host` 와 다를 수 있다. 서버는 판마다 하나씩 부팅에서 만들고 창 · 자리 · 터널 · 감사를 나눠 갖는다. **문은 아직 새 판을 거절한다.** 2025 판의 사용자에게 바뀌는 문안은 셋이다 — 명령 자리의 거절 · 되풀이 경고 · 답이 없거나 양식과 맞지 않을 때의 까닭(`form`). 시험은 `parking.test.ts` · `boot-modern.test.ts` 이고, `requestState` · `inputResponses` · `elicitInput` 이 드나드는 자리는 `structure-gates.test.ts` 가 센다. 자체 검토는 [라운드146](reviews/2026-12-28-grok-round146-input-required-resume-post.md)(잇는 순서) · [라운드147](reviews/2026-12-28-grok-round147-input-required-refusal-post.md)(거부와 창)이다. 남은 것은 PR C 다.
+PR B(세우기) 구현: 첫 요청의 파이프라인을 `packages/mcp-server/src/parking.ts` 가 승인 앞에 세우고, 다시 온 요청은 일회용 표로 답만 건넨다. 다시 온 인자는 견주기만 한다. 사람의 거부는 묻기 전에 묶어(`approve/denial.ts` 의 `denial`) 화면이 만료된 뒤에 온 거부도 그 호스트의 창을 닫고, 물었던 호스트를 감사에 `askedHost` 로 남긴다 — 답을 실어 온 요청의 `host` 와 다를 수 있다. 서버는 판마다 하나씩 부팅에서 만들고 창 · 자리 · 터널 · 감사를 나눠 갖는다. 2025 판의 사용자에게 바뀌는 문안은 셋이다 — 명령 자리의 거절 · 되풀이 경고 · 답이 없거나 양식과 맞지 않을 때의 까닭(`form`). 시험은 `parking.test.ts` · `boot-modern.test.ts` 이고, `requestState` · `inputResponses` · `elicitInput` 이 드나드는 자리는 `structure-gates.test.ts` 가 센다. 자체 검토는 [라운드146](reviews/2026-12-28-grok-round146-input-required-resume-post.md)(잇는 순서) · [라운드147](reviews/2026-12-28-grok-round147-input-required-refusal-post.md)(거부와 창)이다.
+PR C(열기) 구현: 문이 두 판을 연다. 새 판의 봉투를 실은 요청은 새 판의 서버가, `initialize` 로 여는 연결은 전처럼 옛 판의 서버가 받는다. 봉투 없는 것이 먼저 와서 클라이언트의 능력을 모르는 채 옛 판으로 굳는 일은 문이 계속 막는다([B-163] 의 결함이 되돌아오지 않는다). 한 번 정해진 판은 요청이 무엇을 주장해도 바뀌지 않는다. 만들면서 설계 §8 의 표를 고쳤다 — 판이 정해지기 전의 알림은 봉투를 실었어도 버리고, 답을 기다리는 `initialize` 의 취소도 버린다(깨진 `initialize` 와 그 취소가 한 덩이로 오면 문이 거절을 못 봤다. 전부터 있던 틈이다). 시험은 표의 줄마다 `stdio.test.ts` · 여는 순서의 전수 `stdio-order.test.ts` · 실물 CLI 는 `cli-smoke.test.ts` 와 `process-survival.test.ts` 다. 가이드의 낱말 표와 옮겨 적은 서버의 글자는 `operator-guide.test.ts` 가 대조한다. 자체 검토는 [라운드148](reviews/2026-12-28-grok-round148-gate-opening-order-post.md) 이다.
+실제 Claude Code 2.1.358 로 승인 · 거부 · 늦은 승인 · 늦은 거부 · 70초 명령을 쟀다(설계 §13). 사람이 화면을 보는 것은 소유자가 병합의 조건에서 뺐고(2026-12-28) [B-211] 이 갖는다. 병합된 코드의 Grok 라운드는 라운드145 ~ 148 의 파일이 갖는다.
 
 ### B-165 · 감사 후속 · `DONE-PARTIAL` · 원격 · stderr · 디스크 오류 하나로 서버 프로세스가 죽거나 멈춘다
 채널 EOF 뒤의 stderr 데이터 · 닫힌 stderr 에 쓰는 통보 · 터널 청소 타이머의 감사 실패 · 압축만 제시하는 원격의 끊김 → 처리되지 않은 오류로 종료.
@@ -2822,3 +2824,8 @@ Claude Code 2.1.358 은 결과에 `structuredContent` 가 있으면 본문을 �
 SDK 의 검사기는 만든 것을 놓지 않는데 승인자가 물을 때마다 새 스키마 객체를 준다 → 답이 온 질문 하나에 수 KB 가 서버가 끝날 때까지 남는다(라운드146 앞의 검토가 쟀다 — 새 판에서는 만 번에 40 MB 였다). 사람이 누르는 횟수라 느리다.
 처리: 승인자가 같은 양식이면 같은 객체를 주면 되는지부터 잰다.
 테스트: 같은 양식으로 여러 번 물어도 검사기가 하나인가.
+
+### B-211 · 실측 · 새 판의 승인 화면을 사람이 본 적이 없다 — 소유: **소유자**
+[B-164] 를 열기 전에 실제 Claude Code 로 다섯 경우를 쟀지만 답은 훅이 대신했다. 모르는 것은 셋이다: 화면의 끝줄(「…까지 유효하다」)이 스크롤 없이 보이는가 · Esc 가 `cancel` 을 보내는가 · 5분이 지난 화면이 남는가. 틀리면 승인이 안 되거나 자리가 시한까지 차는 쪽이고, 묻지 않은 명령이 도는 쪽이 아니다.
+처리: 실제 Claude Code 앞에서 한 번씩 누른다. 결과로 설계 §13 과 운영자 가이드 §6-1 을 고친다. 그 전에 승인이 막히면 `MCP_PROTOCOL_NEGOTIATION=legacy` 로 돌아간다.
+테스트: 없다 — 사람이 보는 일이다.

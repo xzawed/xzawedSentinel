@@ -84,7 +84,7 @@ afterEach(async () => {
 
 type More = (s: McpServer, marks: { readonly calls: string[]; readonly aborted: string[] }) => void
 
-/** 문은 새 판을 열지 않는다. 그쪽 서버는 자리만 채운다. */
+/** 새 판의 서버는 자리만 채운다. */
 const pair = (legacy: McpServer) => ({ legacy, modern: new McpServer({ name: 'modern', version: '0' }) })
 
 /** 중단을 받고도 안 끝나는 툴 — 끊기를 기다리는 것과 끝나기를 기다리는 것을 가른다. */
@@ -100,7 +100,10 @@ const hang: More = (s, { calls, aborted }) => {
   })
 }
 
-/** 승인을 묻는 툴 하나를 단 서버를 띄우고 줄 단위로 말을 건다. */
+/**
+ * 승인을 묻는 툴 하나를 단 서버를 띄우고 줄 단위로 말을 건다. 새 판의 서버는 부른 것만 적는다 — 거기서 묻는 길은 `parking.test.ts` 와
+ * `boot-modern.test.ts` 가 잰다.
+ */
 const dial = async (early: readonly Record<string, unknown>[] = [], more?: More): Promise<Wire> => {
   const calls: string[] = []
   const aborted: string[] = []
@@ -120,8 +123,15 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: More)
     })
     return { content: [{ type: 'text', text: JSON.stringify(a) }] }
   })
-  more?.(server, { calls, aborted })
-  open.push(server)
+  const modern = new McpServer({ name: 'sentinel-ssh', version: '0.1.0' })
+  modern.registerTool('ask', { description: 'x' }, () => {
+    calls.push('새 판의 ask')
+    return { content: [] }
+  })
+  for (const s of [server, modern]) {
+    more?.(s, { calls, aborted })
+    open.push(s)
+  }
 
   const stdin = new PassThrough()
   const stdout = new PassThrough()
@@ -139,7 +149,7 @@ const dial = async (early: readonly Record<string, unknown>[] = [], more?: More)
   const broken: string[] = []
   const closed: string[] = []
   const line = connectStdio(
-    pair(server),
+    { legacy: server, modern },
     { warn: (m) => notes.push(m), broken: () => broken.push('x'), closed: () => closed.push(aborted.join() || 'x') },
     new StdioServerTransport(stdin, stdout, { maxBufferSize: 4096 }),
   )
@@ -193,11 +203,10 @@ const ask = (id: string, extra: Record<string, unknown> = {}): Record<string, un
 })
 
 describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B-163)', () => {
-  it('discover 를 먼저 보내는 클라이언트도 옛 판으로 내려와 사람에게 질문이 간다', async () => {
+  it('discover 를 먼저 보낸 클라이언트가 옛 판을 골라도 사람에게 질문이 간다', async () => {
     const w = await dial()
     w.send({ id: 'probe', method: 'server/discover', params: ENVELOPE })
-    // 권장 클라이언트는 -32601 을 "옛 판 서버" 로 읽고 `initialize` 로 내려온다.
-    expect((await w.reply('probe')).error?.code).toBe(-32601)
+    expect((await w.reply('probe')).result?.['supportedVersions']).toEqual([MODERN])
 
     w.send(init('2025-11-25'))
     expect((await w.reply('init')).result?.['protocolVersion']).toBe('2025-11-25')
@@ -290,20 +299,9 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await w.request('elicitation/create')
   })
 
-  it('initialize 없이 온 새 판 요청은 툴에 닿지 않고, 되는 판을 말하며 거절한다', async () => {
-    const w = await dial()
-    w.send(ask('early', ENVELOPE))
-    const e = (await w.reply('early')).error
-    expect(e?.code).toBe(-32022)
-    expect(e?.data?.requested).toBe(MODERN)
-    expect(e?.data?.supported).toContain('2025-11-25')
-    expect(e?.data?.supported).not.toContain(MODERN)
-    expect(w.calls).toEqual([])
-  })
-
   it('연결하기 전에 이미 도착해 있던 요청도 문을 지난다', async () => {
-    const w = await dial([ask('early', ENVELOPE)])
-    expect((await w.reply('early')).error?.code).toBe(-32022)
+    const w = await dial([ask('early')])
+    expect((await w.reply('early')).error?.code).toBe(-32600)
     expect(w.calls).toEqual([])
   })
 
@@ -316,7 +314,7 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
 
   it('거절한 뒤에도 initialize 하면 정상으로 이어진다', async () => {
     const w = await dial()
-    w.send(ask('early', ENVELOPE))
+    w.send(ask('early'))
     await w.reply('early')
     w.send(init('2025-11-25'))
     await w.reply('init')
@@ -431,6 +429,71 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await w.request('elicitation/create')
   })
 
+  /** 취소된 요청에는 답이 안 나간다. 그 답으로 문을 도로 닫으므로, 취소를 넘기면 능력을 모르는 채 열린 문이 남는다. */
+  it('거절될 initialize 의 취소가 한 덩이로 와도 답이 나가고 문은 도로 닫힌다', async () => {
+    const w = await dial()
+    const bad = { id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } }
+    const cancel = { method: 'notifications/cancelled', params: { requestId: 'bad' } }
+    w.raw([bad, cancel].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    w.send({ id: 'p', method: 'ping' })
+    await w.reply('p')
+    w.send(ask('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    expect((await w.reply('bad')).error).toBeDefined()
+    expect(w.calls).toEqual([])
+  })
+
+  /** 앞의 것이 거절되고 뒤의 것이 받아들여지면 클라이언트는 붙었다고 안다. 문만 닫혀 있으면 그 뒤가 전부 거절된다. */
+  it('initialize 둘이 한 덩이로 와 앞의 것만 거절돼도 뒤의 것으로 붙는다', async () => {
+    const w = await dial()
+    const two = [{ id: 'bad', method: 'initialize', params: {} }, { ...init('2025-11-25'), id: 'good' }]
+    w.raw(two.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    expect((await w.reply('bad')).error).toBeDefined()
+    expect((await w.reply('good')).error).toBeUndefined()
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  it('답을 기다리는 둘째 initialize 의 취소도 버린다 — 둘 다 답을 받고 문은 도로 닫힌다', async () => {
+    const w = await dial()
+    const bad = (id: string) => ({ id, method: 'initialize', params: {} })
+    const cancel = { method: 'notifications/cancelled', params: { requestId: 'b' } }
+    w.raw([bad('a'), bad('b'), cancel].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    for (const id of ['a', 'b']) expect((await w.reply(id)).error).toBeDefined()
+    w.send(ask('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    expect(w.calls).toEqual([])
+  })
+
+  it('열린 옛 판의 연결에 다시 보낸 initialize 도 취소되지 않고 답을 받는다', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    const again = [{ id: 'again', method: 'initialize', params: {} }, { method: 'notifications/cancelled', params: { requestId: 'again' } }]
+    w.raw(again.map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    expect((await w.reply('again')).error).toBeDefined()
+    w.send(ask('call'))
+    await w.request('elicitation/create')
+  })
+
+  /** id `1` 과 `"1"` 은 다른 요청이다. */
+  it('initialize 와 글자만 같은 id 의 취소는 도는 요청에 닿는다', async () => {
+    const w = await dial([], hang)
+    const cancel = { method: 'notifications/cancelled', params: { requestId: '1' } }
+    w.raw([{ ...init('2025-11-25'), id: 1 }, ask('1', { name: 'hang' }), cancel].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''))
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  it('답이 나간 initialize 의 id 를 이어받은 요청은 취소된다 (오탐 가드)', async () => {
+    const w = await dial([], hang)
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send(ask('init', { name: 'hang' }))
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send({ method: 'notifications/cancelled', params: { requestId: 'init' } })
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
   /** 거절될 `initialize` 에 붙어 온 요청은 이미 돌고 있다. 문을 다시 닫으며 취소까지 막으면 멈출 길이 없다. */
   it('initialize 가 거절된 뒤에 온 취소도 도는 요청에 닿는다', async () => {
     const w = await dial([], hang)
@@ -480,6 +543,167 @@ describe('stdio 연결 — 승인을 물을 수 있는 판으로만 말한다 (B
     await w.reply('init')
     w.send({ id: 'late', method: 'server/discover', params: ENVELOPE })
     expect((await w.reply('late')).error?.code).toBe(-32601)
+  })
+})
+
+/** 설계 §8 의 표. 여는 순서의 전수는 `stdio-order.test.ts` 가 센다. */
+describe('두 판을 한 stdio 에서 — 판은 연결의 것이다 (B-164)', () => {
+  /** 요청마다 싣는 봉투의 한 칸만 바꾼다. */
+  const claim = (over: Record<string, unknown>) => ({ _meta: { ...ENVELOPE._meta, ...over } })
+  const other = (v: string) => claim({ 'io.modelcontextprotocol/protocolVersion': v })
+  const modernOf = async (more?: More): Promise<Wire> => {
+    const w = await dial([], more)
+    w.send(ask('first', ENVELOPE))
+    expect((await w.reply('first')).error).toBeUndefined()
+    expect(w.calls.splice(0), '전제: 새 판의 서버가 받았다').toEqual(['새 판의 ask'])
+    return w
+  }
+
+  it.each([
+    ['바로 온', async () => await dial([ask('call', ENVELOPE)])],
+    ['discover 뒤에 온', async () => {
+      const w = await dial()
+      w.send({ id: 'probe', method: 'server/discover', params: ENVELOPE })
+      await w.reply('probe')
+      w.send(ask('call', ENVELOPE))
+      return w
+    }],
+  ])('%s 새 판의 요청은 새 판의 서버가 받는다', async (_n, start) => {
+    const w = await start()
+    expect((await w.reply('call')).error).toBeUndefined()
+    expect(w.calls).toEqual(['새 판의 ask'])
+    expect(w.notes).toEqual([])
+  })
+
+  /** 여기서 새 판으로 굳었다고 세면, 거절당하고 `initialize` 로 내려온 클라이언트가 막힌다. SDK 의 판정 함수는 모르는 판에도 새 판이라고 답한다. */
+  describe.each([
+    ['모르는 판', other('2027-01-01'), -32022],
+    ['옛 판을 실은 봉투', other('2025-11-25'), -32022],
+    ['깨진 봉투', claim({ 'io.modelcontextprotocol/clientCapabilities': 'x' }), -32602],
+    ['판이 문자열이 아닌 봉투', claim({ 'io.modelcontextprotocol/protocolVersion': 7 }), -32602],
+  ])('%s — SDK 가 거절하고 판은 정해지지 않는다', (_n, params, code) => {
+    const refused = async (): Promise<Wire> => {
+      const w = await dial()
+      w.send(ask('odd', params))
+      const e = (await w.reply('odd')).error
+      expect(e?.code).toBe(code)
+      if (code === -32022) expect(e?.data?.supported).toEqual([MODERN])
+      expect(w.calls).toEqual([])
+      return w
+    }
+
+    it('그 뒤에 initialize 하면 옛 판으로 붙는다', async () => {
+      const w = await refused()
+      w.send(init('2025-11-25'))
+      expect((await w.reply('init')).result?.['protocolVersion']).toBe('2025-11-25')
+      w.send(ask('call'))
+      await w.request('elicitation/create')
+    })
+
+    it('그 뒤에 옳은 봉투를 실으면 새 판으로 붙는다', async () => {
+      const w = await refused()
+      w.send(ask('call', ENVELOPE))
+      expect((await w.reply('call')).error).toBeUndefined()
+      expect(w.calls).toEqual(['새 판의 ask'])
+    })
+  })
+
+  /** 탐침은 판을 정하지 않는다. 봉투 없는 것이 새면 능력을 모르는 채 옛 판으로 굳는다. */
+  it('discover 만 온 뒤에도 봉투 없는 것은 문이 막는다', async () => {
+    const w = await dial()
+    w.send({ id: 'probe', method: 'server/discover', params: ENVELOPE })
+    await w.reply('probe')
+    w.send({ method: 'notifications/initialized' })
+    w.send({ id: 'p', method: 'ping' })
+    expect((await w.reply('p')).result).toEqual({})
+    w.send(ask('call'))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    expect([w.calls, w.notes]).toEqual([[], []])
+  })
+
+  it('옛 판의 연결은 새 판의 봉투와 미리 실은 답을 읽지 않고 사람에게 묻는다', async () => {
+    const w = await dial()
+    w.send(init('2025-11-25'))
+    await w.reply('init')
+    w.send(ask('call', { ...ENVELOPE, inputResponses: { approval: { action: 'accept', content: { ok: 'y' } } }, requestState: 'x' }))
+    const q = await w.request('elicitation/create')
+    expect([w.calls, w.replies('call')]).toEqual([['ask'], []])
+    w.send({ id: q.id, result: { action: 'decline' } })
+    expect((await w.reply('call')).result?.['content']).toEqual([{ type: 'text', text: 'decline' }])
+  })
+
+  /** SDK 는 거절된 `initialize` 로도 옛 판에 굳는다. 새 판의 요청을 넘기면 능력을 모르는 채 옛 판의 서버가 받는다. */
+  it.each([
+    ask('call', ENVELOPE),
+    { id: 'call', method: 'server/discover', params: ENVELOPE },
+  ])('initialize 가 거절된 뒤의 새 판 요청($method)은 되는 판을 말하며 거절한다', async (m) => {
+    const w = await dial()
+    w.send({ id: 'bad', method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    expect((await w.reply('bad')).error).toBeDefined()
+    w.send(m)
+    const e = (await w.reply('call')).error
+    expect([e?.code, e?.data?.requested]).toEqual([-32022, MODERN])
+    expect(e?.data?.supported).toContain('2025-11-25')
+    expect(e?.data?.supported).not.toContain(MODERN)
+    expect(w.calls).toEqual([])
+  })
+
+  /** 판이 굳은 뒤에는 SDK 가 요청이 말한 판을 보지 않는다. */
+  it('새 판의 연결에서 다른 판을 주장하는 요청은 툴에 닿지 않고, 되는 판을 말하며 거절한다', async () => {
+    const w = await modernOf()
+    for (const v of ['2025-11-25', '2027-01-01']) {
+      w.send(ask(v, other(v)))
+      const e = (await w.reply(v)).error
+      expect([e?.code, e?.data]).toEqual([-32022, { supported: [MODERN], requested: v }])
+    }
+    expect(w.calls).toEqual([])
+    w.send(ask('call', ENVELOPE))
+    expect((await w.reply('call')).error).toBeUndefined()
+  })
+
+  it.each([
+    ['봉투 없는 요청', ask('call')],
+    ['깨진 봉투', ask('call', claim({ 'io.modelcontextprotocol/protocolVersion': 7 }))],
+    ['initialize', { ...init('2025-11-25'), id: 'call' }],
+  ])('새 판의 연결에 온 %s 은 툴에 닿지 않는다', async (_n, m) => {
+    const w = await modernOf()
+    w.send(m)
+    expect((await w.reply('call')).error).toBeDefined()
+    w.send(ask('after'))
+    expect((await w.reply('after')).error, '옛 판이 열리지 않았다').toBeDefined()
+    expect(w.calls).toEqual([])
+  })
+
+  it('새 판의 연결에서 봉투 없는 취소가 도는 요청에 닿는다', async () => {
+    const w = await modernOf(hang)
+    w.send(ask('call', { name: 'hang', ...ENVELOPE }))
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send({ method: 'notifications/cancelled', params: { requestId: 'call' } })
+    await vi.waitFor(() => expect(w.aborted).toEqual(['hang']))
+  })
+
+  it('새 판에서도 도는 요청의 id 를 다시 쓰면 거절하고, 끊으면 그 자리에서 중단된다', async () => {
+    const w = await modernOf(hang)
+    w.send(ask('call', { name: 'hang', ...ENVELOPE }))
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.send(ask('call', ENVELOPE))
+    expect((await w.reply('call')).error?.code).toBe(-32600)
+    expect(w.calls).toEqual(['hang'])
+    w.jam()
+    w.cut()
+    expect([w.aborted, w.closed]).toEqual([['hang'], ['hang']])
+  })
+
+  /** SDK 의 손잡이는 열린 구독에 마지막 답을 다 쓴 뒤에야 도는 요청을 중단한다. stdout 이 막히면 영영 안 끝난다. */
+  it('열린 구독이 있고 stdout 이 막혀도 끊으면 그 자리에서 중단된다', async () => {
+    const w = await modernOf(hang)
+    w.send({ id: 'sub', method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true }, ...ENVELOPE } })
+    await w.request('notifications/subscriptions/acknowledged')
+    w.send(ask('call', { name: 'hang', ...ENVELOPE }))
+    await vi.waitFor(() => expect(w.calls).toEqual(['hang']))
+    w.jam()
+    w.cut()
+    expect(w.aborted).toEqual(['hang'])
   })
 })
 

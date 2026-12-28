@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ProtocolErrorCode } from '@modelcontextprotocol/server'
 import { describe, expect, it } from 'vitest'
 import {
+  APPROVAL_TIMEOUT_MS,
   MAX_COMMANDS_IN_FLIGHT,
   MAX_CONCURRENT_TRANSFERS,
   MAX_TRANSFER_BYTES,
@@ -13,6 +15,7 @@ import {
   parseConfig,
 } from '@sentinel-ssh/core'
 import { ALL_TOOLS, createFailureNotifier } from '../src/register.js'
+import { TUNNEL_CONNECT_TIMEOUT_MS } from '../src/server.js'
 
 /**
  * **운영자 가이드가 있는 것을 없다고 말하지 않는다.**
@@ -140,6 +143,13 @@ it('운영자 가이드 — 전송의 상한이 상수와 같다', () => {
   expect(body()).toContain(`경로는 ${MAX_TRANSFER_PATH_CHARS.toLocaleString('en-US')}자까지`)
 })
 
+/** 클라이언트의 읽기 시한이 이보다 짧으면, 클라이언트가 포기한 뒤에 터널이 열린다. */
+it('운영자 가이드 — 읽기 시한에 더하라는 여유가 터널의 연결 시한보다 길다', () => {
+  const slack = Number(/`defaultTimeoutMs`\)에 (\d+)초를 더한 것보다/.exec(body())?.[1])
+  expect(slack * 1000).toBeGreaterThan(TUNNEL_CONNECT_TIMEOUT_MS)
+  expect(body()).toContain(`연결에만 ${String(TUNNEL_CONNECT_TIMEOUT_MS / 1000)}초까지`)
+})
+
 /** 운영자는 가이드의 글자로 stderr 를 찾는다. 통보기가 실제로 내는 줄과 대조한다 — 이름은 따옴표 안, 경로는 따옴표 없이 나온다. */
 it.each([
   ['(operator="tree-limit")', { operator: 'tree-limit' }],
@@ -178,6 +188,36 @@ it('운영자 가이드 — 전송 화면과 묻지 못했다는 줄이 서버�
     expect(body()).toContain(`${what} 않았다`)
   }
   expect(body()).toContain('`승인을 받을 수 없어 전송하지 않았다: …`')
+})
+
+/** 감사의 `detail.approval` 로 할 일을 찾는 표다. 낱말이 늘었는데 줄이 없으면 운영자는 모르는 까닭을 만난다(B-164). */
+it('운영자 가이드 — 답을 받지 못한 까닭의 낱말을 전부, 그것만 적는다', () => {
+  const types = readFileSync(path.join(ROOT, 'packages/core/src/approve/types.ts'), 'utf8')
+  const union = /export type UnansweredWhy =([^]*?)\r?\n\r?\n/.exec(types)?.[1] ?? ''
+  const words = [...union.matchAll(/^ {2}\| '([a-z-]+)'/gm)].map((m) => m[1])
+  expect(words.length).toBeGreaterThan(3)
+  const table = /\| `approval` \|[^\n]*\n\|[-|]+\|\r?\n((?:\|[^\n]*\n)+)/.exec(body())?.[1] ?? ''
+  const told = [...table.matchAll(/^\| `([a-z-]+)` \|/gm)].map((m) => m[1])
+  expect(told.sort()).toEqual(words.sort())
+})
+
+/** 만료된 화면을 만난 사람이 화면 · stderr · 감사에서 찾는 글자다(B-164). */
+it('운영자 가이드 — 새 판의 화면과 늦은 답의 흔적이 서버의 문안 그대로다', () => {
+  const src = (f: string): string => readFileSync(path.join(ROOT, 'packages', f), 'utf8')
+  const parking = src('mcp-server/src/parking.ts')
+  expect(parking).toContain('이 화면은 ${until} 까지 유효하다(물은 때부터 ${String(timeout / 60_000)}분)')
+  expect(body()).toContain(` 까지 유효하다(물은 때부터 ${String(APPROVAL_TIMEOUT_MS / 60_000)}분)\``)
+  for (const [said, where] of [
+    ['승인 답을 받지 않았다: ', parking],
+    ['클라이언트가 양식을 그리지 못한다', parking],
+    ['approval.answer', src('core/src/approve/answer-refusal.ts')],
+    ['askedHost', src('core/src/approve/answer-refusal.ts')],
+    ['2026-07-28', /const MODERN = '([^']+)'/.exec(src('mcp-server/src/stdio.ts'))?.[1] ?? '없음'],
+  ] as const) {
+    expect(where, said).toContain(said)
+    expect(body()).toContain(said)
+  }
+  expect(body()).toContain(`\`${String(ProtocolErrorCode.MissingRequiredClientCapability)}\``)
 })
 
 /** 이 말이 답에 있으면 다시 올리지 않고 원격부터 본다. 어댑터의 문장과 갈리면 운영자가 찾지 못한다. */

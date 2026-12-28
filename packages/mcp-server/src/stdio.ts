@@ -2,6 +2,7 @@ import {
   PROTOCOL_VERSION_META_KEY,
   ProtocolErrorCode,
   SUPPORTED_PROTOCOL_VERSIONS,
+  classifyInboundRequest,
   isJSONRPCRequest,
   type McpServer,
   type Transport,
@@ -11,34 +12,43 @@ import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/s
 import { onceByReason } from './server.js'
 
 /**
- * **stdio 연결을 2025 판에 고정한다 (B-163).**
+ * **두 판을 한 stdio 에서 말한다 (B-164).** `initialize` 로 여는 2025 판과, 요청마다 봉투에 판과 능력을 싣는 `2026-07-28` 판이다.
+ * 둘을 여는 길은 SDK 의 진입점 하나뿐이고, **판은 연결의 것이다** — 한 번 정해지면 요청이 무엇을 주장해도 그 판의 서버만 받는다.
  *
- * SDK 의 두 판 진입점은 2026-07-28 을 함께 광고하고, 권장 클라이언트는 그것을 먼저 고른다.
- * 그 판에는 **서버가 사람에게 묻는 요청이 없다.** 거기서 묻는 길은 `parking.ts` 이고 그 서버도 부팅에서 만들지만,
- * 실물 CLI 와 실제 클라이언트로 재기 전이라 아직 열지 않는다.
+ * 진입점만으로는 모자라 앞에 문을 세운다. 진입점은 봉투 없는 메시지가 먼저 오면 — 알림 하나라도 — 클라이언트가 무엇을 그릴 수 있는지
+ * 모르는 채 옛 판으로 굳고, 그 뒤의 승인은 묻지도 않고 막힌다 (B-163). 상태마다 무엇을 하는지는 `judge` 에 있다. 까닭은 설계 §8 이다.
  *
- * 진입점은 쓴다 — 새 판을 열 수 있는 길이 stdio 에는 그것뿐이고, 여는 것은 [B-164] 의 마지막 PR 이 한다. 대신
- * **앞에 문을 세워 새 판이 진입점에 닿지 않게 한다**:
- *
- *   `server/discover`       "그런 메서드가 없다". 클라이언트는 이 답을 옛 판 서버로 읽고
- *                           `initialize` 로 내려온다
- *   `initialize` 앞의 요청  거절한다. 새 판을 기억하는 클라이언트는 탐침 없이 바로 툴을 부른다 —
- *                           받아 주면 클라이언트 능력을 모르는 채 실행돼 승인이 다시 말없이 막힌다
- *   `initialize` 앞의 알림  버린다. 진입점은 알림 하나로도 옛 판으로 굳는다. `ping` 도 그래서 문이 답한다
- *   도는 요청과 같은 id     위의 것보다 먼저 거절한다. 까닭은 `inFlight` 에 있다 (B-185)
- *
- * 새 판만 말하는 클라이언트는 붙지 못한다.
+ * 문이 내다본 판과 SDK 가 고른 판이 갈리면 안 된다. `stdio-order.test.ts` 가 여는 순서를 전수로 센다.
  */
+
+/** SDK 는 자기가 말하는 새 판의 목록을 공개하지 않는다. */
+const MODERN = '2026-07-28'
 type Message = Parameters<NonNullable<Transport['onmessage']>>[0]
 type Id = string | number
+type Classified = ReturnType<typeof classifyInboundRequest>
 type Reply = { result: Record<string, never> } | { error: { code: number; message: string; data?: Record<string, unknown> } }
 
-/** 요청이 스스로 밝힌 판. 봉투가 없으면 `undefined`. */
+/** 요청이 스스로 밝힌 판. 봉투가 없거나 판이 글자가 아니면 `undefined`. */
 function claimedVersion(m: Message): string | undefined {
   const params = 'params' in m ? (m.params as { _meta?: Record<string, unknown> } | undefined) : undefined
   const v = params?._meta?.[PROTOCOL_VERSION_META_KEY]
   return typeof v === 'string' ? v : undefined
 }
+
+/**
+ * 이 요청이 연결을 새 판으로 정하나. 봉투의 판정은 SDK 의 것을 부른다. **판의 이름까지 본다** — 그 함수는 모르는 판에도 새 판이라고
+ * 답하는데 진입점은 그것을 거절하고 판을 정하지 않는다. 탐침(`server/discover`)도 판을 정하지 않는다.
+ */
+const opensModern = (seen: Classified, method: string): boolean =>
+  seen.kind === 'modern' && seen.classification.revision === MODERN && method !== 'server/discover'
+
+const unsupported = (requested: string, supported: readonly string[]): Reply => ({
+  error: {
+    code: ProtocolErrorCode.UnsupportedProtocolVersion,
+    message: `Unsupported protocol version: ${requested}`,
+    data: { supported: [...supported], requested },
+  },
+})
 
 /** 진입점은 새 판의 봉투를 실은 `initialize` 를 새 판의 요청으로 가른다. 여기서는 옛 판의 첫 인사다 — 그 주장만 뗀다. */
 function withoutClaim(m: Message): Message {
@@ -52,11 +62,13 @@ function withoutClaim(m: Message): Message {
  * 전송 앞에 문을 세운다. **감싼 전송이 `start` 하기 전에 문이 서 있다** — 연결이 끝난 뒤에 끼우면
  * 이미 도착해 있던 요청이 지나가는지가 SDK 의 내부 실행 순서에 달린다.
  */
-function initializeFirst(wire: Transport, sinks: StdioSinks) {
+function gate(wire: Transport, sinks: StdioSinks) {
   /** 방금 난 오류. SDK 는 치명적일 때 **같은 틱에** 이어서 닫는다 — 틱이 지나면 닫힘과 무관하다. */
   let failing = false
-  let gate: 'closed' | 'opening' | 'open' | 'refused' = 'closed'
-  let openingId: unknown
+  /** `opening` 은 `initialize` 를 넘기고 그 답을 기다리는 동안, `refused` 는 그것이 거절된 뒤다 — SDK 는 이미 옛 판으로 굳어 있다. */
+  let era: 'undecided' | 'opening' | 'legacy' | 'refused' | 'modern' = 'undecided'
+  /** 넘겼고 아직 답이 안 나간 `initialize` 들. 한 덩이로 둘이 올 수 있고, 하나라도 받아들여지면 붙은 것이다. */
+  const greetings = new Set<unknown>()
   let started: Promise<void> | undefined
   /**
    * SDK 에 넘겼고 아직 답이 안 나간 요청의 id (B-185). 겹치면 SDK 가 앞 요청의 취소 손잡이를 덮어써, 그 명령은 취소해도 클라이언트가
@@ -64,41 +76,44 @@ function initializeFirst(wire: Transport, sinks: StdioSinks) {
    */
   const inFlight = new Set<Id>()
 
+  /**
+   * 답을 기다리는 `initialize` 의 취소. 규격이 금하고, 넘기면 그 답이 안 나간다 — `send` 가 판을 매듭짓지 못해 거절된 `initialize` 뒤에도
+   * 문이 열린 채 남는다.
+   */
+  const cancelsOpening = (m: Message): boolean =>
+    'method' in m && m.method === 'notifications/cancelled' && greetings.has(m.params?.['requestId'])
+
   /** `pass` 는 넘기고 `reply` 는 문이 답한다. 버리면 `undefined`. */
   const judge = (m: Message): { pass: Message } | { id: Id; reply: Reply } | undefined => {
-    // 거절된 뒤에는 넘긴다 — 그 `initialize` 에 붙어 온 요청이 돌고 있을 수 있고, 취소가 거기 닿아야 한다.
-    if (!isJSONRPCRequest(m)) return gate === 'closed' ? undefined : { pass: m }
+    // 봉투를 실은 알림도 버린다 — 진입점은 그것으로도 판을 정한다. 거절된 뒤에는 넘긴다: 그 `initialize` 에 붙어 온 요청이 돌고 있을 수
+    // 있고, 취소가 거기 닿아야 한다.
+    if (!isJSONRPCRequest(m)) return era === 'undecided' || cancelsOpening(m) ? undefined : { pass: m }
     const { id } = m
     if (inFlight.has(id)) {
       return { id, reply: { error: { code: ProtocolErrorCode.InvalidRequest, message: '진행 중인 요청의 id 를 다시 썼다' } } }
     }
-    if (m.method === 'server/discover') {
-      return { id, reply: { error: { code: ProtocolErrorCode.MethodNotFound, message: 'Method not found' } } }
+    const requested = claimedVersion(m)
+    if (era === 'modern') {
+      // 판이 굳은 뒤에는 SDK 가 요청이 말한 판을 보지 않는다.
+      return requested === undefined || requested === MODERN ? { pass: m } : { id, reply: unsupported(requested, [MODERN]) }
     }
     if (m.method === 'initialize') {
       // **받는 순간 연다.** 응답을 기다리면 `initialize` 에 붙여 보낸 정상 요청이 거절된다.
-      if (gate === 'closed' || gate === 'refused') {
-        gate = 'opening'
-        openingId = id
-      }
+      if (era !== 'legacy') era = 'opening'
+      greetings.add(id)
       return { pass: withoutClaim(m) }
     }
-    if (gate === 'opening' || gate === 'open') return { pass: m }
-    if (m.method === 'ping') return { id, reply: { result: {} } }
-    const requested = claimedVersion(m)
-    return {
-      id,
-      reply: {
-        error:
-          requested === undefined
-            ? { code: ProtocolErrorCode.InvalidRequest, message: 'initialize 를 먼저 보내야 한다' }
-            : {
-                code: ProtocolErrorCode.UnsupportedProtocolVersion,
-                message: `Unsupported protocol version: ${requested}`,
-                data: { supported: [...SUPPORTED_PROTOCOL_VERSIONS], requested },
-              },
-      },
+    if (era === 'opening' || era === 'legacy') return { pass: m }
+    if (era === 'undecided') {
+      const seen = classifyInboundRequest({ httpMethod: 'POST', body: m })
+      if (opensModern(seen, m.method)) era = 'modern'
+      // 봉투가 있으면 틀린 것도 넘긴다 — 진입점이 까닭을 대며 거절하고 판은 정하지 않는다.
+      if (seen.kind !== 'legacy') return { pass: m }
     }
+    // 봉투 없는 요청을 넘기면 옛 판으로 굳는다. `ping` 은 2025 규격이 첫 인사 앞에도 허용하므로 문이 답한다.
+    if (m.method === 'ping') return { id, reply: { result: {} } }
+    if (requested !== undefined) return { id, reply: unsupported(requested, SUPPORTED_PROTOCOL_VERSIONS) }
+    return { id, reply: { error: { code: ProtocolErrorCode.InvalidRequest, message: 'initialize 를 먼저 보내야 한다' } } }
   }
 
   const gated: Transport = {
@@ -135,13 +150,16 @@ function initializeFirst(wire: Transport, sinks: StdioSinks) {
       if (!('method' in m)) {
         if (m.id !== undefined) inFlight.delete(m.id)
         // 거절된 `initialize` 는 없던 일이다 — 열어 두면 클라이언트 능력을 모르는 채 툴이 돈다.
-        if (gate === 'opening' && m.id === openingId) gate = 'error' in m ? 'refused' : 'open'
+        if (greetings.delete(m.id) && era === 'opening') {
+          if (!('error' in m)) era = 'legacy'
+          else if (greetings.size === 0) era = 'refused'
+        }
       }
       return wire.send(m, opts)
     },
     close: () => wire.close(),
   }
-  return { gated, started: () => started, greeted: () => gate !== 'closed' }
+  return { gated, started: () => started, greeted: () => era === 'opening' }
 }
 
 /**
@@ -153,7 +171,10 @@ export type StdioSinks = {
   readonly warn: (message: string) => void
   /** 전송이 **오류로** 닫혔다. 클라이언트가 정상으로 떠난 것은 부르지 않는다. */
   readonly broken: () => void
-  /** 전송이 닫혔다 — 정상이든 오류든. 하던 요청의 중단은 이보다 먼저 전해진다. */
+  /**
+   * 전송이 닫혔다 — 정상이든 오류든. 하던 요청의 중단은 이보다 먼저 전해진다. 새 판에서 답을 기다리는 호출은 요청이 이미 끝나 SDK 가
+   * 모른다 — 받는 쪽이 끊는다.
+   */
   readonly closed: () => void
 }
 
@@ -170,18 +191,19 @@ export type StdioLine = {
 /** 부팅이 판마다 하나씩 만든 서버. */
 export type EraServers = {
   readonly legacy: McpServer
-  /** **아직 아무에게도 주지 않는다** — 위의 문이 새 판을 거절한다. */
+  /** `parking.ts` 로 감싼 것이어야 한다. 아니면 이 판에서는 승인을 물을 수 없어 전부 거부된다. */
   readonly modern: McpServer
 }
 
 export function connectStdio(servers: EraServers, sinks: StdioSinks, transport: Transport = new StdioServerTransport()): StdioLine {
   const warn = onceByReason(sinks.warn)
-  const { gated, started, greeted } = initializeFirst(transport, { ...sinks, warn })
+  const { gated, started, greeted } = gate(transport, { ...sinks, warn })
   serveStdio(
     ({ era }) => {
-      if (era === 'legacy' && greeted()) return servers.legacy
-      // 어느 메시지가 판을 정하는지는 SDK 안의 일이라 문과 갈릴 수 있다. SDK 는 이것을 "Internal server error" 로만 답한다.
-      warn(`MCP SDK 가 문이 열지 않은 판(${era})의 서버를 달라고 해서 요청을 처리하지 않았다. 설치된 SDK 의 버전을 확인하라`)
+      if (era === 'modern' || greeted()) return servers[era]
+      // 어느 메시지가 판을 정하는지는 SDK 안의 일이라 문과 갈릴 수 있다. SDK 는 이것을 "Internal server error" 로만 답한다. 새 판은 요청마다
+      // 능력을 실으므로 확인할 것이 없다.
+      warn('MCP SDK 가 initialize 없이 옛 판의 서버를 달라고 해서 요청을 처리하지 않았다. 설치된 SDK 의 버전을 확인하라')
       throw new Error('문이 열지 않은 판이다')
     },
     { transport: gated },
