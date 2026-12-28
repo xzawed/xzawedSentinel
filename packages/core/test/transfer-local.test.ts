@@ -1784,6 +1784,28 @@ describe('설정 파일의 경로에 `링크/..` 가 있어도 연 파일을 지
     expect(readUploadSource(fs, '/w/root', 'a.txt', c).data.toString()).toBe('hello')
   })
 
+  /** 상대 경로의 설정(`../cfg/c.json`)이면 상태 파일의 이름에도 `..` 가 남는다. */
+  describe('`..` 가 남은 상태 파일', () => {
+    const c: Ceiling = { ...NO_KEYS, configDir: '/w/near', stateFiles: ['/w/far/../near/state/local.json'] }
+
+    it('그 디렉터리가 아직 없으면 전처럼 전송이 된다 — 없는 자리는 지킨다', () => {
+      const fs = world('posix', '/w', false)
+      expect(readUploadSource(fs, '/w/root', 'a.txt', c).data.toString()).toBe('hello')
+      expect(planDownloadTarget(fs, '/w/root', DOWN, c).localResolved).toBe(`/w/root/${DOWN}`)
+      const inside: Ceiling = { ...c, stateFiles: ['/w/far/../root/work/gone/../real.json'] }
+      expect(plan(fs, '/w/root', inside)).toBe('PATH_PROTECTED')
+    })
+
+    it('볼 수 없으면 없다고 치지 않는다 — 쓰기의 거부는 단계를 싣는다', () => {
+      const fs = world('posix', '/w', false)
+      fs.hooks.fail = { realpath: { code: 'EACCES', path: '/w/far/../near/state' } }
+      expect(plan(fs, '/w/root', c)).toBe('PATH_PROTECTED')
+      const e = rejection(() => writeDownloadTarget(fs, `/w/root/${DOWN}`, Buffer.from('X'), c))
+      expect([e.code, e.detail]).toEqual(['PATH_PROTECTED', { stage: 'local', operator: 'unreadable' }])
+      expect(fs.exists(`/w/root/${DOWN}`)).toBe(false)
+    })
+  })
+
   it('Windows 는 `..` 를 글자로 접어 연다 — 접은 자리를 지킨다', () => {
     const fs = world('win32', 'C:/w', true)
     fs.symlink('C:/w/near/config.json', `C:/w/root/${DOWN}`)

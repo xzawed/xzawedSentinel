@@ -489,16 +489,14 @@ function ceilingPathsOf(fs: LocalFs, ceiling: Ceiling, detail?: Record<string, u
 
 /**
  * 그 파일을 여는 쪽이 닿는 이름. `..` 가 있으면 글자로 접지 않고 디렉터리를 푼다 — POSIX 의 커널은 링크를 따른 **뒤에** `..` 를 풀어,
- * 접은 자리는 부팅이 연 파일이 아닐 수 있다([B-207]). `..` 가 올 수 있는 것은 설정 파일의 경로뿐이다(`identityFile` 은 부팅이 거부한다).
+ * 접은 자리는 부팅이 연 파일이 아닐 수 있다([B-207]). `..` 는 설정 파일의 경로와, 그것이 상대 경로일 때 상태 파일에 온다(`identityFile` 은 부팅이
+ * 거부한다). 디렉터리가 없으면 연 파일도 없다 — 접은 자리를 지킨다.
  */
 function openedAt(fs: LocalFs, file: string, detail?: Record<string, unknown>): string {
   const mod = pathOf(fs.platform)
   if (!hasDotDotSegment(file)) return mod.resolve(file)
-  const dir = attempt(
-    () => fs.realpath(mod.dirname(file)),
-    (e) => unjudgeable(e, detail),
-  )
-  return mod.join(dir, mod.basename(file))
+  const dir = realOrMissing(fs, mod.dirname(file), '설정 · 상태 파일의 디렉터리를', detail)
+  return dir === undefined ? mod.resolve(file) : mod.join(dir, mod.basename(file))
 }
 
 /** 지금 있는 감사 조각들. 디렉터리가 없으면 조각도 없다 — 그 밖의 실패는 「모른다」 이므로 `PATH_PROTECTED` 다. */
