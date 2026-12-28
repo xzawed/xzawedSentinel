@@ -31,6 +31,11 @@ describe('connectReason — 갈래마다 할 일이 다르다', () => {
     expect(connectReason(e)).toMatch(want)
     expect(connectReason(e)).not.toContain('canary')
   })
+  it('키를 건너뛴 표는 로그인 실패의 문장만 바꾼다 (B-214)', () => {
+    for (const over of [{ level: 'client-timeout' }, { level: 'agent', code: 'ENOENT' }, { level: 'client-socket', code: 'ECONNRESET' }]) {
+      for (const sha1KeySkipped of ['all', 'some']) expect(connectReason(err({ ...over, sha1KeySkipped }))).toBe(connectReason(err(over)))
+    }
+  })
   it('모르는 오류도 원문을 싣지 않는다 — errno 모양이 아니면 코드도 버린다', () => {
     for (const code of ['canary x', 'E\nX', 'X'.repeat(99), 7, undefined]) {
       expect(connectReason(err({ level: 'canary', code }))).not.toMatch(/canary|\n|XXXX/)
