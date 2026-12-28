@@ -5,6 +5,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { trustLock } from '../src/audit/lock.js'
+import type { SentinelError } from '../src/errors.js'
 import { createFileTrustStore, createMemoryTrustStore, type HostKeyStore, type TrustEntry } from '../src/ssh/trust-store.js'
 
 /**
@@ -70,12 +71,26 @@ describe('겹친 등록', () => {
     try {
       const s = createFileTrustStore(dir, trustLock(200))
       expect(() => s.put('local', entry('web1', SAME))).toThrow(/신뢰 저장소의 잠금을 쥐고 있다/)
+      expect(() => createFileTrustStore(dir).put('local', entry('web1', SAME)), '기본값도 잠근다').toThrow(/신뢰 저장소의 잠금/)
       expect(s.list('local')).toEqual([])
     } finally {
       release()
     }
     createFileTrustStore(dir).put('local', entry('web1', SAME))
     expect(createFileTrustStore(dir).list('local')).toHaveLength(1)
+  })
+
+  it('잠금 파일을 못 열면 어느 파일인지 말한다', () => {
+    const at = path.join(dir, 'local.json.lock')
+    fs.writeFileSync(at, '', { mode: 0o444 })
+    let thrown: unknown
+    try {
+      createFileTrustStore(dir).put('local', entry('web1', SAME))
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).toMatchObject({ code: 'TRUST_STORE_UNREADABLE' })
+    expect(String((thrown as SentinelError).detail?.['why'])).toContain('local.json.lock')
   })
 
   it('쓰다 실패해도 잠금을 놓는다', () => {
@@ -132,9 +147,38 @@ describe('파일 저장소', () => {
     expect(s.list('local')).toHaveLength(1)
   })
 
+  it('금방 풀리지 않는 오류는 다시 하지 않는다', () => {
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+    })
+    expect(() => createFileTrustStore(dir).put('local', entry('web1', SAME))).toThrow('no space')
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('끝내 안 풀리면 던지고, 옛 등록과 디렉터리를 그대로 둔다', () => {
+    const s = createFileTrustStore(dir)
+    s.put('local', entry('web1', SAME))
+    const names = fs.readdirSync(dir)
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('busy'), { code: 'EPERM' })
+    })
+    expect(() => s.put('local', entry('web2', OTHER))).toThrow('busy')
+    expect(s.list('local').map((e) => e.hostId)).toEqual(['web1'])
+    expect(fs.readdirSync(dir)).toEqual(names)
+  })
+
   it.each(SHAPES)('표기만 다른 같은 키 둘은 갈린 키가 아니다 — %j', (shape) => {
     fs.writeFileSync(path.join(dir, 'local.json'), JSON.stringify([entry('web1', SAME), entry('web1', shape)]))
     expect(createFileTrustStore(dir).get('local', 'web1', 'h.example', 22)).toBeDefined()
+  })
+
+  it('손으로 넣은 표기 둘 가운데 하나라도 본 적 없는 키면 쓰지 않는다', () => {
+    const at = path.join(dir, 'local.json')
+    fs.writeFileSync(at, JSON.stringify([entry('web1', SAME), entry('web1', OTHER)]))
+    const before = fs.readFileSync(at)
+    const next = entry('web1', Buffer.from([9]).toString('base64'))
+    expect(createFileTrustStore(dir).put('local', next, { seen: entry('web1', SAME) })).toBe(false)
+    expect(fs.readFileSync(at)).toEqual(before)
   })
 
   /** `umask 002` 인 배포판에서 0775 로 만들면 아래 경고를 우리가 만든다. */

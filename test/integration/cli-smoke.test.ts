@@ -290,4 +290,17 @@ describe('CLI 프로세스 스모크 — 불변조건 10 (B-88)', () => {
       rmSync(outside, { recursive: true, force: true })
     }
   })
+
+  /** passwd 에 없는 uid 로 도는 컨테이너의 모양이다. 진짜 uid 를 바꾸려면 root 여야 해서 던지는 함수를 먼저 심는다. */
+  it('계정 이름을 못 얻어도 trust 명령이 돈다 (B-198)', () => {
+    const noName = `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'
+      os.userInfo = () => { throw new Error('no passwd entry') }; syncBuiltinESMExports()`
+    const r = spawnSync(
+      process.execPath,
+      ['--import', `data:text/javascript,${encodeURIComponent(noName)}`, CLI, 'trust', 'list'],
+      { env: { ...process.env, SENTINEL_SSH_CONFIG: path.join(stage, 'config.json'), HOME: stage, USERPROFILE: stage }, encoding: 'utf8' },
+    )
+    expect(r.stderr).toContain('등록된 호스트 키가 없다')
+    expect(r.status).toBe(0)
+  })
 })

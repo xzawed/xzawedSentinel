@@ -34,7 +34,8 @@ export const nap = (ms: number): void => {
 }
 const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? 'UNKNOWN'
 
-const cannotOpen = (o: Owner, e: unknown): SentinelError => new SentinelError(o.code, `${o.name}을 열 수 없다: ${codeOf(e)}`)
+const cannotOpen = (o: Owner, e: unknown): SentinelError => 
+  new SentinelError(o.code, `${o.name}을 열 수 없다: ${codeOf(e)}`, { why: String(e) })
 
 /** Windows 의 `UV_FS_O_EXLOCK`(공유 없이 열기)과 macOS 의 `O_EXLOCK`. Node 가 이름으로 내놓지 않는다. */
 const EXLOCK: Readonly<Record<string, number>> = { win32: 0x10000000, darwin: 0x20 | fs.constants.O_NONBLOCK }
