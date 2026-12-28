@@ -634,6 +634,10 @@ describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', ()
     [`import { stdout } from 'node:process'`, 'no-restricted-imports'],
     [`import p from 'process'`, 'no-restricted-imports'],
     [`export { stdout } from 'node:process'`, 'no-restricted-imports'],
+    [`import { log } from 'node:console'`, 'no-restricted-imports'],
+    [`import c from 'console'`, 'no-restricted-imports'],
+    [`fs['writeSync'](1, 'x')`, 'no-restricted-syntax'],
+    [`fs.createWriteStream('', { 'fd': 1 })`, 'no-restricted-syntax'],
     [`fs.writeSync(1, 'x')`, 'no-restricted-syntax'],
     [`writeSync(1, 'x')`, 'no-restricted-syntax'],
     [`fs.write(1, 'x', cb)`, 'no-restricted-syntax'],
@@ -650,6 +654,7 @@ describe('stdout 을 막는 린트가 모든 소스에 걸려 있다 (F253)', ()
     `fs.writeSync(2, 'x')`,
     `globalThis.setTimeout(f, 1)`,
     `import fs from 'node:fs'`,
+    `import { Console } from 'node:console'`,
   ])('오탐 가드 — %s 는 통과한다', async (code) => {
     for (const p of PATHS) expect(verify(code, await rulesAt(p, RULES)), p).toEqual([])
   })

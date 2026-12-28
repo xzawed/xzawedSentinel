@@ -67,11 +67,16 @@ function controlClasses(s: Src): number[] {
   return out.sort((a, b) => a - b)
 }
 
-/** 문자열의 `normalize` 를 꺼내는 자리. 인자가 무엇이든 센다. 경로의 정규화(`path.posix.normalize`)는 다른 일이다. */
+/**
+ * 문자열의 `normalize` 를 꺼내는 자리. 인자가 무엇이든 센다. 경로의 정규화(`path.posix.normalize`)는 다른 일이다 —
+ * 이름이 `path` 여도 정규화 형식을 주면 문자열이다. 형식을 변수로 주면 못 가른다.
+ */
 const normalizes = (s: Src): ts.Node[] =>
   reads(s, 'normalize').filter((n) => {
     const m = member(n)
-    return m === undefined || !/^path(?:\.(?:posix|win32))?$/u.test(unwrap(m.recv).getText(s.sf))
+    if (m === undefined || !/^path(?:\.(?:posix|win32))?$/u.test(unwrap(m.recv).getText(s.sf))) return true
+    const arg = ts.isCallExpression(n.parent) ? n.parent.arguments[0] : undefined
+    return arg !== undefined && ts.isStringLiteralLike(arg) && arg.text.startsWith('NF')
   })
 
 /** `id` · `hostId` 를 `===` 로 견주는 자리. 있는지만 묻는 것(`hostId === undefined`)은 뺀다. */
@@ -160,7 +165,7 @@ describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
 
   /**
    * 셋은 이미 해석된 호스트끼리 맞는지 보는 자리다 — 승인 창 · `Vetted` · 전송 표. 여기에 하나가 더 생기면 요청의 이름으로
-   * 호스트를 고르는 둘째 해석기인지부터 본다. 이름과 견주는 자리는 `sameHostId` 를 부른다.
+   * 호스트를 고르는 둘째 해석기인지부터 본다. 이름만 보므로 호스트가 아닌 `id` 를 견주어도 문다 — 그때는 목록에 더한다. 이름과 견주는 자리는 `sameHostId` 를 부른다.
    */
   it('인벤토리 밖에서 host id 를 === 로 견주는 자리는 셋이다 (F287)', () => {
     expect(trees.flatMap((f) => idComparisons(f).map(() => f.rel)).sort()).toEqual([
@@ -249,8 +254,10 @@ describe('C1 구조 가드 — 해석기는 하나뿐이다', () => {
       'path.posix.normalize(p)',
       'path.win32.normalize(p)',
       'path.normalize(p)',
+      // 이름이 `path` 인 문자열을 정규화하는 꼴이다.
+      "path.normalize('NFC')",
     )
-    expect(lines(normalizes(s), s)).toEqual([1, 2, 3, 4, 5, 6])
+    expect(lines(normalizes(s), s)).toEqual([1, 2, 3, 4, 5, 6, 10])
   })
 
   it('host id 비교를 물고, 있는지만 묻는 것과 술어 호출은 안 문다 (F287)', () => {

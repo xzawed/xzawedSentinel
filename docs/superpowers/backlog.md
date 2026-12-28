@@ -460,8 +460,8 @@ stdout 청정·exit(2)·exit(1) 을 잰다. 잔여를 진 항목이 닫혔는데
     writeSync(1, "x")           → 무경고                            (진짜 잔여)
     console.error("x")          → 무경고                            (오탐 가드 통과)
 
-[B-180] 이 `writeSync(1, …)` 와 `globalThis.process` · `node:process` 의 import 까지 막았다. **지금의 잔여는 변수에 담은 fd ·
-`/dev/stdout` 을 여는 것 · 다른 이름에 담은 전역(`const c = console`)이다** — `eslint.config.js` 의 주석이 같은 목록을 갖는다.
+[B-180] 이 `writeSync(1, …)` 와 `globalThis.process` · `node:process` 의 import 까지 막았다. 남는 길의 보기는 `eslint.config.js` 의
+주석이 갖는다 — 전수 목록이 아니다.
 
 ### B-41 · `DONE` · C1 구조 가드 열거 범위가 `packages/core` 고정
 `packages/mcp-server/` 가 생기면 그 안의 제2 해석기가 **파일 열거 단계에서** 안 보인다.

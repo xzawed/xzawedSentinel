@@ -79,7 +79,8 @@ export function gitIgnoredGlobs(cwd) {
 
 /*
  * **stdout 에 닿는 다른 길 (F253 · 불변조건 10).** `no-restricted-properties` 는 전역 이름으로 적은 `process.stdout` 만 문다.
- * 못 막는 것: 변수에 담은 fd · `/dev/stdout` 을 여는 것 · 다른 이름에 담은 전역(`const c = console`). 이미 샌 것은
+ * 못 막는 것이 남는다 — 이를테면 변수에 담은 fd · `/dev/stdout` 을 여는 것 · 다른 이름에 담은 전역(`const c = console`) ·
+ * 동적 import · 자식에게 물려준 stdout. 이미 샌 것은
  * `test/integration/cli-smoke.test.ts` 가 바이트로 본다.
  *
  * ⚠ 아래 `test/**` 블록은 같은 규칙을 다시 적어 앞의 옵션을 **덮는다** — 그래서 이 둘을 거기에도 싣는다.
@@ -87,12 +88,17 @@ export function gitIgnoredGlobs(cwd) {
 const STDOUT_IMPORTS = ['process', 'node:process'].map((name) => ({
   name,
   message: 'process 는 전역으로 쓴다 — 들여오면 stdout 을 다른 이름으로 꺼낼 수 있다(불변조건 10).',
-}))
+})).concat(['console', 'node:console'].map((name) => ({
+  name,
+  allowImportNames: ['Console'],
+  message: 'console 은 전역으로 쓴다 — 들여오면 no-console 이 못 본다(불변조건 10).',
+})))
 const STDOUT_SYNTAX = [
-  ...['callee.name', 'callee.property.name'].map(
+  ...['callee.name', 'callee.property.name', 'callee.property.value'].map(
     (callee) => `CallExpression[${callee}=/^(write|writev|writeFile|appendFile)(Sync)?$/][arguments.0.value=1]`,
   ),
   "Property[key.name='fd'][value.value=1]",
+  "Property[key.value='fd'][value.value=1]",
 ].map((selector) => ({
   selector,
   message: 'fd 1 은 stdout 이다 — 쓰면 stdio MCP 연결이 끊긴다. console.error 를 쓸 것.',

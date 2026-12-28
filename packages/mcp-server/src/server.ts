@@ -1,4 +1,5 @@
 import { Console } from 'node:console'
+import { syncBuiltinESMExports } from 'node:module'
 import { Writable } from 'node:stream'
 import {
   APPROVAL_TIMEOUT_MS,
@@ -688,7 +689,7 @@ export function bootConfig(io: BootIo): SentinelConfig {
  * **메서드를 골라 적지 않는다 (F112).** `log`·`info`·`debug` 셋만 돌렸더니 `dir`·`table`·`group` 이
  * 그대로 stdout 에 썼다. 두 출구가 모두 stderr 인 `Console` 에서 전부 가져오고, 이미 stderr 로
  * 가는 `error`·`warn` 만 둔다. 객체를 바꾸지 않고 메서드를 바꾼다 — `node:console` 을 import 한
- * 쪽도 같은 객체를 쥔다.
+ * 쪽도 같은 객체를 쥔다. `import { log } from 'node:console'` 처럼 이름으로 들여온 것은 옛 함수를 쥐므로 그 연결도 다시 맺는다.
  *
  * `process.stdout.write` 자체는 막지 않는다 — **전송이 그것을 쓴다.**
  */
@@ -709,8 +710,10 @@ export function installStdoutGuard(sink?: {
   const quiet = Object.entries(new Console({ stdout: err, stderr: err })).filter(([name]) => name !== 'error' && name !== 'warn')
   const saved = quiet.map(([name]) => [name, live[name]] as const)
   Object.assign(live, Object.fromEntries(quiet))
+  syncBuiltinESMExports()
   return () => {
     Object.assign(live, Object.fromEntries(saved))
+    syncBuiltinESMExports()
   }
 }
 

@@ -370,8 +370,8 @@ describe('확인 화면 = 저장 레코드 (라운드90)', () => {
     expect(screen).not.toContain('SHA256:FAKE')
   })
 
-  /** 목록도 같은 저장소를 읽는다. 여기만 필드를 찍으면 등록되지 않은 호스트 한 줄을 심을 수 있다(F324). */
-  it('T3 — trust list 의 타입도 blob 에서 나오고, 항목 하나는 한 줄이다', async () => {
+  /** 목록의 나머지 칸은 저장된 그대로다 — 상태 디렉터리에 쓸 수 있는 쪽은 위협 모델 밖이다(B-131). 여기는 타입만 본다(F324). */
+  it('T3 — trust list 의 타입도 저장된 이름이 아니라 blob 에서 나온다', async () => {
     const t = setup()
     const LF = String.fromCharCode(10)
     putKnown(t, `ssh-ed25519${LF}db1  10.0.0.12:2222  ssh-ed25519  SHA256:FAKE`, RSA.keyBlobBase64)
