@@ -531,6 +531,11 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     })
   })
 
+  /** ESLint 는 이 이름의 파일을 시키지 않아도 읽고, 거기 적힌 위반을 세지 않는다 — 린트도 다른 시험도 초록이다(실측 10.17.0). */
+  it('린트의 위반을 덮는 억제 파일이 없다', () => {
+    expect(trackedUnder().filter((f) => path.basename(f) === 'eslint-suppressions.json')).toEqual([])
+  })
+
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
   it('추적되는 시험 파일이 전부 어느 프로젝트에 든다', () => {
     const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; include: string[]; taskTitleValueFormatTruncate?: number } }[]
@@ -1012,9 +1017,9 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
     writeFileSync(path.join(dir, 'gen', 'x.ts'), '') // 미추적 · git 은 무시하지 않는다
     mkdirSync(path.join(dir, 'agen'))
     writeFileSync(path.join(dir, 'agen', 'z.ts'), '') // 추적됨 · `!gen/` 과 한 글자 다르다
-    writeFileSync(path.join(dir, ' ab.gen.ts'), '') // 무시됨 · 맨 앞 공백은 글롭에서 잘린다
+    writeFileSync(path.join(dir, ' ab.gen.ts'), '') // 무시됨 · ESLint 9 는 맨 앞 공백을 잘랐다
     // POSIX 에서만 만들 수 있다 — 거기서 `a\b` 는 글롭 이스케이프로 읽혀 `ab` 를 물고,
-    // 꼬리 공백은 잘려 `ac` 를 문다(Windows 는 꼬리 공백 이름을 만들지 않는다).
+    // 꼬리 공백은 ESLint 9 에서 잘려 `ac` 를 물었다(Windows 는 꼬리 공백 이름을 만들지 않는다).
     if (process.platform !== 'win32') {
       writeFileSync(path.join(dir, `a${BACKSLASH}b.gen.ts`), '')
       writeFileSync(path.join(dir, 'ac.gen.ts '), '')
@@ -1048,7 +1053,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       expect(await ignoredIn(dir, globs, '#c.gen.ts'), '`#` 가 주석으로 읽혔다').toBe(true)
       expect(await ignoredIn(dir, globs, '!gen/y.ts'), '`!` 무시 경로가 린트된다').toBe(true)
       expect(await ignoredIn(dir, globs, ' ab.gen.ts'), '맨 앞 공백 경로가 린트된다').toBe(true)
-      // 라운드86 G1 — `[!]` 는 글자가 아니라 **부정 클래스**라 아무 한 글자와 맞는다.
+      // 라운드86 G1 — `!` 를 `[!]` 로 적으면 ESLint 9 는 부정 클래스로 읽어 이것을 가렸고, 10 은 `!gen` 을 놓친다(위의 단언).
       expect(await ignoredIn(dir, globs, 'agen/z.ts'), '`!gen/` 이 닮은꼴을 가렸다').toBe(false)
       expect(await ignoredIn(dir, globs, 'ac.gen.ts'), '꼬리 공백 경로가 추적 파일을 가렸다').toBe(
         false,
