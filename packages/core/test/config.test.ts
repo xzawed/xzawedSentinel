@@ -933,7 +933,7 @@ describe('라운드68 — 게이트가 받는 죽은 규칙', () => {
     expect(codeOf(() => parseConfig(withRule(rule)))).toBe('ACCEPT')
     const child = ok + '/x'
     expect(Buffer.byteLength(child)).toBe(MAX_AUTO_ALLOW_ARG_BYTES)
-    expect(matchAllowRule(rule as never, ['ls', child]), '게이트는 받았는데 매처가 안 문다').toBe(true)
+    expect(matchAllowRule(rule, ['ls', child]), '게이트는 받았는데 매처가 안 문다').toBe(true)
   })
 
   /**

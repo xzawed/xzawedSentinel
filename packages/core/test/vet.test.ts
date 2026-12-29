@@ -79,7 +79,7 @@ describe('Vetted — 이중 경계', () => {
    */
   it('동결되지 않은 Operation 은 vet 이 거부한다', () => {
     const mutable = { ...op(), wire: { ...op().wire } }
-    expect(() => vet(mutable as never, host, input())).toThrow(SentinelError)
+    expect(() => vet(mutable, host, input())).toThrow(SentinelError)
   })
 
   it('거부 사유가 동결을 가리킨다', () => {
@@ -254,7 +254,7 @@ describe('Vetted — 라운드21 공격면', () => {
         return n++ === 0 ? good.wire : evilWire
       },
     })
-    expect(() => vet(trick as never, host, input())).toThrow(SentinelError)
+    expect(() => vet(trick, host, input())).toThrow(SentinelError)
   })
 
   it('wire.text 가 접근자인 객체를 거부한다', () => {
@@ -272,7 +272,7 @@ describe('Vetted — 라운드21 공격면', () => {
         quoteStyle: 'posix-sh',
       }),
     })
-    expect(() => vet(trick as never, host, input())).toThrow(SentinelError)
+    expect(() => vet(trick, host, input())).toThrow(SentinelError)
   })
 
   /**
@@ -323,7 +323,7 @@ describe('Vetted — 라운드21 공격면', () => {
   it('op 만 동결되고 wire 는 아닌 객체를 거부한다', () => {
     const good = op()
     const half = Object.freeze({ ...good, wire: { ...good.wire } })
-    expect(() => vet(half as never, host, input())).toThrow(SentinelError)
+    expect(() => vet(half, host, input())).toThrow(SentinelError)
   })
 
   it('wire 만 동결되고 op 는 아닌 객체를 거부한다 — 검증 뒤에 wire 를 통째로 갈아끼울 수 있다', () => {
