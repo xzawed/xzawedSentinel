@@ -921,7 +921,7 @@ Claude Code ──tools/call── ssh_exec { host:"web1", argv:["df","-h"] }
 5 approve  열린 세션 창을 탈 수 있으면 묻지 않는다 (조건 전부는 1-B 설계 §3-2). 아니면
            Approver.request({ principal, hostId, sourceKind, argvCanonical, cwd, env, wireHash,
                               sessionOffered, recentTaints, … })
-              ← 화면에는 `env` 의 값도 보인다 — 못 본 명령을 승인하게 하지 않는다([B-186])
+              ← 화면에는 `env` 의 값도 보인다 — 못 본 명령을 승인하게 하지 않는다([B-186]). Claude Code 는 접는다([B-218])
               ← 기한은 요청이 아니라 상수(`APPROVAL_TIMEOUT_MS`)다. 화면에 다 못 싣는 요청은 묻지 않는다
            │
            ├─ 이번 한 번 → 이 명령만 돈다. grant 는 없다
