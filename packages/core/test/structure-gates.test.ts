@@ -272,7 +272,7 @@ describe('불변조건 7 — core 는 MCP 를 모른다', () => {
       unknown
     >
     const deps = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((k) =>
-      Object.keys((pkg[k] ?? {}) as Record<string, unknown>),
+      Object.keys(pkg[k] ?? {}),
     )
     expect(deps.length, 'core 의 의존을 하나도 못 읽었다 — 유도가 공허하다').toBeGreaterThan(0)
     expect(deps.filter((d) => isForbiddenForCore('core/package.json', d))).toEqual([])

@@ -237,7 +237,7 @@ describe('체인 — 기본 계약', () => {
     sink.append('local', beginEvent())
     const rows = sink.read('local').map((r) => ({ ...r }))
     ;(rows[0] as Record<string, unknown>)[field] = value
-    expect(verifyChain(rows as AuditRecord[], undefined, 'local')).toMatchObject({ ok: false })
+    expect(verifyChain(rows, undefined, 'local')).toMatchObject({ ok: false })
   })
 
   it('배열 필드를 바꿔도 검증이 깨진다', () => {
@@ -249,7 +249,7 @@ describe('체인 — 기본 계약', () => {
     ] as const) {
       const rows = sink.read('local').map((r) => ({ ...r }))
       ;(rows[0] as Record<string, unknown>)[field] = value
-      expect(verifyChain(rows as AuditRecord[], undefined, 'local'), field).toMatchObject({ ok: false })
+      expect(verifyChain(rows, undefined, 'local'), field).toMatchObject({ ok: false })
     }
   })
 
