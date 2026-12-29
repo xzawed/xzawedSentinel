@@ -512,7 +512,7 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     const root = JSON.parse(repoText('package.json')) as { engines: unknown }
     const lock = JSON.parse(repoText('package-lock.json')) as { packages: { '': { engines: unknown } } }
     expect([root.engines, lock.packages[''].engines]).toEqual([{ node: `>=${lowest}.0` }, { node: `>=${lowest}.0` }])
-    for (const f of ['README.md', 'README.ko.md']) expect(repoText(f), f).toContain(`badge/node-%3E%3D${lowest}-`)
+    for (const f of ['README.md', 'README.ko.md', 'README.ja.md']) expect(repoText(f), f).toContain(`badge/node-%3E%3D${lowest}-`)
   })
 
   /**
@@ -979,10 +979,13 @@ describe('취약점 신고 경로 (B-76)', () => {
     const t = securityText()
     expect(t, '영문 절이 없다').toMatch(/## Reporting a vulnerability/)
     expect(t, '한국어 절이 없다').toMatch(/보안 정책/)
+    const c = readFileSync(path.join(REPO_ROOT, 'CONTRIBUTING.md'), 'utf8')
+    expect(c, '기여 안내의 영문 절이 없다').toMatch(/^# Contributing/m)
+    expect(c, '기여 안내의 한국어 절이 없다').toMatch(/^# 기여 안내/m)
   })
 
   /** 신고자가 도달하는 입구는 README 다. 둘 중 하나만 가리키면 한쪽 독자가 못 찾는다. */
-  it.each(['README.md', 'README.ko.md'])('%s 가 신고 경로를 가리킨다', (f) => {
+  it.each(['README.md', 'README.ko.md', 'README.ja.md'])('%s 가 신고 경로를 가리킨다', (f) => {
     expect(readFileSync(path.join(REPO_ROOT, f), 'utf8')).toContain('(SECURITY.md)')
   })
 

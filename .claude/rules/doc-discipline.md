@@ -3,6 +3,9 @@ paths:
   - "docs/**/*.md"
   - "HANDOFF.md"
   - "CLAUDE.md"
+  - "README*.md"
+  - "SECURITY.md"
+  - "CONTRIBUTING.md"
   - ".claude/rules/*.md"
   - ".claude/skills/**/*.md"
 ---
@@ -25,8 +28,13 @@ paths:
 
 ## 외부 표면의 언어
 
-`README.md` 는 영문이고 `README.ko.md` 가 짝이다(뼈대는 `doc-integrity.test.ts` 가 맞춘다). `SECURITY.md` 는 **한 파일 안에**
-영문 · 한국어를 둔다 — 신고자가 한국어를 읽는다는 보장이 없고, 쌍으로 가르면 한쪽만 갱신되는 문이 하나 더 생긴다.
+`README.md` 는 영문이고 `README.ko.md` · `README.ja.md` 가 짝이다(뼈대 · 명령 블록 · 그림은 `doc-integrity.test.ts` 가 맞춘다).
+`SECURITY.md` 와 `CONTRIBUTING.md` 는 **한 파일 안에** 영문 · 한국어를 둔다 — 읽는 이가 한국어를 안다는 보장이 없고, 쌍으로
+가르면 한쪽만 갱신되는 문이 하나 더 생긴다.
+
+- **README 의 명령은 고칠 때마다 파일에서 뽑아 돌려 본다.** 게이트는 세 벌이 같은지와 설정이 스키마를 지나는지만 본다. 명령이
+  실제로 되는지는 못 본다 — 연습용 서버의 호스트 키가 생기기 전에 읽는 경합이 초록인 채로 있었고, 뽑아 돌려서 찾았다.
+- **번역은 문장이 아니라 사실을 맞춘다.** 한 벌에서 주장을 고치면 나머지 둘도 같은 커밋에서 고친다. 이것은 기계가 못 센다.
 
 ## 리뷰 산출물
 
