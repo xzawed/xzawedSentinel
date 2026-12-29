@@ -214,20 +214,20 @@ HERO = {
     "en": dict(
         lead="Let an AI model run commands over SSH,\nwithout letting it change what runs.",
         sub="Allowlist policy, human approval and a hash-chained audit log for MCP clients.",
-        rows=("Policy checks", "Audit records", "SSH executes"),
-        cap="One command, frozen once. Every step sees the same bytes.",
+        rows=("Built once", "Hash logged", "SSH executes"),
+        cap="The logged hash covers the exact bytes that run.",
     ),
     "ko": dict(
         lead="AI에게 SSH 명령 실행을 맡기되,\n실행되는 내용은 바꿀 수 없게.",
         sub="MCP 클라이언트를 위한 허용 목록 정책과 사람의 승인,\n해시로 이어진 감사 기록.",
-        rows=("정책이 검사", "감사에 기록", "SSH로 실행"),
-        cap="명령은 한 번만 만들고, 모든 단계가 같은 바이트를 봅니다.",
+        rows=("한 번만 만들고", "해시로 기록하고", "그대로 실행"),
+        cap="기록한 해시는 실행되는 바로 그 바이트의 값입니다.",
     ),
     "ja": dict(
         lead="AIにSSHコマンドの実行を任せても、\n実行される内容は変えさせない。",
         sub="MCPクライアント向けの許可リスト、人による承認、\nハッシュで連結した監査ログ。",
-        rows=("ポリシー検査", "監査に記録", "SSHで実行"),
-        cap="コマンドは一度だけ組み立て、全段階が同じバイト列を見ます。",
+        rows=("一度だけ作成", "ハッシュ記録", "SSHで実行"),
+        cap="記録したハッシュは、実行されるバイト列そのものの値です。",
     ),
 }
 WIRE = "'df' '-h'"  # packages/core/src/wire/assemble.ts 가 argv ["df","-h"] 로 만드는 문자열 그대로
@@ -293,7 +293,7 @@ ARCH = {
         model=("AIモデル", "Claude Codeなどの\nMCPクライアントで動作し、\nホストとコマンドを指定。"),
         you=("利用者", "許可リストにない要求を\n承認または拒否します。"),
         core="sentinel-ssh",
-        steps=("コマンドを組み立てて固定", "許可リストと照合", "規則になければ利用者に確認", "監査ログに記録してから実行", "出力を未信頼と示して返す"),
+        steps=("コマンドを組み立てて固定", "許可リストと照合", "規則になければ利用者に確認", "監査ログに記録してから実行", "信頼できない出力として返す"),
         host=("サーバー", "登録済みのホスト鍵と\n一致したときだけ\n接続します。"),
         mcp="MCP (stdio)", ask="承認", ssh="SSH",
         local="手元のPCに保存", files=("設定", "信頼するホスト鍵", "監査ログ"),
@@ -364,18 +364,18 @@ PIPE = {
     "ko": dict(
         title="명령 하나가 거치는 과정",
         bands=(
-            ("판정", (("resolve", "고정된 설정에서 호스트 조회"), ("assemble", "명령을 인용하고 고정"), ("policy", "허용 목록과 대조"), ("approve", "규칙에 없으면 사람에게 확인"))),
+            ("판정", (("resolve", "고정된 설정에서 호스트 조회"), ("assemble", "인자를 따옴표로 묶어 고정"), ("policy", "허용 목록과 대조"), ("approve", "규칙에 없으면 사람에게 확인"))),
             ("봉인", (("vet", "검사를 마쳤다고 표시할 수 있는\n유일한 단계"), ("epoch", "정책과 호스트가 그대로인지 확인"), ("audit.begin", "기록을 남김. 실패하면 중단"))),
             ("실행", (("execute", "호스트 키를\n확인하고 실행"), ("truncate", "읽으면서\n출력량을 제한"), ("taint", "출력의 출처를 표시"), ("envelope", "신뢰할 수 없는\n출력으로 포장"), ("audit.end", "어떻게 끝났는지 기록"))),
         ),
         gate="이 선 위에서는 서버로 아무것도 보내지 않습니다",
     ),
     "ja": dict(
-        title="1つのコマンドがたどる流れ",
+        title="一つのコマンドがたどる流れ",
         bands=(
-            ("判定", (("resolve", "固定した設定から\nホストを取得"), ("assemble", "コマンドを引用符で\n囲んで固定"), ("policy", "許可リストと照合"), ("approve", "規則になければ\n人に確認"))),
+            ("判定", (("resolve", "固定した設定から\nホストを取得"), ("assemble", "引数を引用符で\n囲んで固定"), ("policy", "許可リストと照合"), ("approve", "規則になければ\n人に確認"))),
             ("封印", (("vet", "検査済みの印を付けられる\n唯一の段階"), ("epoch", "ポリシーとホストが\n変わっていないか確認"), ("audit.begin", "記録を残す。失敗したら中止"))),
-            ("実行", (("execute", "ホスト鍵を\n確認して実行"), ("truncate", "読み取り中に\n出力量を制限"), ("taint", "出力の出所を記録"), ("envelope", "信頼できない\n出力として包む"), ("audit.end", "終わり方を記録"))),
+            ("実行", (("execute", "ホスト鍵を\n確認して実行"), ("truncate", "読み取り中に\n出力量を制限"), ("taint", "出力の出所を明示"), ("envelope", "信頼できない\n出力として包む"), ("audit.end", "終わり方を記録"))),
         ),
         gate="この線より上では、サーバーに何も送りません",
     ),
@@ -432,7 +432,7 @@ FLOW = {
         yes="Yes", no="No",
         r=("Runs without asking", "Runs inside the window"),
         a=(("Approve once", "Runs this command only"), ("Approve the session", "Runs, and opens a five-minute window"), ("Decline or no answer", "Does not run")),
-        note="Declining also closes any session window open on that host.",
+        note="Declining also closes the session window on that host.",
     ),
     "ko": dict(
         title="사람에게 묻는 때",
@@ -443,7 +443,7 @@ FLOW = {
         ),
         yes="예", no="아니요",
         r=("묻지 않고 실행", "세션 창 안에서 실행"),
-        a=(("이번만 승인", "이 명령만 실행"), ("세션 승인", "실행하고 5분간 세션 창을 엶"), ("거부 또는 무응답", "실행하지 않음")),
+        a=(("이번 한 번만 승인", "이 명령만 실행"), ("세션 승인", "실행하고 5분간 세션 창을 엶"), ("거부 또는 무응답", "실행하지 않음")),
         note="거부하면 그 호스트에 열려 있던 세션 창도 닫힙니다.",
     ),
     "ja": dict(
@@ -515,12 +515,12 @@ def approval(faces, lang, theme):
 
 STRIPS = {
     "disclosure": {
-        "en": ("How a report is handled", (("Report", "You file it privately on GitHub"), ("Acknowledge", "A maintainer confirms receipt"), ("Reproduce", "The behaviour is reproduced"), ("Fix", "It is fixed with a regression test"), ("Publish", "The advisory goes out with credit"))),
+        "en": ("How a report is handled", (("Report", "You file it privately on GitHub"), ("Acknowledge", "A maintainer confirms receipt"), ("Reproduce", "The behavior is reproduced"), ("Fix", "It is fixed with a regression test"), ("Publish", "The advisory goes out with credit"))),
         "ko": ("신고를 처리하는 과정", (("신고", "GitHub에서\n비공개로 접수"), ("접수 확인", "관리자가 받았음을 알림"), ("재현", "신고한 동작을 직접 재현"), ("수정", "재발을 막는\n테스트와 함께 수정"), ("공개", "신고자를 밝혀\n권고문을 게시"))),
     },
     "contribution": {
         "en": ("How a change gets in", (("Discuss", "Open an issue first if it touches security"), ("Test", "Write a test and watch it fail"), ("Change", "Make the smallest change that passes"), ("Check", "Run npm run check"), ("Review", "Open a pull request. The owner merges it"))),
-        "ko": ("변경이 반영되는 과정", (("논의", "보안에 닿으면\n이슈부터 등록"), ("테스트", "실패하는 테스트를\n먼저 작성"), ("수정", "통과하는 데 필요한 만큼만 변경"), ("검사", "npm run check 실행"), ("검토", "PR을 열면 소유자가 병합"))),
+        "ko": ("변경이 반영되는 과정", (("논의", "보안에 닿으면\n이슈부터 등록"), ("테스트", "테스트를 쓰고\n실패를 눈으로 확인"), ("수정", "통과하는 데 필요한 만큼만 변경"), ("검사", "npm run check 실행"), ("검토", "PR을 열면 소유자가 병합"))),
     },
 }
 
