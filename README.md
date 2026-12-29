@@ -1,169 +1,536 @@
-# sentinel-ssh
+<p align="center">
+  <img src="docs/assets/banner-en.svg" width="100%" alt="sentinel-ssh. Let an AI model run commands over SSH, without letting it change what runs. The command is built once, the audit log records a hash of it, and SSH executes those same bytes.">
+</p>
 
-![status](https://img.shields.io/badge/status-pre--alpha-red)
-![node](https://img.shields.io/badge/node-%3E%3D22.12-5FA04E)
-![typescript](https://img.shields.io/badge/language-typescript-3178C6)
-![tests](https://img.shields.io/badge/tests-vitest-6E9F18)
-![docs](https://img.shields.io/badge/docs-Korean-blue)
-![license](https://img.shields.io/badge/license-Apache--2.0-D22128)
+<div align="center">
 
-**[한국어 README](README.ko.md)**
+[![CI](https://img.shields.io/github/actions/workflow/status/xzawed/xzawedSentinel/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B1424)](https://github.com/xzawed/xzawedSentinel/actions/workflows/ci.yml)
+![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-B23A2C?style=flat-square&labelColor=0B1424)
+![Node.js 22.12 or later](https://img.shields.io/badge/node-%3E%3D22.12-0B7A75?style=flat-square&labelColor=0B1424)
+![MCP server](https://img.shields.io/badge/MCP-server-0B7A75?style=flat-square&labelColor=0B1424)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-4A5E76?style=flat-square&labelColor=0B1424)](LICENSE)
 
-An MCP (Model Context Protocol) server that lets an LLM run remote SSH commands.
-The point is not *letting it run things* — it is that **the model cannot change the
-bytes that actually run**. A command string is assembled in exactly one place and
-frozen there, so what policy, audit, and approval inspected is exactly what reaches
-the wire.
+**English** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **Pre-alpha. Do not point it at hosts you cannot afford to lose.** One person builds
-> it with AI review and nobody independent has audited it. Open work is in the
-> [backlog](docs/superpowers/backlog.md) (Korean). Gaps to know before you use it:
->
-> - A session window covers every other `exec` on that host. Known wrappers such as `sh`
->   and `sudo` still ask, but they are recognised by name — a script that calls a shell
->   itself, or a runner the list does not know, does not ask.
-> - Accounts whose login shell is `csh` or `tcsh` are not safe to register: no quoting
->   survives a newline or `!` there, so what runs can differ from what you approved.
-> - `ssh2` is still 1.17; the crashes and freezes we know of are guarded in this code.
+[Quick start](#quick-start) · [Connect your own servers](#connect-your-own-servers) · [Tools](#tools) · [Security model](#security-model) · [Known limits](#known-limits)
 
-## Status — it runs, and anything off the allowlist needs a human's approval
+</div>
 
-The MCP server starts over stdio and registers eight tools:
+sentinel-ssh is an [MCP](https://modelcontextprotocol.io) server that lets an AI model run commands on your servers over SSH. You decide in advance which commands may run on their own. Everything else waits for a person to approve it.
 
-| Tool | What it does |
-|---|---|
-| `ssh_list_hosts` | Lists the configured hosts. Local only — it opens no connection |
-| `ssh_exec` | Runs an argv array. Allowlisted commands run without approval; anything else asks a human, unless a live session window already covers it |
-| `ssh_exec_shell` | Runs a raw shell script. **Always** asks a human — a session approval does not cover it |
-| `ssh_tunnel_open` | Opens a local tunnel to a remote resource for a human's own tools (`psql`, a browser, JDBC). Needs approval and an `allowOpen` entry |
-| `ssh_tunnel_list` | Lists open tunnels by id |
-| `ssh_tunnel_close` | Closes a tunnel; its byte totals go to the audit chain |
-| `ssh_upload` | Uploads one local file. **Always** asks a human; the request carries its size and SHA-256 (Claude Code hides that line — see below). Off unless the config has a `transfer` section |
-| `ssh_download` | Downloads one remote file into a new local file; it never overwrites. **Always** asks a human. Off unless the config has a `transfer` section |
+The whole design protects one guarantee: **the model cannot change a command after it has been checked.** Each request is copied once and frozen. The policy check, the approval prompt and the command sent over SSH all come from that one copy, and the audit log records a hash of the exact string that runs.
 
-Every command is assembled, matched against the allowlist, vetted, and written to a
-hash-linked audit chain **before anything runs**. Only then does it execute over
-`ssh2` — the host key is verified against a local trust store as the connection
-opens, and an unknown or changed key is a hard failure. The output is capped, marked
-in the taint session, and returned sealed in an untrusted-output envelope, after
-which the chain records how it ended.
+> [!WARNING]
+> **This is pre-alpha software. Do not connect it to servers you cannot afford to lose.** One person builds it with AI-assisted review, and nobody independent has audited it. Read [Known limits](#known-limits) before you use it for real work.
 
-**Approval goes to a human over MCP elicitation.** A command that misses the
-allowlist escalates instead of being denied. A refusal, no answer within five minutes,
-or a client that cannot ask all end in **deny** — and so does a request over the server's
-size limit for the approval text. **The server sends the whole request, but the client decides how much of it you
-see.** Claude Code draws only the first three lines and cuts long ones, which can hide `env`, the end of a
-command, our warnings, and an upload's size and SHA-256. Press `Ctrl+O` before you answer to read the full arguments
-the model sent — not the server's warnings or computed values. Decline what you cannot check. The human can also grant a session
-window — one host, a fixed duration, `exec` only — and later calls inside it do not
-ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
-run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and
-`denied` stays denied. Declining a command, a tunnel or a transfer closes the window on that host;
-commands already approved keep running.
+## What it does for you
 
-**A tunnel is approved as a resource, not a command** — host, remote host, remote
-port, and duration. A port missing from `allowOpen` is refused outright rather than
-escalated. The model opens, lists, and closes tunnels; no tool hands it the traffic
-or the local port, and the audit chain keeps the lifecycle and byte counts.
+| When you want to | sentinel-ssh |
+|:---|:---|
+| Let routine checks run unattended | Runs commands that match your allowlist without a prompt. A rule covers the program and every argument, in order |
+| Stay in control of everything else | Pauses and asks you. If you decline or do not answer, the command does not run |
+| Know what happened | Writes an audit entry before each command runs and another when it ends. Entries are linked by hash, so `audit verify` can find damaged or missing records |
+| Reach the right machine | Connects only when the host key matches the one you registered. It never trusts a new key by itself |
+| Keep server output from giving orders | Returns output in an envelope marked as untrusted, so the model can tell data from instructions |
+| Use a database client or a browser | Opens a tunnel for your own tools, but only to destinations you listed |
+| Move a file | Uploads or downloads one file inside directories you chose, and asks every time |
 
-Boot verifies the current audit file; `audit verify` checks every one, including those
-rotated out. The chain detects tampering by linking, but it is not yet a finished
-evidentiary log: there is no signature or external timestamp.
-Sessions may share a state directory; on Linux the lock needs the `flock` command.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
+  <img src="docs/assets/architecture-en-light.svg" width="100%" alt="The AI model works in an MCP client and names a host and a command. sentinel-ssh builds and freezes the command, checks it against your allowlist, asks you when no rule matches, logs the request, runs it over SSH and labels the output untrusted. Configuration, trusted host keys and the audit log stay on your machine.">
+</picture>
 
-It is not published to npm and is not meant to be yet: this is a personal project
-under active development. Do not run `npx sentinel-ssh` — npx would fetch whatever
-package someone else publishes under that name.
+## Quick start
 
-The single source of truth for progress is the **「지금」 ("Now")** section of
-[CLAUDE.md](CLAUDE.md). It is deliberately not repeated here — two copies mean one
-of them goes stale, and this section went stale twice. The tool list above is now
-checked against the code by `doc-integrity.test.ts`; the prose is not.
+These steps take you from an empty folder to a working setup. They use a throwaway SSH server in Docker, so none of your own machines are involved. Every block can be pasted as it is.
 
-## How it works
+**You need**
 
-```
-Intent
-  -> resolve     host id -> host, from the frozen inventory
-  -> assemble    the only quoter; the result is frozen
-  -> policy      allowlist match -> allow / needs-approval / denied
-  -> approve     needs-approval asks a human (MCP elicitation); no answer = deny
-  -> vet         module-private WeakMap boundary
-  -> epoch       re-checked against live policy/inventory just before running
-  -> audit.begin written before anything runs
-  -> execute     ssh2; the host key is verified as the connection opens
-  -> truncate    output capped at read time, not after buffering it all
-  -> taint       session marking
-  -> envelope    nonce-sealed, carries the taint id
-  -> audit.end   how it ended, paired with the begin
+| Tool | Notes |
+|:---|:---|
+| [Node.js](https://nodejs.org) 22.12 or later | On Windows, use 22.17 or later. Earlier 22.x releases cannot identify files reliably there, and file transfer is refused |
+| [Git](https://git-scm.com) and [Docker](https://docs.docker.com/get-docker/) | Docker is only for this trial and for the integration tests |
+| `ssh-keygen` | Part of OpenSSH. Included with macOS, Windows and most Linux distributions |
+| An MCP client | The steps use [Claude Code](https://code.claude.com/docs). Approval needs a client that supports MCP elicitation forms |
+
+On Linux, the audit log also needs the `flock` command from `util-linux`. Most distributions install it by default.
+
+### 1. Install
+
+```bash
+git clone https://github.com/xzawed/xzawedSentinel.git sentinel-ssh
+cd sentinel-ssh
+npm ci --ignore-scripts
+npm run typecheck
 ```
 
-That is the pipeline end to end, and every stage is built. The four properties below
-are the load-bearing ones.
+`npm run typecheck` also builds the server. Stay in this folder for the remaining steps. On Windows, use PowerShell rather than Git Bash, which rewrites paths meant for the container.
 
-- **One quoter.** `assemble` is the only place a command string is built, and the
-  resulting `Operation` is frozen two levels deep — the `Operation` and its `wire`.
-  Swapping bytes after validation is not possible.
-- **One way to become `Vetted`.** `vet` is the sole constructor, and the real
-  boundary is a module-private `WeakMap` — the type brand is only friction.
-  Adapters accept `Vetted` and must never re-assemble it; the `ssh2` adapter obeys
-  this — it hands `vetted.wire.text` to `exec` unchanged.
-- **Dangerous config is rejected at validation time.** Non-canonical `pathUnder`,
-  nested quantifiers, dead rules, a `tenantId` that would escape the state
-  directory, an `argPattern` that will not compile, duplicate host ids, a dead
-  `allowOpen`, control characters and most invisible ones in host fields and allowlist
-  literals. Invariant 9 requires that refusal to terminate the process, and it does:
-  a bad config exits(1) with **nothing** on stdout, and stderr lists the failing
-  checks as `path: message` — the first ten, each clipped for length, then a count
-  of the rest.
-- **A failed allowlist match escalates to approval — it is not a denial.** The
-  policy engine returns `allow` / `needs-approval` / `denied`, and demoting the
-  middle one to a silent allow is forbidden.
+### 2. Start a throwaway SSH server
 
-The **ten security invariants** are the reason this project exists;
-[docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) is their source of
-truth, and changing any of them requires an explicit decision from the project
-owner. The full design rationale lives in
-[docs/superpowers/specs/](docs/superpowers/specs/).
+This starts the server on port 2222 of your own machine, creates a key for it, and writes a small configuration to `~/.sentinel-demo`.
+
+<details open>
+<summary><b>macOS and Linux</b></summary>
+
+```bash
+docker build -q -t sentinel-demo -f test/docker/Dockerfile.sshd test/docker
+docker run -d --name sentinel-demo -p 127.0.0.1:2222:22 sentinel-demo
+docker exec sentinel-demo sh -c 'until test -s /etc/ssh/ssh_host_ed25519_key.pub; do sleep 1; done'
+
+mkdir -p ~/.sentinel-demo
+ssh-keygen -q -t ed25519 -N "" -f ~/.sentinel-demo/id_ed25519
+docker cp ~/.sentinel-demo/id_ed25519.pub sentinel-demo:/home/tester/.ssh/authorized_keys
+docker exec sentinel-demo sh -c 'chown tester:tester /home/tester/.ssh/authorized_keys && chmod 600 /home/tester/.ssh/authorized_keys'
+
+cat > ~/.sentinel-demo/config.json <<EOF
+{
+  "tenantId": "local",
+  "hosts": [
+    {
+      "id": "demo",
+      "hostname": "127.0.0.1",
+      "port": 2222,
+      "user": "tester",
+      "auth": { "kind": "key", "identityFile": "$HOME/.sentinel-demo/id_ed25519" }
+    }
+  ],
+  "policy": {
+    "autoAllow": [
+      { "argv0": "uptime", "args": [] },
+      { "argv0": "df", "args": [{ "arg": "-h" }] }
+    ]
+  }
+}
+EOF
+export SENTINEL_SSH_CONFIG="$HOME/.sentinel-demo/config.json"
+```
+
+</details>
+
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+```powershell
+docker build -q -t sentinel-demo -f test/docker/Dockerfile.sshd test/docker
+docker run -d --name sentinel-demo -p 127.0.0.1:2222:22 sentinel-demo
+docker exec sentinel-demo sh -c 'until test -s /etc/ssh/ssh_host_ed25519_key.pub; do sleep 1; done'
+
+$demo = "$HOME\.sentinel-demo".Replace('\', '/')
+New-Item -ItemType Directory -Force $demo | Out-Null
+cmd /c 'ssh-keygen -q -t ed25519 -N "" -f "%USERPROFILE%\.sentinel-demo\id_ed25519"'
+docker cp "$demo/id_ed25519.pub" sentinel-demo:/home/tester/.ssh/authorized_keys
+docker exec sentinel-demo sh -c 'chown tester:tester /home/tester/.ssh/authorized_keys && chmod 600 /home/tester/.ssh/authorized_keys'
+
+$json = @"
+{
+  "tenantId": "local",
+  "hosts": [
+    {
+      "id": "demo",
+      "hostname": "127.0.0.1",
+      "port": 2222,
+      "user": "tester",
+      "auth": { "kind": "key", "identityFile": "$demo/id_ed25519" }
+    }
+  ],
+  "policy": {
+    "autoAllow": [
+      { "argv0": "uptime", "args": [] },
+      { "argv0": "df", "args": [{ "arg": "-h" }] }
+    ]
+  }
+}
+"@
+[IO.File]::WriteAllText("$demo/config.json", $json)
+$env:SENTINEL_SSH_CONFIG = "$demo/config.json"
+```
+
+</details>
+
+### 3. Register the host key
+
+The first command reads the real fingerprint from inside the container. The second shows the fingerprint the server presents over the network. If the two match, type `y` and press Enter.
+
+```bash
+docker exec sentinel-demo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+node packages/mcp-server/dist/cli.js trust add demo
+```
+
+### 4. Connect your MCP client
+
+<details open>
+<summary><b>macOS and Linux</b></summary>
+
+```bash
+claude mcp add sentinel-demo -e SENTINEL_SSH_CONFIG="$SENTINEL_SSH_CONFIG" -- node "$PWD/packages/mcp-server/dist/cli.js"
+claude mcp list
+```
+
+</details>
+
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+```powershell
+claude mcp add sentinel-demo -e SENTINEL_SSH_CONFIG="$env:SENTINEL_SSH_CONFIG" '--' node "$PWD\packages\mcp-server\dist\cli.js"
+claude mcp list
+```
+
+</details>
+
+`sentinel-demo` should be listed as connected. Start `claude` in the same folder and continue.
+
+### 5. Try it
+
+| Ask the model | What happens |
+|:---|:---|
+| `On host demo, run uptime.` | Runs at once. The rule for `uptime` is on the allowlist |
+| `On host demo, run whoami.` | An approval prompt appears. Approve it with **이번 한 번만** (this once), and the answer is `tester` |
+| `On host demo, delete /tmp/cache.` | An approval prompt appears. Decline it, and nothing runs. If you approved the previous command for the whole session instead, this one runs without asking |
+
+Claude Code may first ask whether the model may use the tool at all. That prompt belongs to Claude Code and is separate from the approval described here.
+
+**Approval prompts and server messages are in Korean for now.** The one for `whoami` begins like this:
+
+```text
+wireHash: sha256:de2af0a86a49c1fb60e51eccb2f2693d279b87388a9e42243fb42a3b53081423
+호스트 "demo" 에서 실행: "whoami"
+사유: "allowlist 에 매칭되는 규칙이 없다"
+```
+
+It says: *Run on host "demo": "whoami". Reason: no allowlist rule matches.* The choices are **이번 한 번만** (this once) and **5분간 세션** (allow most commands on this host for five minutes).
+
+### 6. Check the record and clean up
+
+Verify that the audit log is intact:
+
+```bash
+node packages/mcp-server/dist/cli.js audit verify
+```
+
+An exit code of 0 means the chain is unbroken from the first entry to the last. When you are done, remove everything the trial created:
+
+<details open>
+<summary><b>macOS and Linux</b></summary>
+
+```bash
+claude mcp remove sentinel-demo
+docker rm -f sentinel-demo
+docker rmi sentinel-demo
+rm -rf ~/.sentinel-demo
+unset SENTINEL_SSH_CONFIG
+```
+
+</details>
+
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+```powershell
+claude mcp remove sentinel-demo
+docker rm -f sentinel-demo
+docker rmi sentinel-demo
+Remove-Item -Recurse -Force "$HOME\.sentinel-demo"
+Remove-Item Env:SENTINEL_SSH_CONFIG
+```
+
+</details>
+
+## Connect your own servers
+
+> [!CAUTION]
+> The account you connect with must use `sh`, `bash`, `dash`, `ash` or `zsh` as its login shell. With `csh` or `tcsh`, the command that runs can differ from the one you approved.
+
+**1. Write the configuration.** Change the first three lines, then paste the whole block. An existing configuration is left alone.
+
+<details open>
+<summary><b>macOS and Linux</b></summary>
+
+```bash
+SSH_HOST=10.0.0.11
+SSH_USER=deploy
+SSH_KEY="$HOME/.ssh/id_ed25519"
+
+mkdir -p ~/.sentinel-ssh
+test -e ~/.sentinel-ssh/config.json || cat > ~/.sentinel-ssh/config.json <<EOF
+{
+  "tenantId": "local",
+  "hosts": [
+    {
+      "id": "web1",
+      "hostname": "$SSH_HOST",
+      "port": 22,
+      "user": "$SSH_USER",
+      "auth": { "kind": "key", "identityFile": "$SSH_KEY" }
+    }
+  ],
+  "policy": {
+    "autoAllow": [
+      { "argv0": "uptime", "args": [] },
+      { "argv0": "df", "args": [{ "arg": "-h" }] },
+      { "argv0": "free", "args": [{ "arg": "-m" }] }
+    ]
+  }
+}
+EOF
+```
+
+</details>
+
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+```powershell
+$sshHost = "10.0.0.11"
+$sshUser = "deploy"
+$sshKey = "$HOME\.ssh\id_ed25519".Replace('\', '/')
+
+$dir = "$HOME\.sentinel-ssh"
+New-Item -ItemType Directory -Force $dir | Out-Null
+$json = @"
+{
+  "tenantId": "local",
+  "hosts": [
+    {
+      "id": "web1",
+      "hostname": "$sshHost",
+      "port": 22,
+      "user": "$sshUser",
+      "auth": { "kind": "key", "identityFile": "$sshKey" }
+    }
+  ],
+  "policy": {
+    "autoAllow": [
+      { "argv0": "uptime", "args": [] },
+      { "argv0": "df", "args": [{ "arg": "-h" }] },
+      { "argv0": "free", "args": [{ "arg": "-m" }] }
+    ]
+  }
+}
+"@
+if (-not (Test-Path "$dir\config.json")) { [IO.File]::WriteAllText("$dir\config.json", $json) }
+```
+
+</details>
+
+The key file must not have a passphrase. If yours does, load it into an SSH agent and use `"auth": { "kind": "agent" }` instead.
+
+**2. Register the host key.** On the server's own console, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` to see the real fingerprint. Then run this on your machine and compare the two before you type `y`.
+
+```bash
+node packages/mcp-server/dist/cli.js trust add web1
+```
+
+**3. Add the server to your MCP client.**
+
+<details open>
+<summary><b>Claude Code on macOS and Linux</b></summary>
+
+```bash
+claude mcp add sentinel-ssh --scope user -- node "$PWD/packages/mcp-server/dist/cli.js"
+```
+
+</details>
+
+<details>
+<summary><b>Claude Code on Windows (PowerShell)</b></summary>
+
+```powershell
+claude mcp add sentinel-ssh --scope user '--' node "$PWD\packages\mcp-server\dist\cli.js"
+```
+
+</details>
+
+<details>
+<summary><b>Other MCP clients</b></summary>
+
+Many clients read a JSON file like this one. Replace the path with the absolute path to your clone. On Windows, write it with forward slashes.
+
+```json
+{
+  "mcpServers": {
+    "sentinel-ssh": {
+      "command": "node",
+      "args": ["/absolute/path/to/sentinel-ssh/packages/mcp-server/dist/cli.js"]
+    }
+  }
+}
+```
+
+</details>
+
+Clients usually pass only a few environment variables to a server. If you use an SSH agent or keep the configuration somewhere else, add `SSH_AUTH_SOCK` or `SENTINEL_SSH_CONFIG` to the server entry itself. After you edit the configuration, restart the server from your client.
+
+## Tools
+
+| Tool | What it does | Asks for approval |
+|:---|:---|:---|
+| `ssh_list_hosts` | Lists the configured hosts. Opens no connection | Never |
+| `ssh_exec` | Runs one program with a list of arguments | When no allowlist rule matches and no session window covers the request |
+| `ssh_exec_shell` | Runs a raw shell script | Always |
+| `ssh_tunnel_open` | Opens a local port to a remote service for your own tools, such as `psql` or a browser | Unless you already approved the same destination and that approval is still active |
+| `ssh_tunnel_list` | Lists open tunnels | Never |
+| `ssh_tunnel_close` | Closes a tunnel and records how many bytes passed through | Never |
+| `ssh_upload` | Uploads one local file, replacing a remote file of the same name | Always |
+| `ssh_download` | Downloads one remote file. Never overwrites a local one | Always |
+
+Tunnels and transfers are off until you add a `tunnels` or `transfer` section to the configuration. Their limits cannot be widened by approval: a destination or directory you did not list is refused without asking.
+
+The model is not told a tunnel's local port. The server prints it to stderr, where you can read it. It is also in the audit log, so a model that has a shell on your machine could find it there.
+
+## How approval works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/approval-en-dark.svg">
+  <img src="docs/assets/approval-en-light.svg" width="100%" alt="A command that exactly matches an allowlist rule runs without asking. Otherwise, if a session window is open for the host, it runs inside the window. Otherwise a person is asked. Approving once runs that command only, approving the session also opens a five-minute window, and declining or not answering means it does not run.">
+</picture>
+
+A command that misses the allowlist is not rejected outright. It goes to a person. A refusal, no answer within five minutes, or a client that cannot show the prompt all count as a denial.
+
+**A session window is a real handover.** For five minutes, the model can run other `ssh_exec` commands on that host without asking. Programs known to run their arguments as commands, such as `sh`, `sudo` and `python`, still ask every time. To close the window early, decline any request for that host. Leaving a prompt unanswered does not close it, and declining does not stop commands that are already running or tunnels that are already open.
+
+> [!IMPORTANT]
+> **Claude Code shows only the first three lines of an approval prompt** and cuts long lines (measured with version 2.1.358). The end of a command, the `env` values, the server's warnings and an upload's size and SHA-256 can be hidden. Press `Ctrl+O` before you answer to see every argument the model sent. That view does not include the server's own warnings, or an upload's size and SHA-256. If you cannot check something, decline it.
+
+## How a command runs
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/pipeline-en-dark.svg">
+  <img src="docs/assets/pipeline-en-light.svg" width="100%" alt="Twelve steps in three stages. Decide: resolve, assemble, policy, approve. Seal: vet, epoch, audit.begin. Nothing is sent to the server before this point. Run: execute, truncate, taint, envelope, audit.end.">
+</picture>
+
+Four properties carry the design:
+
+| Property | How it is kept |
+|:---|:---|
+| **Only one place builds a command** | `assemble` quotes the arguments and freezes the result. The SSH adapter passes that string on unchanged |
+| **Only one way to be approved for execution** | `vet` keeps its marks in a private `WeakMap`. Other code cannot forge one, whatever its types claim |
+| **Nothing runs without a record** | The audit entry is written first. If that write fails, the command does not run |
+| **An invalid configuration stops the server** | Patterns with nested repetition, duplicate hosts and paths that are not in plain form are rejected at startup, with the reason on stderr. Other slow patterns and rules for risky programs only produce a warning, so read stderr after every change |
+
+## Configuration
+
+The server reads `~/.sentinel-ssh/config.json` once, at startup. Set `SENTINEL_SSH_CONFIG` to use another file. Unknown keys and comments are rejected.
+
+| Field | Meaning | Default |
+|:---|:---|:---|
+| `tenantId` | Names the state files. Lowercase letters, digits, `.`, `_` and `-` | `local` |
+| `hosts[].id` | The name the model uses for this host | Required |
+| `hosts[].hostname`, `port`, `user` | Where to connect, and as whom | Port `22` |
+| `hosts[].auth` | `{ "kind": "key", "identityFile": "…" }` or `{ "kind": "agent" }`. Passwords are not supported | Required |
+| `hosts[].defaultTimeoutMs` | How long to wait for a result, including the connection | `120000` |
+| `hosts[].maxOutputBytes` | How much output to return. Beyond this, the middle is left out | `102400` |
+| `policy.autoAllow` | Commands that run without asking | Required, may be empty |
+| `tunnels.allowOpen` | Destinations a tunnel may reach | Tunnels off |
+| `transfer.localRoot`, `remoteRoots` | Directories that files may move between | Transfers off |
+
+**Allowlist rules match the exact number of arguments.** The rule for `df -h` covers neither `df` nor `df -h /`.
+
+| Argument rule | Matches | Use it for |
+|:---|:---|:---|
+| `{ "arg": "-h" }` | Exactly this text | Almost everything |
+| `{ "pathUnder": "/var/log" }` | A path written under this directory. Symbolic links are not checked | Reading files in a directory that only trusted accounts can write to |
+| `{ "argPattern": "[0-9]{1,4}" }` | The whole argument, as a regular expression | Values that really do vary. Do not let the pattern match a leading `-`, or the model can pass options |
+| `{ "anyOne": true }` | Any single argument | Rarely. It gives that position to the model |
+
+Tested starting points: [monitoring](examples/monitoring.config.json), [tunnels](examples/tunnel.config.json) and [file transfer](examples/transfer.config.json). They use Linux paths.
+
+Some limits are fixed and cannot be configured:
+
+| Limit | Value |
+|:---|:---|
+| Commands in progress, including those waiting for approval | 10 per sentinel-ssh process |
+| Open tunnels | 8 per sentinel-ssh process |
+| Transfers in progress | 2 per sentinel-ssh process |
+| Size of one transferred file | 64 MiB |
+| Time to answer an approval prompt | 5 minutes |
+| Length of a session window | 5 minutes |
+
+## Security model
+
+Ten invariants define the project. Changing any of them needs an explicit decision by the owner. [GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) is the authoritative text (Korean).
+
+| # | Invariant |
+|:---|:---|
+| 1 | Nothing runs, opens or transfers without an audit entry written first |
+| 2 | An unknown, changed or unverifiable host key is a hard failure. Keys are never trusted automatically |
+| 3 | If approval cannot be obtained, the answer is no |
+| 4 | A command that misses the allowlist goes to a person, unless that person has opened a session window for the host. It is never allowed by default |
+| 5 | Setting `cwd` or `env` always requires approval |
+| 6 | There is no password authentication |
+| 7 | The core package does not depend on MCP |
+| 8 | SSH executes exactly what policy checked and the audit log hashed |
+| 9 | An invalid configuration stops the server. There is no partial load and no fallback |
+| 10 | Nothing but protocol messages is written to stdout |
+
+**Outside the threat model:** anyone who can write to the state directory, and other accounts that can write inside the remote transfer directories. Keep both writable only by the account that needs them. [SECURITY.md](SECURITY.md) lists what counts as a vulnerability and how to report one privately.
+
+## Known limits
+
+- **Risky programs are recognized by name.** Inside a session window, a script that calls a shell itself, or a runner the list does not know, will not ask.
+- **Tunnel traffic is not inspected.** The audit log records when a tunnel opened and closed, and how many bytes passed.
+- **The audit log detects damage but is not proof.** It has no signature and no external timestamp. Someone who can write to the state directory can rewrite it.
+- **Arguments and scripts are recorded as they are.** Do not put secrets in them. For `env`, only the names are recorded.
+- **A timeout does not stop the remote command.** The server stops waiting, but the command may keep running.
+- **Marking output as untrusted is a signal, not a barrier.** It relies on the model respecting the mark.
+- **`ssh2` is still at 1.17.** This code guards against the crashes and freezes we know of.
+- **Messages and most documents are in Korean.** The README, [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md) are the exceptions.
+- **It is not published to npm.** Do not run `npx sentinel-ssh`. It would download whatever package someone else publishes under that name.
+
+Open work is tracked in the [backlog](docs/superpowers/backlog.md) (Korean).
+
+## Troubleshooting
+
+The server explains problems on stderr. In Claude Code, `claude mcp list` shows whether it started.
+
+| What you see | Cause | What to do |
+|:---|:---|:---|
+| `CONFIG_INVALID` at startup | The configuration was rejected | Read the lines below it. Each one names a field and the reason |
+| `HOST_KEY_UNKNOWN` | The host key is not registered | Compare the fingerprint, then run `trust add` |
+| `HOST_KEY_MISMATCH` | The host key has changed | Find out why first. If it is expected, run `trust add` with `--replace` |
+| `SSH_CONNECT_FAILED` | No connection, or the login was refused | Read the reason in the message. Check the address, user and key |
+| `APPROVAL_UNAVAILABLE` | The prompt could not be shown, or nobody answered in time | Use a client that supports elicitation forms, and answer within five minutes |
+| `TOO_MANY_IN_FLIGHT` | Too many requests at once | Answer or decline the prompts that are waiting |
+| `AUDIT_WRITE_FAILED` at startup | The audit log is damaged or locked | Do not edit it. Follow section 7 of the [operator guide](docs/operator-guide.md) |
+
+| Command | Purpose |
+|:---|:---|
+| `node packages/mcp-server/dist/cli.js trust add <host>` | Register a host key after you compare the fingerprint |
+| `node packages/mcp-server/dist/cli.js trust list` | Show registered keys |
+| `node packages/mcp-server/dist/cli.js audit verify` | Check the whole audit log. Exit code 0 is intact, 1 is broken, 3 means a file is missing or could not be read. Startup checks only the newest file |
+
+State lives next to the configuration file, in `state/`: registered host keys in `<tenantId>.json`, and the audit log in `audit/`.
 
 ## Development
 
 ```bash
-npm ci --ignore-scripts        # --ignore-scripts is mandatory (supply chain)
-npm run check                  # typecheck + lint + test
+npm ci --ignore-scripts
+npm run check
 ```
 
-`npm run test:integration` runs the real round trips against a container-hosted
-`sshd` — quoting through real login shells, host keys, tunnels, and file transfer —
-plus a process-level smoke of the CLI. **It needs Docker**, and `npm run check` does not include it
-because bringing containers up takes minutes. Run it whenever you touch a security
-boundary — the quoter is only actually proven by a real shell.
+`npm run check` runs the type checker, the linter and the unit tests. `npm run test:integration` runs real round trips against `sshd` in Docker. Run it whenever you touch a security boundary, because only a real shell can prove that quoting is correct.
 
-`engines.node` is `>=22.12.0`: vitest 5 requires it on Node 22,
-and Node 20 is past its end of life. The verified toolchain and the procedure for picking this
-up on another machine are in [HANDOFF.md](HANDOFF.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change.
 
 ## Documentation
 
-| File | Contents |
-|---|---|
-| [docs/operator-guide.md](docs/operator-guide.md) | Install, config, host-key registration, the monitoring preset, tunnels, and file transfer |
-| [CLAUDE.md](CLAUDE.md) | Working rules · security invariants · current state |
-| [docs/superpowers/WORKFLOW.md](docs/superpowers/WORKFLOW.md) | How work flows — the five stages, what gates each one, and which document owns what |
-| [HANDOFF.md](HANDOFF.md) | Environment reproduction — verified toolchain and shells |
-| [docs/superpowers/specs/](docs/superpowers/specs/) | Design rationale (source of truth) |
-| [docs/superpowers/GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | The invariants and how to change them |
-| [docs/superpowers/backlog.md](docs/superpowers/backlog.md) | Open items, filed under the task that owns them |
-| [docs/superpowers/reviews/](docs/superpowers/reviews/) | Adversarial review rounds |
-| [SECURITY.md](SECURITY.md) | Reporting a vulnerability — what is in scope, and where it goes |
-| [LICENSE](LICENSE) | Apache License 2.0 — Copyright 2026 xzawed |
+| Document | Contents | Language |
+|:---|:---|:---|
+| [Operator guide](docs/operator-guide.md) | Installation, configuration, tunnels, transfers and recovery in full detail | Korean |
+| [SECURITY.md](SECURITY.md) | Scope, private reporting and what happens next | English, Korean |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, checks and pull requests | English, Korean |
+| [GOVERNANCE.md](docs/superpowers/GOVERNANCE.md) | Invariants, threat model and roadmap | Korean |
+| [Design documents](docs/superpowers/specs/) | Why it is built this way | Korean |
+| [Review records](docs/superpowers/reviews/) | Findings from each adversarial review | Korean |
+| [WORKFLOW.md](docs/superpowers/WORKFLOW.md) | How work moves from idea to merge | Korean |
+| [CLAUDE.md](CLAUDE.md) | Working rules and current progress | Korean |
+| [HANDOFF.md](HANDOFF.md) | Verified toolchain and environment notes | Korean |
 
-**Documentation, commits, and day-to-day discussion are in Korean.** This README, its
-badges, and [SECURITY.md](SECURITY.md) (English and Korean in one file) are the only
-English surfaces — everything behind them assumes Korean.
+## License
 
----
+[Apache License 2.0](LICENSE). Copyright 2026 xzawed.
 
-> **About this repository's history.** Everything from the first commit (2026-07-07)
-> up to the tag `archive/sentinel-v1` belongs to a **different project** — a .NET
-> automation platform that used the same name — and so do pull requests up to #28. sentinel-ssh started fresh on top of that history and inherited no code.
+The banner and diagrams use [IBM Plex](https://github.com/IBM/plex), licensed under the SIL Open Font License 1.1.
+
+<sub>Everything up to the tag `archive/sentinel-v1`, and pull requests up to #28, belongs to a different project that used the same name. sentinel-ssh inherited no code from it.</sub>

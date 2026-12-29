@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { APPROVAL_TIMEOUT_MS } from '../src/approve/types.js'
+import { parseConfig } from '../src/config/load.js'
 
 /**
  * 문서 정합성 게이트 — **전수 유도만 한다.**
@@ -607,36 +608,49 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(problems).toEqual([])
   })
 
-  // ── 6. README 두 벌의 구조 동기 ─────────────────────────────────────
+  // ── 6. README 세 벌의 구조 동기 ─────────────────────────────────────
   // 2026-08-14 에 영문 README 를 기본으로 두고 한국어를 링크로 걸면서 **번역 쌍**이
   // 생겼다. 번역 쌍은 한쪽만 고쳐지는 것이 기본 실패 모드이고, 이 저장소는 "두 곳에
   // 쓰면 한쪽이 낡는다" 를 이미 세 번 실증했다(HANDOFF 머리말·백로그 날짜·CLAUDE.md).
   // 문장은 기계가 못 맞추지만 **뼈대는 맞출 수 있다** — 절 개수와 링크 과녁.
 
+  // 2026-12-29 에 일본어가 더해졌다(소유자 결정). 벌은 손으로 적지 않고 **파일 이름에서 유도한다** — 언어를 하나 더하면
+  // 아래 검사가 전부 그것도 본다.
+
   const EN = 'README.md'
   const KO = 'README.ko.md'
-  const CROSS = new Set([EN, KO])
+  const JA = 'README.ja.md'
+  const READMES = md.filter((f) => /^README(?:\.[a-z]{2})?\.md$/.test(f))
+  const CROSS = new Set(READMES)
 
   /** `## ` 절 제목의 개수. 한쪽에 절이 생기거나 사라지면 갈린다. */
   const sectionCount = (f: string): number =>
     read(f).split('\n').filter((l) => /^## /.test(l)).length
 
-  /** 상호 링크(EN↔KO)를 뺀 상대링크 과녁 집합. 문서 지도가 갈리면 잡힌다. */
+  /** 상호 링크를 뺀 상대링크 과녁 집합. 문서 지도가 갈리면 잡힌다. */
   const targetsOf = (f: string): string[] =>
     [...new Set(linksOf(f).map((l) => l.target))].filter((t) => !CROSS.has(t)).sort()
 
-  it('README 쌍이 실존하고 서로를 가리킨다', () => {
-    expect(md).toContain(EN)
-    expect(md).toContain(KO)
-    expect(linksOf(EN).some((l) => l.target === KO)).toBe(true)
-    expect(linksOf(KO).some((l) => l.target === EN)).toBe(true)
+  /** 코드 블록 전부 — 언어 이름과 본문. 줄끝은 접는다. */
+  const fencesIn = (text: string): { lang: string; body: string }[] =>
+    [...text.replace(/\r\n/g, '\n').matchAll(/^```(\w*)\n([\s\S]*?)^```$/gm)].map((m) => ({
+      lang: m[1] ?? '',
+      body: m[2] ?? '',
+    }))
+
+  it('README 가 세 언어로 있고 서로를 전부 가리킨다', () => {
+    expect([...READMES].sort()).toEqual([JA, KO, EN].sort())
+    const missing = READMES.flatMap((f) =>
+      READMES.filter((g) => g !== f && !linksOf(f).some((l) => l.target === g)).map((g) => `${f} → ${g}`),
+    )
+    expect(missing).toEqual([])
   })
 
-  it('README 두 벌의 절 개수와 링크 과녁이 같다', () => {
+  it.each([KO, JA])('%s 의 절 개수와 링크 과녁이 영문과 같다', (f) => {
     expect(sectionCount(EN)).toBeGreaterThan(3) // 공허성
-    expect(sectionCount(KO)).toBe(sectionCount(EN))
+    expect(sectionCount(f)).toBe(sectionCount(EN))
     expect(targetsOf(EN).length).toBeGreaterThan(3) // 공허성
-    expect(targetsOf(KO)).toEqual(targetsOf(EN))
+    expect(targetsOf(f)).toEqual(targetsOf(EN))
   })
 
   it('동기 탐지기가 실제로 문다 (자기 검사)', () => {
@@ -644,6 +658,86 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     expect(sectionCount(EN)).toBe(read(EN).match(/^## /gm)?.length)
     expect(targetsOf(EN)).toContain('CLAUDE.md')
     expect(targetsOf(EN)).not.toContain(KO) // 상호 링크는 빠져 있어야 한다
+    expect(fencesIn('a\n```bash\nx\ny\n```\nb\n```\nz\n```\n')).toEqual([
+      { lang: 'bash', body: 'x\ny\n' },
+      { lang: '', body: 'z\n' },
+    ])
+  })
+
+  /**
+   * **명령 블록은 번역하지 않는다.** 운영자는 이것을 그대로 붙여 넣는다. 한 언어에서만 고치면 다른 언어의 독자는 낡은 명령을 돌린다.
+   */
+  it.each([KO, JA])('%s 의 코드 블록이 영문과 글자까지 같다', (f) => {
+    expect(fencesIn(read(EN)).length, '코드 블록을 못 읽었다').toBeGreaterThan(5)
+    expect(fencesIn(read(f))).toEqual(fencesIn(read(EN)))
+  })
+
+  /**
+   * **붙여 넣는 블록에 주석을 두지 않는다.** macOS 의 기본 셸(zsh)은 대화형에서 `#` 를 주석으로 읽지 않는다 — 줄 끝에 단 설명이
+   * 명령의 인자가 되어 `npm ci … # 까닭` 이 엉뚱한 꾸러미 이름을 받는다.
+   */
+  const pastedComments = (text: string): string[] =>
+    fencesIn(text)
+      .filter(({ lang }) => lang === 'bash')
+      .flatMap(({ body }) => body.split('\n').filter((l) => /(?:^|\s)#/.test(l)))
+
+  it('붙여 넣는 셸 블록에 주석이 없다', () => {
+    expect(pastedComments('```bash\nnpm ci  # 까닭\n# 줄\necho a#b\n```\n')).toHaveLength(2)
+    for (const f of [...READMES, 'CONTRIBUTING.md']) expect(pastedComments(read(f)), f).toEqual([])
+  })
+
+  /**
+   * **README 가 싣는 설정이 실제로 뜬다.** 붙여 넣은 사람이 처음 보는 것이 `CONFIG_INVALID` 면 안 된다. 셸이 채우는 자리는 그 셸이 넣을
+   * 값으로 바꿔 본다. `identityFile` 은 플랫폼마다 절대 경로의 모양이 달라 도는 곳의 것으로 준다.
+   */
+  const pastedConfigs = (text: string): string[] =>
+    fencesIn(text).flatMap(({ body }) =>
+      [...body.matchAll(/<<EOF\n([\s\S]*?)^EOF$|@"\n([\s\S]*?)^"@/gm)].map((m) => m[1] ?? m[2] ?? ''),
+    )
+
+  it('README 가 싣는 설정을 스키마가 받는다', () => {
+    const configs = pastedConfigs(read(EN))
+    expect(configs.length, 'bash 와 PowerShell 로 연습용 · 실제용 하나씩이다').toBe(4)
+    const key = process.platform === 'win32' ? 'C:/k/id_ed25519' : '/k/id_ed25519'
+    const parsed = configs.map((c) =>
+      parseConfig(
+        JSON.parse(
+          c
+            .replace(/"identityFile": "[^\n]*"/, `"identityFile": "${key}"`)
+            .replace(/\$SSH_HOST|\$sshHost/, '10.0.0.11')
+            .replace(/\$SSH_USER|\$sshUser/, 'deploy'),
+        ),
+      ),
+    )
+    // 두 셸이 같은 설정을 만든다 — 한쪽만 고치면 갈린다.
+    expect(parsed[0]).toEqual(parsed[1])
+    expect(parsed[2]).toEqual(parsed[3])
+    expect(parsed.map((c) => c.hosts[0]?.id)).toEqual(['demo', 'demo', 'web1', 'web1'])
+  })
+
+  /** HTML 로 실은 그림의 경로. `linksOf` 는 마크다운 링크만 본다. */
+  const imagesIn = (text: string): string[] =>
+    [...text.matchAll(/(?:src|srcset)="(docs\/assets\/[^"]+)"/g)].map((m) => m[1] ?? '')
+  const IMAGE_DOCS = [...READMES, 'SECURITY.md', 'CONTRIBUTING.md']
+
+  it('문서가 싣는 그림이 전부 추적되고, 만들어 두고 안 쓰는 그림이 없다', () => {
+    const used = new Set(IMAGE_DOCS.flatMap((f) => imagesIn(read(f))))
+    expect(used.size, '그림을 하나도 못 읽었다').toBeGreaterThan(10)
+    const made = git('ls-files', 'docs/assets/*.svg').split('\n').filter(Boolean)
+    // 소셜 미리보기는 GitHub 설정에 올리는 것이라 문서가 싣지 않는다.
+    expect([...used, 'docs/assets/social-preview.svg'].sort()).toEqual([...made].sort())
+  })
+
+  it.each([KO, JA])('%s 가 영문과 같은 그림을 제 언어로 싣는다', (f) => {
+    const lang = f.slice('README.'.length, -'.md'.length)
+    expect(imagesIn(read(f))).toEqual(imagesIn(read(EN)).map((p) => p.replace('-en', `-${lang}`)))
+  })
+
+  it('그림마다 대체 텍스트가 있다 — 그림을 못 보는 사람에게는 그것이 전부다', () => {
+    const bare = IMAGE_DOCS.flatMap((f) =>
+      [...read(f).matchAll(/<img\b[^>]*>/g)].filter((m) => !/\balt="[^"]{12,}"/.test(m[0])).map((m) => `${f}: ${m[0].slice(0, 80)}`),
+    )
+    expect(bare).toEqual([])
   })
 
   /**
@@ -658,7 +752,7 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
    * 경로가 실제로 존재하면 빨강.** 내용 동기 전반은 여전히 판단이고 그것은 B-75 가 진다.
    * 좁지만 기계가 세는 자리를 하나 만드는 것이, 판단에 맡겨 두 번 놓친 것보다 낫다.
    */
-  const DENIAL = /`([^`]+)`[^.\n]{0,40}?(?:does not exist|존재하지 않는다|존재하지 않고)/g
+  const DENIAL = /`([^`]+)`[^.\n]{0,40}?(?:does not exist|존재하지 않는다|존재하지 않고|存在しない|存在しません)/g
 
   /** 저장소 안쪽으로 보이는 경로만 본다 — 산문 속 백틱 토큰은 대상이 아니다. */
   const REPO_PATH = /^(?:packages|test|docs|src)\//
@@ -668,7 +762,7 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
       .map((m) => m[1] ?? '')
       .filter((p) => REPO_PATH.test(p))
 
-  it.each([EN, KO])('%s 가 존재하는 경로를 없다고 말하지 않는다', (f) => {
+  it.each([EN, KO, JA])('%s 가 존재하는 경로를 없다고 말하지 않는다', (f) => {
     const lying = deniedPaths(f).filter((p) => existsSync(path.join(ROOT, p)))
     expect(lying, `없다고 주장하지만 실재하는 경로: ${lying.join(', ')}`).toEqual([])
   })
@@ -678,6 +772,7 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
     const probes = [
       'There is no MCP server. `packages/mcp-server/` does not exist; SSH execution',
       'MCP 서버가 없다. `packages/mcp-server/` 는 존재하지 않고 SSH 실행',
+      'MCPサーバーはまだない。`packages/mcp-server/` は存在しない',
     ]
     for (const probe of probes) {
       const hit = [...probe.matchAll(DENIAL)].map((m) => m[1] ?? '').filter((p) => REPO_PATH.test(p))
@@ -705,7 +800,9 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   // 마디는 `[a-z][a-z0-9]*` — 숫자 마디(`v2`)를 자르면 `ssh_exec_v2` 가 `ssh_exec_v` 로
   // 읽힌다. 선언은 홑·겹따옴표 둘 다 받는다(라운드86 T1 실측).
   const TOOL_DECL = /\bname:\s*(['"])(ssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*)\1/g
-  const TOOL_TOKEN = /\bssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*/g
+  // `/etc/ssh/` 바로 뒤의 이름은 sshd 의 키 파일이다(`ssh_host_ed25519_key`). 앞의 `/` 하나로 넓히지 않는다 —
+  // `ssh_upload/ssh_없는툴` 처럼 이어 적은 이름을 놓친다.
+  const TOOL_TOKEN = /(?<!\/etc\/ssh\/)\bssh_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*/g
 
   const declaredTools = (sources: readonly string[]): string[] =>
     [...new Set(sources.flatMap((s) => [...s.matchAll(TOOL_DECL)].map((m) => m[2] ?? '')))].sort()
@@ -728,6 +825,11 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
 
   it('툴 선언 열거가 공허하지 않다', () => {
     expect(declaredTools(productSources())).toContain('ssh_exec')
+  })
+
+  it('sshd 의 키 파일 이름만 툴로 읽지 않는다', () => {
+    expect(mentionedTools('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')).toEqual([])
+    expect(mentionedTools('`ssh_exec`/ssh_ghost · /ssh_other')).toEqual(['ssh_exec', 'ssh_ghost', 'ssh_other'])
   })
 
   /**
@@ -760,8 +862,8 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   // 되돌린 mutant 가 닻(유도 함수만 본다)을 통과한다 — 대상이 바뀌면 같은 자리에서 죽어야 한다.
   it('툴 이름을 적은 운영자 표면이 전부 등록된 툴 집합을 그대로 말한다', () => {
     const surfaces = toolSurfaces()
-    expect(surfaces, '표면 유도가 공허하다 — README 두 벌과 가이드가 들어야 한다').toEqual(
-      expect.arrayContaining([EN, KO, GUIDE]),
+    expect(surfaces, '표면 유도가 공허하다 — README 전부와 가이드가 들어야 한다').toEqual(
+      expect.arrayContaining([...READMES, GUIDE]),
     )
     const declared = declaredTools(productSources())
     const drifts = surfaces
@@ -777,6 +879,7 @@ describe('문서 정합성 — 전수 유도 게이트', () => {
   it('운영자 표면이 말하는 승인 기한이 상수와 같다', () => {
     const minutes = APPROVAL_TIMEOUT_MS / 60_000
     expect(read(KO)).toContain(`${String(minutes)}분 안에 답이 없거나`)
+    expect(read(JA)).toContain(`${String(minutes)}分以内に答えがない`)
     expect(read(GUIDE)).toContain(`승인을 기다리는 시간(${String(minutes)}분)`)
     expect(read(GUIDE)).toContain(`${String(minutes)}분 안에 답이 없었다`)
     expect(minutes, 'README.md 는 낱말로 적는다 — 값을 바꾸면 이 줄과 함께 고친다').toBe(5)

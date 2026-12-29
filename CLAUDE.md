@@ -25,8 +25,9 @@ Intent ─▶ assemble ─▶ policy ─▶ vet ─▶ execute ─▶ taint ─�
   불변조건 9이고, **종료 배선은 착지했다**(`cli.ts` 의 `exit` · `server.ts` 의 부팅 그물).
   원칙: 조용히 죽은 규칙보다 부팅 오류가 낫다.
 
-문서·커밋·대화는 한국어다. **예외는 외부 표면 둘** — `README.md` 는 영문이 기본이고 `README.ko.md` 가 짝이다.
-`SECURITY.md` 는 한 파일에 영문·한국어를 같이 둔다. **한글로 되돌리지 마라** — 까닭은 `.claude/rules/doc-discipline.md`.
+문서·커밋·대화는 한국어다. **예외는 외부 표면 셋** — `README.md` 는 영문이 기본이고 `README.ko.md` · `README.ja.md` 가 짝이다.
+`SECURITY.md` 와 `CONTRIBUTING.md` 는 한 파일에 영문·한국어를 같이 둔다. **한글로 되돌리지 마라** — 까닭은
+`.claude/rules/doc-discipline.md`.
 
 ## 명령
 
@@ -151,6 +152,7 @@ A단계 13태스크 중 **1~13 완료**. 슬라이스 **1-M · 1-B · 1-T 착지
 | `docs/superpowers/plans/` 의 나머지 | 착지한 계획이다. **실물이 진실원**이고 근거를 볼 때만 연다 |
 | `docs/superpowers/reviews/` | 검증·실측의 기록 |
 | `docs/operator-guide.md` | 운영자가 보는 동작 — 오류 문장과 절차 |
+| `CONTRIBUTING.md` · `docs/assets/render.py` | 외부 기여 안내 · 외부 문서의 그림을 만드는 곳(SVG 를 손으로 고치지 않는다) |
 | `HANDOFF.md` | 환경 재현 — 툴체인 · 셸 · 편집 경로의 함정 (상태는 없다) |
 
 `.claude/rules/` 는 해당 파일을 **Read 로 열 때** 붙는다 — 셸의 `cat` 으로 읽으면 안 붙는다. Grok 적대 검증은 `/grok-round`.
