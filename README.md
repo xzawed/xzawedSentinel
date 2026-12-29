@@ -50,8 +50,10 @@ which the chain records how it ended.
 
 **Approval goes to a human over MCP elicitation.** A command that misses the
 allowlist escalates instead of being denied. A refusal, no answer within five minutes,
-or a client that cannot ask all end in **deny** — and so does a request too long for the
-approval screen to show in full: you never approve bytes you were not shown. The human can also grant a session
+or a client that cannot ask all end in **deny** — and so does a request over the server's
+size limit for the approval text. **The server sends the whole request, but the client decides how much of it you
+see.** Claude Code draws only the first three lines and cuts long ones, which can hide `env` and the end of a
+command: when you see `…`, press `Ctrl+O` to read the full request before you answer. The human can also grant a session
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
 ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
 run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and
