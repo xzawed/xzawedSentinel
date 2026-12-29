@@ -93,9 +93,9 @@ describe('프로세스 둘이 한 체인을 쓴다', () => {
   it('잠금 파일은 남는다 — 지우면 옛 파일을 쥔 쪽과 새 파일을 쥔 쪽이 함께 쓴다', () => {
     const s = createFileAuditSink(dir, clock)
     s.append('local', EV)
-    const { ino } = fs.statSync(files().lock)
+    const { ino } = fs.statSync(files().lock, { bigint: true })
     s.append('local', EV)
-    expect(fs.statSync(files().lock).ino).toBe(ino)
+    expect(fs.statSync(files().lock, { bigint: true }).ino).toBe(ino)
   })
 
   it.skipIf(process.platform === 'win32')('잠금 파일도 0600 이다', () => {
@@ -166,7 +166,7 @@ describe('쓰다 만 것을 남기지 않는다', () => {
     const sync = fs.fsyncSync
     const rename = fs.renameSync
     vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
-      order.push(fs.fstatSync(fd).ino === fs.statSync(files().chain).ino ? 'chain' : 'anchor')
+      order.push(fs.fstatSync(fd, { bigint: true }).ino === fs.statSync(files().chain, { bigint: true }).ino ? 'chain' : 'anchor')
       sync(fd)
     })
     vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {

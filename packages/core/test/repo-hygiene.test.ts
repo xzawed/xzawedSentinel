@@ -531,9 +531,17 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     })
   })
 
-  /** ESLint 는 이 이름의 파일을 시키지 않아도 읽고, 거기 적힌 위반을 세지 않는다 — 린트도 다른 시험도 초록이다(실측 10.17.0). */
+  /**
+   * ESLint 는 이 이름의 파일을 시키지 않아도 읽고, 거기 적힌 위반을 세지 않는다 — 린트도 다른 시험도 초록이다(실측 10.17.0). 폴더여도 그 안의
+   * `suppressions_<해시>` 를 읽으므로 경로의 어느 칸에도 없어야 한다.
+   */
   it('린트의 위반을 덮는 억제 파일이 없다', () => {
-    expect(trackedUnder().filter((f) => path.basename(f) === 'eslint-suppressions.json')).toEqual([])
+    expect(trackedUnder().filter((f) => f.split('/').includes('eslint-suppressions.json'))).toEqual([])
+  })
+
+  /** 맨 앞 주석 뒤의 `...` 를 js-yaml 5 는 받고 다른 해석기(libyaml)는 거부한다 — 못 읽는 설정이 여기서는 초록이 된다. */
+  it('읽는 설정에 문서 끝 표시(`...`)가 없다', () => {
+    expect([CI, '.github/dependabot.yml'].filter((f) => /^\.\.\./m.test(repoText(f)))).toEqual([])
   })
 
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
@@ -677,7 +685,7 @@ describe('의존이 오는 곳 (B-179)', () => {
   /**
    * **상향 PR 을 여는 설정 (B-134 · 소유자 결정 2026-09-13).** 셋 중 하나가 빠지면 그 핀이 조용히 낡는다. `cooldown` 은 게시한 지 두 주가
    * 안 된 버전의 PR 을 열지 않는다(소유자 결정 2026-10-27) — PR 이 열리면 CI 가 그 코드를 바로 돌린다. 보안 권고의 PR 은 GitHub 이
-   * 기다리지 않고 연다. TypeScript 의 메이저만 묻지 않는다([B-217]) — 그것도 보안 권고의 PR 은 열린다.
+   * 기다리지 않고 연다. 메이저를 묻지 않는 것은 둘이다 — TypeScript([B-217])와 `@types/node`(아래 시험). 둘 다 보안 권고의 PR 은 열린다.
    */
   it('dependabot 이 세 생태계를 매주 보고, 갓 나온 버전은 기다린다', () => {
     const weekly = { schedule: { interval: 'weekly' }, cooldown: { 'default-days': 14 }, 'open-pull-requests-limit': 5 }
@@ -689,12 +697,25 @@ describe('의존이 오는 곳 (B-179)', () => {
           directory: '/',
           ...weekly,
           groups: { 'dev-toolchain': { 'dependency-type': 'development', 'update-types': ['minor', 'patch'] } },
-          ignore: [{ 'dependency-name': 'typescript', 'update-types': ['version-update:semver-major'] }],
+          ignore: ['typescript', '@types/node'].map((name) => ({ 'dependency-name': name, 'update-types': ['version-update:semver-major'] })),
         },
         { 'package-ecosystem': 'github-actions', directory: '/', ...weekly },
         { 'package-ecosystem': 'docker', directory: '/test/docker', ...weekly },
       ],
     })
+  })
+
+  /**
+   * 타입이 하한보다 새 판이면 하한의 Node 에 없는 API 를 써도 타입 검사가 초록이다. 그래서 하한을 올릴 때 같이 올린다 — dependabot 은
+   * 이 메이저를 묻지 않는다. 메이저만 맞춘다: 22 안에서 나중에 생긴 API 는 타입이 막지 못하고, 하한 판으로 시험을 도는 CI 가 부른 것만 본다.
+   */
+  it('`@types/node` 의 메이저가 Node 하한의 메이저와 같다', () => {
+    const root = JSON.parse(repoText('package.json')) as { engines: { node: string }; devDependencies: Record<string, string> }
+    const lock = JSON.parse(repoText('package-lock.json')) as { packages: Record<string, { version?: string }> }
+    const floor = /^>=(\d+)\./.exec(root.engines.node)?.[1]
+    expect(floor).toBeDefined()
+    expect(root.devDependencies['@types/node']).toMatch(new RegExp(`^\\^${floor ?? ''}\\.`))
+    expect(lock.packages['node_modules/@types/node']?.version?.split('.')[0]).toBe(floor)
   })
 
   /** 태그만 적으면 같은 시험이 어느 날 다른 바닥 위에서 돈다 — `alpine:3` 이 넘어가며 이미지 빌드가 멈춘 적이 있다. */

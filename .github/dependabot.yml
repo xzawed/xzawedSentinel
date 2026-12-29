@@ -32,6 +32,10 @@ updates:
     ignore:
       - dependency-name: typescript
         update-types: [version-update:semver-major]
+      # 타입은 우리가 지원하는 가장 낮은 Node 의 것이어야 한다. 더 새 판이면 거기 없는 API 를 써도 타입 검사가 초록이다.
+      # 하한(`engines`)을 올릴 때 사람이 같이 올린다.
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
 
   # ── GitHub Action ───────────────────────────────────────────────────
   # **이것이 없으면 [B-135] 의 SHA 핀이 조용히 낡는다.** dependabot 이 `uses:` 옆의
