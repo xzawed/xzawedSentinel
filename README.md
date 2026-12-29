@@ -38,7 +38,7 @@ The MCP server starts over stdio and registers eight tools:
 | `ssh_tunnel_open` | Opens a local tunnel to a remote resource for a human's own tools (`psql`, a browser, JDBC). Needs approval and an `allowOpen` entry |
 | `ssh_tunnel_list` | Lists open tunnels by id |
 | `ssh_tunnel_close` | Closes a tunnel; its byte totals go to the audit chain |
-| `ssh_upload` | Uploads one local file. **Always** asks a human, who sees its size and SHA-256. Off unless the config has a `transfer` section |
+| `ssh_upload` | Uploads one local file. **Always** asks a human; the request carries its size and SHA-256 (Claude Code hides that line — see below). Off unless the config has a `transfer` section |
 | `ssh_download` | Downloads one remote file into a new local file; it never overwrites. **Always** asks a human. Off unless the config has a `transfer` section |
 
 Every command is assembled, matched against the allowlist, vetted, and written to a
@@ -50,8 +50,11 @@ which the chain records how it ended.
 
 **Approval goes to a human over MCP elicitation.** A command that misses the
 allowlist escalates instead of being denied. A refusal, no answer within five minutes,
-or a client that cannot ask all end in **deny** — and so does a request too long for the
-approval screen to show in full: you never approve bytes you were not shown. The human can also grant a session
+or a client that cannot ask all end in **deny** — and so does a request over the server's
+size limit for the approval text. **The server sends the whole request, but the client decides how much of it you
+see.** Claude Code draws only the first three lines and cuts long ones, which can hide `env`, the end of a
+command, our warnings, and an upload's size and SHA-256. Press `Ctrl+O` before you answer to read the full arguments
+the model sent — not the server's warnings or computed values. Decline what you cannot check. The human can also grant a session
 window — one host, a fixed duration, `exec` only — and later calls inside it do not
 ask again. `ssh_exec_shell`, any call that sets `cwd` or `env`, and programs known to
 run their arguments as commands (`sh`, `sudo`, `env`, `python`, …) always ask, and
