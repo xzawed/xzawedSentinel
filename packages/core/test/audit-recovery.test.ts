@@ -128,7 +128,7 @@ describe('이은 사실이 증적에 남는다', () => {
     const sync = fs.fsyncSync
     const rename = fs.renameSync
     vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
-      if (fs.fstatSync(fd).ino === fs.statSync(files().chain).ino) order.push('chain')
+      if (fs.fstatSync(fd, { bigint: true }).ino === fs.statSync(files().chain, { bigint: true }).ino) order.push('chain')
       sync(fd)
     })
     vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
