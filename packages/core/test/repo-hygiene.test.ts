@@ -531,9 +531,17 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     })
   })
 
-  /** ESLint 는 이 이름의 파일을 시키지 않아도 읽고, 거기 적힌 위반을 세지 않는다 — 린트도 다른 시험도 초록이다(실측 10.17.0). */
+  /**
+   * ESLint 는 이 이름의 파일을 시키지 않아도 읽고, 거기 적힌 위반을 세지 않는다 — 린트도 다른 시험도 초록이다(실측 10.17.0). 폴더여도 그 안의
+   * `suppressions_<해시>` 를 읽으므로 경로의 어느 칸에도 없어야 한다.
+   */
   it('린트의 위반을 덮는 억제 파일이 없다', () => {
-    expect(trackedUnder().filter((f) => path.basename(f) === 'eslint-suppressions.json')).toEqual([])
+    expect(trackedUnder().filter((f) => f.split('/').includes('eslint-suppressions.json'))).toEqual([])
+  })
+
+  /** 맨 앞 주석 뒤의 `...` 를 js-yaml 5 는 받고 다른 해석기(libyaml)는 거부한다 — 못 읽는 설정이 여기서는 초록이 된다. */
+  it('읽는 설정에 문서 끝 표시(`...`)가 없다', () => {
+    expect([CI, '.github/dependabot.yml'].filter((f) => /^\.\.\./m.test(repoText(f)))).toEqual([])
   })
 
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
