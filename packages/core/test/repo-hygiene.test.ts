@@ -515,11 +515,16 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     for (const f of ['README.md', 'README.ko.md']) expect(repoText(f), f).toContain(`badge/node-%3E%3D${lowest}-`)
   })
 
-  /** CI 가 부르는 이름의 속이다. 여기가 비면 위의 표는 그대로인데 아무것도 검사하지 않는다. */
+  /**
+   * CI 가 부르는 이름의 속이다. 여기가 비면 위의 표는 그대로인데 아무것도 검사하지 않는다.
+   *
+   * 린트의 `--config` 를 빼지 않는다 — ESLint 10 은 설정을 **린트할 파일의 폴더부터** 찾는다. 없으면 하위 폴더의 `eslint.config.js`
+   * 하나가 거기서 규칙을 끄고, 위반이 있어도 린트가 초록이다(실측 10.17.0 — `no-floating-promises` 만 끄면 이 파일의 시험도 전부 초록이었다).
+   */
   it('CI 가 부르는 스크립트의 속이 그대로다', () => {
     expect((JSON.parse(repoText('package.json')) as { scripts: unknown }).scripts).toStrictEqual({
       typecheck: 'tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false',
-      lint: 'eslint . --max-warnings 0',
+      lint: 'eslint . --config eslint.config.js --max-warnings 0',
       test: 'vitest run --project unit',
       'test:integration': 'vitest run --project integration',
       check: 'npm run typecheck && npm run lint && npm run test',
@@ -702,9 +707,12 @@ describe('의존이 오는 곳 (B-179)', () => {
 /** ESLint 를 처음 적재하는 시험이 그 값을 혼자 문다 — 바쁜 PC 에서 기본 5초를 넘겨 제품과 무관하게 빨갰다(B-179). */
 const LINT = { timeout: 30_000 }
 
+/** 저장소의 린트가 쓰는 설정을 그대로 쓴다 — 파일을 못 박지 않으면 하위 폴더의 설정을 읽어 `npm run lint` 와 다른 것을 잰다. */
+const REPO_LINT: ESLint.Options = { cwd: REPO_ROOT, overrideConfigFile: path.join(REPO_ROOT, 'eslint.config.js') }
+
 /** 그 경로에 실제로 걸리는 규칙들. 없는 규칙은 빠진다 — 꺼진 것과 함께 `verify` 가 드러낸다. */
 const rulesAt = async (rel: string, ids: readonly string[]): Promise<Linter.RulesRecord> => {
-  const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(path.join(REPO_ROOT, rel))) as {
+  const cfg = (await new ESLint(REPO_LINT).calculateConfigForFile(path.join(REPO_ROOT, rel))) as {
     rules?: Linter.RulesRecord
   }
   return Object.fromEntries(ids.flatMap((id) => (cfg.rules?.[id] === undefined ? [] : [[id, cfg.rules[id]]])))
@@ -803,7 +811,7 @@ describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', LINT, (
 
   /** 그 경로에서 import 가 금지된 모듈 이름들. 규칙이 없으면 빈 배열. */
   const restrictedAt = async (rel: string): Promise<string[]> => {
-    const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(
+    const cfg = (await new ESLint(REPO_LINT).calculateConfigForFile(
       path.join(REPO_ROOT, rel),
     )) as { rules?: Record<string, unknown> }
     const entry = cfg.rules?.['no-restricted-imports']
@@ -1060,7 +1068,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
   })
 
   it('추적되는 소스는 하나도 빠지지 않는다 — 저장소 전체', async () => {
-    const eslint = new ESLint({ cwd: REPO_ROOT })
+    const eslint = new ESLint(REPO_LINT)
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' })
       .split(String.fromCharCode(0))
       .filter((f) => /\.(?:ts|tsx|js|mjs|cjs)$/.test(f))
@@ -1085,7 +1093,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       writeFileSync(probe, 'export const x = 1\n')
       const script = [
         "import { ESLint } from 'eslint'",
-        `const eslint = new ESLint({ cwd: ${JSON.stringify(REPO_ROOT)} })`,
+        `const eslint = new ESLint(${JSON.stringify(REPO_LINT)})`,
         `process.exitCode = (await eslint.isPathIgnored(${JSON.stringify(probe)})) ? 0 : 3`,
       ].join('\n')
       const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
