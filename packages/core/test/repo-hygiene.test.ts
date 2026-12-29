@@ -515,15 +515,25 @@ describe('CI — 워크플로가 하는 일 전부 (B-179)', () => {
     for (const f of ['README.md', 'README.ko.md']) expect(repoText(f), f).toContain(`badge/node-%3E%3D${lowest}-`)
   })
 
-  /** CI 가 부르는 이름의 속이다. 여기가 비면 위의 표는 그대로인데 아무것도 검사하지 않는다. */
+  /**
+   * CI 가 부르는 이름의 속이다. 여기가 비면 위의 표는 그대로인데 아무것도 검사하지 않는다.
+   *
+   * 린트의 `--config` 를 빼지 않는다 — ESLint 10 은 설정을 **린트할 파일의 폴더부터** 찾는다. 없으면 하위 폴더의 `eslint.config.js`
+   * 하나가 거기서 규칙을 끄고, 위반이 있어도 린트가 초록이다(실측 10.17.0 — `no-floating-promises` 만 끄면 이 파일의 시험도 전부 초록이었다).
+   */
   it('CI 가 부르는 스크립트의 속이 그대로다', () => {
     expect((JSON.parse(repoText('package.json')) as { scripts: unknown }).scripts).toStrictEqual({
       typecheck: 'tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false',
-      lint: 'eslint . --max-warnings 0',
+      lint: 'eslint . --config eslint.config.js --max-warnings 0',
       test: 'vitest run --project unit',
       'test:integration': 'vitest run --project integration',
       check: 'npm run typecheck && npm run lint && npm run test',
     })
+  })
+
+  /** ESLint 는 이 이름의 파일을 시키지 않아도 읽고, 거기 적힌 위반을 세지 않는다 — 린트도 다른 시험도 초록이다(실측 10.17.0). */
+  it('린트의 위반을 덮는 억제 파일이 없다', () => {
+    expect(trackedUnder().filter((f) => path.basename(f) === 'eslint-suppressions.json')).toEqual([])
   })
 
   /** 프로젝트가 안 무는 시험 파일은 조용히 안 돈다. 거르는 설정(`exclude` · `passWithNoTests` · 이름 필터)도 같다. */
@@ -715,9 +725,12 @@ describe('의존이 오는 곳 (B-179)', () => {
 /** ESLint 를 처음 적재하는 시험이 그 값을 혼자 문다 — 바쁜 PC 에서 기본 5초를 넘겨 제품과 무관하게 빨갰다(B-179). */
 const LINT = { timeout: 30_000 }
 
+/** 저장소의 린트가 쓰는 설정을 그대로 쓴다 — 파일을 못 박지 않으면 하위 폴더의 설정을 읽어 `npm run lint` 와 다른 것을 잰다. */
+const REPO_LINT: ESLint.Options = { cwd: REPO_ROOT, overrideConfigFile: path.join(REPO_ROOT, 'eslint.config.js') }
+
 /** 그 경로에 실제로 걸리는 규칙들. 없는 규칙은 빠진다 — 꺼진 것과 함께 `verify` 가 드러낸다. */
 const rulesAt = async (rel: string, ids: readonly string[]): Promise<Linter.RulesRecord> => {
-  const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(path.join(REPO_ROOT, rel))) as {
+  const cfg = (await new ESLint(REPO_LINT).calculateConfigForFile(path.join(REPO_ROOT, rel))) as {
     rules?: Linter.RulesRecord
   }
   return Object.fromEntries(ids.flatMap((id) => (cfg.rules?.[id] === undefined ? [] : [[id, cfg.rules[id]]])))
@@ -816,7 +829,7 @@ describe('통합 테스트가 dist 와 src 를 섞지 않는다 (B-90)', LINT, (
 
   /** 그 경로에서 import 가 금지된 모듈 이름들. 규칙이 없으면 빈 배열. */
   const restrictedAt = async (rel: string): Promise<string[]> => {
-    const cfg = (await new ESLint({ cwd: REPO_ROOT }).calculateConfigForFile(
+    const cfg = (await new ESLint(REPO_LINT).calculateConfigForFile(
       path.join(REPO_ROOT, rel),
     )) as { rules?: Record<string, unknown> }
     const entry = cfg.rules?.['no-restricted-imports']
@@ -1017,9 +1030,9 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
     writeFileSync(path.join(dir, 'gen', 'x.ts'), '') // 미추적 · git 은 무시하지 않는다
     mkdirSync(path.join(dir, 'agen'))
     writeFileSync(path.join(dir, 'agen', 'z.ts'), '') // 추적됨 · `!gen/` 과 한 글자 다르다
-    writeFileSync(path.join(dir, ' ab.gen.ts'), '') // 무시됨 · 맨 앞 공백은 글롭에서 잘린다
+    writeFileSync(path.join(dir, ' ab.gen.ts'), '') // 무시됨 · ESLint 9 는 맨 앞 공백을 잘랐다
     // POSIX 에서만 만들 수 있다 — 거기서 `a\b` 는 글롭 이스케이프로 읽혀 `ab` 를 물고,
-    // 꼬리 공백은 잘려 `ac` 를 문다(Windows 는 꼬리 공백 이름을 만들지 않는다).
+    // 꼬리 공백은 ESLint 9 에서 잘려 `ac` 를 물었다(Windows 는 꼬리 공백 이름을 만들지 않는다).
     if (process.platform !== 'win32') {
       writeFileSync(path.join(dir, `a${BACKSLASH}b.gen.ts`), '')
       writeFileSync(path.join(dir, 'ac.gen.ts '), '')
@@ -1053,7 +1066,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       expect(await ignoredIn(dir, globs, '#c.gen.ts'), '`#` 가 주석으로 읽혔다').toBe(true)
       expect(await ignoredIn(dir, globs, '!gen/y.ts'), '`!` 무시 경로가 린트된다').toBe(true)
       expect(await ignoredIn(dir, globs, ' ab.gen.ts'), '맨 앞 공백 경로가 린트된다').toBe(true)
-      // 라운드86 G1 — `[!]` 는 글자가 아니라 **부정 클래스**라 아무 한 글자와 맞는다.
+      // 라운드86 G1 — `!` 를 `[!]` 로 적으면 ESLint 9 는 부정 클래스로 읽어 이것을 가렸고, 10 은 `!gen` 을 놓친다(위의 단언).
       expect(await ignoredIn(dir, globs, 'agen/z.ts'), '`!gen/` 이 닮은꼴을 가렸다').toBe(false)
       expect(await ignoredIn(dir, globs, 'ac.gen.ts'), '꼬리 공백 경로가 추적 파일을 가렸다').toBe(
         false,
@@ -1073,7 +1086,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
   })
 
   it('추적되는 소스는 하나도 빠지지 않는다 — 저장소 전체', async () => {
-    const eslint = new ESLint({ cwd: REPO_ROOT })
+    const eslint = new ESLint(REPO_LINT)
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' })
       .split(String.fromCharCode(0))
       .filter((f) => /\.(?:ts|tsx|js|mjs|cjs)$/.test(f))
@@ -1098,7 +1111,7 @@ describe('eslint 가 git 이 무시하는 미추적 경로를 린트하지 않�
       writeFileSync(probe, 'export const x = 1\n')
       const script = [
         "import { ESLint } from 'eslint'",
-        `const eslint = new ESLint({ cwd: ${JSON.stringify(REPO_ROOT)} })`,
+        `const eslint = new ESLint(${JSON.stringify(REPO_LINT)})`,
         `process.exitCode = (await eslint.isPathIgnored(${JSON.stringify(probe)})) ? 0 : 3`,
       ].join('\n')
       const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
